@@ -1,0 +1,394 @@
+=== LWF baseline build audit (Task 2-e) ===
+Date: Sun Nov 29 13:35:20 UTC 2026
+HEAD: cb0389e37678fe80258320ef3b6947e3889e1397
+Branch: linux/ubuntu-24.04
+OS: PRETTY_NAME="Debian GNU/Linux 13 (trixie)"
+nproc: 2
+gcc/g++: gcc (Debian 14.2.0-19) 14.2.0
+
+=== PART 1: ENVIRONMENT ===
+date: Sun Nov 29 13:36:00 UTC 2026
+OS: PRETTY_NAME="Debian GNU/Linux 13 (trixie)"
+cmake: cmake version 4.4.5  (installed via 'python3 -m pip install cmake' into /home/z/.venv/bin)
+ctest: ctest version 4.4.5
+gcc: gcc (Debian 14.2.0-19) 14.2.0
+g++: g++ (Debian 14.2.0-19) 14.2.0
+nproc: 2
+repo HEAD: cb0389e37678fe80258320ef3b6947e3889e1397 (branch linux/ubuntu-24.04, clean tree)
+
+=== MISSING HEADERS PROCURED (no sudo): apt-get download into /tmp/lwf-debs, dpkg -x into sysroot/ ===
+packages: libxtst-dev_2%3a1.2.5-1_amd64.deb libncurses-dev_6.5+20250216-2_amd64.deb libxtst6_2%3a1.2.5-1_amd64.deb (Debian trixie pool)
+
+=== PART 2.4: CONFIGURE ===
+$ cmake -S /home/z/my-project/lwf-gh -B /home/z/my-project/lwf-build-audit -DCMAKE_BUILD_TYPE=Release \
+    -DCMAKE_INCLUDE_PATH=/home/z/my-project/lwf-build-audit/sysroot/usr/include \
+    -DCMAKE_LIBRARY_PATH=/home/z/my-project/lwf-build-audit/sysroot/usr/lib/x86_64-linux-gnu
+-- The C compiler identification is GNU 14.2.0
+-- The CXX compiler identification is GNU 14.2.0
+-- Detecting C compiler ABI info
+-- Detecting C compiler ABI info - done
+-- Check for working C compiler: /usr/bin/cc - skipped
+-- Detecting C compile features
+-- Detecting C compile features - done
+-- Detecting CXX compiler ABI info
+-- Detecting CXX compiler ABI info - done
+-- Check for working CXX compiler: /usr/bin/c++ - skipped
+-- Detecting CXX compile features
+-- Detecting CXX compile features - done
+-- Performing Test CMAKE_HAVE_LIBC_PTHREAD
+-- Performing Test CMAKE_HAVE_LIBC_PTHREAD - Success
+-- Found Threads: TRUE
+-- Using the multi-header code from /home/z/my-project/lwf-build-audit/_deps/json-src/include/
+CMake Warning (deprecated) at /home/z/my-project/lwf-build-audit/_deps/doctest-src/CMakeLists.txt:1 (cmake_minimum_required):
+  Compatibility with CMake < 3.10 will be removed from a future version of
+  CMake.
+
+  Update the VERSION argument <min> value.  Or, use the <min>...<max> syntax
+  to tell CMake that the project requires at least <min> but has been updated
+  to work with policies introduced by <max> or earlier.
+This warning is for project developers.  Use -Wno-author or -Wno-deprecated
+to suppress it.
+
+-- Xtst found: direct-typing injection enabled
+-- Configuring done (19.0s)
+-- Generating done (0.0s)
+-- Build files have been written to: /home/z/my-project/lwf-build-audit
+$ time cmake --build /home/z/my-project/lwf-build-audit -j2
+[  1%] Building CXX object CMakeFiles/lwf_core.dir/src/core/AppContextResolver.cpp.o
+[  2%] Building CXX object CMakeFiles/lwf_core.dir/src/core/AudioGain.cpp.o
+[  3%] Building CXX object CMakeFiles/lwf_core.dir/src/core/CommandModeController.cpp.o
+[  3%] Building CXX object CMakeFiles/lwf_core.dir/src/core/ConfigManager.cpp.o
+[  4%] Building CXX object CMakeFiles/lwf_core.dir/src/core/ConsentGate.cpp.o
+[  5%] Building CXX object CMakeFiles/lwf_core.dir/src/core/SttRouter.cpp.o
+[  6%] Building CXX object CMakeFiles/lwf_core.dir/src/stt/cloud/ClipSplitter.cpp.o
+[  7%] Building CXX object CMakeFiles/lwf_core.dir/src/stt/cloud/WavEncoder.cpp.o
+[  8%] Building CXX object CMakeFiles/lwf_core.dir/src/stt/cloud/MultipartBuilder.cpp.o
+[  8%] Building CXX object CMakeFiles/lwf_core.dir/src/stt/cloud/GnaniRequest.cpp.o
+[  9%] Building CXX object CMakeFiles/lwf_core.dir/src/stt/cloud/GnaniResponse.cpp.o
+[ 10%] Building CXX object CMakeFiles/lwf_core.dir/src/stt/cloud/GnaniProvider.cpp.o
+[ 11%] Building CXX object CMakeFiles/lwf_core.dir/src/stt/cloud/HttpStatus.cpp.o
+[ 12%] Building CXX object CMakeFiles/lwf_core.dir/src/stt/cloud/LanguageMap.cpp.o
+[ 13%] Building CXX object CMakeFiles/lwf_core.dir/src/stt/cloud/ElevenLabsRequest.cpp.o
+[ 13%] Building CXX object CMakeFiles/lwf_core.dir/src/stt/cloud/ElevenLabsResponse.cpp.o
+[ 14%] Building CXX object CMakeFiles/lwf_core.dir/src/stt/cloud/ElevenLabsProvider.cpp.o
+[ 15%] Building CXX object CMakeFiles/lwf_core.dir/src/stt/cloud/MuseRequest.cpp.o
+[ 16%] Building CXX object CMakeFiles/lwf_core.dir/src/stt/cloud/MuseResponse.cpp.o
+[ 17%] Building CXX object CMakeFiles/lwf_core.dir/src/stt/cloud/MuseProvider.cpp.o
+[ 18%] Building CXX object CMakeFiles/lwf_core.dir/src/core/DictationCleanup.cpp.o
+[ 18%] Building CXX object CMakeFiles/lwf_core.dir/src/core/DictationEngine.cpp.o
+[ 19%] Building CXX object CMakeFiles/lwf_core.dir/src/core/CrashReporter.cpp.o
+[ 20%] Building CXX object CMakeFiles/lwf_core.dir/src/core/DictationFSM.cpp.o
+[ 21%] Building CXX object CMakeFiles/lwf_core.dir/src/core/ErrorCode.cpp.o
+[ 22%] Building CXX object CMakeFiles/lwf_core.dir/src/core/HotkeyBinding.cpp.o
+[ 23%] Building CXX object CMakeFiles/lwf_core.dir/src/core/HotkeyTracker.cpp.o
+[ 24%] Building CXX object CMakeFiles/lwf_core.dir/src/core/HistoryStore.cpp.o
+[ 24%] Building CXX object CMakeFiles/lwf_core.dir/src/core/IClock.cpp.o
+[ 25%] Building CXX object CMakeFiles/lwf_core.dir/src/core/InjectorDecorators.cpp.o
+[ 26%] Building CXX object CMakeFiles/lwf_core.dir/src/core/Languages.cpp.o
+[ 27%] Building CXX object CMakeFiles/lwf_core.dir/src/core/Log.cpp.o
+[ 28%] Building CXX object CMakeFiles/lwf_core.dir/src/core/PersonalDictionary.cpp.o
+[ 29%] Building CXX object CMakeFiles/lwf_core.dir/src/core/OverlayModel.cpp.o
+[ 29%] Building CXX object CMakeFiles/lwf_core.dir/src/core/PathResolver.cpp.o
+[ 30%] Building CXX object CMakeFiles/lwf_core.dir/src/core/ProviderRouter.cpp.o
+[ 31%] Building CXX object CMakeFiles/lwf_core.dir/src/core/RateLimiter.cpp.o
+[ 32%] Building CXX object CMakeFiles/lwf_core.dir/src/core/SpokenCommandProcessor.cpp.o
+[ 33%] Building CXX object CMakeFiles/lwf_core.dir/src/core/Onboarding.cpp.o
+[ 34%] Building CXX object CMakeFiles/lwf_core.dir/src/core/StreamingDictation.cpp.o
+[ 34%] Building CXX object CMakeFiles/lwf_core.dir/src/core/SettingsStore.cpp.o
+[ 35%] Building CXX object CMakeFiles/lwf_core.dir/src/core/SettingsUiModel.cpp.o
+[ 36%] Building CXX object CMakeFiles/lwf_core.dir/src/core/Sha256.cpp.o
+[ 37%] Building CXX object CMakeFiles/lwf_core.dir/src/core/SnippetStore.cpp.o
+[ 38%] Building CXX object CMakeFiles/lwf_core.dir/src/core/TextPipeline.cpp.o
+[ 39%] Building CXX object CMakeFiles/lwf_core.dir/src/core/ToneGenerator.cpp.o
+[ 39%] Building CXX object CMakeFiles/lwf_core.dir/src/core/TransformManager.cpp.o
+[ 40%] Building CXX object CMakeFiles/lwf_core.dir/src/core/UiBus.cpp.o
+[ 41%] Linking CXX static library liblwf_core.a
+[ 41%] Built target lwf_core
+[ 42%] Building CXX object CMakeFiles/local-wisper-flow.dir/src/main.cpp.o
+[ 43%] Building CXX object CMakeFiles/lwf_tests.dir/src/os/ActiveWindow.cpp.o
+[ 44%] Building CXX object CMakeFiles/lwf_tests.dir/src/os/CrashHandler.cpp.o
+[ 45%] Building CXX object CMakeFiles/lwf_tests.dir/src/os/DataDir.cpp.o
+[ 46%] Building CXX object CMakeFiles/lwf_tests.dir/src/os/WindowStyles.cpp.o
+[ 46%] Building CXX object CMakeFiles/lwf_tests.dir/tests/main.cpp.o
+[ 47%] Building CXX object CMakeFiles/local-wisper-flow.dir/src/os/ActiveWindow.cpp.o
+[ 48%] Building CXX object CMakeFiles/local-wisper-flow.dir/src/os/CrashHandler.cpp.o
+[ 49%] Building CXX object CMakeFiles/local-wisper-flow.dir/src/os/DataDir.cpp.o
+[ 49%] Building CXX object CMakeFiles/local-wisper-flow.dir/src/os/WindowStyles.cpp.o
+[ 50%] Building CXX object CMakeFiles/local-wisper-flow.dir/src/os/LinuxKeysym.cpp.o
+[ 51%] Building CXX object CMakeFiles/local-wisper-flow.dir/src/os/LinuxProcess.cpp.o
+[ 52%] Building CXX object CMakeFiles/local-wisper-flow.dir/src/os/LinuxNotifier.cpp.o
+[ 53%] Building CXX object CMakeFiles/local-wisper-flow.dir/src/os/LinuxPlatform.cpp.o
+[ 54%] Building CXX object CMakeFiles/local-wisper-flow.dir/src/os/LinuxHotkeyEvdev.cpp.o
+[ 55%] Building CXX object CMakeFiles/lwf_tests.dir/tests/test_cleanup.cpp.o
+[ 55%] Building CXX object CMakeFiles/local-wisper-flow.dir/src/os/LinuxTextInjector.cpp.o
+In file included from /home/z/my-project/lwf-gh/src/os/LinuxTextInjector.cpp:16:
+/home/z/my-project/lwf-build-audit/sysroot/usr/include/X11/extensions/XTest.h:32:10: fatal error: X11/extensions/XInput.h: No such file or directory
+   32 | #include <X11/extensions/XInput.h>
+      |          ^~~~~~~~~~~~~~~~~~~~~~~~~
+compilation terminated.
+gmake[2]: *** [CMakeFiles/local-wisper-flow.dir/build.make:219: CMakeFiles/local-wisper-flow.dir/src/os/LinuxTextInjector.cpp.o] Error 1
+gmake[1]: *** [CMakeFiles/Makefile2:176: CMakeFiles/local-wisper-flow.dir/all] Error 2
+gmake[1]: *** Waiting for unfinished jobs....
+[ 56%] Building CXX object CMakeFiles/lwf_tests.dir/tests/test_appcontext.cpp.o
+[ 57%] Building CXX object CMakeFiles/lwf_tests.dir/tests/test_config_compat.cpp.o
+[ 58%] Building CXX object CMakeFiles/lwf_tests.dir/tests/consent_test.cpp.o
+[ 59%] Building CXX object CMakeFiles/lwf_tests.dir/tests/secrets_redaction_test.cpp.o
+[ 59%] Building CXX object CMakeFiles/lwf_tests.dir/tests/gnani_provider_test.cpp.o
+[ 60%] Building CXX object CMakeFiles/lwf_tests.dir/tests/stt_router_test.cpp.o
+[ 61%] Building CXX object CMakeFiles/lwf_tests.dir/tests/elevenlabs_provider_test.cpp.o
+[ 62%] Building CXX object CMakeFiles/lwf_tests.dir/tests/language_map_test.cpp.o
+[ 63%] Building CXX object CMakeFiles/lwf_tests.dir/tests/muse_provider_test.cpp.o
+[ 64%] Building CXX object CMakeFiles/lwf_tests.dir/tests/test_crash.cpp.o
+[ 64%] Building CXX object CMakeFiles/lwf_tests.dir/tests/test_engine.cpp.o
+[ 65%] Building CXX object CMakeFiles/lwf_tests.dir/tests/test_worker.cpp.o
+[ 66%] Building CXX object CMakeFiles/lwf_tests.dir/tests/test_fsm.cpp.o
+[ 67%] Building CXX object CMakeFiles/lwf_tests.dir/tests/test_gain.cpp.o
+[ 68%] Building CXX object CMakeFiles/lwf_tests.dir/tests/test_history.cpp.o
+[ 69%] Building CXX object CMakeFiles/lwf_tests.dir/tests/test_hotkey.cpp.o
+[ 69%] Building CXX object CMakeFiles/lwf_tests.dir/tests/test_languages.cpp.o
+[ 70%] Building CXX object CMakeFiles/lwf_tests.dir/tests/test_errors.cpp.o
+[ 71%] Building CXX object CMakeFiles/lwf_tests.dir/tests/test_log.cpp.o
+[ 72%] Building CXX object CMakeFiles/lwf_tests.dir/tests/test_dictionary.cpp.o
+[ 73%] Building CXX object CMakeFiles/lwf_tests.dir/tests/test_onboarding.cpp.o
+[ 74%] Building CXX object CMakeFiles/lwf_tests.dir/tests/test_overlay_settings_ui.cpp.o
+[ 75%] Building CXX object CMakeFiles/lwf_tests.dir/tests/test_resilience.cpp.o
+[ 75%] Building CXX object CMakeFiles/lwf_tests.dir/tests/test_privacy.cpp.o
+[ 76%] Building CXX object CMakeFiles/lwf_tests.dir/tests/test_router.cpp.o
+[ 77%] Building CXX object CMakeFiles/lwf_tests.dir/tests/test_spoken.cpp.o
+[ 78%] Building CXX object CMakeFiles/lwf_tests.dir/tests/test_streaming.cpp.o
+[ 79%] Building CXX object CMakeFiles/lwf_tests.dir/tests/test_settings.cpp.o
+[ 80%] Building CXX object CMakeFiles/lwf_tests.dir/tests/test_snippets.cpp.o
+[ 80%] Building CXX object CMakeFiles/lwf_tests.dir/tests/test_tones.cpp.o
+[ 81%] Building CXX object CMakeFiles/lwf_tests.dir/tests/test_transform.cpp.o
+[ 82%] Building CXX object CMakeFiles/lwf_tests.dir/tests/test_uibus.cpp.o
+[ 83%] Building CXX object CMakeFiles/lwf_tests.dir/src/os/LinuxKeysym.cpp.o
+[ 84%] Building CXX object CMakeFiles/lwf_tests.dir/src/os/LinuxProcess.cpp.o
+[ 85%] Building CXX object CMakeFiles/lwf_tests.dir/src/os/LinuxNotifier.cpp.o
+[ 85%] Building CXX object CMakeFiles/lwf_tests.dir/src/os/LinuxTextInjector.cpp.o
+[ 86%] Building CXX object CMakeFiles/lwf_tests.dir/src/ui/tui/SettingsMenuModel.cpp.o
+[ 87%] Building CXX object CMakeFiles/lwf_tests.dir/tests/test_linux_keysym.cpp.o
+[ 88%] Building CXX object CMakeFiles/lwf_tests.dir/tests/test_linux_process.cpp.o
+[ 89%] Building CXX object CMakeFiles/lwf_tests.dir/tests/test_linux_injector.cpp.o
+[ 90%] Building CXX object CMakeFiles/lwf_tests.dir/tests/test_tui_model.cpp.o
+[ 91%] Linking CXX executable lwf_tests
+[ 91%] Built target lwf_tests
+gmake: *** [Makefile:146: all] Error 2
+
+real	1m13.824s
+user	1m42.930s
+sys	0m3.871s
+BUILD_EXIT=2
+packages added: libxi-dev_2%3a1.8.2-1_amd64.deb libxi6_2%3a1.8.2-1_amd64.deb
+[ 41%] Built target lwf_core
+[ 41%] Building CXX object CMakeFiles/local-wisper-flow.dir/src/os/LinuxTextInjector.cpp.o
+[ 82%] Built target lwf_tests
+[ 82%] Building CXX object CMakeFiles/lwf-bench.dir/bench/lwf_bench.cpp.o
+[ 83%] Linking CXX executable lwf-bench
+[ 83%] Built target lwf-bench
+[ 84%] Building CXX object CMakeFiles/lwf-cloud-bench.dir/bench/lwf_cloud_bench.cpp.o
+[ 85%] Building CXX object CMakeFiles/local-wisper-flow.dir/src/os/SingleInstance.cpp.o
+[ 86%] Building CXX object CMakeFiles/local-wisper-flow.dir/src/ui/tui/SettingsMenuModel.cpp.o
+[ 87%] Linking CXX executable lwf-cloud-bench
+[ 87%] Built target lwf-cloud-bench
+[ 88%] Building CXX object CMakeFiles/local-wisper-flow.dir/src/os/LinuxHotkeyListener.cpp.o
+[ 89%] Building CXX object CMakeFiles/local-wisper-flow.dir/src/ui/tui/TuiApp.cpp.o
+[ 90%] Linking CXX executable local-wisper-flow
+/usr/bin/ld: cannot find libncurses.so.6: No such file or directory
+collect2: error: ld returned 1 exit status
+gmake[2]: *** [CMakeFiles/local-wisper-flow.dir/build.make:333: local-wisper-flow] Error 1
+gmake[1]: *** [CMakeFiles/Makefile2:176: CMakeFiles/local-wisper-flow.dir/all] Error 2
+gmake: *** [Makefile:146: all] Error 2
+
+real	0m3.695s
+user	0m4.995s
+sys	0m0.276s
+BUILD_EXIT=2
+=== RESUME BUILD after adding libncurses6 runtime (linker needed libncurses.so.6) ===
+[ 41%] Built target lwf_core
+[ 42%] Linking CXX executable local-wisper-flow
+[ 83%] Built target lwf_tests
+[ 84%] Built target lwf-bench
+[ 86%] Built target lwf-cloud-bench
+[100%] Built target local-wisper-flow
+
+real	0m0.261s
+user	0m0.220s
+sys	0m0.076s
+BUILD_EXIT=0
+$ ctest --test-dir /home/z/my-project/lwf-build-audit --output-on-failure
+Test project /home/z/my-project/lwf-build-audit
+    Start 1: lwf-tests
+1/1 Test #1: lwf-tests ........................   Passed    1.13 sec
+
+100% tests passed out of 1
+
+Total Test time (real) =   1.13 sec
+
+real	0m1.246s
+user	0m0.344s
+sys	0m0.124s
+CTEST_EXIT=0
+===============================================================================
+[doctest] unskipped test cases passing the current filters: 245
+$ cd /home/z/my-project/lwf-gh && bash scripts/check_hygiene.sh && bash scripts/check_no_network.sh
+bash: scripts/check_hygiene.sh: No such file or directory
+HYGIENE_EXIT=0
+bash: scripts/check_no_network.sh: No such file or directory
+NO_NETWORK_EXIT=0
+
+(re-run with explicit cd; previous invocation failed because each shell call starts in /home/z/my-project)
+$ cd /home/z/my-project/lwf-gh && bash scripts/check_hygiene.sh ; echo exit=$?
+hygiene: OK
+HYGIENE_EXIT=0
+
+$ cd /home/z/my-project/lwf-gh && bash scripts/check_no_network.sh ; echo exit=$?
+FAIL: file-write APIs outside the text stores and log
+src/core/AtomicFile.cpp:12:        std::ofstream tmp(tmp_path, std::ios::trunc);
+src/core/TransformStore.cpp:496:        std::ofstream tmp(tmp_path, std::ios::trunc);
+src/core/StatsStore.cpp:312:        std::ofstream tmp(tmp_path, std::ios::trunc);
+src/core/DictionaryStore.cpp:430:        std::ofstream tmp(tmp_path, std::ios::trunc);
+src/core/DictionaryStore.cpp:465:        std::ofstream tmp(tmp_path, std::ios::trunc);
+src/core/DictionaryStore.cpp:717:        std::ofstream file(tmp_path, std::ios::trunc);
+src/core/ApiKeyStore.cpp:128:        std::ofstream tmp(tmp_path, std::ios::trunc);
+NO_NETWORK_EXIT=1
+
+=== PART 2.8: SMOKE (LWF_HOME=/tmp/lwf-smoke-home; --daemon NOT run: needs a display, none in sandbox) ===
+$ LWF_HOME=/tmp/lwf-smoke-home /home/z/my-project/lwf-build-audit/local-wisper-flow --version
+--- --version (exit=0) ---
+0.1.0
+
+$ LWF_HOME=/tmp/lwf-smoke-home /home/z/my-project/lwf-build-audit/local-wisper-flow --smoke
+--- --smoke (exit=0) ---
+Local Wisper Flow core build: hotkey=165 model=ggml-base.en.bin stt_provider=local stt_consent=false
+
+=== PART 2.6b: doctest suite detail (ran lwf_tests -s from repo root, hermetic; git tree stayed clean before/after) ===
+[doctest] test cases:   245 |   245 passed | 0 failed | 0 skipped
+[doctest] assertions: 10487 | 10487 passed | 0 failed |
+[doctest] Status: SUCCESS!
+
+Binaries produced (Release, gcc 14.2.0):
+  local-wisper-flow  1,045,952 bytes
+  lwf_tests          2,853,532 bytes
+  lwf-bench            301,304 bytes
+  lwf-cloud-bench       235,088 bytes
+
+=== GATE SUMMARY (Task 2-e baseline at cb0389e) ===
+- configure: PASS (19.1s; X11 + Xtst (sysroot) + Curses (sysroot) all found; LinuxHotkeyListener.cpp,
+  LinuxTextInjector.cpp (LWF_HAVE_XTST) and TuiApp.cpp (LWF_HAVE_CURSES) all included in the build;
+  FetchContent cloned nlohmann/json v3.12.0 + doctest v2.4.12 from GitHub during configure)
+- build (G1): PASS - cmake --build -j2 (DEVIATION from spec's -j4: sandbox has 2 CPUs); cumulative
+  wall time across 3 invocations ~78s (1m13.8s + 3.7s + 0.3s; first two attempts stopped on missing
+  sysroot pieces, see below); ZERO compiler "warning:" lines in the entire build output.
+  Only configure-time noise: CMake deprecation warning from vendored doctest's CMakeLists (cmake_minimum_required
+  < 3.10) - a CMake 4.4.5-vs-doctest-v2.4.12 artifact, not a code warning; CI's G1 grep excludes
+  "_deps" and "deprecat" so it would pass there too.
+- ctest (G2): PASS - 1/1 ctest tests (lwf-tests), 1.13s; doctest: 245/245 cases, 10487/10487 assertions.
+- hygiene (G4): PASS - "hygiene: OK" (plain mode; --self-test NOT run because it plants files into src/).
+- privacy (check_no_network.sh): FAIL at HEAD cb0389e - 7 ofstream hits in src/core stores not in the
+  script's allowlist (AtomicFile.cpp:12, TransformStore.cpp:496, StatsStore.cpp:312, DictionaryStore.cpp:430/465/717,
+  ApiKeyStore.cpp:128; allowlist covers only CrashReporter/HistoryStore/Log/SettingsStore). Recorded as-is,
+  NOT fixed (baseline task). NOTE: this contradicts docs/PROGRESS.md's S9 note "check_no_network.sh OK".
+- smoke: PASS - --version -> "0.1.0" (exit 0); --smoke -> "Local Wisper Flow core build: hotkey=165
+  model=ggml-base.en.bin stt_provider=local stt_consent=false" (exit 0); no files created under
+  LWF_HOME=/tmp/lwf-smoke-home. --daemon NOT run (task rule: needs a display; CI's headless daemon
+  smoke with SIGHUP/SIGTERM is therefore unverified here).
+- Sysroot packages needed beyond the preinstalled X11 core headers (all extracted via dpkg -x into
+  ./sysroot, no sudo): libxtst-dev 2:1.2.5-1, libxtst6 2:1.2.5-1, libncurses-dev 6.5+20250216-2,
+  libncurses6 6.5+20250216-2 (linker needed libncurses.so.6), libxi-dev 2:1.8.2-1 + libxi6
+  (XTest.h includes X11/extensions/XInput.h - same package set CI installs as libxi-dev).
+- Configure flags used: -DCMAKE_BUILD_TYPE=Release
+  -DCMAKE_INCLUDE_PATH=<audit>/sysroot/usr/include
+  -DCMAKE_LIBRARY_PATH=<audit>/sysroot/usr/lib/x86_64-linux-gnu
+  The binary carries a build RPATH into the sysroot for libXtst.so.6/libncurses.so.6 (ldd resolves).
+- Repo working tree /home/z/my-project/lwf-gh remained CLEAN throughout (git status empty, HEAD
+  unchanged cb0389e37678fe80258320ef3b6947e3889e1397; no edits/commits/branch switches).
+
+=== PART 3: AGENTS.md DIGEST (binding rules) ===
+1. Build/gates: cmake -S . -B build -DCMAKE_BUILD_TYPE=Release; cmake --build build -j4; ctest --test-dir build.
+   LWF_BUILD_FULL=ON (forced ON on Windows) adds whisper/llama/miniaudio/gRPC providers.
+   Gate ledger: G1 build -j4 zero NEW warnings; G2 ctest green; G3 zig c++ -fsyntax-only type-check of
+   Windows-only sources (stays "pending" where no zig - recorded per task in docs/QUESTIONS.md);
+   G4 scripts/check_hygiene.sh (windows.h/winhttp.h confinement to src/os + the two WinHTTP clients,
+   no TODO/FIXME/XXX in src/, cloud endpoints only in src/stt/cloud/ + scripts/gnani_smoke.py);
+   privacy gate scripts/check_no_network.sh (network APIs only in GrpcInferenceProvider / WindowsDownloader /
+   WindowsHttpClient; file-write APIs banned in src/audio|stt|vad|llm and core except the text stores);
+   G5 config_v0 backward-compat test. CI runs Linux core job + hygiene + privacy + Windows full job.
+2. Ledger rule: read docs/PROGRESS.md before starting; add ONE ROW PER TASK with the gates run - hard requirement.
+   Honest limits: Windows-only behavior is adapter code checked only via manual checklists
+   (docs/MANUAL_TEST_WINDOWS.md), never claimed as verified.
+3. Tests first when touching portable logic; suite is doctest and hermetic via tests/V0ConfigFixture.h.
+4. Offline vendor recipes: dep tarballs are NOT in git (_deps-cache/ ignored). scripts/fetch_deps.sh/.ps1
+   rebuild them (llama b10603 + grpc v1.71.0 tag tarballs + six submodule tarballs at pinned SHAs injected
+   into grpc third_party/, re-tarred, passed via -DGRPC_URL=file://... / -DLLAMA_URL=file://...).
+   whisper v1.9.3 needs patches/whisper-v1.9.3-ggml-alias.patch (ggml::ggml ALIAS guard), applied by
+   idempotent patches/apply_vendor_patch.cmake. ONNX Runtime is NEVER fetched: prebuilt binaries must sit
+   at third_party/onnxruntime/{include,lib} (missing => configure succeeds, VAD targets skipped).
+   gRPC needs -DCMAKE_POLICY_VERSION_MINIMUM=3.5, protobuf_INSTALL=OFF, utf8_range_ENABLE_INSTALL=OFF.
+5. Never invent model URLs, SHA-256 values, vendor prices or API shapes - contracts come from vendor docs,
+   recorded in src/stt/cloud/*Contract.h and docs/STT_CLOUD.md with the date checked.
+6. Secrets policy: API keys cross the process boundary ONLY via the environment (GNANI_API_KEY /
+   ELEVENLABS_API_KEY / META_MODEL_API_KEY, single source src/core/ConsentGate.cpp); redacted from every
+   stored log line (lwf::RedactSecret / RedactAuthValues, src/core/Redact.h); transcripts/keys never logged;
+   cloud STT is opt-in (stt_consent_accepted=true) with one-way cloud->local fallback only.
+7. Config rules: config.json keys are additive-only across releases; unknown keys preserved on save;
+   schema with defaults in SettingsStore::BuildSchema(); required keys hotkey_code, whisper_model_path,
+   vad_threshold; data under %APPDATA%\LocalWisperFlow (LWF_HOME overrides).
+8. Streaming STT (E1), crash handling (E3), resilience (E2) semantics are specified in AGENTS.md and
+   treated as binding behavior contracts for implementers.
+
+=== PART 4: docs/PROGRESS.md LEDGER FORMAT ===
+Header: "# PROGRESS" then a markdown table with columns:
+  | id | title | status | commit | gates G1-G5 | manual-check | notes |
+New rows are APPENDED AT THE BOTTOM (L0-L4 Ubuntu rows are the last 5 lines of the file; 177 lines total).
+Last rows verbatim (L0-L4):
+| L0 | Linux additive config keys (C09) | DONE | (this branch) | G1-G2/G4-G5 | schema round-trip tests | hotkey_keysym/evdev/daemon_toasts |
+| L1 | Linux platform layer: keysym tables, subprocess runner, notifier, injector, X11+evdev hotkey, TUI model (C03-C07) | DONE | (this branch) | G1-G2/G4-G5 | keysym/process/injector/tui-model tests | Xvfb E2E: grabs + PttPress/Release |
+| L2 | Linux daemon entry --daemon/--smoke/TUI + crash handler + flock single-instance (C02) | DONE | (this branch) | G1-G2/G4-G5 | headless daemon smoke: start/HUP/TERM | engine cycle verified light-build |
+| L3 | Ubuntu deps script, docs, CI job, vendor patch helper (C08/C10) | DONE | (this branch) | G1-G2/G4-G5 | ci.yml linux-ubuntu-24 | full-build (whisper/llama) on CI only |
+| L4 | Purge build/release/dependency artifacts from the two unpublished Ubuntu commits (history rewrite) | DONE | (this branch) | diff vs old tip = 26,208 deletions only, no source delta; build/tests skipped (no source change) | branch tree free of dist/_deps-cache/_deps-src/large binaries | older already-pushed commits still carry small cached tarballs and exe; backup ref kept locally |
+(Older A0-A5/B1-B3/C1-C9/D1-D8/E*/S* rows precede them; note S9 prose above L0 records "check_no_network.sh OK"
+at S9 time, which no longer holds at cb0389e - see the FAIL above.)
+
+=== PART 5: scripts/ + CI INVENTORY ===
+scripts/ (14 files):
+- check_hygiene.sh        - gate G4 lint: OS headers/TODO/FIXME/cloud-endpoint confinement in src/ (--self-test plants offenders).
+- check_no_network.sh     - privacy gate: network APIs confined to 3 allowlisted files; file-write APIs banned in audio/vad/llm + core text stores; endpoints only in src/stt/cloud/.
+- check_licenses.sh       - release licence check: licence artifacts exist, models.json URLs allowlisted+sha256-pinned, pinned deps named in NOTICE.md (--self-test).
+- verify_model_hashes.sh  - model catalog gate: --lint (offline sanity: https, commit-pinned URL, hex sha256, size>0) or full download+sha256 verify; run before every release.
+- install_ubuntu_deps.sh  - Ubuntu 24.04 deps installer (C08): apt layer (X11/Xtst/ncurses/libnotify-bin/clipboard helpers, elevates only for apt), then prebuilt ONNX Runtime into third_party/onnxruntime, then silero_vad.onnx into user data dir.
+- fetch_deps.sh           - rebuilds offline dep tarballs into _deps-cache/: llama b10603 + grpc v1.71.0 tarballs + six grpc submodule tarballs at pinned SHAs, re-tarred for -DGRPC_URL=file://.
+- fetch_deps.ps1          - Windows PowerShell twin of fetch_deps.sh.
+- fetch_build_deps.ps1    - prefetches FetchContent sources into _deps-src/ for fully-offline FETCHCONTENT_SOURCE_DIR_* configure (resumable/retried).
+- fetch_models.ps1        - heavily-retried model weight downloads to repo root (Windows).
+- build_retry.ps1         - retry-wrapped Windows build: phase 1 build llama_ext + targets, phase 2 re-configure to pick up the llama static-link closure.
+- package_windows.ps1     - builds exe + import-table audit (fails on non-system DLLs) + stages portable folder (exe, models.json catalog, docs).
+- prepare_full_bundle.ps1 - stages models.json weights for the full/offline installer into dist/models/ with hash verification.
+- capture_baseline.ps1    - Windows UI baseline screenshot helper (PrintWindow + CopyFromScreen fallback).
+- (scripts/gnani_smoke.py does NOT exist at this HEAD - PROGRESS.md S9 note: lost with the base, not rebuilt; see QUESTIONS #5.)
+
+.github/workflows/ci.yml - name "ci", on: push + pull_request, one job:
+  linux-ubuntu-24 ("ubuntu-24.04 (core + linux port)", runs-on ubuntu-24.04):
+    1. checkout@v4
+    2. apt install libx11-dev libxtst-dev libxi-dev libncurses-dev libnotify-bin (the exact set this
+       sandbox had to fake via the sysroot)
+    3. cmake -S . -B build -DCMAKE_BUILD_TYPE=Release (core build, platform layer on)
+    4. cmake --build build -j4 | tee build.log
+    5. G1 warnings check: fail if build.log has "warning:" outside _deps and non-"deprecat"
+    6. ctest --test-dir build --output-on-failure (G2)
+    7. sh scripts/check_hygiene.sh (G4)
+    8. sh scripts/check_no_network.sh (privacy)
+    9. --smoke banner contract: output must contain "Local Wisper Flow core build:"
+    10. daemon headless smoke: LWF_HOME=/tmp/lwf-ci-home; --daemon &, kill -0, grep "daemon ready"
+        in $LWF_HOME/logs/lwf.log, kill -HUP -> grep "config reloaded", kill -TERM, wait
+    11. full build: cmake -S . -B build-full -DLWF_BUILD_FULL=ON, build -j4, ctest
+    (Comment: the operator's repo also has Windows full jobs in this file - do not replace when merging.)
+
+.github/workflows/release.yml - name "Release", on: push tags v*, permissions contents:write, one job
+  windows-release (runs-on windows-2022), all `uses:` pinned to commit SHAs (supply-chain rule):
+    checkout@pinned -> cache@pinned (build/_deps, llama-ext/install/downloads) -> fetch_deps.ps1 ->
+    two-phase configure+build (VS 2022 x64, GRPC_URL/LLAMA_URL=file://) -> ctest -C Release ->
+    package_windows.ps1 -> prepare_full_bundle.ps1 -> Inno Setup installers (online + full) ->
+    conditional Authenticode signing (secrets SIGNING_CERT_B64/SIGNING_CERT_PASSWORD; unsigned is
+    documented, not hidden) -> SHA256SUMS.txt + latest.json (update-feed) -> gh release create.
+
+=== END OF LOG ===

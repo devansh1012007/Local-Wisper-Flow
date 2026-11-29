@@ -175,3 +175,14 @@ Windows build/UI checkpoint and the zig type-check await Devansh
 | L2 | Linux daemon entry --daemon/--smoke/TUI + crash handler + flock single-instance (C02) | DONE | (this branch) | G1-G2/G4-G5 | headless daemon smoke: start/HUP/TERM | engine cycle verified light-build |
 | L3 | Ubuntu deps script, docs, CI job, vendor patch helper (C08/C10) | DONE | (this branch) | G1-G2/G4-G5 | ci.yml linux-ubuntu-24 | full-build (whisper/llama) on CI only |
 | L4 | Purge build/release/dependency artifacts from the two unpublished Ubuntu commits (history rewrite) | DONE | (this branch) | diff vs old tip = 26,208 deletions only, no source delta; build/tests skipped (no source change) | branch tree free of dist/_deps-cache/_deps-src/large binaries | older already-pushed commits still carry small cached tarballs and exe; backup ref kept locally |
+
+## Ubuntu production plan (UP series)
+
+Baseline for this series: docs/UBUNTU_PROD_SPEC.md (owner draft, 2026-11-29) verified against
+head cb0389e by five parallel read-only verification agents plus a baseline build; execution
+plan in docs/UBUNTU_PROD_PLAN.md; build/gate evidence in
+docs/agent-ops/20261129-ubuntu-prod/baseline.txt.
+
+| id | title | status | commit | gates G1-G5 | manual-check | notes |
+|----|-------|--------|--------|-------------|--------------|-------|
+| UP-0 | Production spec snapshot + agent-verified execution plan | DONE | (this commit) | G1-G2/G4 green, G5 green (in suite), privacy RED (see UP-B1); stand-in env: Debian trixie, -j2, sysroot headers; --daemon not run (no display) | no | all 7 P0 and 18 P1 audit claims CONFIRMED at cb0389e (P0-4/P0-5 worse than spec; anchors corrected in plan 1.4); P2 CLI surface ~90% absent; new blockers: UP-B1 privacy gate red at HEAD (7 ofstream hits outside allowlist), UP-B2 Windows release pipeline broken (OUTPUT_NAME/WIN32_EXECUTABLE dropped); plan defines lanes L0/LA-LF, milestones M0-M4, decisions D-8/D-9 |
