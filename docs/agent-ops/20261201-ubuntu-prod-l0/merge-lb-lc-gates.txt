@@ -1,0 +1,26 @@
+Date: Tue Dec  1 21:22:45 UTC 2026
+HEAD: 5be1d477f333f54b8eb3213c1d9c236368da9dd2 (merge of lane/lb-input-p0 + lane/lc-injector-p1)
+
+=== G1 BUILD (-j2, full rebuild of changed targets) ===
+0
+[ 57%] Built target lwf-cloud-bench
+[100%] Built target lwf_tests
+=== G2 CTEST (full suite after merge) ===
+100% tests passed out of 1
+
+Total Test time (real) =   6.51 sec
+===============================================================================
+[doctest] test cases:   266 |   266 passed | 0 failed | 0 skipped
+[doctest] assertions: 10589 | 10589 passed | 0 failed |
+[doctest] Status: SUCCESS!
+=== G4 HYGIENE ===
+hygiene: OK
+=== PRIVACY ===
+no-network: OK
+=== SMOKE ===
+Local Wisper Flow core build: hotkey=165 model=ggml-base.en.bin stt_provider=local stt_consent=false
+SMOKE_EXIT=0
+=== DAEMON HEADLESS SMOKE (T05 style) ===
+READY=1
+1
+TERM_EXIT=0

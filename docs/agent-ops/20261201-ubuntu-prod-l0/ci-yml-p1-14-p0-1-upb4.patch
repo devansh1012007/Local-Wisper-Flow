@@ -1,5 +1,5 @@
 --- /home/z/my-project/.work/ci_yml_base.txt	2026-12-01 21:30:44.770087035 +0000
-+++ /home/z/my-project/.work/ci_yml_target.txt	2026-12-01 21:30:38.204070039 +0000
++++ /home/z/my-project/.work/ci_yml_target.txt	2026-12-01 21:33:20.102489619 +0000
 @@ -25,11 +25,16 @@
        - name: Configure (core build, platform layer on)
          run: cmake -S . -B build -DCMAKE_BUILD_TYPE=Release
@@ -54,3 +54,38 @@
            kill -TERM $pid
            wait $pid
            echo "daemon headless smoke: OK"
+@@ -72,8 +90,32 @@
+       - name: Configure full build (whisper/llama/miniaudio/grpc fetch)
+         run: cmake -S . -B build-full -DCMAKE_BUILD_TYPE=Release -DLWF_BUILD_FULL=ON
+ 
+-      - name: Build full (providers)
+-        run: cmake --build build-full -j4
++      # UP-B4: the full build is two-phase by design (see the
++      # "llama.cpp builds during this build" note in CMakeLists.txt): phase 1
++      # builds llama_ext via ExternalProject and its app link fails on the
++      # ggml version closure; phase 2 re-configures so whisper uses llama's
++      # ggml (LLAMA_READY) and the app links. The Windows release pipeline
++      # has always done this; the Linux full leg never reached it before
++      # UP-B1/UP-B3 fixed the gates ahead of it.
++      - name: Build full phase 1 (llama_ext bootstrap)
++        shell: bash
++        run: |
++          set +e
++          cmake --build build-full -j4 2>&1 | tee build-full-phase1.log | tail -5
++          phase1=${PIPESTATUS[0]}
++          set -e
++          if [ "$phase1" -ne 0 ]; then
++            echo "phase 1 exit $phase1 - must be the expected llama-closure link failure"
++            grep -qE "undefined reference to .?ggml_" build-full-phase1.log \
++              || { echo "::error::phase-1 failure is NOT the expected ggml/llama closure failure - inspect build-full-phase1.log"; exit 1; }
++            echo "expected closure failure confirmed; re-configuring for phase 2"
++          fi
++
++      - name: Build full phase 2 (closure re-configure + build)
++        shell: bash
++        run: |
++          cmake -S . -B build-full -DCMAKE_BUILD_TYPE=Release -DLWF_BUILD_FULL=ON
++          cmake --build build-full -j4
+ 
+       - name: Test full
+         run: ctest --test-dir build-full --output-on-failure
