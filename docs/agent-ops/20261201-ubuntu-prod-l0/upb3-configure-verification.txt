@@ -1,0 +1,42 @@
+Date: Tue Dec 1 20:2x UTC 2026 (configure run, 543.7s total)
+HEAD: c34697d81c58801376a8e2888aa41cb3753cec72 (working tree with the UP-B3 fix, committed in this commit)
+Task: UP-B3 - CI full leg configure died in gRPC cares.cmake (auto-archive omits third_party submodules)
+
+=== ROOT CAUSE ===
+CI run 46731799590 (UP-B1 push) was the first run whose core leg passed, exposing the full leg:
+  CMake Error at build-full/_deps/grpc-src/cmake/cares.cmake:25 (add_subdirectory):
+  The source directory .../third_party/cares/cares does not contain a CMakeLists.txt file.
+The default GRPC_URL was the GitHub auto-archive tarball which omits all in-tree submodules
+(AGENTS.md documents this: the offline recipe re-tars with submodules injected). gRPC publishes
+NO release assets (API verified 2026-12-01: releases for v1.71.x all assets:0), so a URL default
+can never work - the fix clones the tag from git; FetchContent's GIT download initializes all
+submodules, which yields a working configure from a plain clone.
+
+=== FIX ===
+CMakeLists.txt: GRPC_URL now defaults to empty = clone v1.71.0 with submodules (GIT_SHALLOW for the
+main clone; submodules fetch their pinned SHAs). The offline recipe still works by passing
+-DGRPC_URL=file://... (URL branch kept verbatim).
+
+=== VERIFICATION: full-build configure end-to-end (this sandbox, Debian trixie, cmake 4.5.1) ===
+$ cmake -S . -B build-full -DCMAKE_BUILD_TYPE=Release -DLWF_BUILD_FULL=ON <sysroot flags>
+CONFIGURE_EXIT=0 (-- Configuring done (543.7s) -- Build files written to .../build-full)
+
+=== KEY LINES FROM THE CONFIGURE LOG ===
+-- Xtst found: direct-typing injection enabled
+-- llama.cpp builds during this build - re-run cmake configure afterwards so the full static-link closure is picked up
+-- whisper.cpp version: 1.9.3-dev
+CMake Warning (deprecated) at build-full/_deps/grpc-src/third_party/cares/cares/CMakeLists.txt:1 (CMAKE_MINIMUM_REQUIRED):
+CMake Warning (deprecated) at build-full/_deps/grpc-src/third_party/protobuf/CMakeLists.txt:7 (cmake_policy):
+CMake Warning (deprecated) at build-full/_deps/grpc-src/third_party/protobuf/third_party/utf8_range/CMakeLists.txt:1 (cmake_minimum_required):
+CMake Warning (deprecated) at build-full/_deps/grpc-src/third_party/re2/CMakeLists.txt:6 (cmake_minimum_required):
+--     /home/z/my-project/Local-Wisper-Flow/build-full/_deps/grpc-src/third_party/zlib/zconf.h
+-- ONNX Runtime not found under '/home/z/my-project/Local-Wisper-Flow/third_party/onnxruntime' - VAD provider and vad-selftest skipped (see README section 'ONNX Runtime setup')
+-- Configuring done (543.7s)
+
+=== REMAINING PROOF (not this commit's claim) ===
+The full BUILD + ctest on the CI ubuntu-24.04 runner is the M0 exit evidence; watch the CI run for
+this push. The two-phase llama closure note (re-run configure after the llama build) may still
+bite the single-configure CI leg - record as a new finding if the runner hits it.
+LIGHT_CONFIGURE_EXIT=0
+LIGHT_BUILD_EXIT=0
+LIGHT_CTEST_EXIT=0

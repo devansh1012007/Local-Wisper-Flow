@@ -336,8 +336,16 @@ if(LWF_BUILD_FULL)
     )
     FetchContent_MakeAvailable(whisper)
 
-    set(GRPC_URL "https://github.com/grpc/grpc/archive/refs/tags/v1.71.0.tar.gz"
-        CACHE STRING "gRPC source package; must include vendored third_party sources (see AGENTS.md recipe); pass file:// for offline builds")
+    # UP-B3: the GitHub auto-archive tarball omits gRPC's in-tree third_party/
+    # sources (cares/abseil/protobuf/re2/zlib/boringssl) and configure dies in
+    # cmake/cares.cmake; gRPC publishes no release assets (API-verified
+    # 2026-12-01). Default to a git clone of the tag instead - FetchContent's
+    # GIT download initializes all submodules, which is the only fetch that
+    # produces a working configure without the offline recipe. GRPC_URL stays
+    # as the override for the offline tarball recipe (AGENTS.md): pass
+    # -DGRPC_URL=file://... to use the rebuilt cache tarball.
+    set(GRPC_URL "" CACHE STRING
+        "Optional gRPC source tarball override; must include vendored third_party sources (see AGENTS.md recipe); pass file:// for offline builds. Empty (default) = clone v1.71.0 from git with submodules")
 
     set(BUILD_TESTING            OFF CACHE BOOL "" FORCE)
     set(gRPC_BUILD_TESTS         OFF CACHE BOOL "" FORCE)
@@ -351,12 +359,21 @@ if(LWF_BUILD_FULL)
     set(protobuf_INSTALL         OFF CACHE BOOL "" FORCE)
     set(utf8_range_ENABLE_INSTALL OFF CACHE BOOL "" FORCE)
 
-    FetchContent_Declare(
-        grpc
-        URL              ${GRPC_URL}
-        DOWNLOAD_NAME    grpc-v1.71.0.tar.gz
-        DOWNLOAD_EXTRACT_TIMESTAMP TRUE
-    )
+    if(GRPC_URL)
+        FetchContent_Declare(
+            grpc
+            URL              ${GRPC_URL}
+            DOWNLOAD_NAME    grpc-v1.71.0.tar.gz
+            DOWNLOAD_EXTRACT_TIMESTAMP TRUE
+        )
+    else()
+        FetchContent_Declare(
+            grpc
+            GIT_REPOSITORY https://github.com/grpc/grpc.git
+            GIT_TAG         v1.71.0
+            GIT_SHALLOW     TRUE
+        )
+    endif()
     FetchContent_MakeAvailable(grpc)
 
     set(GEN_DIR "${CMAKE_BINARY_DIR}/generated")
