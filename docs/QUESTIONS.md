@@ -85,3 +85,18 @@ evidence gathered so far.
    green after the restore, EchoFlow.rc generated) and
    upb2-cmakelists-diff-vs-main.patch (remaining diffs = deliberate Linux-port
    restructures + the known UP-N7/D-9 orphan-test gap only).
+
+10. P1-7 ONNX Runtime pin needed from Devansh: the installer now verifies a
+   pinned SHA-256 before extracting the ONNX Runtime tarball and refuses an
+   unpinned download, but the pin variable is empty because
+   microsoft/onnxruntime publishes no checksum for v1.20.1 (no release entry
+   in the releases API, searched 2026-12-01) and this project's build sandbox
+   cannot reach github.com/microsoft/* at all (network-level 404 for the repo
+   itself, authenticated and unauthenticated, verified 2026-12-01), so the
+   hash cannot be computed there. Needed: on any machine that can reach the
+   URL, run
+       curl -fSL "https://github.com/microsoft/onnxruntime/releases/download/v1.20.1/onnxruntime-linux-x64-1.20.1.tgz" | sha256sum
+   and paste the value into ONNXRUNTIME_SHA256 in scripts/install_ubuntu_deps.sh
+   (plus the date + source in docs/UBUNTU_DEPS.md). The silero_vad.onnx pin is
+   already set (tag v6.3 URL, sha256 computed from the official repo on
+   2026-12-01; confirmation welcome, not required).
