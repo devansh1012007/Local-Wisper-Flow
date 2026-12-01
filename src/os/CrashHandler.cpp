@@ -73,24 +73,36 @@ namespace {
 char g_logs_dir[512] = {0};
 const std::atomic<int>* g_fsm_state = nullptr;
 
-void AppendDigits(char* buffer, std::size_t& length, long long value) {
+// P0-4 (audit H3): every helper takes the buffer capacity explicitly - the
+// audited code compared length against sizeof(char*) inside AppendText (7
+// usable bytes on x86_64), left AppendDigits unbounded, never NUL-terminated
+// the path, and passed an uninitialized char[600] to open(), so the crash
+// marker was effectively never created.
+void AppendDigits(char* buffer, std::size_t& length, std::size_t capacity, long long value) {
+    // Negative values keep their sign (the fsm_state -1 sentinel) instead of
+    // silently clamping to "0", which would read as a real state id.
+    const bool negative = value < 0;
+    unsigned long long magnitude =
+        negative ? 0ull - static_cast<unsigned long long>(value)
+                 : static_cast<unsigned long long>(value);
     char digits[24];
     int count = 0;
-    if (value <= 0) {
-        digits[count++] = '0';
-        value = 0;
-    }
-    while (value > 0 && count < 24) {
-        digits[count++] = static_cast<char>('0' + (value % 10));
-        value /= 10;
-    }
-    for (int i = count - 1; i >= 0; --i) {
-        buffer[length++] = digits[i];
+    do {
+        digits[count++] = static_cast<char>('0' + (magnitude % 10));
+        magnitude /= 10;
+    } while (magnitude > 0 && count < 24);
+    if (length < capacity) {
+        if (negative) {
+            buffer[length++] = '-';
+        }
+        while (count > 0 && length < capacity) {
+            buffer[length++] = digits[--count];
+        }
     }
 }
 
-void AppendText(char* buffer, std::size_t& length, const char* text) {
-    while (*text != '\0' && length < sizeof(buffer) - 1) {
+void AppendText(char* buffer, std::size_t& length, std::size_t capacity, const char* text) {
+    while (*text != '\0' && length < capacity) {
         buffer[length++] = *text++;
     }
 }
@@ -102,22 +114,27 @@ extern "C" void FatalSignalHandler(int signal_number, siginfo_t* info, void*) {
     clock_gettime(CLOCK_REALTIME, &now);
     const long long stamp_ms =
         static_cast<long long>(now.tv_sec) * 1000 + now.tv_nsec / 1000000;
-    AppendText(path, path_length, g_logs_dir);
-    AppendText(path, path_length, "/crash-");
-    AppendDigits(path, path_length, stamp_ms);
-    AppendText(path, path_length, ".txt");
+    // P0-4: cap the directory copy so the "/crash-<digits>.txt" suffix and
+    // the NUL terminator always fit - a too-long data directory truncates
+    // the directory, never the marker name (spec Step 4.2).
+    const std::size_t kSuffixReserve = 7 + 24 + 4 + 1;
+    AppendText(path, path_length, sizeof(path) - kSuffixReserve, g_logs_dir);
+    AppendText(path, path_length, sizeof(path) - 1, "/crash-");
+    AppendDigits(path, path_length, sizeof(path) - 1, stamp_ms);
+    AppendText(path, path_length, sizeof(path) - 1, ".txt");
+    path[path_length] = '\0';
 
     char body[512];
     std::size_t body_length = 0;
-    AppendText(body, body_length, "app: Local Wisper Flow\nexception: signal ");
-    AppendDigits(body, body_length, signal_number);
-    AppendText(body, body_length, "\nfsm_state: ");
-    AppendDigits(body, body_length,
+    AppendText(body, body_length, sizeof(body) - 1, "app: Local Wisper Flow\nexception: signal ");
+    AppendDigits(body, body_length, sizeof(body) - 1, signal_number);
+    AppendText(body, body_length, sizeof(body) - 1, "\nfsm_state: ");
+    AppendDigits(body, body_length, sizeof(body) - 1,
                  g_fsm_state != nullptr ? g_fsm_state->load(std::memory_order_relaxed) : -1);
-    AppendText(body, body_length, "\naddress: ");
-    AppendDigits(body, body_length,
+    AppendText(body, body_length, sizeof(body) - 1, "\naddress: ");
+    AppendDigits(body, body_length, sizeof(body) - 1,
                   reinterpret_cast<long long>(info != nullptr ? info->si_addr : nullptr));
-    AppendText(body, body_length, "\n");
+    AppendText(body, body_length, sizeof(body) - 1, "\n");
 
     const int fd = ::open(path, O_WRONLY | O_CREAT | O_TRUNC, 0644);
     if (fd >= 0) {
