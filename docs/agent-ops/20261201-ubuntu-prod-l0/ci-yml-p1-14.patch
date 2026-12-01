@@ -1,0 +1,58 @@
+diff --git a/.github/workflows/ci.yml b/.github/workflows/ci.yml
+index 293cc16..481ccef 100644
+--- a/.github/workflows/ci.yml
++++ b/.github/workflows/ci.yml
+@@ -25,11 +25,16 @@ jobs:
+       - name: Configure (core build, platform layer on)
+         run: cmake -S . -B build -DCMAKE_BUILD_TYPE=Release
+ 
++      # P1-14: shell: bash runs with -eo pipefail, so a failed build can no
++      # longer hide behind tee's exit status.
+       - name: Build
++        shell: bash
+         run: cmake --build build -j4 2>&1 | tee build.log
+ 
+       - name: Check for warnings (G1)
+         run: |
++          # P1-14: fail on a missing/empty log instead of passing vacuously.
++          test -s build.log
+           if grep -iE "warning:" build.log | grep -v "_deps" | grep -vi "deprecat"; then
+             echo "::error::new warnings in the build"
+             exit 1
+@@ -53,18 +58,31 @@ jobs:
+             *) echo "::error::smoke banner missing"; exit 1 ;;
+           esac
+ 
++      # P1-14: poll with a deadline instead of fixed sleeps, so a slow runner
++      # cannot turn a working daemon into a false failure (and a dead daemon
++      # cannot ride a fixed sleep into a pass).
+       - name: Daemon headless smoke (start, SIGHUP, SIGTERM)
+         env:
+           LWF_HOME: /tmp/lwf-ci-home
+         run: |
++          set -u
+           ./build/local-wisper-flow --daemon &
+           pid=$!
+-          sleep 2
+-          kill -0 $pid
+-          grep -q "daemon ready" "$LWF_HOME/logs/lwf.log"
++          ready=0
++          for _ in $(seq 1 100); do
++            if grep -q "daemon ready" "$LWF_HOME/logs/lwf.log" 2>/dev/null; then ready=1; break; fi
++            if ! kill -0 $pid 2>/dev/null; then echo "::error::daemon exited early"; exit 1; fi
++            sleep 0.2
++          done
++          if [ "$ready" -ne 1 ]; then echo "::error::daemon not ready within 20s"; exit 1; fi
+           kill -HUP $pid
+-          sleep 1
+-          grep -q "config reloaded" "$LWF_HOME/logs/lwf.log"
++          reloaded=0
++          for _ in $(seq 1 100); do
++            if grep -q "config reloaded" "$LWF_HOME/logs/lwf.log" 2>/dev/null; then reloaded=1; break; fi
++            if ! kill -0 $pid 2>/dev/null; then echo "::error::daemon exited during reload"; exit 1; fi
++            sleep 0.2
++          done
++          if [ "$reloaded" -ne 1 ]; then echo "::error::no config reloaded line within 20s"; exit 1; fi
+           kill -TERM $pid
+           wait $pid
+           echo "daemon headless smoke: OK"

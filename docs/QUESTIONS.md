@@ -50,3 +50,18 @@ evidence gathered so far.
    main never compiled SileroVadProvider into the app). The Windows main in
    this snapshot also never calls engine.Start() (the Linux daemon does);
    verify against the operator's newer main before merging.
+
+8. P1-14 ci.yml push blocked: the PAT used for this session authenticates fine
+   for pushes but lacks the `workflow` scope, and GitHub refuses pushes that
+   touch `.github/workflows/` without it ("refusing to allow a Personal
+   Access Token to create or update workflow"). The complete P1-14 fix for
+   `.github/workflows/ci.yml` (pipefail via `shell: bash`, `test -s build.log`
+   before the G1 grep, poll-with-deadline daemon smoke) is committed as a
+   patch at docs/agent-ops/20261201-ubuntu-prod-l0/ci-yml-p1-14.patch and
+   validated as YAML + against the real headless binary locally. Needed from
+   Devansh (pick one): (a) provide a PAT with the `workflow` scope so the
+   patch can be pushed, (b) apply the patch on GitHub (edit ci.yml on the
+   linux/ubuntu-24.04-prod branch per the patch), or (c) approve leaving it
+   as a patch until merge time. The same constraint will apply to the
+   planned ThreadSanitizer CI job and the ONNX/VAD full-leg additions
+   (P1-15/UP-N8), so a workflow-scoped credential unblocks all of them.
