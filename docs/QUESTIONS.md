@@ -65,3 +65,23 @@ evidence gathered so far.
    as a patch until merge time. The same constraint will apply to the
    planned ThreadSanitizer CI job and the ONNX/VAD full-leg additions
    (P1-15/UP-N8), so a workflow-scoped credential unblocks all of them.
+
+9. UP-B2 Windows release chain restore (decision recorded): the branch's C01
+   CMake rewrite was based on a pre-branding main snapshot and silently
+   dropped the whole Windows release chain from CMakeLists.txt, not just the
+   two target properties the plan named: OUTPUT_NAME EchoFlow,
+   WIN32_EXECUTABLE TRUE (LWF_CONSOLE option), the EchoFlow.rc generation
+   (assets/app.rc.in -> build/EchoFlow.rc + enable_language(RC) + target
+   sources), the MinGW static-link block (-static -static-libgcc
+   -static-libstdc++), NOMINMAX, and ten WIN32 target sources (FileDialogs +
+   pages/* + widgets/*) that main's MainWindow build requires. Decision:
+   restore all of it verbatim from origin/main (= the merge-base version;
+   main has not touched CMakeLists.txt since), rather than adapting
+   release.yml/package_windows.ps1/lwf.iss to a renamed console binary.
+   windows-2022 CI leg: DEFERRED to merge time - ci.yml edits are push-blocked
+   for this session anyway (QUESTIONS #8), and the honest G-W state stays
+   "pending: no Windows box in this environment" per AGENTS.md. Evidence:
+   docs/agent-ops/20261201-ubuntu-prod-l0/upb2-gates.txt (light build
+   green after the restore, EchoFlow.rc generated) and
+   upb2-cmakelists-diff-vs-main.patch (remaining diffs = deliberate Linux-port
+   restructures + the known UP-N7/D-9 orphan-test gap only).

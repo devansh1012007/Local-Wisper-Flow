@@ -1,0 +1,38 @@
+Date: Tue Dec  1 20:12:28 UTC 2026
+HEAD: 2bf3b1a84c2fe00a3439fdff6d2ea2c54d7659e7
+Task: UP-B2 restore Windows release chain in CMakeLists (from origin/main verbatim)
+
+=== WIN32 SECTION DIFF vs origin/main (expect only Linux-port differences, no dropped chain) ===
+diff lines: 292
+
+=== RECONFIGURE LIGHT (sysroot) ===
+
+-- Xtst found: direct-typing injection enabled
+-- Configuring done (0.3s)
+-- Generating done (0.0s)
+-- Build files have been written to: /home/z/my-project/Local-Wisper-Flow/build
+CONFIGURE_EXIT=0
+=== BUILD (G1) ===
+0
+[ 97%] Built target lwf-bench
+[100%] Built target lwf-cloud-bench
+BUILD_EXIT=0
+=== CTEST (G2) ===
+
+100% tests passed out of 1
+
+Total Test time (real) =   1.15 sec
+CTEST_EXIT=0
+=== HYGIENE (G4) ===
+hygiene: OK
+HYGIENE_EXIT=0
+=== PRIVACY ===
+no-network: OK
+PRIVACY_EXIT=0
+=== SMOKE ===
+Local Wisper Flow core build: hotkey=165 model=ggml-base.en.bin stt_provider=local stt_consent=false
+SMOKE_EXIT=0
+=== EchoFlow.rc generated in build dir (rc block active)? ===
+-rw-rw-r-- 1 z z 1366 Dec  1 20:12 build/EchoFlow.rc
+=== G3 zig / G-W ===
+G3 pending (no zig); G-W pending (no Windows box) - recorded per AGENTS.md

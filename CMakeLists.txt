@@ -4,16 +4,34 @@ project(LocalWisperFlow VERSION 0.1.0 LANGUAGES C CXX)
 
 if(WIN32)
     add_compile_definitions(_USE_MATH_DEFINES)
+    # windows.h defines global min/max macros unless NOMINMAX is defined,
+    # which breaks std::min/std::max in any translation unit that pulls in
+    # windows.h (e.g. glfw3native.h -> windows.h). Define it project-wide,
+    # the same guard already used per-file in src/os/*.cpp.
+    add_compile_definitions(NOMINMAX)
 endif()
 
 set(CMAKE_POLICY_VERSION_MINIMUM 3.5 CACHE STRING
     "Compat shim: vendored deps declare pre-3.5 minimums which CMake >= 4 rejects")
+
+# Echo flow Windows resources (exe icon + VERSIONINFO). Generated from
+# assets/app.rc.in so FileVersion/ProductVersion come from project(VERSION)
+# - the single version source (docs/RELEASE.md). The .rc references the
+# icon by absolute path (RC quoted paths resolve relative to the .rc file,
+# and the generated file lives in the build dir).
+set(LWF_ASSETS_DIR "${CMAKE_CURRENT_SOURCE_DIR}/assets")
+configure_file("${LWF_ASSETS_DIR}/app.rc.in"
+               "${CMAKE_CURRENT_BINARY_DIR}/EchoFlow.rc" @ONLY)
 
 set(CMAKE_CXX_STANDARD 17)
 set(CMAKE_CXX_STANDARD_REQUIRED ON)
 set(CMAKE_CXX_EXTENSIONS OFF)
 
 option(LWF_BUILD_FULL "Build the full app with whisper/llama/grpc/onnx providers" OFF)
+# Followups-4 ("cmd opens when I run the app"): the full app is a GUI
+# subsystem executable - no console window. Keep the console only for
+# debugging sessions where stdout/stderr on a terminal is wanted.
+option(LWF_CONSOLE "Attach a console window to the full app (debug builds)" OFF)
 if(WIN32)
     set(LWF_BUILD_FULL ON CACHE BOOL "" FORCE)
 endif()
@@ -98,6 +116,10 @@ target_link_libraries(lwf_core PUBLIC nlohmann_json::nlohmann_json Threads::Thre
 
 add_executable(local-wisper-flow src/main.cpp src/os/ActiveWindow.cpp src/os/CrashHandler.cpp src/os/DataDir.cpp src/os/WindowStyles.cpp)
 target_link_libraries(local-wisper-flow PRIVATE lwf_core)
+# Branding (followups-6): ship as EchoFlow.exe. The CMake target keeps the
+# historical local-wisper-flow name - scripts, CI and docs build the target
+# name; only the produced binary is renamed.
+set_target_properties(local-wisper-flow PROPERTIES OUTPUT_NAME EchoFlow)
 
 # --- Linux platform layer (plan 2026-11-21, change C01) ---------------------
 # The daemon/TUI sources build on every Linux system; X11 (hotkey), Xtst
@@ -375,6 +397,7 @@ if(LWF_BUILD_FULL)
         target_sources(local-wisper-flow PRIVATE
             src/os/ActiveWindow.cpp
             src/os/DataDir.cpp
+            src/os/FileDialogs.cpp
             src/os/SingleInstance.cpp
             src/os/WindowsDownloader.cpp
             src/os/WindowsHotkeyListener.cpp
@@ -383,10 +406,43 @@ if(LWF_BUILD_FULL)
             src/os/WindowsTray.cpp
             src/ui/MainWindow.cpp
             src/ui/Overlay.cpp
+            src/ui/pages/DictionaryPage.cpp
+            src/ui/pages/InsightsPage.cpp
+            src/ui/pages/TransformsPage.cpp
+            src/ui/pages/SnippetsPage.cpp
+            src/ui/pages/HistoryPage.cpp
+            src/ui/pages/ProfilesPage.cpp
             src/ui/theme/ThemePalette.cpp
+            src/ui/widgets/Buttons.cpp
+            src/ui/widgets/Display.cpp
+            src/ui/widgets/Overlays.cpp
         )
         if(EXISTS "${CMAKE_CURRENT_SOURCE_DIR}/source/app.manifest")
             target_sources(local-wisper-flow PRIVATE source/app.manifest)
+        endif()
+        # Exe icon + VERSIONINFO (followups-6): Explorer uses the first icon
+        # resource for the exe tile; the tray and the window/taskbar (via
+        # WindowStyles::ApplyAppIcon -> WM_SETICON) load resource id 1.
+        enable_language(RC)
+        target_sources(local-wisper-flow PRIVATE "${CMAKE_CURRENT_BINARY_DIR}/EchoFlow.rc")
+        # Followups-4: GUI subsystem (no console window on double-click).
+        # CMake maps WIN32_EXECUTABLE to -mwindows on MinGW, and the mingw-w64
+        # runtime provides the WinMain stub that forwards to main(), so the
+        # plain main() keeps working. LWF_CONSOLE=ON restores the console for
+        # debug builds (-mconsole, i.e. the previous behaviour).
+        if(NOT LWF_CONSOLE)
+            set_target_properties(local-wisper-flow PROPERTIES WIN32_EXECUTABLE TRUE)
+        endif()
+        # Followups-4 ("share the exe, must work on other PCs"): statically
+        # link the GCC runtime. A dynamically linked MinGW C++ exe needs
+        # libstdc++-6.dll / libgcc_s_seh-1.dll (libwinpthread-1.dll for
+        # std::thread) next to it - none of which exist on a clean machine,
+        # which is the classic "works here, not there" failure. With -static
+        # the import table drops to system DLLs only (KERNEL32, msvcrt,
+        # USER32, ...). scripts/package_windows.ps1 audits this and fails the
+        # package if a foreign DLL reappears.
+        if(NOT MSVC)
+            target_link_options(local-wisper-flow PRIVATE -static -static-libgcc -static-libstdc++)
         endif()
         target_link_libraries(local-wisper-flow PRIVATE user32 wtsapi32 winhttp bcrypt shell32 advapi32 dwmapi)
 
