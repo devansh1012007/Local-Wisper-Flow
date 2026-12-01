@@ -93,7 +93,8 @@ struct LinuxTextInjector::Impl {
 };
 
 LinuxTextInjector::LinuxTextInjector()
-    : impl_(new Impl), runner_(lwf::process::RealRunner()) {}
+    : impl_(new Impl), runner_(lwf::process::RealRunner()),
+      focus_probe_(ResolveFocusedWindowOwner) {}
 
 LinuxTextInjector::~LinuxTextInjector() {
     delete impl_;
@@ -101,6 +102,10 @@ LinuxTextInjector::~LinuxTextInjector() {
 
 void LinuxTextInjector::SetRunner(lwf::process::Runner runner) {
     runner_ = std::move(runner);
+}
+
+void LinuxTextInjector::SetFocusedWindowProbe(std::function<FocusedWindowOwner()> probe) {
+    focus_probe_ = std::move(probe);
 }
 
 LinuxTextInjector::Session LinuxTextInjector::DetectSession() {
@@ -332,6 +337,29 @@ void LinuxTextInjector::InjectText(const std::string& text) {
     if (text.empty()) {
         return;
     }
+    // FR-09 focus guard (P1-3, audit H5): refuse before any typing or
+    // clipboard write when the focused window belongs to a different uid
+    // (a sudo password prompt, a root-owned editor). Mirrors the Windows
+    // adapter's ForegroundIsElevated refusal. Best effort: when ownership
+    // cannot be determined (headless, built without X11, native Wayland
+    // windows, no _NET_WM_PID) we log once and proceed.
+    if (focus_probe_) {
+        const FocusedWindowOwner owner = focus_probe_();
+        if (owner == FocusedWindowOwner::OtherUser) {
+            lwf::Log::Warning(
+                "focused window is owned by another uid; refusing to inject");
+            throw InjectionException(
+                ErrorCode::InjectBlockedElevated,
+                "focused window belongs to another user (e.g. a sudo prompt); "
+                "refusing to inject there");
+        }
+        if (owner == FocusedWindowOwner::Unknown && !focus_unknown_logged_) {
+            focus_unknown_logged_ = true;
+            lwf::Log::Info("focused-window owner unknown (headless/Wayland); "
+                           "injection proceeds best-effort (FR-09)");
+        }
+    }
+
     const Session session = DetectSession();
     if (session == Session::Headless) {
         throw InjectionException(ErrorCode::InjectFailed,

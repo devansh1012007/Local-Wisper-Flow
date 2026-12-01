@@ -15,8 +15,16 @@
 // the user-visible result is the same as direct typing. Like the Windows
 // adapter, the previous clipboard content is restored best-effort shortly
 // after the paste.
+//
+// FR-09 focus guard (P1-3): before either path runs, the owner of the
+// focused window is resolved (_NET_ACTIVE_WINDOW/XGetInputFocus ->
+// _NET_WM_PID -> /proc/<pid>/status uid) and injection is refused with
+// ErrorCode::InjectBlockedElevated when that window belongs to a different
+// uid (e.g. a root sudo prompt). Unresolvable windows are logged once and
+// injection proceeds (best effort, documented FR-09 limit).
 
 #include "core/ITextInjector.h"
+#include "os/ActiveWindow.h"
 #include "os/LinuxProcess.h"
 
 #include <cstdint>
@@ -43,6 +51,11 @@ public:
     // Subprocess indirection for tests; defaults to the real runner.
     void SetRunner(lwf::process::Runner runner);
 
+    // Focused-window privilege probe for tests (P1-3, FR-09): replaces the
+    // real X11/_NET_WM_PID resolver (os/ActiveWindow.cpp) so the focus guard
+    // is unit-testable without a display.
+    void SetFocusedWindowProbe(std::function<FocusedWindowOwner()> probe);
+
     // Session detection honoring the LWF_INJECT_MODE override (x11/wayland/
     // clipboard) so behavior is testable and users can force a path.
     static Session DetectSession();
@@ -65,5 +78,7 @@ private:
     Impl* impl_;  // X11 state; opaque so this header stays X11-free
     LinuxNotifier* notifier_ = nullptr;
     lwf::process::Runner runner_;
+    std::function<FocusedWindowOwner()> focus_probe_;
     int inject_delay_ms_ = 0;
+    bool focus_unknown_logged_ = false;
 };

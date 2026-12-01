@@ -1,6 +1,7 @@
 #include <doctest/doctest.h>
 
 #include "core/InjectionException.h"
+#include "os/ActiveWindow.h"
 #include "os/LinuxNotifier.h"
 #include "os/LinuxTextInjector.h"
 
@@ -247,4 +248,77 @@ TEST_CASE("disabled notifier skips subprocesses entirely") {
     notifier.SetEnabled(false);
     notifier.NotifyError(ErrorCode::ModelMissing, "detail");
     CHECK(calls.empty());
+}
+
+TEST_CASE("focus guard refuses focused windows owned by another uid (P1-3)") {
+    // FR-09 (audit H5): dictated text must never be typed into or pasted
+    // through a window owned by a different uid (a sudo password prompt, a
+    // root-owned editor). The probe seam replaces the real X11/_NET_WM_PID
+    // resolver so the guard is unit-testable.
+    LinuxTextInjector injector;
+    int runner_calls = 0;
+    injector.SetRunner([&runner_calls](const Command&, const std::string&, int) {
+        ++runner_calls;
+        RunResult result;
+        result.launched = true;
+        result.exit_code = 0;
+        return result;
+    });
+
+    EnvOverride mode("LWF_INJECT_MODE", "wayland");
+    FakePath path;
+    path.Plant("wl-copy");
+
+    // Root-owned focused window: refuse before any subprocess runs.
+    injector.SetFocusedWindowProbe([] { return FocusedWindowOwner::OtherUser; });
+    bool refused = false;
+    try {
+        injector.InjectText("dictated secret");
+    } catch (const InjectionException& e) {
+        refused = e.Code() == ErrorCode::InjectBlockedElevated;
+    }
+    CHECK(refused);
+    CHECK(runner_calls == 0);
+
+    // Same-user focused window: the clipboard path proceeds.
+    injector.SetFocusedWindowProbe([] { return FocusedWindowOwner::SameUser; });
+    injector.InjectText("dictated");
+    CHECK(runner_calls == 1);
+
+    // Default (never-set) probe: best-effort proceed. The test build has no
+    // X11, so the real resolver answers Unknown.
+    LinuxTextInjector fresh;
+    int fresh_calls = 0;
+    fresh.SetRunner([&fresh_calls](const Command&, const std::string&, int) {
+        ++fresh_calls;
+        RunResult result;
+        result.launched = true;
+        result.exit_code = 0;
+        return result;
+    });
+    fresh.InjectText("dictated");
+    CHECK(fresh_calls == 1);
+}
+
+TEST_CASE("proc status uid parsing takes the real uid (P1-3)") {
+    const std::string root_status =
+        "Name:\tsudo\n"
+        "Umask:\t0022\n"
+        "State:\tS (sleeping)\n"
+        "Tgid:\t4321\n"
+        "Pid:\t4321\n"
+        "PPid:\t1234\n"
+        "Uid:\t0\t0\t0\t0\n"
+        "Gid:\t0\t0\t0\t0\n";
+    CHECK(ParseRealUidFromProcStatus(root_status) == 0);
+    const std::string user_status =
+        "Name:\tgnome-terminal-\n"
+        "State:\tS (sleeping)\n"
+        "Pid:\t777\n"
+        "Uid:\t1000\t1000\t1000\t1000\n"
+        "Gid:\t1000\t1000\t1000\t1000\n";
+    CHECK(ParseRealUidFromProcStatus(user_status) == 1000);
+    // No Uid line at all: honestly unknown.
+    CHECK(ParseRealUidFromProcStatus("Name:\tx\nGid:\t0\t0\t0\t0\n") == -1);
+    CHECK(ParseRealUidFromProcStatus("") == -1);
 }
