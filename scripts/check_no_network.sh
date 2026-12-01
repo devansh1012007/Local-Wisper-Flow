@@ -27,7 +27,17 @@ if [ -n "$write_hits" ]; then
     fail "file-write APIs in audio/vad/llm (audio must never touch disk)" "$write_hits"
 fi
 
-core_write_hits=$(grep -rnE 'ofstream|fopen|freopen|CreateFile\(' src/core src/stt --include='*.cpp' --include='*.h' 2>/dev/null | grep -vE '^(src/core/(CrashReporter|HistoryStore|Log|SettingsStore)\.cpp:)' || true)
+# Core text-store write allowlist (UP-B1). Per-file justification:
+#   AtomicFile.cpp      - shared atomic temp-write helper for the JSON stores
+#   ApiKeyStore.cpp     - api_keys.json secrets store (env-sourced values only)
+#   CrashReporter.cpp   - crash-<ts>.txt incident reports
+#   DictionaryStore.cpp - dictionary.json personal dictionary
+#   HistoryStore.cpp    - history.jsonl transcript history
+#   Log.cpp             - logs/lwf.log application log
+#   SettingsStore.cpp   - config.json settings
+#   StatsStore.cpp      - stats.json local usage counters (never leave the box)
+#   TransformStore.cpp  - transforms.json user transforms
+core_write_hits=$(grep -rnE 'ofstream|fopen|freopen|CreateFile\(' src/core src/stt --include='*.cpp' --include='*.h' 2>/dev/null | grep -vE '^(src/core/(ApiKeyStore|AtomicFile|CrashReporter|DictionaryStore|HistoryStore|Log|SettingsStore|StatsStore|TransformStore)\.cpp:)' || true)
 if [ -n "$core_write_hits" ]; then
     fail "file-write APIs outside the text stores and log" "$core_write_hits"
 fi

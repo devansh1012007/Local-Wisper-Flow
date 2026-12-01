@@ -1,0 +1,30 @@
+Date: Tue Dec  1 19:55:09 UTC 2026
+HEAD: d44c09c3ffb3e43f585373bcdaecb38f70ea4d73
+Task: UP-B1 gates after the allowlist extension
+
+=== G1 BUILD (-j2; 2 CPUs) ===
+[ 98%] Linking CXX executable lwf-cloud-bench
+[ 98%] Built target lwf-bench
+[100%] Built target lwf-cloud-bench
+BUILD_EXIT=0
+=== G2 CTEST ===
+1/1 Test #1: lwf-tests ........................   Passed    1.12 sec
+
+100% tests passed out of 1
+
+Total Test time (real) =   1.12 sec
+CTEST_EXIT=0
+=== G4 HYGIENE ===
+hygiene: OK
+HYGIENE_EXIT=0
+=== PRIVACY ===
+no-network: OK
+PRIVACY_EXIT=0
+=== G5 (config_v0 backward-compat is part of lwf-tests; case names) ===
+===============================================================================
+[doctest] unskipped test cases passing the current filters: 0
+=== SMOKE ===
+Local Wisper Flow core build: hotkey=165 model=ggml-base.en.bin stt_provider=local stt_consent=false
+SMOKE_EXIT=0
+=== G3 zig ===
+G3 pending: no zig on this box (docs/QUESTIONS.md #1)
