@@ -1,8 +1,6 @@
-diff --git a/.github/workflows/ci.yml b/.github/workflows/ci.yml
-index 293cc16..481ccef 100644
---- a/.github/workflows/ci.yml
-+++ b/.github/workflows/ci.yml
-@@ -25,11 +25,16 @@ jobs:
+--- /home/z/my-project/.work/ci_yml_base.txt	2026-12-01 21:30:44.770087035 +0000
++++ /home/z/my-project/.work/ci_yml_target.txt	2026-12-01 21:30:38.204070039 +0000
+@@ -25,11 +25,16 @@
        - name: Configure (core build, platform layer on)
          run: cmake -S . -B build -DCMAKE_BUILD_TYPE=Release
  
@@ -19,13 +17,13 @@ index 293cc16..481ccef 100644
            if grep -iE "warning:" build.log | grep -v "_deps" | grep -vi "deprecat"; then
              echo "::error::new warnings in the build"
              exit 1
-@@ -53,18 +58,31 @@ jobs:
+@@ -53,18 +58,31 @@
              *) echo "::error::smoke banner missing"; exit 1 ;;
            esac
  
-+      # P1-14: poll with a deadline instead of fixed sleeps, so a slow runner
-+      # cannot turn a working daemon into a false failure (and a dead daemon
-+      # cannot ride a fixed sleep into a pass).
++      # P1-14: poll with a deadline instead of fixed sleeps. P0-1: the daemon
++      # reports honest state - a light build logs "daemon degraded" (FR-12),
++      # so the gate accepts either state line and fails on neither.
        - name: Daemon headless smoke (start, SIGHUP, SIGTERM)
          env:
            LWF_HOME: /tmp/lwf-ci-home
@@ -36,13 +34,13 @@ index 293cc16..481ccef 100644
 -          sleep 2
 -          kill -0 $pid
 -          grep -q "daemon ready" "$LWF_HOME/logs/lwf.log"
-+          ready=0
++          state=0
 +          for _ in $(seq 1 100); do
-+            if grep -q "daemon ready" "$LWF_HOME/logs/lwf.log" 2>/dev/null; then ready=1; break; fi
++            if grep -qE "daemon (ready|degraded)" "$LWF_HOME/logs/lwf.log" 2>/dev/null; then state=1; break; fi
 +            if ! kill -0 $pid 2>/dev/null; then echo "::error::daemon exited early"; exit 1; fi
 +            sleep 0.2
 +          done
-+          if [ "$ready" -ne 1 ]; then echo "::error::daemon not ready within 20s"; exit 1; fi
++          if [ "$state" -ne 1 ]; then echo "::error::no daemon state line within 20s"; exit 1; fi
            kill -HUP $pid
 -          sleep 1
 -          grep -q "config reloaded" "$LWF_HOME/logs/lwf.log"

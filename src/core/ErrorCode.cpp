@@ -16,6 +16,7 @@ const char* ToString(ErrorCode code) {
         case ErrorCode::ConfigCorrupt: return "ConfigCorrupt";
         case ErrorCode::DownloadFailed: return "DownloadFailed";
         case ErrorCode::ChecksumMismatch: return "ChecksumMismatch";
+        case ErrorCode::EngineUnavailable: return "EngineUnavailable";
         case ErrorCode::Unknown: return "Unknown";
     }
     return "Unknown";
@@ -37,6 +38,10 @@ const char* UserMessage(ErrorCode code) {
         case ErrorCode::ConfigCorrupt: return "Config file was corrupt, defaults loaded";
         case ErrorCode::DownloadFailed: return "Download failed";
         case ErrorCode::ChecksumMismatch: return "Downloaded file failed verification";
+        // P0-1 (E-01, spec 3.4): the light-build honesty message.
+        case ErrorCode::EngineUnavailable:
+            return "No speech engine in this build. Install the full package or "
+                   "rebuild with LWF_BUILD_FULL=ON";
         case ErrorCode::Unknown: return "Unexpected error";
     }
     return "Unexpected error";

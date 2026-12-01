@@ -1024,9 +1024,32 @@ int RunDaemon() {
         lwf::linuxplatform::CreateHotkeyListener(config.Store());
     engine.Start();
 
-    notifier.Notify("Dictation daemon", "ready - press the hotkey and speak", 3000,
-                    LinuxNotifier::Urgency::Low);
-    lwf::Log::Info("daemon ready: hold the hotkey and speak");
+    // P0-1 (audit L3 + UP-N5, FR-12): honest readiness. The daemon may say
+    // "ready" only when a hotkey backend exists AND the speech engine is
+    // available; otherwise it reports the first missing piece and never
+    // claims readiness. The old unconditional "daemon ready" made a light
+    // build look healthy while it could never transcribe.
+    bool engine_available = false;
+#ifdef LWF_BUILD_FULL
+    engine_available = local_stt != nullptr;
+#endif
+    if (!engine_available) {
+        notifier.NotifyError(ErrorCode::EngineUnavailable, "");
+        lwf::Log::Error("daemon degraded: no speech engine in this build (E-01); "
+                        "dictation unavailable - install the full package or rebuild "
+                        "with LWF_BUILD_FULL=ON (see docs/UBUNTU_DEPS.md)");
+    } else if (hotkey == nullptr) {
+        notifier.Notify("Dictation daemon",
+                        "no global hotkey in this session - dictation unavailable",
+                        6000, LinuxNotifier::Urgency::Normal);
+        lwf::Log::Error("daemon degraded: no hotkey backend in this session (X11 "
+                        "grab unavailable and evdev opt-in off); dictation "
+                        "unavailable");
+    } else {
+        notifier.Notify("Dictation daemon", "ready - press the hotkey and speak", 3000,
+                        LinuxNotifier::Urgency::Low);
+        lwf::Log::Info("daemon ready: hold the hotkey and speak");
+    }
 
     State previous_state = State::IDLE;
     while (!g_quit_requested) {
