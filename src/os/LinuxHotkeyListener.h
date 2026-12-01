@@ -66,6 +66,44 @@ private:
     std::map<std::uint32_t, std::int64_t> last_press_ms_;
 };
 
+// P0-7 (audit H6, +UP-N3/N4): pure classification of the X connection fd's
+// poll result. The listener's poll loop used to check only POLLIN, so a
+// dead X socket meant an instant-return poll forever (100% CPU) and Xlib's
+// default handler exit(1) with nothing in lwf.log. The bits are pinned to
+// the POSIX-fixed poll() values (POLLIN 0x001, POLLERR 0x008, POLLHUP
+// 0x010, POLLNVAL 0x020); LinuxHotkeyListener.cpp static_asserts the pin
+// against <poll.h>. Abstract bits keep this header portable for the core
+// test suite.
+enum XConnectionPollBits : short {
+    kXPollReadable = 0x001,  // data ready on the X connection
+    kXPollError = 0x008,      // poll(2): error condition on the fd
+    kXPollHangup = 0x010,     // poll(2): the X server hung up
+    kXPollInvalid = 0x020,     // poll(2): the fd is not open
+};
+
+enum class XConnectionPollStatus {
+    Idle,            // nothing to do this cycle
+    EventsReady,     // readable: drain X events
+    ConnectionLost,  // POLLERR/POLLHUP/POLLNVAL: the X connection is dead
+};
+
+inline XConnectionPollStatus ClassifyXConnectionPoll(short revents) {
+    if ((revents & (kXPollError | kXPollHangup | kXPollInvalid)) != 0) {
+        return XConnectionPollStatus::ConnectionLost;  // dead wins over readable
+    }
+    if ((revents & kXPollReadable) != 0) {
+        return XConnectionPollStatus::EventsReady;
+    }
+    return XConnectionPollStatus::Idle;
+}
+
+// P0-7: the exit code the X I/O error handler terminates with, kept
+// distinctive by contract: 0 is a clean shutdown, 1/2 are main's own
+// failures, 127 is a child spawn failure, 128+n are fatal signals
+// (CrashHandler). A supervisor (systemd Restart=on-failure, autostart logs)
+// can therefore see an X-death restart observably and tell it apart.
+inline constexpr int kXIoErrorExitCode = 86;
+
 class LinuxHotkeyListener final : public IHotkeyListener {
 public:
     LinuxHotkeyListener(std::vector<Binding> bindings, HotkeyTracker::Options options);

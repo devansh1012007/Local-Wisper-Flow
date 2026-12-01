@@ -240,6 +240,7 @@ if(CMAKE_SYSTEM_NAME STREQUAL "Linux")
         tests/test_linux_keysym.cpp
         tests/test_linux_process.cpp
         tests/test_linux_evdev.cpp
+        tests/test_linux_hotkey_x11.cpp
         tests/test_linux_injector.cpp
         tests/test_tui_model.cpp
     )

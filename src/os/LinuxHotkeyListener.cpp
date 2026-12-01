@@ -1,6 +1,7 @@
 #include "os/LinuxHotkeyListener.h"
 
 #include "core/Log.h"
+#include "os/DataDir.h"
 #include "os/LinuxKeysym.h"
 
 #include <X11/XKBlib.h>
@@ -9,12 +10,24 @@
 
 #include <poll.h>
 
+#include <fcntl.h>
+#include <unistd.h>
+
 #include <atomic>
 #include <chrono>
 #include <condition_variable>
 #include <deque>
+#include <filesystem>
+#include <mutex>
 #include <set>
 #include <stdexcept>
+
+// The header pins the X connection poll bits to the POSIX-fixed poll(2)
+// values; prove the pin against this platform's <poll.h>.
+static_assert(kXPollReadable == POLLIN, "X connection poll bit pin drifted from POLLIN");
+static_assert(kXPollError == POLLERR, "X connection poll bit pin drifted from POLLERR");
+static_assert(kXPollHangup == POLLHUP, "X connection poll bit pin drifted from POLLHUP");
+static_assert(kXPollInvalid == POLLNVAL, "X connection poll bit pin drifted from POLLNVAL");
 
 namespace {
 
@@ -50,6 +63,57 @@ std::int64_t NowMs() {
     return std::chrono::duration_cast<std::chrono::milliseconds>(
                std::chrono::steady_clock::now().time_since_epoch())
         .count();
+}
+
+// P0-7 (audit H6): the pre-opened fd for the fatal X I/O marker. The Xlib
+// contract says the installed I/O error handler must not return, so it may
+// only use async-signal-safe calls: one fixed, pre-rendered line written
+// with write(2) to this fd (lwf::Log is not async-safe - it formats, locks
+// and opens files), then _exit(kXIoErrorExitCode).
+int g_xio_marker_fd = -1;
+
+// P0-7: Xlib calls this from whichever thread loses the X connection (the
+// listener worker or the injector's engine thread). It must not return;
+// the marked exit replaces Xlib's silent exit(1) so systemd/autostart
+// restart the daemon observably (full reconnect with backoff is P2-11).
+extern "C" int XFatalIoHandler(Display*) {
+    static const char kMarker[] =
+        "x-io-error: the X server connection was lost; exiting with code 86 so "
+        "the supervisor restarts the daemon (auto-reconnect is P2-11)\n";
+    const ssize_t ignored = ::write(g_xio_marker_fd, kMarker, sizeof(kMarker) - 1);
+    (void)ignored;
+    ::_exit(kXIoErrorExitCode);
+    return 0;  // unreachable: Xlib forbids returning from this handler
+}
+
+std::once_flag g_xlib_init_once;
+
+// P0-7 + UP-N3: process-wide Xlib setup, run once before this file's first
+// Xlib call: XInitThreads (two X connections - this listener and the text
+// injector - live in two threads), the fatal I/O handler, and the marker
+// fd pre-opened while async-safety is still a non-issue.
+void EnsureXlibInit() {
+    std::call_once(g_xlib_init_once, [] {
+        if (XInitThreads() == 0) {
+            lwf::Log::Warning(
+                "XInitThreads failed: Xlib has no thread support; X connections "
+                "stay single-thread-owned as a fallback");
+        }
+        (void)XSetIOErrorHandler(&XFatalIoHandler);
+        // Same layout RunDaemon uses for lwf.log (main.cpp): the marker
+        // lands next to the daemon log so one directory holds the evidence.
+        const std::string logs_dir = GetDataDir() + "/logs";
+        std::error_code ec;
+        std::filesystem::create_directories(logs_dir, ec);
+        const std::string marker_path =
+            (std::filesystem::path(logs_dir) / "x-io-error.txt").string();
+        g_xio_marker_fd = ::open(marker_path.c_str(),
+                                 O_WRONLY | O_CREAT | O_APPEND | O_CLOEXEC, 0644);
+        if (g_xio_marker_fd < 0) {
+            lwf::Log::Warning("x11 hotkey: cannot pre-open the X I/O error marker at " +
+                              marker_path);
+        }
+    });
 }
 
 // The modifier set implied by an event's state mask. Mod1 carries no
@@ -213,6 +277,7 @@ LinuxHotkeyListener::~LinuxHotkeyListener() {
 }
 
 bool LinuxHotkeyListener::DisplayAvailable() {
+    EnsureXlibInit();  // P0-7: threads + fatal I/O handler before any Xlib call
     Display* display = XOpenDisplay(nullptr);
     if (display == nullptr) {
         return false;
@@ -222,6 +287,7 @@ bool LinuxHotkeyListener::DisplayAvailable() {
 }
 
 void LinuxHotkeyListener::Start() {
+    EnsureXlibInit();  // P0-7: threads + fatal I/O handler before any Xlib call
     if (impl_->worker_running.load()) {
         return;  // already running
     }
@@ -398,6 +464,7 @@ void LinuxHotkeyListener::RunLoop() {
     impl_->start_cv.notify_all();
 
     const int fd = XConnectionNumber(display);
+    bool connection_lost = false;
     while (!impl_->stop.load()) {
         if (impl_->regrab_requested.exchange(false)) {
             std::vector<HotkeyGrab> grabs;
@@ -441,8 +508,26 @@ void LinuxHotkeyListener::RunLoop() {
         pfd.fd = fd;
         pfd.events = POLLIN;
         const int ready = ::poll(&pfd, 1, 100);
-        if (ready > 0 && (pfd.revents & POLLIN) != 0) {
-            HandlePendingEvents(display);
+        if (ready > 0) {
+            // P0-7 (audit H6): POLLERR/POLLHUP on the X connection is fatal
+            // but logged - break out cleanly instead of spinning on the dead
+            // fd. The cleanup below hits Xlib's fatal I/O path, which the
+            // installed handler turns into the marker + observable exit;
+            // in-process reconnect with backoff is P2-11.
+            const XConnectionPollStatus poll_status = ClassifyXConnectionPoll(pfd.revents);
+            if (poll_status == XConnectionPollStatus::EventsReady) {
+                HandlePendingEvents(display);
+            } else if (poll_status == XConnectionPollStatus::ConnectionLost) {
+                lwf::Log::Error(
+                    "x11 hotkey: X connection lost (poll reported "
+                    "POLLERR/POLLHUP/POLLNVAL); stopping the hotkey listener "
+                    "(auto-reconnect is P2-11)");
+                impl_->hook_installed.store(false);
+                connection_lost = true;
+            }
+        }
+        if (connection_lost) {
+            break;
         }
 
         std::vector<EngineEvent> ticked;
