@@ -54,11 +54,16 @@ evidence gathered so far.
 8. P1-14 ci.yml push blocked: the PAT used for this session authenticates fine
    for pushes but lacks the `workflow` scope, and GitHub refuses pushes that
    touch `.github/workflows/` without it ("refusing to allow a Personal
-   Access Token to create or update workflow"). The complete P1-14 fix for
-   `.github/workflows/ci.yml` (pipefail via `shell: bash`, `test -s build.log`
-   before the G1 grep, poll-with-deadline daemon smoke) is committed as a
-   patch at docs/agent-ops/20261201-ubuntu-prod-l0/ci-yml-p1-14.patch and
-   validated as YAML + against the real headless binary locally. Needed from
+   Access Token to create or update workflow"). The complete workflow fix for
+   `.github/workflows/ci.yml` is committed as a patch at
+   docs/agent-ops/20261201-ubuntu-prod-l0/ci-yml-p1-14-p0-1.patch
+   (supersedes ci-yml-p1-14.patch) and validated as YAML + against the real
+   headless binary locally. It bundles: P1-14 (pipefail via `shell: bash`,
+   `test -s build.log` before the G1 grep, poll-with-deadline daemon smoke
+   instead of fixed sleeps) and the P0-1 follow-up (the daemon smoke
+   accepts the honest state line - "daemon ready" OR "daemon degraded" per
+   FR-12, since a light build correctly refuses to claim readiness after
+   P0-1; without this grep update the smoke false-fails on light builds). Needed from
    Devansh (pick one): (a) provide a PAT with the `workflow` scope so the
    patch can be pushed, (b) apply the patch on GitHub (edit ci.yml on the
    linux/ubuntu-24.04-prod branch per the patch), or (c) approve leaving it
