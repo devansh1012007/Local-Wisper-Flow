@@ -1,0 +1,23 @@
+0
+[doctest] test cases: 1 | 1 passed | 0 failed | 246 skipped
+[doctest] assertions: 9 | 9 passed | 0 failed |
+[doctest] Status: SUCCESS!
+=== T08: start daemon (direct &; pid captured from background job) ===
+pid=10293 alive=yes cmdline=./build/local-wisper-flow --daemon 
+SigCgt:	00000001000044eb
+SIGSEGV caught: True
+=== kill -SEGV the daemon ===
+daemon exit=139
+=== crash marker ===
+crash-1796157865480.txt
+lwf.log
+app: Local Wisper Flow
+exception: signal 11
+fsm_state: 0
+address: 4299262273547
+=== next start surfaces the one-time notice ===
+second daemon exit=0
+2026-12-01 20:44:25 [ERROR] Unknown: The daemon stopped unexpectedly - see logs
+=== marker marked seen? ===
+crash-1796157865480.seen.txt
+lwf.log

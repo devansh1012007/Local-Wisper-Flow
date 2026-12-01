@@ -116,10 +116,15 @@ target_link_libraries(lwf_core PUBLIC nlohmann_json::nlohmann_json Threads::Thre
 
 add_executable(local-wisper-flow src/main.cpp src/os/ActiveWindow.cpp src/os/CrashHandler.cpp src/os/DataDir.cpp src/os/WindowStyles.cpp)
 target_link_libraries(local-wisper-flow PRIVATE lwf_core)
-# Branding (followups-6): ship as EchoFlow.exe. The CMake target keeps the
-# historical local-wisper-flow name - scripts, CI and docs build the target
-# name; only the produced binary is renamed.
-set_target_properties(local-wisper-flow PROPERTIES OUTPUT_NAME EchoFlow)
+# Branding (followups-6): ship as EchoFlow.exe on Windows - the release chain
+# (release.yml, package_windows.ps1, lwf.iss) expects build/Release/EchoFlow.exe.
+# The CMake target keeps the historical local-wisper-flow name - scripts, CI
+# and docs build the target name; only the produced Windows binary is renamed.
+# Linux keeps the local-wisper-flow binary name: ci.yml smoke steps,
+# docs/UBUNTU_*.md and the test matrix all reference it (UP-B2 follow-up).
+if(WIN32)
+    set_target_properties(local-wisper-flow PROPERTIES OUTPUT_NAME EchoFlow)
+endif()
 
 # --- Linux platform layer (plan 2026-11-21, change C01) ---------------------
 # The daemon/TUI sources build on every Linux system; X11 (hotkey), Xtst
