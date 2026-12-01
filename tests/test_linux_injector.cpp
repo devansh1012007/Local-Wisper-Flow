@@ -1,12 +1,17 @@
 #include <doctest/doctest.h>
 
 #include "core/InjectionException.h"
+#include "os/ActiveWindow.h"
 #include "os/LinuxNotifier.h"
 #include "os/LinuxTextInjector.h"
 
+#include <algorithm>
+#include <chrono>
 #include <cstdlib>
 #include <filesystem>
 #include <fstream>
+#include <mutex>
+#include <thread>
 
 using lwf::process::Command;
 using lwf::process::RunResult;
@@ -194,6 +199,218 @@ TEST_CASE("inject throws on headless and falls back to clipboard on wayland") {
     }
 }
 
+// --- P1-6 (audit H10, FR-11): the clipboard restore ---------------------
+//
+// Shared harness: a simulated clipboard behind the injectable runner.
+// Readback-shaped commands (xclip -o / wl-paste) return the simulated
+// content; copy-shaped commands overwrite it (or model the user racing a
+// fresh copy in right after our injection via user_copy_during_window).
+// The mutex guards state shared with the restore thread.
+
+namespace {
+
+struct ClipboardHarness {
+    std::mutex mutex;
+    std::vector<std::string> copy_stdins;  // stdin payload of every copy call
+    std::string content = "user's old text";
+    std::string user_copy_during_window;  // non-empty: user copies after us
+
+    bool saw_copy_of(const std::string& payload) {
+        std::lock_guard<std::mutex> lock(mutex);
+        return std::find(copy_stdins.begin(), copy_stdins.end(), payload) !=
+               copy_stdins.end();
+    }
+
+    lwf::process::Runner runner() {
+        return [this](const Command& command, const std::string& stdin_data, int) {
+            std::lock_guard<std::mutex> lock(mutex);
+            RunResult result;
+            result.launched = true;
+            result.exit_code = 0;
+            bool is_readback = false;
+            for (const std::string& arg : command.args) {
+                is_readback |= arg == "-o" || arg == "--output" || arg == "--no-newline";
+            }
+            if (is_readback) {
+                result.output = content;
+            } else {
+                copy_stdins.push_back(stdin_data);
+                content = user_copy_during_window.empty() ? stdin_data
+                                                          : user_copy_during_window;
+            }
+            return result;
+        };
+    }
+
+    // Waits up to deadline_ms for a copy carrying <payload> to appear.
+    bool wait_for_copy(const std::string& payload, int deadline_ms) {
+        for (int waited = 0; waited < deadline_ms; waited += 25) {
+            if (saw_copy_of(payload)) {
+                return true;
+            }
+            std::this_thread::sleep_for(std::chrono::milliseconds(25));
+        }
+        return saw_copy_of(payload);
+    }
+};
+
+}  // namespace
+
+TEST_CASE("clipboard restore leaves a fresh user copy alone (P1-6)") {
+    // FR-11: "when the daemon restores a previous clipboard, it does so only
+    // if the clipboard still holds the injected text." At HEAD the restore
+    // fires unconditionally ~150ms after the injection, so a fresh user copy
+    // made in that window is clobbered with the stale previous content.
+    ClipboardHarness clip;
+    clip.user_copy_during_window = "user's fresh copy";
+
+    LinuxTextInjector injector;
+    injector.SetRunner(clip.runner());
+
+    EnvOverride mode("LWF_INJECT_MODE", "x11");
+    FakePath path;
+    path.Plant("xclip");
+
+    injector.InjectText("dictated text");
+
+    // The unconditional restore (if it exists) fires ~150ms in; give it a
+    // 10x window to show up, then require that the user's copy survived.
+    clip.wait_for_copy("user's old text", 1500);
+    CHECK_FALSE(clip.saw_copy_of("user's old text"));
+    // ... and the injection copy itself did happen.
+    CHECK(clip.saw_copy_of("dictated text"));
+}
+
+TEST_CASE("clipboard restore puts the previous content back when the clipboard still holds the dictation (P1-6)") {
+    // The other half of FR-11: when nothing else touched the clipboard, the
+    // previous content is restored so the dictation does not linger.
+    ClipboardHarness clip;
+
+    LinuxTextInjector injector;
+    injector.SetRunner(clip.runner());
+
+    EnvOverride mode("LWF_INJECT_MODE", "x11");
+    FakePath path;
+    path.Plant("xclip");
+
+    injector.InjectText("dictated text");
+
+    CHECK(clip.wait_for_copy("user's old text", 1500));
+}
+
+TEST_CASE("wayland keeps the dictation on the clipboard instead of restoring (P1-6)") {
+    // FR-11 on Wayland: the paste happens whenever the user presses Ctrl+V
+    // (the toast told them to); there is no observable "paste settled"
+    // moment, so an early restore would make the user's paste read the OLD
+    // clipboard. The restore must be skipped and the user told.
+    ClipboardHarness clip;
+    std::vector<Command> notifier_calls;
+    LinuxNotifier notifier(
+        [&notifier_calls](const Command& command, const std::string&, int) -> RunResult {
+            notifier_calls.push_back(command);
+            RunResult result;
+            result.launched = true;
+            result.exit_code = 0;
+            return result;
+        });
+
+    LinuxTextInjector injector;
+    injector.SetRunner(clip.runner());
+    injector.SetNotifier(&notifier);
+
+    EnvOverride mode("LWF_INJECT_MODE", "wayland");
+    FakePath path;
+    path.Plant("wl-copy");
+    path.Plant("wl-paste");
+    path.Plant("notify-send");
+
+    injector.InjectText("dictated text");
+
+    clip.wait_for_copy("user's old text", 1500);
+    CHECK_FALSE(clip.saw_copy_of("user's old text"));  // no restore on Wayland
+    CHECK(clip.saw_copy_of("dictated text"));         // the dictation stays
+    // Two toasts: the Ctrl+V hint and the "previous clipboard left in place"
+    // notice (FR-11 wording).
+    int body_hits = 0;
+    for (const Command& call : notifier_calls) {
+        for (const std::string& arg : call.args) {
+            body_hits += arg.find("left in place") != std::string::npos ? 1 : 0;
+        }
+    }
+    CHECK(body_hits == 1);
+}
+
+TEST_CASE("synchronous restore decision checks the clipboard first (P1-6)") {
+    // Deterministic mirror of the async cases through the SetRestoreAsync
+    // test seam: InjectText returns only after the restore decision ran.
+    ClipboardHarness clip;
+
+    LinuxTextInjector injector;
+    injector.SetRunner(clip.runner());
+    injector.SetRestoreAsync(false);
+
+    EnvOverride mode("LWF_INJECT_MODE", "x11");
+    FakePath path;
+    path.Plant("xclip");
+
+    // The user copies something else during the paste window: their copy
+    // survives and no restore copy runs.
+    clip.user_copy_during_window = "user's fresh copy";
+    injector.InjectText("dictated text");
+    REQUIRE(clip.copy_stdins.size() == 1);  // only the injection copy
+    CHECK(clip.copy_stdins[0] == "dictated text");
+
+    // Nothing else touched the clipboard: the previous content is restored.
+    clip.user_copy_during_window.clear();
+    clip.copy_stdins.clear();
+    injector.InjectText("dictated text");
+    REQUIRE(clip.copy_stdins.size() == 2);  // injection copy + restore copy
+    CHECK(clip.copy_stdins[1] == "user's fresh copy");  // the saved previous
+}
+
+TEST_CASE("synchronous wayland restore is skipped with a notice (P1-6)") {
+    ClipboardHarness clip;
+    std::vector<Command> notifier_calls;
+    LinuxNotifier notifier(
+        [&notifier_calls](const Command& command, const std::string&, int) -> RunResult {
+            notifier_calls.push_back(command);
+            RunResult result;
+            result.launched = true;
+            result.exit_code = 0;
+            return result;
+        });
+
+    LinuxTextInjector injector;
+    injector.SetRunner(clip.runner());
+    injector.SetNotifier(&notifier);
+    injector.SetRestoreAsync(false);
+
+    EnvOverride mode("LWF_INJECT_MODE", "wayland");
+    FakePath path;
+    path.Plant("wl-copy");
+    path.Plant("wl-paste");
+    path.Plant("notify-send");
+
+    injector.InjectText("dictated text");
+    // Only the injection copy: no restore on Wayland, and the dictation
+    // stays on the clipboard for the user's Ctrl+V.
+    REQUIRE(clip.copy_stdins.size() == 1);
+    CHECK(clip.copy_stdins[0] == "dictated text");
+    CHECK(clip.content == "dictated text");
+    // Both toasts: the Ctrl+V hint and the "previous clipboard left in
+    // place" notice (FR-11).
+    int left_in_place = 0;
+    int press_ctrl_v = 0;
+    for (const Command& call : notifier_calls) {
+        for (const std::string& arg : call.args) {
+            left_in_place += arg.find("left in place") != std::string::npos ? 1 : 0;
+            press_ctrl_v += arg.find("Ctrl+V") != std::string::npos ? 1 : 0;
+        }
+    }
+    CHECK(left_in_place == 1);
+    CHECK(press_ctrl_v == 1);
+}
+
 TEST_CASE("notifier builds the notify-send argv without shell characters") {
     std::vector<Command> calls;
     LinuxNotifier notifier([&calls](const Command& command, const std::string&,
@@ -247,4 +464,77 @@ TEST_CASE("disabled notifier skips subprocesses entirely") {
     notifier.SetEnabled(false);
     notifier.NotifyError(ErrorCode::ModelMissing, "detail");
     CHECK(calls.empty());
+}
+
+TEST_CASE("focus guard refuses focused windows owned by another uid (P1-3)") {
+    // FR-09 (audit H5): dictated text must never be typed into or pasted
+    // through a window owned by a different uid (a sudo password prompt, a
+    // root-owned editor). The probe seam replaces the real X11/_NET_WM_PID
+    // resolver so the guard is unit-testable.
+    LinuxTextInjector injector;
+    int runner_calls = 0;
+    injector.SetRunner([&runner_calls](const Command&, const std::string&, int) {
+        ++runner_calls;
+        RunResult result;
+        result.launched = true;
+        result.exit_code = 0;
+        return result;
+    });
+
+    EnvOverride mode("LWF_INJECT_MODE", "wayland");
+    FakePath path;
+    path.Plant("wl-copy");
+
+    // Root-owned focused window: refuse before any subprocess runs.
+    injector.SetFocusedWindowProbe([] { return FocusedWindowOwner::OtherUser; });
+    bool refused = false;
+    try {
+        injector.InjectText("dictated secret");
+    } catch (const InjectionException& e) {
+        refused = e.Code() == ErrorCode::InjectBlockedElevated;
+    }
+    CHECK(refused);
+    CHECK(runner_calls == 0);
+
+    // Same-user focused window: the clipboard path proceeds.
+    injector.SetFocusedWindowProbe([] { return FocusedWindowOwner::SameUser; });
+    injector.InjectText("dictated");
+    CHECK(runner_calls == 1);
+
+    // Default (never-set) probe: best-effort proceed. The test build has no
+    // X11, so the real resolver answers Unknown.
+    LinuxTextInjector fresh;
+    int fresh_calls = 0;
+    fresh.SetRunner([&fresh_calls](const Command&, const std::string&, int) {
+        ++fresh_calls;
+        RunResult result;
+        result.launched = true;
+        result.exit_code = 0;
+        return result;
+    });
+    fresh.InjectText("dictated");
+    CHECK(fresh_calls == 1);
+}
+
+TEST_CASE("proc status uid parsing takes the real uid (P1-3)") {
+    const std::string root_status =
+        "Name:\tsudo\n"
+        "Umask:\t0022\n"
+        "State:\tS (sleeping)\n"
+        "Tgid:\t4321\n"
+        "Pid:\t4321\n"
+        "PPid:\t1234\n"
+        "Uid:\t0\t0\t0\t0\n"
+        "Gid:\t0\t0\t0\t0\n";
+    CHECK(ParseRealUidFromProcStatus(root_status) == 0);
+    const std::string user_status =
+        "Name:\tgnome-terminal-\n"
+        "State:\tS (sleeping)\n"
+        "Pid:\t777\n"
+        "Uid:\t1000\t1000\t1000\t1000\n"
+        "Gid:\t1000\t1000\t1000\t1000\n";
+    CHECK(ParseRealUidFromProcStatus(user_status) == 1000);
+    // No Uid line at all: honestly unknown.
+    CHECK(ParseRealUidFromProcStatus("Name:\tx\nGid:\t0\t0\t0\t0\n") == -1);
+    CHECK(ParseRealUidFromProcStatus("") == -1);
 }
