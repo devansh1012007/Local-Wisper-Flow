@@ -3,6 +3,7 @@
 #include "os/LinuxProcess.h"
 
 #include <chrono>
+#include <csignal>
 #include <filesystem>
 #include <fstream>
 
@@ -92,4 +93,22 @@ TEST_CASE("argv is passed verbatim: no shell interpretation") {
     const RunResult result = lwf::process::Run(command, "", 5000);
     REQUIRE(result.launched);
     CHECK(result.output == "hello $(rm -rf /tmp) `id` ; ls");
+}
+
+TEST_CASE("run observes exit codes even when SIGCHLD is SIG_IGN (P0-2, audit C1)") {
+    // The daemon startup used to set SIGCHLD to SIG_IGN; the kernel then
+    // auto-reaps children, Run's waitpid fails with ECHILD, and every
+    // completing child - every notify-send toast, every wl-copy clipboard
+    // write - looked like a failure. Run must hold a reaping disposition
+    // over its own fork+wait window no matter what the host set.
+    const auto previous = ::signal(SIGCHLD, SIG_IGN);
+    const RunResult ok = RunSh("true");
+    const RunResult failing = RunSh("exit 3");
+    ::signal(SIGCHLD, previous);
+    REQUIRE(ok.launched);
+    CHECK(ok.error.empty());
+    CHECK(ok.exit_code == 0);
+    REQUIRE(failing.launched);
+    CHECK(failing.error.empty());
+    CHECK(failing.exit_code == 3);
 }

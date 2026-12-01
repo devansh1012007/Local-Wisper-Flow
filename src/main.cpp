@@ -749,8 +749,12 @@ void InstallSignalHandlers() {
     ::sigaction(SIGINT, &action, nullptr);
     ::sigaction(SIGTERM, &action, nullptr);
     ::sigaction(SIGHUP, &action, nullptr);
-    // A dead wl-copy/xclip child must not take the daemon down.
-    ::signal(SIGCHLD, SIG_IGN);
+    // P0-2 (audit C1): do NOT set SIGCHLD to SIG_IGN here. Children
+    // (notify-send, wl-copy/xclip) are spawned via LinuxProcess::Run, which
+    // reaps in every path and additionally holds a reaping disposition over
+    // its fork+wait window; a global SIG_IGN used to make Run's waitpid fail
+    // with ECHILD so every child - every toast, every Wayland clipboard
+    // write - reported failure.
 }
 
 // Light builds (LWF_BUILD_FULL=OFF) still run the daemon loop, but capture

@@ -1,0 +1,34 @@
+Date: Tue Dec  1 20:17:24 UTC 2026
+HEAD: e8a41f4c14a28c5704ca66d10b83247bf553e7ae
+Task: P0-2 SIGCHLD reap (audit C1)
+
+=== RED TEST RUN (before fix, recorded from session) ===
+lwf_tests --test-case='run observes exit codes even when SIGCHLD is SIG_IGN*' ->
+REQUIRE( ok.launched ) is NOT correct! values: REQUIRE( false ) — 1 failed (red confirmed)
+
+=== G1 BUILD (-j2, 2 CPUs) ===
+[ 97%] Built target lwf_tests
+[100%] Built target lwf-cloud-bench
+BUILD_EXIT=0
+0
+=== G2 CTEST (full suite) ===
+
+100% tests passed out of 1
+
+Total Test time (real) =   1.19 sec
+CTEST_EXIT=0
+===============================================================================
+[doctest] test cases:   246 |   246 passed | 0 failed | 0 skipped
+[doctest] assertions: 10493 | 10493 passed | 0 failed |
+[doctest] Status: SUCCESS!
+=== G4 HYGIENE ===
+hygiene: OK
+HYGIENE_EXIT=0
+=== PRIVACY ===
+no-network: OK
+PRIVACY_EXIT=0
+=== SMOKE ===
+Local Wisper Flow core build: hotkey=165 model=ggml-base.en.bin stt_provider=local stt_consent=false
+SMOKE_EXIT=0
+=== G3 zig / G-W ===
+G3 pending (no zig); G-W: no Windows sources touched (Linux-only files main.cpp Linux block + LinuxProcess.cpp)

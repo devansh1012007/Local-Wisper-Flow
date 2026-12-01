@@ -84,12 +84,52 @@ void WriteAll(int fd, const std::string& data) {
 
 }  // namespace
 
+namespace {
+
+// P0-2 (audit C1): a host-wide SIGCHLD SIG_IGN (or SA_NOCLDWAIT) disposition
+// makes the kernel auto-reap children, so Run's waitpid fails with ECHILD and
+// every completing child - every notify-send toast, every wl-copy/xclip
+// clipboard write - reports failure. Hold a reaping disposition over Run's
+// own fork+wait window and restore the host's choice afterwards.
+class SigchldReapingGuard {
+public:
+    SigchldReapingGuard() {
+        struct sigaction current{};
+        if (::sigaction(SIGCHLD, nullptr, &current) == 0 &&
+            (current.sa_handler == SIG_IGN ||
+             (current.sa_flags & SA_NOCLDWAIT) != 0)) {
+            struct sigaction reaping{};
+            reaping.sa_handler = SIG_DFL;
+            ::sigemptyset(&reaping.sa_mask);
+            if (::sigaction(SIGCHLD, &reaping, nullptr) == 0) {
+                restore_ = current;
+                active_ = true;
+            }
+        }
+    }
+    ~SigchldReapingGuard() {
+        if (active_) {
+            ::sigaction(SIGCHLD, &restore_, nullptr);
+        }
+    }
+    SigchldReapingGuard(const SigchldReapingGuard&) = delete;
+    SigchldReapingGuard& operator=(const SigchldReapingGuard&) = delete;
+
+private:
+    struct sigaction restore_{};
+    bool active_ = false;
+};
+
+}  // namespace
+
 RunResult Run(const Command& command, const std::string& stdin_data, int timeout_ms) {
     RunResult result;
     if (command.executable.empty()) {
         result.error = "empty executable";
         return result;
     }
+
+    SigchldReapingGuard sigchld_guard;
 
     Pipes pipes;
     if (::pipe(pipes.in) != 0) {
