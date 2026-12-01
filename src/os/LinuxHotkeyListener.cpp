@@ -3,6 +3,7 @@
 #include "core/Log.h"
 #include "os/LinuxKeysym.h"
 
+#include <X11/XKBlib.h>
 #include <X11/Xlib.h>
 #include <X11/keysym.h>
 
@@ -105,6 +106,14 @@ struct LinuxHotkeyListener::Impl {
     std::string start_error;
 
     bool learn_active = false;  // worker-side learn state
+
+    // P0-3 (audit C2): worker-side repeat defense. detectable_autorepeat is
+    // the primary fix (the server stops synthesizing fake releases); the
+    // keycode-keyed filter is the fallback for servers without support and
+    // stays inactive while the server guarantee holds, so real fast taps
+    // (<50ms) are never eaten.
+    bool detectable_autorepeat = false;
+    X11AutoRepeatFilter repeat_filter;
 
     Display* display = nullptr;  // worker-owned after Start()
     Window root = 0;
@@ -324,6 +333,21 @@ void LinuxHotkeyListener::RunLoop() {
     impl_->display = display;
     impl_->root = DefaultRootWindow(display);
 
+    // P0-3 (audit C2): ask the server to stop synthesizing fake
+    // KeyRelease/KeyPress pairs while a grabbed key is held, so a hold ends
+    // only on the real release. Check and log the return: False means the
+    // server has no detectable auto-repeat and the 50ms release filter below
+    // carries the defense.
+    if (XkbSetDetectableAutoRepeat(display, True, nullptr) == True) {
+        impl_->detectable_autorepeat = true;
+        lwf::Log::Info("x11 hotkey: detectable auto-repeat enabled (held keys emit no "
+                       "synthetic releases)");
+    } else {
+        impl_->detectable_autorepeat = false;
+        lwf::Log::Warning("x11 hotkey: server has no detectable auto-repeat; "
+                          "falling back to the 50ms synthetic-release filter");
+    }
+
     // Grab phase: a non-fatal error handler records BadAccess (key owned by
     // another client — the documented fail-fast case) and bad values
     // (keysym without keycode on this layout — chord stays inactive).
@@ -457,6 +481,16 @@ void LinuxHotkeyListener::HandlePendingEvents(void* display_ptr) {
         }
         if (vk == 0) {
             continue;
+        }
+
+        // P0-3 (audit C2): keycode-keyed synthetic-release filter, active
+        // only when the server could not enable detectable auto-repeat (a
+        // detectable server already suppresses fake releases; running the
+        // filter there would eat real sub-50ms taps).
+        if (!impl_->detectable_autorepeat &&
+            impl_->repeat_filter.ShouldDrop(event.xkey.keycode,
+                                            event.type == KeyPress, NowMs())) {
+            continue;  // synthetic auto-repeat release: drop it
         }
 
         RawKeyEvent raw;

@@ -1,4 +1,5 @@
 #include "core/HotkeyTracker.h"
+#include "os/LinuxHotkeyListener.h"
 
 #include <doctest/doctest.h>
 #include <filesystem>
@@ -282,6 +283,41 @@ TEST_CASE("escape is swallowed only while cancel is armed") {
     CHECK(armed.swallow);
     REQUIRE(armed.events.size() == 1);
     CHECK(armed.events[0].type == EngineEventType::Cancel);
+}
+
+TEST_CASE("x11 auto-repeat filter drops releases inside the 50ms window") {
+    X11AutoRepeatFilter filter;
+    // Real press at t=0; X default auto-repeat then emits a synthetic
+    // KeyRelease one repeat interval (~25ms) after each (repeat) press.
+    CHECK_FALSE(filter.ShouldDrop(HotkeyBinding::kWin, true, 0));
+    CHECK(filter.ShouldDrop(HotkeyBinding::kWin, false, 25));
+    // The paired repeat press re-arms the window for the next fake release.
+    CHECK_FALSE(filter.ShouldDrop(HotkeyBinding::kWin, true, 30));
+    CHECK(filter.ShouldDrop(HotkeyBinding::kWin, false, 49));
+}
+
+TEST_CASE("x11 auto-repeat filter passes releases at or after 50ms") {
+    X11AutoRepeatFilter filter;
+    CHECK_FALSE(filter.ShouldDrop(HotkeyBinding::kWin, true, 0));
+    // A release 50ms or more after the press is a real release and must
+    // reach the tracker (boundary: the window is strictly less than 50ms).
+    CHECK_FALSE(filter.ShouldDrop(HotkeyBinding::kWin, false, 50));
+    // The real release consumed the press: later releases pass too.
+    CHECK_FALSE(filter.ShouldDrop(HotkeyBinding::kWin, false, 200));
+}
+
+TEST_CASE("x11 auto-repeat filter keys the decision by keycode") {
+    X11AutoRepeatFilter filter;
+    CHECK_FALSE(filter.ShouldDrop(38, true, 0));
+    // A different key's release is never compared against key 38's press.
+    CHECK_FALSE(filter.ShouldDrop(50, false, 20));
+    CHECK(filter.ShouldDrop(38, false, 20));
+}
+
+TEST_CASE("x11 auto-repeat filter never drops a release without a press") {
+    X11AutoRepeatFilter filter;
+    CHECK_FALSE(filter.ShouldDrop(HotkeyBinding::kWin, false, 0));
+    CHECK_FALSE(filter.ShouldDrop(HotkeyBinding::kWin, false, 10));
 }
 
 TEST_CASE("load bindings derives ptt from legacy hotkey code") {
