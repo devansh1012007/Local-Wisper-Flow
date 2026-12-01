@@ -1,0 +1,32 @@
+Date: Tue Dec 01 21:14:17 UTC 2026
+HEAD: 9523a4e (P1-3 in) + new P1-6 tests, NO source changes yet - tests compile against unmodified HEAD behavior
+
+=== RED RUN: new P1-6 test cases at HEAD ===
+[doctest] doctest version is "2.4.12"
+[doctest] run with "--help" for options
+===============================================================================
+/home/z/my-project/.work/lane-lc/tests/test_linux_injector.cpp:259:
+TEST CASE:  clipboard restore leaves a fresh user copy alone (P1-6)
+
+/home/z/my-project/.work/lane-lc/tests/test_linux_injector.cpp:279: ERROR: CHECK_FALSE( clip.saw_copy_of("user's old text") ) is NOT correct!
+  values: CHECK_FALSE( true )
+
+===============================================================================
+/home/z/my-project/.work/lane-lc/tests/test_linux_injector.cpp:301:
+TEST CASE:  wayland keeps the dictation on the clipboard instead of restoring (P1-6)
+
+/home/z/my-project/.work/lane-lc/tests/test_linux_injector.cpp:330: ERROR: CHECK_FALSE( clip.saw_copy_of("user's old text") ) is NOT correct!
+  values: CHECK_FALSE( true )
+
+/home/z/my-project/.work/lane-lc/tests/test_linux_injector.cpp:340: ERROR: CHECK( body_hits == 1 ) is NOT correct!
+  values: CHECK( 0 == 1 )
+
+===============================================================================
+[doctest] test cases: 3 | 1 passed | 2 failed | 249 skipped
+[doctest] assertions: 6 | 3 passed | 3 failed |
+[doctest] Status: FAILURE!
+exit=1
+
+Evidence of the premise at HEAD (LinuxTextInjector.cpp RestoreClipboardLater):
+  the restore thread sleeps 150ms then restores UNCONDITIONALLY - the comment
+  says 'if the clipboard still holds our text' but no readback/compare exists.

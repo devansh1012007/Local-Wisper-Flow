@@ -54,6 +54,40 @@ std::uint32_t DecodeUtf8(const std::string& text, std::size_t& index) {
     return codepoint;
 }
 
+// Readback command for the clipboard tool: wl-copy pairs with wl-paste on
+// Wayland (xclip otherwise), xclip/xsel read back themselves.
+lwf::process::Command ClipboardReadbackCommand(const std::string& tool,
+                                               LinuxTextInjector::Session session) {
+    lwf::process::Command command;
+    if (tool == "wl-copy") {
+        command.executable = session == LinuxTextInjector::Session::Wayland ? "wl-paste" : "xclip";
+    } else {
+        command.executable = tool;
+    }
+    if (command.executable == "wl-paste") {
+        command.args = {"--no-newline"};
+    } else if (command.executable == "xclip") {
+        command.args = {"-selection", "clipboard", "-o"};
+    } else if (command.executable == "xsel") {
+        command.args = {"--clipboard", "--output"};
+    }
+    return command;
+}
+
+// Copy command that places <text> on the clipboard through stdin.
+lwf::process::Command ClipboardCopyCommand(const std::string& tool) {
+    lwf::process::Command command;
+    command.executable = tool;
+    if (tool == "wl-copy") {
+        command.args = {"--type", "text/plain;charset=utf-8"};
+    } else if (tool == "xclip") {
+        command.args = {"-selection", "clipboard"};
+    } else if (tool == "xsel") {
+        command.args = {"--clipboard", "--input"};
+    }
+    return command;
+}
+
 }  // namespace
 
 struct LinuxTextInjector::Impl {
@@ -97,6 +131,11 @@ LinuxTextInjector::LinuxTextInjector()
       focus_probe_(ResolveFocusedWindowOwner) {}
 
 LinuxTextInjector::~LinuxTextInjector() {
+    // A pending restore may still be in its settling delay; join it so the
+    // thread never touches a destroyed injector (or its runner/notifier).
+    if (restore_thread_.joinable()) {
+        restore_thread_.join();
+    }
     delete impl_;
 }
 
@@ -222,21 +261,9 @@ void LinuxTextInjector::InjectViaClipboard(const std::string& text) {
             "no clipboard helper found (install wl-clipboard or xclip)");
     }
 
-    lwf::process::Command readback;
+    const lwf::process::Command readback = ClipboardReadbackCommand(tool, session);
     std::string previous;
     bool had_previous = false;
-    if (tool == "wl-copy") {
-        readback.executable = session == Session::Wayland ? "wl-paste" : "xclip";
-    } else {
-        readback.executable = tool;
-    }
-    if (readback.executable == "wl-paste") {
-        readback.args = {"--no-newline"};
-    } else if (readback.executable == "xclip") {
-        readback.args = {"-selection", "clipboard", "-o"};
-    } else if (readback.executable == "xsel") {
-        readback.args = {"--clipboard", "--output"};
-    }
     if (!readback.executable.empty() && lwf::process::Exists(readback.executable)) {
         const lwf::process::RunResult saved = runner_(readback, "", kToolTimeoutMs);
         if (saved.launched && saved.exit_code == 0) {
@@ -245,15 +272,7 @@ void LinuxTextInjector::InjectViaClipboard(const std::string& text) {
         }
     }
 
-    lwf::process::Command copy;
-    copy.executable = tool;
-    if (tool == "wl-copy") {
-        copy.args = {"--type", "text/plain;charset=utf-8"};
-    } else if (tool == "xclip") {
-        copy.args = {"-selection", "clipboard"};
-    } else if (tool == "xsel") {
-        copy.args = {"--clipboard", "--input"};
-    }
+    const lwf::process::Command copy = ClipboardCopyCommand(tool);
     const lwf::process::RunResult copied = runner_(copy, text, kToolTimeoutMs);
     if (!copied.launched || copied.exit_code != 0) {
         throw InjectionException(ErrorCode::ClipboardBusy,
@@ -270,7 +289,7 @@ void LinuxTextInjector::InjectViaClipboard(const std::string& text) {
 #ifdef LWF_HAVE_XTST
     if (session == Session::X11 && PasteViaXTest()) {
         if (had_previous) {
-            RestoreClipboardLater(previous);
+            RestoreClipboardLater(previous, text);
         }
         return;
     }
@@ -282,7 +301,7 @@ void LinuxTextInjector::InjectViaClipboard(const std::string& text) {
         notifier_->Notify("Dictation ready", "Press Ctrl+V to paste", 5000);
     }
     if (had_previous) {
-        RestoreClipboardLater(previous);
+        RestoreClipboardLater(previous, text);
     }
 }
 
@@ -307,30 +326,82 @@ bool LinuxTextInjector::PasteViaXTest() {
 #endif
 }
 
-void LinuxTextInjector::RestoreClipboardLater(const std::string& saved) {
+void LinuxTextInjector::RestoreClipboardLater(const std::string& saved,
+                                               const std::string& injected) {
     // Best-effort mirror of the Windows restore: give the target app a beat
-    // to consume the paste, then put the previous content back if the
-    // clipboard still holds our text. Runs detached; the runner is copied by
-    // value, which is safe because the real runner is stateless.
-    lwf::process::Runner runner = runner_;
-    std::thread([runner, saved]() {
+    // to consume the paste, then put the previous content back - but only
+    // after re-reading the clipboard and confirming it still holds our text
+    // (FR-11, P1-6/audit H10). The thread is joinable (joined by the
+    // destructor and before a new restore is scheduled) so it can safely use
+    // the injector's members and never outlives the injector.
+    if (restore_thread_.joinable()) {
+        // A pending restore from an earlier dictation finishes first; it
+        // re-reads the clipboard, sees the newer injection is not its own
+        // text, and stands down without clobbering anything.
+        restore_thread_.join();
+    }
+    if (!restore_async_) {
+        // Test seam: run the restore decision inline so it is deterministic.
+        // The 150ms settling delay exists only for the real async path.
+        RestoreClipboardIfOurs(saved, injected);
+        return;
+    }
+    restore_thread_ = std::thread([this, saved, injected]() {
         std::this_thread::sleep_for(std::chrono::milliseconds(150));
-        const Session session = LinuxTextInjector::DetectSession();
-        lwf::process::Command copy;
-        if (session == Session::Wayland && lwf::process::Exists("wl-copy")) {
-            copy.executable = "wl-copy";
-            copy.args = {"--type", "text/plain;charset=utf-8"};
-        } else if (lwf::process::Exists("xclip")) {
-            copy.executable = "xclip";
-            copy.args = {"-selection", "clipboard"};
-        } else if (lwf::process::Exists("xsel")) {
-            copy.executable = "xsel";
-            copy.args = {"--clipboard", "--input"};
-        } else {
-            return;
+        RestoreClipboardIfOurs(saved, injected);
+    });
+}
+
+bool LinuxTextInjector::RestoreClipboardIfOurs(const std::string& saved,
+                                                 const std::string& injected) {
+    const Session session = DetectSession();
+    if (session == Session::Wayland) {
+        // FR-11 on Wayland: the paste happens whenever the user presses
+        // Ctrl+V after the toast; there is no observable "paste settled"
+        // moment, so a timed restore would race the user's paste and make it
+        // read the OLD clipboard. Chosen behavior (recorded in the P1-6
+        // PROGRESS row): skip the restore, keep the dictation on the
+        // clipboard, and tell the user the previous clipboard was left in
+        // place.
+        lwf::Log::Info(
+            "wayland session: previous clipboard left in place (no restore)");
+        if (notifier_ != nullptr) {
+            notifier_->Notify("Dictation", "Previous clipboard left in place", 5000);
         }
-        runner(copy, saved, kToolTimeoutMs);
-    }).detach();
+        return false;
+    }
+
+    const std::string tool = ChooseClipboardTool(session);
+    if (tool.empty()) {
+        lwf::Log::Info("no clipboard helper; cannot restore the previous clipboard");
+        return false;
+    }
+    const lwf::process::Command readback = ClipboardReadbackCommand(tool, session);
+    if (readback.executable.empty() || !lwf::process::Exists(readback.executable)) {
+        lwf::Log::Info("clipboard readback unavailable; cannot verify, restore skipped");
+        return false;
+    }
+    const lwf::process::RunResult current = runner_(readback, "", kToolTimeoutMs);
+    if (!current.launched || current.exit_code != 0) {
+        lwf::Log::Info("clipboard readback failed; cannot verify, restore skipped");
+        return false;
+    }
+    if (current.output != injected) {
+        // FR-11: the clipboard no longer holds our text - the user copied
+        // something else, and their copy wins over our restore.
+        lwf::Log::Info("clipboard changed since injection; keeping the user's copy");
+        if (notifier_ != nullptr) {
+            notifier_->Notify("Dictation", "Clipboard changed; your copy was kept", 5000);
+        }
+        return false;
+    }
+    const lwf::process::Command copy = ClipboardCopyCommand(tool);
+    const lwf::process::RunResult restored = runner_(copy, saved, kToolTimeoutMs);
+    if (!restored.launched || restored.exit_code != 0) {
+        lwf::Log::Info("clipboard restore copy failed");
+        return false;
+    }
+    return true;
 }
 
 void LinuxTextInjector::InjectText(const std::string& text) {

@@ -14,7 +14,10 @@
 // On X11 the clipboard path additionally synthesizes Ctrl+V via XTest, so
 // the user-visible result is the same as direct typing. Like the Windows
 // adapter, the previous clipboard content is restored best-effort shortly
-// after the paste.
+// after the paste - but only after reading the clipboard back and
+// confirming it still holds the injected text (FR-11); on Wayland the
+// restore is skipped entirely (the user pastes at an unknown moment) and
+// the notification says the previous clipboard was left in place.
 //
 // FR-09 focus guard (P1-3): before either path runs, the owner of the
 // focused window is resolved (_NET_ACTIVE_WINDOW/XGetInputFocus ->
@@ -30,6 +33,7 @@
 #include <cstdint>
 #include <functional>
 #include <string>
+#include <thread>
 
 class LinuxNotifier;
 
@@ -56,6 +60,12 @@ public:
     // is unit-testable without a display.
     void SetFocusedWindowProbe(std::function<FocusedWindowOwner()> probe);
 
+    // Test seam for the clipboard restore (P1-6, FR-11): with async=false
+    // the restore decision runs inline inside InjectText (no background
+    // thread, no settling delay) so its readback/compare is deterministic
+    // in unit tests. Production keeps the default (async) path.
+    void SetRestoreAsync(bool async) { restore_async_ = async; }
+
     // Session detection honoring the LWF_INJECT_MODE override (x11/wayland/
     // clipboard) so behavior is testable and users can force a path.
     static Session DetectSession();
@@ -72,13 +82,16 @@ private:
     bool InjectViaTyping(const std::string& text);
     void InjectViaClipboard(const std::string& text);
     bool PasteViaXTest();
-    void RestoreClipboardLater(const std::string& saved);
+    void RestoreClipboardLater(const std::string& saved, const std::string& injected);
+    bool RestoreClipboardIfOurs(const std::string& saved, const std::string& injected);
 
     struct Impl;
     Impl* impl_;  // X11 state; opaque so this header stays X11-free
     LinuxNotifier* notifier_ = nullptr;
     lwf::process::Runner runner_;
     std::function<FocusedWindowOwner()> focus_probe_;
+    std::thread restore_thread_;
     int inject_delay_ms_ = 0;
+    bool restore_async_ = true;
     bool focus_unknown_logged_ = false;
 };
