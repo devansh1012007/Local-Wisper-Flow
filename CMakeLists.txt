@@ -234,10 +234,12 @@ if(CMAKE_SYSTEM_NAME STREQUAL "Linux")
         src/os/LinuxKeysym.cpp
         src/os/LinuxProcess.cpp
         src/os/LinuxNotifier.cpp
+        src/os/LinuxHotkeyEvdev.cpp
         src/os/LinuxTextInjector.cpp
         src/ui/tui/SettingsMenuModel.cpp
         tests/test_linux_keysym.cpp
         tests/test_linux_process.cpp
+        tests/test_linux_evdev.cpp
         tests/test_linux_injector.cpp
         tests/test_tui_model.cpp
     )
