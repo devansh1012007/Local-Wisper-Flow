@@ -115,6 +115,11 @@ public:
 
     void RecordHistory(const HistoryEntry& entry) { history_.Append(entry); }
 
+    // P0-5 (audit H4): same hook as the Linux bridge - the engine reports
+    // every completed dictation before injection; history is the no-silent-
+    // loss safety net (FR-10). Appends are gated by the store itself.
+    void OnDictationResult(const HistoryEntry& entry) override { history_.Append(entry); }
+
 private:
     AttentionBox& attention_;
     WindowsTray& tray_;
@@ -793,9 +798,8 @@ private:
 // transitions, keep history.
 class DaemonBridge final : public IEngineSink {
 public:
-    DaemonBridge(LinuxNotifier& notifier, HistoryStore& history,
-                 const SettingsStore& settings)
-        : notifier_(notifier), history_(history), settings_(settings) {}
+    DaemonBridge(LinuxNotifier& notifier, HistoryStore& history)
+        : notifier_(notifier), history_(history) {}
 
     void OnStatus(const std::string& message) override {
         lwf::Log::Info("engine: " + message);
@@ -806,16 +810,18 @@ public:
         notifier_.NotifyError(code, detail);
     }
 
-    void RecordHistory(const HistoryEntry& entry) {
-        if (settings_.GetBool("history_enabled")) {
-            history_.Append(entry);
-        }
+    // P0-5 (audit H4): the engine calls this before injection, so the
+    // transcript survives an injection failure. HistoryStore::Append is
+    // the single authority for the history_enabled gate (the daemon passes
+    // the setting into the store at construction); the double gate that
+    // used to live here is collapsed.
+    void OnDictationResult(const HistoryEntry& entry) override {
+        history_.Append(entry);
     }
 
 private:
     LinuxNotifier& notifier_;
     HistoryStore& history_;
-    const SettingsStore& settings_;
 };
 
 void PrintBanner(ConfigManager& config) {
@@ -974,7 +980,7 @@ int RunDaemon() {
                          config.Store().GetBool("keep_raw_in_history"),
                          config.Store().GetInt("history_max_entries"),
                          config.Store().GetInt("history_max_age_days"));
-    DaemonBridge bridge(notifier, history, config.Store());
+    DaemonBridge bridge(notifier, history);
 
     const std::string unseen_crash = lwf::CrashReporter::FindUnseenCrash(logs_dir);
     if (!unseen_crash.empty()) {

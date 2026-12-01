@@ -1,0 +1,25 @@
+Date: Tue Dec  1 20:48:00 UTC 2026
+HEAD: (working tree: P0-5)
+
+=== RED (recorded from session) ===
+inject-failure subcase: REQUIRE( h.sink.results.size() == 1 ) -> values: REQUIRE( 0 == 1 ) - red confirmed at HEAD
+
+=== G1 BUILD (-j2) ===
+0
+[100%] Built target lwf-cloud-bench
+=== G2 CTEST ===
+100% tests passed out of 1
+
+Total Test time (real) =   1.28 sec
+[doctest] test cases:   247 |   247 passed | 0 failed | 0 skipped
+[doctest] assertions: 10511 | 10511 passed | 0 failed |
+[doctest] Status: SUCCESS!
+=== G4 HYGIENE ===
+hygiene: OK
+=== PRIVACY ===
+no-network: OK
+=== SMOKE ===
+Local Wisper Flow core build: hotkey=165 model=ggml-base.en.bin stt_provider=local stt_consent=false
+SMOKE_EXIT=0
+=== G-W note ===
+Windows bridge (main.cpp _WIN32 section) gained the same OnDictationResult override; G-W stays pending (no Windows box, QUESTIONS #9 / AGENTS.md)

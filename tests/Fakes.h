@@ -4,6 +4,7 @@
 #include "core/IAudioCapture.h"
 #include "core/IClock.h"
 #include "core/IEngineSink.h"
+#include "core/HistoryStore.h"
 #include "core/ILlmProvider.h"
 #include "core/IInferenceProvider.h"
 #include "core/ITextInjector.h"
@@ -127,6 +128,7 @@ public:
     std::vector<std::string> statuses;
     std::vector<ErrorCode> errors;
     std::vector<std::string> error_details;
+    std::vector<HistoryEntry> results;
 
     void OnStatus(const std::string& message) override { statuses.push_back(message); }
 
@@ -134,6 +136,8 @@ public:
         errors.push_back(code);
         error_details.push_back(detail);
     }
+
+    void OnDictationResult(const HistoryEntry& entry) override { results.push_back(entry); }
 };
 
 class ScriptedLlm final : public ILlmProvider {

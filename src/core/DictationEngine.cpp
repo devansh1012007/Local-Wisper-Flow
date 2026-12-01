@@ -1,6 +1,7 @@
 #include "core/DictationEngine.h"
 #include "core/AudioGain.h"
 #include "core/ErrorCode.h"
+#include "core/HistoryStore.h"
 #include "core/IToneFeedback.h"
 #include "core/Log.h"
 #include "core/InjectionException.h"
@@ -452,6 +453,19 @@ void DictationEngine::StopAndTranscribe(std::int64_t now_ms, bool timeout_fired)
         sink_.OnStatus("nothing to inject");
         FailToIdle(fsm_);
         return;
+    }
+
+    // P0-5 (audit H4): report the completed dictation before injection so
+    // the transcript survives an injection failure (FR-10 no-silent-loss:
+    // delivered text, saved text, or a stated reason - never nothing).
+    {
+        HistoryEntry entry;
+        entry.timestamp = clock_.NowMs();
+        entry.raw = raw;
+        entry.text = final_text;
+        entry.duration_ms =
+            capture_start_ms_ > 0 ? clock_.NowMs() - capture_start_ms_ : 0;
+        sink_.OnDictationResult(entry);
     }
 
     try {
