@@ -1,0 +1,11 @@
+Date: Wed Dec  2 05:22:31 UTC 2026
+HEAD: 725b11a + P1-4 red tests (working tree)
+
+=== RED evidence: device-selection seam absent at HEAD, tests fail to compile ===
+/home/z/my-project/wt-lb/tests/test_linux_evdev.cpp:187:11: error: ‘EvdevDeviceSelection’ does not name a type
+/home/z/my-project/wt-lb/tests/test_linux_evdev.cpp:189:49: error: expected primary-expression before ‘,’ token
+/home/z/my-project/wt-lb/tests/test_linux_evdev.cpp:190:44: error: ‘kEvdevMaxDevices’ was not declared in this scope
+/home/z/my-project/wt-lb/tests/test_linux_evdev.cpp:191:13: error: ‘selection’ was not declared in this scope; did you mean ‘select’?
+... (34 errors total; all in tests/test_linux_evdev.cpp for the P1-4 seam: EvdevDeviceSelection, SelectEvdevDevices, kEvdevMaxDevices, EvdevKeyBitsIndicateKeyboard)
+
+HEAD behavior (verified by inspection, LinuxHotkeyEvdev.cpp at HEAD): ListEventDevices() ends in std::sort() (lexical: event10 < event2) and OpenEventDevices() opens the first kMaxDevices=8 with no EVIOCGBIT capability probe; DevicesAvailable() only access()es the path.

@@ -1,0 +1,67 @@
+Wed Dec  2 05:45:20 UTC 2026
+HEAD: 25ef5e5 + P1-11 red test (working tree)
+
+=== RED evidence: the new distinctness case fails at HEAD with the concrete collisions ===
+/home/z/my-project/wt-lb/tests/test_linux_keysym.cpp:75: ERROR: CHECK( KeysymToCoreVk(collision.punct) == 0 ) is NOT correct!
+  values: CHECK( 35 == 0 )
+  logged: collision.punct := 35
+/home/z/my-project/wt-lb/tests/test_linux_keysym.cpp:77: ERROR: CHECK( KeysymToCoreVk(collision.punct) != KeysymToCoreVk(collision.named) ) is NOT correct!
+  values: CHECK( 35 != 35 )
+  logged: collision.punct := 35
+/home/z/my-project/wt-lb/tests/test_linux_keysym.cpp:75: ERROR: CHECK( KeysymToCoreVk(collision.punct) == 0 ) is NOT correct!
+  values: CHECK( 36 == 0 )
+  logged: collision.punct := 36
+/home/z/my-project/wt-lb/tests/test_linux_keysym.cpp:77: ERROR: CHECK( KeysymToCoreVk(collision.punct) != KeysymToCoreVk(collision.named) ) is NOT correct!
+  values: CHECK( 36 != 36 )
+  logged: collision.punct := 36
+/home/z/my-project/wt-lb/tests/test_linux_keysym.cpp:75: ERROR: CHECK( KeysymToCoreVk(collision.punct) == 0 ) is NOT correct!
+  values: CHECK( 37 == 0 )
+  logged: collision.punct := 37
+/home/z/my-project/wt-lb/tests/test_linux_keysym.cpp:77: ERROR: CHECK( KeysymToCoreVk(collision.punct) != KeysymToCoreVk(collision.named) ) is NOT correct!
+  values: CHECK( 37 != 37 )
+  logged: collision.punct := 37
+/home/z/my-project/wt-lb/tests/test_linux_keysym.cpp:75: ERROR: CHECK( KeysymToCoreVk(collision.punct) == 0 ) is NOT correct!
+  values: CHECK( 38 == 0 )
+  logged: collision.punct := 38
+/home/z/my-project/wt-lb/tests/test_linux_keysym.cpp:77: ERROR: CHECK( KeysymToCoreVk(collision.punct) != KeysymToCoreVk(collision.named) ) is NOT correct!
+  values: CHECK( 38 != 38 )
+  logged: collision.punct := 38
+/home/z/my-project/wt-lb/tests/test_linux_keysym.cpp:75: ERROR: CHECK( KeysymToCoreVk(collision.punct) == 0 ) is NOT correct!
+  values: CHECK( 39 == 0 )
+  logged: collision.punct := 39
+/home/z/my-project/wt-lb/tests/test_linux_keysym.cpp:77: ERROR: CHECK( KeysymToCoreVk(collision.punct) != KeysymToCoreVk(collision.named) ) is NOT correct!
+  values: CHECK( 39 != 39 )
+  logged: collision.punct := 39
+/home/z/my-project/wt-lb/tests/test_linux_keysym.cpp:75: ERROR: CHECK( KeysymToCoreVk(collision.punct) == 0 ) is NOT correct!
+  values: CHECK( 40 == 0 )
+  logged: collision.punct := 40
+/home/z/my-project/wt-lb/tests/test_linux_keysym.cpp:77: ERROR: CHECK( KeysymToCoreVk(collision.punct) != KeysymToCoreVk(collision.named) ) is NOT correct!
+  values: CHECK( 40 != 40 )
+  logged: collision.punct := 40
+/home/z/my-project/wt-lb/tests/test_linux_keysym.cpp:75: ERROR: CHECK( KeysymToCoreVk(collision.punct) == 0 ) is NOT correct!
+  values: CHECK( 45 == 0 )
+  logged: collision.punct := 45
+/home/z/my-project/wt-lb/tests/test_linux_keysym.cpp:77: ERROR: CHECK( KeysymToCoreVk(collision.punct) != KeysymToCoreVk(collision.named) ) is NOT correct!
+  values: CHECK( 45 != 45 )
+  logged: collision.punct := 45
+/home/z/my-project/wt-lb/tests/test_linux_keysym.cpp:75: ERROR: CHECK( KeysymToCoreVk(collision.punct) == 0 ) is NOT correct!
+  values: CHECK( 46 == 0 )
+  logged: collision.punct := 46
+/home/z/my-project/wt-lb/tests/test_linux_keysym.cpp:77: ERROR: CHECK( KeysymToCoreVk(collision.punct) != KeysymToCoreVk(collision.named) ) is NOT correct!
+  values: CHECK( 46 != 46 )
+  logged: collision.punct := 46
+/home/z/my-project/wt-lb/tests/test_linux_keysym.cpp:75: ERROR: CHECK( KeysymToCoreVk(collision.punct) == 0 ) is NOT correct!
+  values: CHECK( 91 == 0 )
+  logged: collision.punct := 91
+/home/z/my-project/wt-lb/tests/test_linux_keysym.cpp:77: ERROR: CHECK( KeysymToCoreVk(collision.punct) != KeysymToCoreVk(collision.named) ) is NOT correct!
+  values: CHECK( 91 != 91 )
+  logged: collision.punct := 91
+/home/z/my-project/wt-lb/tests/test_linux_keysym.cpp:81: ERROR: CHECK( KeysymToCoreVk(0x5C) == 0 ) is NOT correct!
+  values: CHECK( 92 == 0 )
+/home/z/my-project/wt-lb/tests/test_linux_keysym.cpp:82: ERROR: CHECK( KeysymToCoreVk(0x5D) == 0 ) is NOT correct!
+  values: CHECK( 93 == 0 )
+/home/z/my-project/wt-lb/tests/test_linux_keysym.cpp:103: ERROR: CHECK( keysym != code ) is NOT correct!
+  values: CHECK( 92 != 92 )
+
+summary: 24 of 61 assertions fail at HEAD (each pair collides, e.g. '-' 0x2D == XK_Insert's 0x2D,
+'[' 0x5B == XK_Super_L's 0x5B, '%' 0x25 == XK_Left's 0x25 ...).

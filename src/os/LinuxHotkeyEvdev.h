@@ -69,6 +69,45 @@ private:
     std::int64_t last_rescan_ms_ = 0;
 };
 
+// P1-4 (audit H7, +UP-N6): the documented cap on simultaneously polled
+// evdev devices (was 8; raised and documented - mice/touchpads no longer
+// burn slots because non-key devices are filtered before the cap).
+constexpr std::size_t kEvdevMaxDevices = 16;
+
+// P1-4: capability probe for one /dev/input path. Returns true for devices
+// that emit keyboard keys; on false, exclude_reason receives a short human
+// reason for the log. The daemon passes the EVIOCGBIT probe; tests pass
+// fakes, which keeps the selection below pure.
+using EvdevCapabilityProbe =
+    std::function<bool(const std::string& path, std::string& exclude_reason)>;
+
+// P1-4: the result of the pure device selection: the accepted devices (in
+// natural order, capped) plus one log line per excluded device naming the
+// path and the reason.
+struct EvdevDeviceSelection {
+    std::vector<std::string> accepted;
+    std::vector<std::string> excluded;  // "<path>: <reason>"
+};
+
+// P1-4 (audit H7, +UP-N6): pure device selection. The old scan sorted the
+// /dev/input listing LEXICALLY (event10 before event2) and opened the
+// first kMaxDevices entries with no capability probe, so mice and
+// touchpads occupied slots and real keyboards could be cut off. This
+// selection: (1) natural (numeric) ordering by the event<N> suffix, (2)
+// each device passes the injected capability probe (EV_KEY plus at least
+// one KEY_* code on real hardware), (3) at most max_devices are accepted,
+// counted after filtering, and (4) every excluded device is reported with
+// its reason (cap-reached devices are excluded without probing).
+EvdevDeviceSelection SelectEvdevDevices(std::vector<std::string> paths,
+                                         const EvdevCapabilityProbe& is_keyboard,
+                                         std::size_t max_devices);
+
+// P1-4: true when a device's EV_KEY bitmap contains at least one code in
+// the KEY_* range (1..0xFF, below BTN_MISC = 0x100). Mice/touchpads also
+// carry EV_KEY, but only with BTN_* button codes (BTN_LEFT = 0x110), which
+// must not qualify them as keyboards.
+bool EvdevKeyBitsIndicateKeyboard(const unsigned char* key_bits, std::size_t bytes);
+
 class LinuxHotkeyEvdev final : public IHotkeyListener {
 public:
     LinuxHotkeyEvdev(std::vector<Binding> bindings, HotkeyTracker::Options options);

@@ -29,19 +29,20 @@ static_assert(kXPollError == POLLERR, "X connection poll bit pin drifted from PO
 static_assert(kXPollHangup == POLLHUP, "X connection poll bit pin drifted from POLLHUP");
 static_assert(kXPollInvalid == POLLNVAL, "X connection poll bit pin drifted from POLLNVAL");
 
+// P1-1: the header pins the X11 protocol modifier-mask bits (X.h) for the
+// portable chord-synthesis seam; prove the pins against the real X11
+// headers this file includes.
+static_assert(kX11ShiftMask == ShiftMask, "modifier mask pin drifted from ShiftMask");
+static_assert(kX11LockMask == LockMask, "modifier mask pin drifted from LockMask");
+static_assert(kX11ControlMask == ControlMask,
+              "modifier mask pin drifted from ControlMask");
+static_assert(kX11Mod1Mask == Mod1Mask, "modifier mask pin drifted from Mod1Mask");
+static_assert(kX11Mod2Mask == Mod2Mask, "modifier mask pin drifted from Mod2Mask");
+static_assert(kX11Mod4Mask == Mod4Mask, "modifier mask pin drifted from Mod4Mask");
+
 namespace {
 
-using lwf::linuxkeys::CoreVkToKeysym;
 using lwf::linuxkeys::KeysymToCoreVk;
-
-// Grab each chord under every lock-modifier combination, so NumLock or
-// CapsLock being on does not silently disable the hotkey.
-constexpr unsigned int kLockMasks[] = {
-    0,
-    LockMask,
-    Mod2Mask,
-    LockMask | Mod2Mask,
-};
 
 struct X11ErrorState {
     bool bad_access = false;  // another client already grabbed the key
@@ -64,6 +65,13 @@ std::int64_t NowMs() {
                std::chrono::steady_clock::now().time_since_epoch())
         .count();
 }
+
+// UP-N2 (learn-mode lockup): the learn-cancel keysym, pinned locally because
+// <X11/keysym.h> defines XK_Escape as a MACRO, which would rewrite the
+// lwf::linuxkeys::XK_Escape constant's name into gibberish in this TU. The
+// static_assert proves the pin against the X11 macro itself.
+constexpr std::uint32_t kLearnEscapeKeysym = 0xff1b;  // XK_Escape
+static_assert(kLearnEscapeKeysym == XK_Escape, "learn escape keysym pin drifted");
 
 // P0-7 (audit H6): the pre-opened fd for the fatal X I/O marker. The Xlib
 // contract says the installed I/O error handler must not return, so it may
@@ -116,31 +124,33 @@ void EnsureXlibInit() {
     });
 }
 
-// The modifier set implied by an event's state mask. Mod1 carries no
-// left/right information, so both the generic and the left code count as
-// pressed: "Alt+X" chords match either physical Alt key.
-void AddStateModifiers(unsigned int state, std::set<std::uint32_t>& pressed) {
-    if ((state & ControlMask) != 0) {
-        pressed.insert(lwf::linuxkeys::kVkCtrl);
-    }
-    if ((state & ShiftMask) != 0) {
-        pressed.insert(lwf::linuxkeys::kVkShift);
-    }
-    if ((state & Mod1Mask) != 0) {
-        pressed.insert(lwf::linuxkeys::kVkAlt);
-        pressed.insert(lwf::linuxkeys::kVkLeftAlt);
-    }
-    if ((state & Mod4Mask) != 0) {
-        pressed.insert(lwf::linuxkeys::kVkWin);
-    }
-}
-
 }  // namespace
+
+namespace {
 
 struct HotkeyGrab {
     KeyCode keycode = 0;
     unsigned int modifiers = 0;
 };
+
+// P1-2 (audit H2, decision D-6): the daemon-side resolver for the pure
+// PlanX11Grabs seam; 0 (no keycode for the keysym on this layout) flows
+// through and keeps that chord inactive, exactly like before.
+std::vector<HotkeyGrab> ComputeGrabs(Display* display, const std::vector<Binding>& bindings,
+                                    bool cancel_armed) {
+    const std::vector<X11KeyGrab> plan =
+        PlanX11Grabs(bindings, cancel_armed, [display](std::uint32_t keysym) {
+            return static_cast<std::uint32_t>(XKeysymToKeycode(display, keysym));
+        });
+    std::vector<HotkeyGrab> grabs;
+    grabs.reserve(plan.size());
+    for (const X11KeyGrab& grab : plan) {
+        grabs.push_back(HotkeyGrab{static_cast<KeyCode>(grab.keycode), grab.modifiers});
+    }
+    return grabs;
+}
+
+}  // namespace
 
 struct LinuxHotkeyListener::Impl {
 
@@ -161,6 +171,12 @@ struct LinuxHotkeyListener::Impl {
     std::atomic<bool> regrab_requested{false};
     std::atomic<bool> worker_running{false};
 
+    // P1-2 (audit H2, decision D-6): armed state of the cancel key. The
+    // engine arms it exactly while a cancel is actionable (recording);
+    // a change requests a re-grab so the cancel key is held by us only
+    // while armed and stays free for the user while idle.
+    std::atomic<bool> cancel_armed{false};
+
     // Startup handshake: the worker owns the Xlib Display end to end (Xlib
     // Displays are thread-bound), and Start() blocks until the worker has
     // either installed the grabs or collected a fatal error.
@@ -170,6 +186,16 @@ struct LinuxHotkeyListener::Impl {
     std::string start_error;
 
     bool learn_active = false;  // worker-side learn state
+    // UP-N2 (learn-mode lockup): the absolute steady-clock deadline of the
+    // active learn session (set when the keyboard grab succeeds); the loop
+    // and the event path feed it to EvaluateLearnEvent so an abandoned
+    // session auto-cancels even when nothing is pressed at all.
+    std::int64_t learn_deadline_ms = 0;
+
+    // P1-1 (audit H1, +UP-N1/N16): worker-side chord synthesis state. X11
+    // delivers only the grabbed key's events; this machine reconstructs the
+    // other chord participants from the state-mask delta between events.
+    X11ModifierStateTracker synthesis;
 
     // P0-3 (audit C2): worker-side repeat defense. detectable_autorepeat is
     // the primary fix (the server stops synthesizing fake releases); the
@@ -183,87 +209,6 @@ struct LinuxHotkeyListener::Impl {
     Window root = 0;
     std::thread worker;
 };
-
-namespace {
-
-// The XGrabKey set for one binding list: the non-modifier key (if any)
-// grabbed under the chord's modifier mask; modifiers-only chords grab each
-// participating modifier under the mask formed by the others.
-std::vector<HotkeyGrab> ComputeGrabs(Display* display, const std::vector<Binding>& bindings) {
-    std::vector<HotkeyGrab> grabs;
-    for (const Binding& binding : bindings) {
-        unsigned int modmask = 0;
-        std::vector<KeyCode> main_keys;
-        std::vector<KeyCode> modifier_keys;
-        for (const std::uint32_t vk : binding.keys) {
-            const KeyCode keycode = XKeysymToKeycode(display, CoreVkToKeysym(vk));
-            switch (vk) {
-                case lwf::linuxkeys::kVkCtrl:
-                    modmask |= ControlMask;
-                    modifier_keys.push_back(keycode);
-                    break;
-                case lwf::linuxkeys::kVkShift:
-                    modmask |= ShiftMask;
-                    modifier_keys.push_back(keycode);
-                    break;
-                case lwf::linuxkeys::kVkAlt:
-                case lwf::linuxkeys::kVkLeftAlt:
-                case lwf::linuxkeys::kVkRightAlt:
-                    modmask |= Mod1Mask;
-                    modifier_keys.push_back(keycode);
-                    break;
-                case lwf::linuxkeys::kVkWin:
-                    modmask |= Mod4Mask;
-                    modifier_keys.push_back(keycode);
-                    break;
-                default:
-                    main_keys.push_back(keycode);
-                    break;
-            }
-        }
-        const auto add_grab = [&](KeyCode keycode, unsigned int mask) {
-            if (keycode == 0) {
-                return;
-            }
-            for (const unsigned int lock : kLockMasks) {
-                grabs.push_back(HotkeyGrab{keycode, mask | lock});
-            }
-        };
-        if (!main_keys.empty()) {
-            for (const KeyCode keycode : main_keys) {
-                add_grab(keycode, modmask);
-            }
-        } else {
-            // Modifiers-only chord (e.g. RightAlt alone): grab each modifier
-            // keycode under the mask formed by the other participants.
-            for (std::size_t i = 0; i < modifier_keys.size() && i < binding.keys.size(); ++i) {
-                unsigned int others = modmask;
-                switch (binding.keys[i]) {
-                    case lwf::linuxkeys::kVkCtrl:
-                        others = modmask & ~ControlMask;
-                        break;
-                    case lwf::linuxkeys::kVkShift:
-                        others = modmask & ~ShiftMask;
-                        break;
-                    case lwf::linuxkeys::kVkAlt:
-                    case lwf::linuxkeys::kVkLeftAlt:
-                    case lwf::linuxkeys::kVkRightAlt:
-                        others = modmask & ~Mod1Mask;
-                        break;
-                    case lwf::linuxkeys::kVkWin:
-                        others = modmask & ~Mod4Mask;
-                        break;
-                    default:
-                        break;
-                }
-                add_grab(modifier_keys[i], others);
-            }
-        }
-    }
-    return grabs;
-}
-
-}  // namespace
 
 LinuxHotkeyListener::LinuxHotkeyListener(std::vector<Binding> bindings,
                                          HotkeyTracker::Options options)
@@ -341,8 +286,17 @@ bool LinuxHotkeyListener::PollEvent(EngineEvent& out) {
 }
 
 void LinuxHotkeyListener::SetCancelArmed(bool armed) {
-    std::lock_guard<std::mutex> lock(impl_->state_mutex);
-    impl_->tracker.SetCancelArmed(armed);
+    {
+        std::lock_guard<std::mutex> lock(impl_->state_mutex);
+        impl_->tracker.SetCancelArmed(armed);
+    }
+    // P1-2 (audit H2, decision D-6): re-grab on state changes only (the
+    // daemon calls this every loop pass with the same value); the worker
+    // re-grabs excluding the cancel binding while idle so Escape (default)
+    // stays free for the user and other applications.
+    if (impl_->cancel_armed.exchange(armed) != armed && impl_->worker_running.load()) {
+        impl_->regrab_requested.store(true);
+    }
 }
 
 void LinuxHotkeyListener::UpdateBindings(std::vector<Binding> bindings) {
@@ -383,6 +337,9 @@ bool LinuxHotkeyListener::HookInstalled() const {
 
 void LinuxHotkeyListener::RunLoop() {
     impl_->worker_running.store(true);
+    // P1-1: fresh connection, fresh synthesis state (a restart after Stop()
+    // must not inherit a stale previous-state mask).
+    impl_->synthesis.OnChordReset();
 
     Display* display = XOpenDisplay(nullptr);
     if (display == nullptr) {
@@ -417,9 +374,12 @@ void LinuxHotkeyListener::RunLoop() {
     // Grab phase: a non-fatal error handler records BadAccess (key owned by
     // another client — the documented fail-fast case) and bad values
     // (keysym without keycode on this layout — chord stays inactive).
+    // P1-2 (audit H2, D-6): the cancel binding is excluded while idle
+    // (cancel_armed starts false; the engine arms it when recording).
     g_grab_errors = X11ErrorState{};
     int (*previous_handler)(Display*, XErrorEvent*) = XSetErrorHandler(&GrabErrorHandler);
-    const std::vector<HotkeyGrab> grabs = ComputeGrabs(display, impl_->bindings);
+    const std::vector<HotkeyGrab> grabs =
+        ComputeGrabs(display, impl_->bindings, impl_->cancel_armed.load());
     for (const HotkeyGrab& grab : grabs) {
         XGrabKey(display, grab.keycode, grab.modifiers, impl_->root, False, GrabModeAsync,
                  GrabModeAsync);
@@ -470,7 +430,7 @@ void LinuxHotkeyListener::RunLoop() {
             std::vector<HotkeyGrab> grabs;
             {
                 std::lock_guard<std::mutex> lock(impl_->state_mutex);
-                grabs = ComputeGrabs(display, impl_->bindings);
+                grabs = ComputeGrabs(display, impl_->bindings, impl_->cancel_armed.load());
             }
             for (const HotkeyGrab& grab : impl_->grabs) {
                 XUngrabKey(display, grab.keycode, grab.modifiers, impl_->root);
@@ -496,10 +456,26 @@ void LinuxHotkeyListener::RunLoop() {
                               CurrentTime);
             if (grab_result == GrabSuccess) {
                 impl_->learn_active = true;
-                lwf::Log::Info("learn mode: press the new hotkey");
+                // UP-N2 (learn-mode lockup): the deadline auto-cancels a
+                // session the user abandoned, and the hint makes the Escape
+                // exit discoverable instead of a surprise capture.
+                impl_->learn_deadline_ms = NowMs() + kLearnModeTimeoutMs;
+                lwf::Log::Info("learn mode: press the new hotkey (Escape cancels; "
+                               "auto-cancels after 10 s)");
             } else {
                 lwf::Log::Warning("learn mode: could not grab the keyboard");
             }
+        }
+
+        // UP-N2 (learn-mode lockup): a hesitant user pressing nothing must
+        // not keep the whole keyboard swallowed forever. The poll above
+        // sleeps at most 100 ms, so the deadline is honored within ~100 ms;
+        // feeding "nothing pressed" to the same predicate the event path
+        // uses keeps one decision table (the timeout wins over capture).
+        if (impl_->learn_active &&
+            EvaluateLearnEvent(false, false, false, NowMs(), impl_->learn_deadline_ms) ==
+                LearnExit::Cancel) {
+            CancelLearnMode(display, "learn mode: timed out after 10 s; cancelled");
         }
 
         // Poll the X socket with a timeout so stop/regrab/learn flags are
@@ -536,6 +512,12 @@ void LinuxHotkeyListener::RunLoop() {
             ticked = impl_->tracker.Tick(NowMs()).events;
         }
         PushEvents(ticked);
+        // P1-1: a stuck-chord force release also resets the tracker's chord
+        // knowledge (PttRelease = ResetChord), so the synthesis must forget
+        // its previous-state mask for the same reason as below.
+        if (ContainsEngineEvent(ticked, EngineEventType::PttRelease)) {
+            impl_->synthesis.OnChordReset();
+        }
     }
 
     // Release the keyboard (learn mode may hold it) and every grab.
@@ -564,32 +546,42 @@ void LinuxHotkeyListener::HandlePendingEvents(void* display_ptr) {
             HandleLearnEvent(display, &event, keysym);
             continue;
         }
-        if (vk == 0) {
-            continue;
-        }
-
         // P0-3 (audit C2): keycode-keyed synthetic-release filter, active
         // only when the server could not enable detectable auto-repeat (a
         // detectable server already suppresses fake releases; running the
-        // filter there would eat real sub-50ms taps).
+        // filter there would eat real sub-50ms taps). The filter decides on
+        // the event's own key only: a fake release reports the held state,
+        // so no modifier delta is lost by dropping the whole event.
         if (!impl_->detectable_autorepeat &&
             impl_->repeat_filter.ShouldDrop(event.xkey.keycode,
                                             event.type == KeyPress, NowMs())) {
             continue;  // synthetic auto-repeat release: drop it
         }
 
-        RawKeyEvent raw;
-        raw.vk = vk;
-        raw.is_down = event.type == KeyPress;
-        raw.injected = false;
-        raw.timestamp_ms = NowMs();
-
-        TrackerResult result;
-        {
-            std::lock_guard<std::mutex> lock(impl_->state_mutex);
-            result = impl_->tracker.Feed(raw);
+        // P1-1 (audit H1, +UP-N1/N16): X11 delivered only this key's events;
+        // synthesize the other chord participants from the state-mask delta
+        // (downs before the key so the chord is complete at its press, ups
+        // for modifiers that went away) and feed the whole sequence to the
+        // tracker so chords finally match - including the code-default
+        // Ctrl+Win PTT binding.
+        const std::vector<RawKeyEvent> sequence =
+            impl_->synthesis.OnKeyEvent(event.xkey.state, vk, event.type == KeyPress,
+                                        NowMs());
+        for (const RawKeyEvent& raw : sequence) {
+            TrackerResult result;
+            {
+                std::lock_guard<std::mutex> lock(impl_->state_mutex);
+                result = impl_->tracker.Feed(raw);
+            }
+            PushEvents(result.events);
+            // P1-1: PttRelease is the tracker's ResetChord marker - the
+            // chord's key state was forgotten, so the next event must
+            // re-synthesize every participant its state shows (without
+            // this, a repeated PTT cycle never matches again).
+            if (ContainsEngineEvent(result.events, EngineEventType::PttRelease)) {
+                impl_->synthesis.OnChordReset();
+            }
         }
-        PushEvents(result.events);
     }
 }
 
@@ -597,11 +589,30 @@ void LinuxHotkeyListener::HandleLearnEvent(void* display_ptr, const void* event_
                                            std::uint32_t keysym) {
     Display* display = static_cast<Display*>(display_ptr);
     const XEvent& event = *static_cast<const XEvent*>(event_ptr);
-    if (event.type != KeyPress || lwf::linuxkeys::IsModifierKeysym(keysym)) {
-        return;  // modifiers alone do not finish learning
+    // UP-N2 (learn-mode lockup): the pure decision table decides whether
+    // this event captures, cancels (Escape) or keeps learning; the timeout
+    // also cancels through the loop-side deadline check when nothing is
+    // pressed at all. Before this, the ONLY exit was a non-modifier
+    // KeyPress - so Escape was captured as the new binding and a hesitant
+    // user had every keystroke swallowed system-wide with no way out.
+    const bool is_escape = keysym == kLearnEscapeKeysym;
+    const LearnExit decision = EvaluateLearnEvent(
+        event.type == KeyPress, lwf::linuxkeys::IsModifierKeysym(keysym), is_escape,
+        NowMs(), impl_->learn_deadline_ms);
+    if (decision == LearnExit::Ignore) {
+        return;  // releases and modifier-only presses do not finish learning
+    }
+    if (decision == LearnExit::Cancel) {
+        CancelLearnMode(display, is_escape ? "learn mode: cancelled by Escape"
+                                          : "learn mode: timed out after 10 s; cancelled");
+        return;
     }
     impl_->learn_active = false;
     XUngrabKeyboard(display, CurrentTime);
+    // P1-1: learn mode consumed the whole keyboard; the state masks of the
+    // events it swallowed were never observed, so the synthesis must
+    // re-derive every modifier from the next event's state.
+    impl_->synthesis.OnChordReset();
 
     std::set<std::uint32_t> pressed;
     AddStateModifiers(event.xkey.state, pressed);
@@ -620,6 +631,34 @@ void LinuxHotkeyListener::HandleLearnEvent(void* display_ptr, const void* event_
         impl_->has_learned = true;
     }
     lwf::Log::Info("learn mode: captured " + binding.label);
+}
+
+// UP-N2 (learn-mode lockup): the cancel exit of learn mode. Releasing the
+// active keyboard grab IS "restore the normal grabs": the passive XGrabKey
+// chord grabs stay installed the whole time (an active keyboard grab merely
+// shadows them), so they take effect again the moment the grab is released.
+// The synthesis reset mirrors the capture path: learn mode swallowed every
+// keystroke, so the previous-state mask is stale either way. A toast for the
+// timeout is deliberately NOT attempted here: LinuxNotifier::Notify blocks
+// on the notify-send child (the runner enforces a wall-clock timeout of up
+// to 5 s) and this worker is the thread that must release the keyboard -
+// the toast is recorded as follow-up for the engine/bridge layer, which owns
+// the notifier.
+void LinuxHotkeyListener::CancelLearnMode(void* display_ptr, const char* log_line) {
+    Display* display = static_cast<Display*>(display_ptr);
+    impl_->learn_active = false;
+    XUngrabKeyboard(display, CurrentTime);
+    // UP-N2: Xlib does not flush a request that needs no reply, and the
+    // poll(2) below waits for input only - without this XSync the ungrab
+    // sits in the output buffer until the next event forces a flush, and
+    // the FIRST keystroke after the timeout cancel is still routed to the
+    // learn-mode grab (probe-verified: it fed the tracker a phantom
+    // modifier-down whose release escaped to the root, and the next chord
+    // hold synthesized a spurious double-tap Toggle). XSync flushes AND
+    // confirms, so the keyboard is really back when this returns.
+    XSync(display, False);
+    impl_->synthesis.OnChordReset();
+    lwf::Log::Info(log_line);
 }
 
 void LinuxHotkeyListener::PushEvents(const std::vector<EngineEvent>& events) {

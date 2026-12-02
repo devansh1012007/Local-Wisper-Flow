@@ -48,6 +48,66 @@ TEST_CASE("keysym to core vk: named keys and function keys") {
     CHECK(KeysymToCoreVk(XK_F1 + 23) == kVkF1 + 23);
 }
 
+TEST_CASE("keysym to core vk: VK-colliding ASCII never aliases a named key") {
+    // P1-11 (audit M9): the core speaks Windows VK codes, so the ASCII
+    // passthrough folded punctuation onto real VK meanings: '-' onto
+    // VK_INSERT, '[' onto VK_LWIN (Win), '#$%&'(' onto End/Home/arrows,
+    // '.' onto VK_DELETE. A punctuation hotkey silently aliased a different
+    // physical key; each colliding keysym now maps to Unknown instead.
+    struct Collision {
+        std::uint32_t punct;
+        std::uint32_t named;  // the named keysym that owns the same byte value
+    };
+    const Collision collisions[] = {
+        {0x23, XK_End},       // '#' vs VK_END
+        {0x24, XK_Home},     // '$' vs VK_HOME
+        {0x25, 0xff51},      // '%' vs VK_LEFT (XK_Left)
+        {0x26, 0xff52},      // '&' vs VK_UP (XK_Up)
+        {0x27, 0xff53},      // '\'' vs VK_RIGHT (XK_Right)
+        {0x28, 0xff54},     // '(' vs VK_DOWN (XK_Down)
+        {0x2D, XK_Insert},   // '-' vs VK_INSERT
+        {0x2E, XK_Delete},   // '.' vs VK_DELETE
+        {0x5B, XK_Super_L},  // '[' vs VK_LWIN (Win)
+    };
+    for (const Collision& collision : collisions) {
+        CAPTURE(collision.punct);
+        CAPTURE(collision.named);
+        CHECK(KeysymToCoreVk(collision.punct) == 0);
+        CHECK(KeysymToCoreVk(collision.named) != 0);
+        CHECK(KeysymToCoreVk(collision.punct) != KeysymToCoreVk(collision.named));
+    }
+    // '\' and ']' collide with VK_RWIN/VK_APPS, keys no X11 keysym in the
+    // vocabulary owns; they still must not pass through as ASCII.
+    CHECK(KeysymToCoreVk(0x5C) == 0);
+    CHECK(KeysymToCoreVk(0x5D) == 0);
+    // The named keys keep their VK byte values.
+    CHECK(KeysymToCoreVk(XK_End) == 0x23);
+    CHECK(KeysymToCoreVk(XK_Home) == 0x24);
+    CHECK(KeysymToCoreVk(XK_Insert) == 0x2D);
+    CHECK(KeysymToCoreVk(XK_Delete) == 0x2E);
+    CHECK(KeysymToCoreVk(XK_Super_L) == kVkWin);
+    // Non-colliding punctuation still passes through.
+    CHECK(KeysymToCoreVk(0x2C) == 0x2C);
+    CHECK(KeysymToCoreVk(0x30) == 0x30);
+    CHECK(KeysymToCoreVk(0x5F) == 0x5F);
+    // Inverse-table consistency for the excluded codes (mirrors
+    // kVkCollidingAsciiCodes in LinuxKeysym.h): a real VK decodes back
+    // through its NAMED keysym (never through the ASCII byte), and the VKs
+    // no key owns (RWIN/APPS) map to 0 like every unknown VK.
+    const std::uint32_t colliding_codes[] = {0x23, 0x24, 0x25, 0x26, 0x27, 0x28,
+                                             0x2D, 0x2E, 0x5B, 0x5C, 0x5D};
+    for (const std::uint32_t code : colliding_codes) {
+        CAPTURE(code);
+        const std::uint32_t keysym = CoreVkToKeysym(code);
+        if (keysym != 0) {
+            CHECK(keysym != code);  // named keysym, not the ASCII passthrough
+            CHECK(KeysymToCoreVk(keysym) == code);
+        }
+    }
+    CHECK(CoreVkToKeysym(0x5C) == 0);
+    CHECK(CoreVkToKeysym(0x5D) == 0);
+}
+
 TEST_CASE("core vk to keysym round trips for the tracker-relevant set") {
     const std::uint32_t vks[] = {kVkCtrl, kVkShift, kVkAlt, kVkWin, 0x1B, 0x09, 0x2D};
     for (const std::uint32_t vk : vks) {

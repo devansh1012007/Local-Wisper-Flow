@@ -6,9 +6,11 @@
 #include <dirent.h>
 #include <fcntl.h>
 #include <poll.h>
+#include <sys/ioctl.h>
 #include <sys/stat.h>
 #include <unistd.h>
 
+#include <cctype>
 #include <cerrno>
 #include <chrono>
 #include <cstring>
@@ -33,13 +35,83 @@ struct InputEvent {
 constexpr std::uint16_t kEvSyn = 0x00;
 constexpr std::uint16_t kEvKey = 0x01;
 
-constexpr int kMaxDevices = 8;          // keyboards rarely exceed a handful
 constexpr int kPollTimeoutMs = 100;
+
+// P1-4: EVIOCGBIT(ev, len) request number, pinned locally like the constants
+// above. Kernel formula (linux/input.h): _IOC(_IOC_READ=2, 'E'=0x45,
+// 0x20 + ev, len) with the asm-generic bit layout every Ubuntu 24.04
+// target uses (dir<<30 | size<<16 | type<<8 | nr). The tests static_assert
+// the formula against the real kernel header, so ABI drift is caught there.
+constexpr unsigned EvdevIocgbitRequest(unsigned ev, unsigned len) {
+    return (2u << 30) | ((len & 0x3fffu) << 16) | (0x45u << 8) | ((0x20u + ev) & 0xffu);
+}
+
+// P1-4: frozen sizes for the two EVIOCGBIT probes: EV_MAX = 0x1f types (32
+// bits) and KEY_MAX = 0x2ff codes (768 bits).
+constexpr std::size_t kEvdevTypeBitmapBytes = 4;
+constexpr std::size_t kEvdevKeyBitmapBytes = 96;
 
 std::int64_t NowMs() {
     return std::chrono::duration_cast<std::chrono::milliseconds>(
                std::chrono::steady_clock::now().time_since_epoch())
         .count();
+}
+
+// P1-4: natural (numeric) ordering of device node paths: digit runs compare
+// numerically, everything else lexically, so event2 < event10 (the old
+// lexical std::sort put event10 first and could cut event2 off the cap).
+bool NaturalLess(const std::string& a, const std::string& b) {
+    std::size_t i = 0;
+    std::size_t j = 0;
+    while (i < a.size() && j < b.size()) {
+        const bool a_digit = std::isdigit(static_cast<unsigned char>(a[i])) != 0;
+        const bool b_digit = std::isdigit(static_cast<unsigned char>(b[j])) != 0;
+        if (!a_digit || !b_digit) {
+            if (a[i] != b[j]) {
+                return static_cast<unsigned char>(a[i]) <
+                       static_cast<unsigned char>(b[j]);
+            }
+            ++i;
+            ++j;
+            continue;
+        }
+        // Both runs start here; compare them numerically (leading zeros
+        // stripped, then by length, then lexically for equal lengths).
+        std::size_t a_end = i;
+        std::size_t b_end = j;
+        while (a_end < a.size() && std::isdigit(static_cast<unsigned char>(a[a_end])) != 0) {
+            ++a_end;
+        }
+        while (b_end < b.size() && std::isdigit(static_cast<unsigned char>(b[b_end])) != 0) {
+            ++b_end;
+        }
+        std::size_t a_begin = i;
+        std::size_t b_begin = j;
+        while (a_begin + 1 < a_end && a[a_begin] == '0') {
+            ++a_begin;
+        }
+        while (b_begin + 1 < b_end && b[b_begin] == '0') {
+            ++b_begin;
+        }
+        const std::size_t a_len = a_end - a_begin;
+        const std::size_t b_len = b_end - b_begin;
+        if (a_len != b_len) {
+            return a_len < b_len;
+        }
+        const int run_cmp = a.compare(a_begin, a_len, b, b_begin, b_len);
+        if (run_cmp != 0) {
+            return run_cmp < 0;
+        }
+        // Equal numeric value: fewer leading zeros first keeps the order
+        // total; then continue past the runs.
+        if ((a_end - i) != (b_end - j)) {
+            return (a_end - i) < (b_end - j);
+        }
+        i = a_end;
+        j = b_end;
+    }
+    // A strict prefix sorts first ("event2" before "event2-mouse").
+    return (a.size() - i) < (b.size() - j);
 }
 
 std::vector<std::string> ListEventDevices() {
@@ -55,18 +127,61 @@ std::vector<std::string> ListEventDevices() {
         }
     }
     ::closedir(dir);
-    std::sort(devices.begin(), devices.end());
+    // No sort here on purpose: SelectEvdevDevices owns the ordering now and
+    // sorts NATURALLY (the old lexical sort here was the event10-before-event2
+    // bug, P1-4).
     return devices;
 }
 
+// P1-4 (audit H7, +UP-N6): the daemon's capability probe. A device qualifies
+// only when EVIOCGBIT(0) says it carries EV_KEY AND EVIOCGBIT(EV_KEY) exposes
+// at least one usable KEY_* code. Mice and touchpads also carry EV_KEY, but
+// only with BTN_* button codes, so the second check filters them out.
+bool EvdevDeviceIsKeyboard(const std::string& path, std::string& exclude_reason) {
+    const int fd = ::open(path.c_str(), O_RDONLY | O_NONBLOCK | O_CLOEXEC);
+    if (fd < 0) {
+        exclude_reason = std::string("open failed: ") + std::strerror(errno);
+        return false;
+    }
+    unsigned char type_bits[kEvdevTypeBitmapBytes] = {};
+    if (::ioctl(fd, EvdevIocgbitRequest(0, sizeof(type_bits)), type_bits) < 0) {
+        ::close(fd);
+        exclude_reason = "EVIOCGBIT(0) failed: " + std::string(std::strerror(errno));
+        return false;
+    }
+    if ((type_bits[kEvKey / 8] & (1u << (kEvKey % 8))) == 0) {
+        ::close(fd);
+        exclude_reason = "no EV_KEY capability";
+        return false;
+    }
+    unsigned char key_bits[kEvdevKeyBitmapBytes] = {};
+    if (::ioctl(fd, EvdevIocgbitRequest(kEvKey, sizeof(key_bits)), key_bits) < 0) {
+        ::close(fd);
+        exclude_reason =
+            "EVIOCGBIT(EV_KEY) failed: " + std::string(std::strerror(errno));
+        return false;
+    }
+    ::close(fd);
+    if (!EvdevKeyBitsIndicateKeyboard(key_bits, sizeof(key_bits))) {
+        exclude_reason = "EV_KEY has no KEY_* codes (buttons only)";
+        return false;
+    }
+    return true;
+}
+
 // The device-open step the worker also re-runs when every fd died and the
-// poller rescans (P0-6: unplug must not kill the backend for good).
+// poller rescans (P0-6: unplug must not kill the backend for good). P1-4:
+// candidates come from the capability-filtered, naturally ordered, capped
+// selection; every excluded device is logged with its reason (once per
+// scan, because this runs once per scan).
 std::vector<int> OpenEventDevices() {
+    const EvdevDeviceSelection selection =
+        SelectEvdevDevices(ListEventDevices(), EvdevDeviceIsKeyboard, kEvdevMaxDevices);
+    for (const std::string& line : selection.excluded) {
+        lwf::Log::Info("evdev hotkey: " + line);
+    }
     std::vector<int> fds;
-    for (const std::string& device : ListEventDevices()) {
-        if (fds.size() >= static_cast<std::size_t>(kMaxDevices)) {
-            break;
-        }
+    for (const std::string& device : selection.accepted) {
         const int fd = ::open(device.c_str(), O_RDONLY | O_NONBLOCK | O_CLOEXEC);
         if (fd >= 0) {
             fds.push_back(fd);
@@ -77,6 +192,49 @@ std::vector<int> OpenEventDevices() {
 }
 
 }  // namespace
+
+// P1-4 (audit H7, +UP-N6): pure device selection (see the header for the
+// contract): natural ordering, injected capability probe, cap counted after
+// filtering, one excluded-reason line per rejected candidate. Cap-reached
+// devices are excluded without probing them.
+EvdevDeviceSelection SelectEvdevDevices(std::vector<std::string> paths,
+                                         const EvdevCapabilityProbe& is_keyboard,
+                                         std::size_t max_devices) {
+    EvdevDeviceSelection selection;
+    std::sort(paths.begin(), paths.end(), NaturalLess);
+    for (std::string& path : paths) {
+        if (selection.accepted.size() >= max_devices) {
+            selection.excluded.push_back(
+                path + ": excluded: device cap reached (" +
+                std::to_string(max_devices) + " keyboard devices already accepted)");
+            continue;
+        }
+        std::string reason;
+        if (is_keyboard && !is_keyboard(path, reason)) {
+            if (reason.empty()) {
+                reason = "not a keyboard";
+            }
+            selection.excluded.push_back(path + ": excluded: " + reason);
+            continue;
+        }
+        selection.accepted.push_back(std::move(path));
+    }
+    return selection;
+}
+
+// P1-4: KEY_* codes are 1..0xFF (below BTN_MISC = 0x100, i.e. the first 32
+// bytes of the EV_KEY bitmap). A non-zero byte there means the device emits
+// real keyboard keys; BTN_LEFT (0x110) lives in byte 34 and never counts.
+bool EvdevKeyBitsIndicateKeyboard(const unsigned char* key_bits, std::size_t bytes) {
+    constexpr std::size_t kBtnMiscByte = 0x100 / 8;  // 32
+    const std::size_t usable = std::min(bytes, kBtnMiscByte);
+    for (std::size_t byte = 0; byte < usable; ++byte) {
+        if (key_bits[byte] != 0) {
+            return true;
+        }
+    }
+    return false;
+}
 
 // P0-6 (audit H8): the poll-step core, extracted so the fd set is
 // injectable. Dead fds are closed and dropped; an empty set rescans via
@@ -194,12 +352,13 @@ LinuxHotkeyEvdev::~LinuxHotkeyEvdev() {
 }
 
 bool LinuxHotkeyEvdev::DevicesAvailable() {
-    for (const std::string& device : ListEventDevices()) {
-        if (::access(device.c_str(), R_OK) == 0) {
-            return true;
-        }
-    }
-    return false;
+    // P1-4: "available" means a keyboard-capable device would be selected —
+    // the same capability probe the open path uses, so a box where only a
+    // mouse is readable reports evdev as unavailable (Start would throw
+    // anyway).
+    const EvdevDeviceSelection selection =
+        SelectEvdevDevices(ListEventDevices(), EvdevDeviceIsKeyboard, kEvdevMaxDevices);
+    return !selection.accepted.empty();
 }
 
 void LinuxHotkeyEvdev::Start() {

@@ -78,6 +78,18 @@ std::string LowerAscii(std::string text) {
     return text;
 }
 
+// P1-11 (audit M9): true when this byte value inside 0x20..0x5F is a real
+// Windows VK constant (see kVkCollidingAsciiCodes), so it must not be used
+// as plain printable ASCII in either direction.
+bool CollidesWithVkConstant(std::uint32_t code) {
+    for (const std::uint32_t colliding : kVkCollidingAsciiCodes) {
+        if (colliding == code) {
+            return true;
+        }
+    }
+    return false;
+}
+
 }  // namespace
 
 std::uint32_t KeysymToCoreVk(std::uint32_t keysym) {
@@ -133,8 +145,11 @@ std::uint32_t KeysymToCoreVk(std::uint32_t keysym) {
     }
     // Printable ASCII and F1..F24 coincide with the core VK encoding. X11
     // reports letters as lowercase keysyms (XK_a = 0x61); the core uses the
-    // Windows VK convention of uppercase, so fold a-z up to A-Z.
-    if (keysym >= 0x20 && keysym <= 0x5F) {
+    // Windows VK convention of uppercase, so fold a-z up to A-Z. The
+    // VK-colliding values (P1-11) fall through to Unknown: their ASCII
+    // meaning would alias a real VK ('-' was Insert, '[' was Win, the
+    // arrows were % & ' ( ).
+    if (keysym >= 0x20 && keysym <= 0x5F && !CollidesWithVkConstant(keysym)) {
         return keysym;
     }
     if (keysym >= 0x61 && keysym <= 0x7A) {
@@ -208,7 +223,13 @@ std::uint32_t CoreVkToKeysym(std::uint32_t vk) {
         default:
             break;
     }
-    if ((vk >= 0x20 && vk <= 0x5F) || (vk >= kVkF1 && vk < kVkF1 + 24)) {
+    // P1-11: the colliding codes never fold as ASCII in the inverse
+    // direction either. The real VKs among them (End/Home/arrows/Insert/
+    // Delete/Win) are handled by the switch above via their named keysym;
+    // VK_RWIN/VK_APPS own no key in this vocabulary, so they stay 0 like
+    // every unknown VK.
+    if ((vk >= 0x20 && vk <= 0x5F && !CollidesWithVkConstant(vk)) ||
+        (vk >= kVkF1 && vk < kVkF1 + 24)) {
         return vk;
     }
     return 0;

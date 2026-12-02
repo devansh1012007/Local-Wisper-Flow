@@ -1,0 +1,41 @@
+Wed Dec  2 05:46:34 UTC 2026
+HEAD: 25ef5e5 + P1-11 fix (working tree)
+
+=== RED (see p1-11-red.txt) ===
+the new "VK-colliding ASCII never aliases a named key" case failed at HEAD
+with the concrete collisions: 24 of 61 assertions failed ('-' 0x2D ==
+XK_Insert's VK, '[' 0x5B == XK_Super_L's, '#$%&'(' == End/Home/arrows,
+'.' == Delete ...); it passes after the fix (57/57).
+
+=== G1 BUILD (-j2, warning count must be 0) ===
+warning count: 0
+[100%] Built target lwf_tests
+
+=== G2 CTEST ===
+100% tests passed out of 1
+Total Test time (real) =   6.43 sec
+
+=== full doctest suite ===
+[doctest] test cases:   282 |  282 passed | 0 failed | 0 skipped
+[doctest] assertions: 10737 | 10737 passed | 0 failed |
+
+=== new test case (targeted run) ===
+[doctest] test cases:  1 |  1 passed | 0 failed | 281 skipped
+[doctest] assertions: 57 | 57 passed | 0 failed |
+
+=== G4 HYGIENE ===
+hygiene: OK
+
+=== PRIVACY ===
+no-network: OK
+
+=== G3 zig ===
+pending (no zig on this box)
+
+=== G5 config v0 ===
+green (in suite; 282/282 pass above)
+
+=== manual-check ===
+no: pure table change; behavior of named keys verified by the suite, the
+excluded punctuation needs a live X session to observe learn mode dropping
+'-'/'[' (covered by the pure assertions instead).

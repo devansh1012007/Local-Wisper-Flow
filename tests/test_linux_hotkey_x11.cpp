@@ -4,6 +4,12 @@
 
 #include <poll.h>
 
+#include <algorithm>
+#include <cstdint>
+#include <set>
+#include <string>
+#include <vector>
+
 // P0-7 (audit H6, +UP-N3/N4): fd-set hygiene for the X connection. The
 // listener's poll loop used to check only POLLIN, so POLLERR/POLLHUP on the
 // X socket meant an instant-return poll forever (100% CPU) and a lost X
@@ -53,4 +59,337 @@ TEST_CASE("x io error exit code is distinctive and nonzero") {
     CHECK(kXIoErrorExitCode != 2);
     CHECK(kXIoErrorExitCode != 127);
     CHECK((kXIoErrorExitCode < 128 || kXIoErrorExitCode > 192));
+}
+
+// P1-1 (audit H1, +UP-N1/N16): chord synthesis. X11 delivers events only
+// for the grabbed key; a chord's other participants never arrive as their
+// own events, so the portable tracker (which needs every binding key down)
+// never matched a chord, and the code-default Ctrl+Win PTT binding was
+// dead on X11. The translation below derives modifier press/release events
+// from the state-mask delta between consecutive key events so the tracker
+// observes a coherent chord press/release stream.
+
+TEST_CASE("state delta translation synthesizes a down for a newly held modifier") {
+    // A Win press arrives while Ctrl is held: Ctrl was never delivered as
+    // its own event (only Win is grabbed, under Control), so the delta must
+    // synthesize the Ctrl down BEFORE the Win press for the chord to match
+    // at the Win press.
+    const std::vector<RawKeyEvent> seq =
+        TranslateXKeyEvent(0, kX11ControlMask, HotkeyBinding::kWin, true, 1000);
+    REQUIRE(seq.size() == 2);
+    CHECK(seq[0].vk == HotkeyBinding::kCtrl);
+    CHECK(seq[0].is_down);
+    CHECK(seq[1].vk == HotkeyBinding::kWin);
+    CHECK(seq[1].is_down);
+}
+
+TEST_CASE("state delta translation synthesizes an up for a released modifier") {
+    // Ctrl was down at the previous event and is absent from this event's
+    // state: the delta must synthesize the Ctrl release before the event's
+    // own key press.
+    const std::vector<RawKeyEvent> seq =
+        TranslateXKeyEvent(kX11ControlMask, 0, HotkeyBinding::kWin, true, 1000);
+    REQUIRE(seq.size() == 2);
+    CHECK(seq[0].vk == HotkeyBinding::kCtrl);
+    CHECK_FALSE(seq[0].is_down);
+    CHECK(seq[1].vk == HotkeyBinding::kWin);
+    CHECK(seq[1].is_down);
+}
+
+TEST_CASE("state delta translation emits no duplicates when unchanged") {
+    // Win release while Ctrl is still held: the state (prior to the event)
+    // equals the previous state, so only the event's own key is fed.
+    const std::vector<RawKeyEvent> seq = TranslateXKeyEvent(
+        kX11ControlMask, kX11ControlMask, HotkeyBinding::kWin, false, 1000);
+    REQUIRE(seq.size() == 1);
+    CHECK(seq[0].vk == HotkeyBinding::kWin);
+    CHECK_FALSE(seq[0].is_down);
+}
+
+TEST_CASE("state delta translation ignores lock bits in the state mask") {
+    // CapsLock (Lock) and NumLock (Mod2) toggling between events must not
+    // synthesize anything: only Shift/Ctrl/Mod1/Mod4 are tracked modifiers.
+    const std::vector<RawKeyEvent> seq =
+        TranslateXKeyEvent(0, kX11LockMask | kX11Mod2Mask, 0x41, true, 1000);
+    REQUIRE(seq.size() == 1);
+    CHECK(seq[0].vk == 0x41);
+    CHECK(seq[0].is_down);
+}
+
+TEST_CASE("state delta translation drops the event key's own down on its release") {
+    // A release event's prior state still contains its own modifier bit
+    // (the key was down immediately prior), so the delta wants to synthesize
+    // a Win down right before the real Win up - pointless noise; the down
+    // must be skipped and only the release fed.
+    const std::vector<RawKeyEvent> seq = TranslateXKeyEvent(
+        kX11ControlMask, kX11ControlMask | kX11Mod4Mask, HotkeyBinding::kWin, false, 1000);
+    REQUIRE(seq.size() == 1);
+    CHECK(seq[0].vk == HotkeyBinding::kWin);
+    CHECK_FALSE(seq[0].is_down);
+}
+
+TEST_CASE("state delta translation keeps modifier deltas for unmapped event keys") {
+    // Even when the event's own keysym has no core VK (0), the modifier
+    // delta still feeds the tracker so chord state stays coherent.
+    const std::vector<RawKeyEvent> seq =
+        TranslateXKeyEvent(0, kX11ControlMask, 0, true, 1000);
+    REQUIRE(seq.size() == 1);
+    CHECK(seq[0].vk == HotkeyBinding::kCtrl);
+    CHECK(seq[0].is_down);
+}
+
+TEST_CASE("state delta translation expands Mod1 to both Alt codes") {
+    // Mod1 carries no side information: like the learn-mode capture path,
+    // synthesis feeds the generic Alt plus the left code, then the event.
+    const std::vector<RawKeyEvent> seq =
+        TranslateXKeyEvent(0, kX11Mod1Mask, HotkeyBinding::kCtrl, true, 1000);
+    REQUIRE(seq.size() == 3);
+    CHECK(seq[0].vk == HotkeyBinding::kAlt);
+    CHECK(seq[0].is_down);
+    CHECK(seq[1].vk == lwf::linuxkeys::kVkLeftAlt);
+    CHECK(seq[1].is_down);
+    CHECK(seq[2].vk == HotkeyBinding::kCtrl);
+    CHECK(seq[2].is_down);
+}
+
+namespace {
+
+// One X key event as the daemon observes it: the state mask plus the
+// event's own key. Mirrors what HandlePendingEvents feeds the synthesis.
+struct ObservedXEvent {
+    unsigned int state;
+    std::uint32_t vk;
+    bool is_down;
+};
+
+// Feeds the observed X stream through the synthesis state machine and the
+// tracker exactly like HandlePendingEvents does: every synthesized event
+// goes to tracker.Feed, and a PttRelease (the tracker's ResetChord marker)
+// drops the previous-state mask so the next event re-synthesizes every
+// participant its state shows. Steps are 500 ms so consecutive cycle
+// presses land outside the tracker's 400 ms double-tap window (a second
+// cycle inside the window legitimately emits Toggle, not PttPress).
+std::vector<EngineEventType> FeedObservedXEvents(HotkeyTracker& tracker,
+                                                 X11ModifierStateTracker& synthesis,
+                                                 const std::vector<ObservedXEvent>& events,
+                                                 std::int64_t start_ms) {
+    std::vector<EngineEventType> emitted;
+    std::int64_t now = start_ms;
+    for (const ObservedXEvent& observed : events) {
+        const std::vector<RawKeyEvent> sequence =
+            synthesis.OnKeyEvent(observed.state, observed.vk, observed.is_down, now);
+        for (const RawKeyEvent& raw : sequence) {
+            const TrackerResult result = tracker.Feed(raw);
+            for (const EngineEvent& engine_event : result.events) {
+                emitted.push_back(engine_event.type);
+            }
+            if (ContainsEngineEvent(result.events, EngineEventType::PttRelease)) {
+                synthesis.OnChordReset();
+            }
+        }
+        now += 500;
+    }
+    return emitted;
+}
+
+std::string JoinTypes(const std::vector<EngineEventType>& types) {
+    std::string joined;
+    for (const EngineEventType type : types) {
+        if (!joined.empty()) {
+            joined += ",";
+        }
+        switch (type) {
+            case EngineEventType::PttPress: joined += "PttPress"; break;
+            case EngineEventType::PttRelease: joined += "PttRelease"; break;
+            case EngineEventType::Toggle: joined += "Toggle"; break;
+            case EngineEventType::Cancel: joined += "Cancel"; break;
+            case EngineEventType::CommandMode: joined += "CommandMode"; break;
+            case EngineEventType::PasteLast: joined += "PasteLast"; break;
+            case EngineEventType::Quit: joined += "Quit"; break;
+        }
+    }
+    return joined;
+}
+
+}  // namespace
+
+TEST_CASE("synthesized x11 stream completes ctrl+win PTT holds across repeat cycles") {
+    HotkeyTracker tracker;
+    const auto ptt = HotkeyBinding::Parse("Ctrl+Win", BindingRole::PushToTalk);
+    REQUIRE(ptt.has_value());
+    tracker.SetBindings({*ptt});
+    X11ModifierStateTracker synthesis;
+
+    SUBCASE("win pressed first, ctrl observed; releases in reverse order") {
+        // The user presses Win first (its press is NEVER delivered: the Win
+        // grab needs Control), then Ctrl (delivered: the Ctrl grab needs
+        // Mod4=Win down). Two full cycles so the second cycle proves the
+        // previous-state reset after the tracker's chord reset.
+        const std::vector<ObservedXEvent> events = {
+            {kX11Mod4Mask, HotkeyBinding::kCtrl, true},
+            {kX11ControlMask | kX11Mod4Mask, HotkeyBinding::kCtrl, false},
+            {kX11Mod4Mask, HotkeyBinding::kWin, false},
+            {kX11Mod4Mask, HotkeyBinding::kCtrl, true},
+            {kX11ControlMask | kX11Mod4Mask, HotkeyBinding::kCtrl, false},
+            {kX11Mod4Mask, HotkeyBinding::kWin, false},
+        };
+        const auto emitted = FeedObservedXEvents(tracker, synthesis, events, 1'000'000);
+        CHECK(JoinTypes(emitted) == "PttPress,PttRelease,PttPress,PttRelease");
+    }
+
+    SUBCASE("ctrl pressed first, win observed; releases in the same order") {
+        // The user presses Ctrl first (undelivered: the Ctrl grab needs
+        // Win), then Win (delivered: the Win grab needs Control).
+        const std::vector<ObservedXEvent> events = {
+            {kX11ControlMask, HotkeyBinding::kWin, true},
+            {kX11ControlMask | kX11Mod4Mask, HotkeyBinding::kWin, false},
+            {kX11ControlMask, HotkeyBinding::kCtrl, false},
+            {kX11ControlMask, HotkeyBinding::kWin, true},
+            {kX11ControlMask | kX11Mod4Mask, HotkeyBinding::kWin, false},
+            {kX11ControlMask, HotkeyBinding::kCtrl, false},
+        };
+        const auto emitted = FeedObservedXEvents(tracker, synthesis, events, 2'000'000);
+        CHECK(JoinTypes(emitted) == "PttPress,PttRelease,PttPress,PttRelease");
+    }
+}
+
+// P1-2 (audit H2, decision D-6 = YES): the cancel key (Escape by default)
+// used to be grabbed unconditionally for the whole daemon uptime, so Escape
+// was swallowed system-wide even while idle - no other application could
+// use it. The grab plan below is a pure function of (bindings, armed):
+// cancel-role bindings join the grab set only while armed (the engine is
+// recording/armed and can act on a cancel); every other binding is grabbed
+// identically in both states.
+namespace {
+
+// Deterministic injective keysym -> keycode stand-in (identity): the planner
+// only needs distinct keycodes; 0 stays reserved for "no keycode here".
+std::uint32_t IdentityKeycode(std::uint32_t keysym) { return keysym; }
+
+std::vector<std::string> GrabSignatures(const std::vector<X11KeyGrab>& grabs,
+                                        std::uint32_t skip_keycode) {
+    std::vector<std::string> signatures;
+    for (const X11KeyGrab& grab : grabs) {
+        if (grab.keycode == skip_keycode) {
+            continue;
+        }
+        signatures.push_back(std::to_string(grab.keycode) + ":" +
+                              std::to_string(grab.modifiers));
+    }
+    std::sort(signatures.begin(), signatures.end());
+    return signatures;
+}
+
+}  // namespace
+
+TEST_CASE("grab plan holds the cancel key only while armed (D-6)") {
+    std::vector<Binding> bindings;
+    const auto ptt = HotkeyBinding::Parse("Ctrl+Win", BindingRole::PushToTalk);
+    const auto cancel = HotkeyBinding::Parse("Escape", BindingRole::Cancel);
+    const auto command = HotkeyBinding::Parse("F13", BindingRole::CommandMode);
+    REQUIRE(ptt.has_value());
+    REQUIRE(cancel.has_value());
+    REQUIRE(command.has_value());
+    bindings.push_back(*ptt);
+    bindings.push_back(*cancel);
+    bindings.push_back(*command);
+
+    const std::uint32_t escape_keycode = IdentityKeycode(lwf::linuxkeys::XK_Escape);
+    const std::vector<X11KeyGrab> idle = PlanX11Grabs(bindings, false, IdentityKeycode);
+    const std::vector<X11KeyGrab> armed = PlanX11Grabs(bindings, true, IdentityKeycode);
+
+    SUBCASE("idle: the cancel keycode is not grabbed - Escape stays free") {
+        for (const X11KeyGrab& grab : idle) {
+            CHECK(grab.keycode != escape_keycode);
+        }
+        CHECK_FALSE(idle.empty());  // the other bindings still are
+    }
+
+    SUBCASE("armed: the cancel keycode is grabbed (all lock combos)") {
+        int escape_grabs = 0;
+        for (const X11KeyGrab& grab : armed) {
+            if (grab.keycode == escape_keycode) {
+                ++escape_grabs;
+            }
+        }
+        CHECK(escape_grabs == 4);  // 0, Lock, Mod2, Lock|Mod2
+    }
+
+    SUBCASE("all non-cancel keys are unaffected by the armed state") {
+        CHECK(GrabSignatures(idle, escape_keycode) ==
+              GrabSignatures(armed, escape_keycode));
+    }
+}
+
+TEST_CASE("grab plan keeps chords under every lock combination") {
+    std::vector<Binding> bindings;
+    const auto ptt = HotkeyBinding::Parse("Ctrl+Win", BindingRole::PushToTalk);
+    REQUIRE(ptt.has_value());
+    bindings.push_back(*ptt);
+    const std::vector<X11KeyGrab> grabs = PlanX11Grabs(bindings, false, IdentityKeycode);
+    // Ctrl+Win is modifiers-only: each participant is grabbed under the
+    // other's mask, each under all four lock combinations.
+    REQUIRE(grabs.size() == 8);
+    std::set<unsigned int> win_masks;
+    std::set<unsigned int> ctrl_masks;
+    for (const X11KeyGrab& grab : grabs) {
+        if (grab.keycode == IdentityKeycode(lwf::linuxkeys::XK_Super_L)) {
+            win_masks.insert(grab.modifiers & ~kX11LockMask & ~kX11Mod2Mask);
+        }
+        if (grab.keycode == IdentityKeycode(lwf::linuxkeys::XK_Control_L)) {
+            ctrl_masks.insert(grab.modifiers & ~kX11LockMask & ~kX11Mod2Mask);
+        }
+    }
+    // Base masks survive the lock bits: Win under Control, Ctrl under Mod4.
+    REQUIRE(win_masks.size() == 1);
+    REQUIRE(ctrl_masks.size() == 1);
+    CHECK(*win_masks.begin() == kX11ControlMask);
+    CHECK(*ctrl_masks.begin() == kX11Mod4Mask);
+}
+
+// UP-N2 (learn-mode lockup): learn mode XGrabKeyboards the WHOLE keyboard
+// and exited only on a non-modifier KeyPress. A hesitant user had every
+// keystroke swallowed system-wide with no cancel and no timeout - and
+// Escape itself was captured as the new binding instead of cancelling. The
+// pure decision table below restores the exits: Escape always cancels, the
+// 10 s deadline cancels (even with nothing pressed - the loop checks the
+// same predicate between events), a non-modifier KeyPress captures, and
+// modifiers alone never exit.
+TEST_CASE("learn exit predicate: escape cancels, timeout cancels, key captures, modifiers never") {
+    const std::int64_t start = 1'000'000;
+    const std::int64_t deadline = start + kLearnModeTimeoutMs;
+
+    // Documented budget: 10 s auto-cancel.
+    CHECK(kLearnModeTimeoutMs == 10'000);
+
+    // Escape ALWAYS exits as a cancel, press or release - it never becomes
+    // the learned binding (the swallowed-keyboard regression). The decision
+    // is on the event's own key, so held chord modifiers change nothing.
+    CHECK(EvaluateLearnEvent(true, false, true, start + 100, deadline) == LearnExit::Cancel);
+    CHECK(EvaluateLearnEvent(false, false, true, start + 100, deadline) == LearnExit::Cancel);
+
+    // Reaching the deadline exits as a cancel, timeout winning over a
+    // capture press that arrives too late.
+    CHECK(EvaluateLearnEvent(false, false, false, deadline, deadline) == LearnExit::Cancel);
+    CHECK(EvaluateLearnEvent(false, false, false, deadline + 1, deadline) ==
+          LearnExit::Cancel);
+    CHECK(EvaluateLearnEvent(true, false, false, deadline + 1, deadline) ==
+          LearnExit::Cancel);
+    CHECK(EvaluateLearnEvent(true, false, true, deadline + 1, deadline) ==
+          LearnExit::Cancel);
+    // One ms before the deadline a capture is still legitimate.
+    CHECK(EvaluateLearnEvent(true, false, false, deadline - 1, deadline) ==
+          LearnExit::Capture);
+
+    // A non-modifier KeyPress before the deadline captures (unchanged).
+    CHECK(EvaluateLearnEvent(true, false, false, start + 500, deadline) ==
+          LearnExit::Capture);
+
+    // Modifiers alone never exit: neither their presses nor their releases.
+    CHECK(EvaluateLearnEvent(true, true, false, start + 100, deadline) == LearnExit::Ignore);
+    CHECK(EvaluateLearnEvent(false, true, false, start + 100, deadline) == LearnExit::Ignore);
+    CHECK(EvaluateLearnEvent(true, true, false, start + 9'999, deadline) == LearnExit::Ignore);
+
+    // Releases of capture keys do not end the session either.
+    CHECK(EvaluateLearnEvent(false, false, false, start + 100, deadline) == LearnExit::Ignore);
 }

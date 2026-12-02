@@ -1,0 +1,32 @@
+Date: Wed Dec  2 05:14:01 UTC 2026
+P1-1 Xvfb chord-hold probe (audit H1, +UP-N1/N16) - daemon-level red->green
+
+Setup: Xvfb :97, light build, LWF_HOME=$(mktemp -d) with config.json
+{ "schema_version": 1, "hotkey_code": 0 }  # -> LoadBindings code default PTT = "Ctrl+Win" (D-8: kept)
+Daemon: DISPLAY=:97 LWF_HOME=$TMP ./build/local-wisper-flow --daemon
+Probe:  docs/agent-ops/20261202-ubuntu-prod-lb/probe/xtest_chord_hold_probe.c
+        gcc probe.c -I<sysroot>/usr/include -L<sysroot>/usr/lib/x86_64-linux-gnu -lX11 -lXtst
+        It presses Win then Ctrl (XTest), holds hold_ms, releases in reverse
+        order - the harder case where neither key's press reaches a client
+        on its own - and counts events delivered to the probe.
+
+=== RED (HEAD 7e90695, synthesis absent; probe driven against HEAD binary) ===
+daemon log: 'x11 hotkey: 12 grabs installed' (8 Ctrl+Win + 4 Escape)
+chord holds=2 hold_ms=1200 events_delivered_to_probe=0
+dictation cycles ("engine: dictation discarded: no speech detected"): 0
+-> chords never fire AND the grabbed keys are consumed (UP-N16: the user
+   loses the keystrokes and gets no dictation).
+
+=== GREEN (working tree with the P1-1 synthesis) ===
+daemon log: 'x11 hotkey: 12 grabs installed' + detectable auto-repeat enabled
+chord holds=2 hold_ms=1200 events_delivered_to_probe=0
+dictation cycles: 2  (exactly one per hold, incl. the second hold = the
+   repeat-cycle case that needs the previous-state reset after the
+   tracker's ResetChord)
+engine lines:
+2026-12-02 05:12:54 [INFO] engine: dictation discarded: no speech detected
+2026-12-02 05:12:55 [INFO] engine: dictation discarded: no speech detected
+
+Note: light build has no speech engine (E-01 degraded per P0-1), so each
+cycle surfaces as the engine's no-speech discard line - one line per
+completed PttPress/PttRelease hold.

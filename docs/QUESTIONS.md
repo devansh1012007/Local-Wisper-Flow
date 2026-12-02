@@ -112,3 +112,12 @@ evidence gathered so far.
    (plus the date + source in docs/UBUNTU_DEPS.md). The silero_vad.onnx pin is
    already set (tag v6.3 URL, sha256 computed from the official repo on
    2026-12-01; confirmation welcome, not required).
+
+11. D-8 default PTT binding (RESOLVED 2026-12-02, lane LB with P1-1): with modifier
+   synthesis landed, chords like Ctrl+Win actually work on X11, so the CODE
+   default stays "Ctrl+Win" (HotkeyBinding.cpp unchanged) per the plan's
+   preferred option. The shipped repo config.json already overrides it with
+   hotkey_code:165 (= Right Alt), which matches the spec 3.3 first-run
+   recommendation, so both surfaces are now honest: code default = functional
+   chord, shipped config = recommended single key. config.json handling was
+   deliberately not touched (packaging hygiene is another lane's file set).

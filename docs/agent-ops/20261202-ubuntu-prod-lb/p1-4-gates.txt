@@ -1,0 +1,39 @@
+Wed Dec  2 05:40:11 UTC 2026
+HEAD: 725b11a + P1-4 fix (working tree)
+
+=== RED (see p1-4-red.txt) ===
+the 5 new selection/bitmap cases failed to COMPILE at HEAD 725b11a (seam
+absent: EvdevDeviceSelection, SelectEvdevDevices, kEvdevMaxDevices,
+EvdevKeyBitsIndicateKeyboard); they pass after the fix.
+
+=== G1 BUILD (-j2, warning count must be 0) ===
+[100%] Built target lwf_tests   (no warnings emitted; incremental build)
+
+=== G2 CTEST ===
+100% tests passed out of 1
+Total Test time (real) =   6.42 sec
+
+=== full doctest suite ===
+[doctest] test cases:   281 |  281 passed | 0 failed | 0 skipped
+[doctest] assertions: 10680 | 10680 passed | 0 failed |
+
+=== new test cases (targeted run) ===
+[doctest] test cases:   5 |  5 passed | 0 failed | 276 skipped
+[doctest] assertions: 28 | 28 passed | 0 failed |
+
+=== G4 HYGIENE ===
+hygiene: OK
+
+=== PRIVACY ===
+no-network: OK
+
+=== G3 zig ===
+pending (no zig on this box)
+
+=== G5 config v0 ===
+green (in suite; 281/281 pass above)
+
+=== manual-check ===
+no: needs a real /dev/input with >8 event nodes (mixed mice/keyboards) to
+observe filtering + natural order live; sandbox /dev/input has no readable
+event nodes at all.
