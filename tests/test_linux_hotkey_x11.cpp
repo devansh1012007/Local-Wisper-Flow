@@ -164,11 +164,12 @@ struct ObservedXEvent {
 
 // Feeds the observed X stream through the synthesis state machine and the
 // tracker exactly like HandlePendingEvents does: every synthesized event
-// goes to tracker.Feed, and a PttRelease (the tracker's ResetChord marker)
-// drops the previous-state mask so the next event re-synthesizes every
-// participant its state shows. Steps are 500 ms so consecutive cycle
-// presses land outside the tracker's 400 ms double-tap window (a second
-// cycle inside the window legitimately emits Toggle, not PttPress).
+// goes to tracker.Feed, and a chord reset (the tracker's ResetChord marker
+// for ANY role, reported as TrackerResult::chord_reset) drops the
+// previous-state mask so the next event re-synthesizes every participant
+// its state shows. Steps are 500 ms so consecutive cycle presses land
+// outside the tracker's 400 ms double-tap window (a second cycle inside
+// the window legitimately emits Toggle, not PttPress).
 std::vector<EngineEventType> FeedObservedXEvents(HotkeyTracker& tracker,
                                                  X11ModifierStateTracker& synthesis,
                                                  const std::vector<ObservedXEvent>& events,
@@ -183,7 +184,7 @@ std::vector<EngineEventType> FeedObservedXEvents(HotkeyTracker& tracker,
             for (const EngineEvent& engine_event : result.events) {
                 emitted.push_back(engine_event.type);
             }
-            if (ContainsEngineEvent(result.events, EngineEventType::PttRelease)) {
+            if (result.chord_reset) {
                 synthesis.OnChordReset();
             }
         }
@@ -250,6 +251,57 @@ TEST_CASE("synthesized x11 stream completes ctrl+win PTT holds across repeat cyc
         };
         const auto emitted = FeedObservedXEvents(tracker, synthesis, events, 2'000'000);
         CHECK(JoinTypes(emitted) == "PttPress,PttRelease,PttPress,PttRelease");
+    }
+}
+
+// REV-2 (P1-1 follow-up): the chord-reset invariant must hold for EVERY
+// binding role, not just PushToTalk. The portable tracker resets a completed
+// chord's state on the fully-matched release regardless of role, but only
+// PttRelease ever reset the synthesis previous-state mask here, so a
+// multi-key NON-PTT chord fired once and then never again: after the
+// completed chord the mask still held the modifiers whose releases the
+// daemon never observed, the next cycle's state delta was empty, and the
+// missing participant was never re-synthesized (permanently for main-key
+// chords, whose modifier is never delivered at all). The end-to-end cases
+// above only drive PushToTalk chords - exactly why this stayed green.
+TEST_CASE("synthesized x11 stream keeps non-ptt chords firing across repeat cycles") {
+    SUBCASE("command-mode main-key chord (Ctrl+F13): the modifier is never delivered") {
+        HotkeyTracker tracker;
+        const auto command = HotkeyBinding::Parse("Ctrl+F13", BindingRole::CommandMode);
+        REQUIRE(command.has_value());
+        tracker.SetBindings({*command});
+        X11ModifierStateTracker synthesis;
+        // Only F13's press/release are delivered (the F13 grab needs
+        // Control; for a main-key chord Ctrl itself is not grabbed at all).
+        // Two full press/release cycles.
+        const std::vector<ObservedXEvent> events = {
+            {kX11ControlMask, HotkeyBinding::kF1 + 12, true},
+            {kX11ControlMask, HotkeyBinding::kF1 + 12, false},
+            {kX11ControlMask, HotkeyBinding::kF1 + 12, true},
+            {kX11ControlMask, HotkeyBinding::kF1 + 12, false},
+        };
+        const auto emitted = FeedObservedXEvents(tracker, synthesis, events, 3'000'000);
+        CHECK(JoinTypes(emitted) == "CommandMode,CommandMode");
+    }
+
+    SUBCASE("hands-free modifiers-only chord (Ctrl+Win): the last release is never delivered") {
+        HotkeyTracker tracker;
+        const auto handsfree = HotkeyBinding::Parse("Ctrl+Win", BindingRole::HandsFreeToggle);
+        REQUIRE(handsfree.has_value());
+        tracker.SetBindings({*handsfree});
+        X11ModifierStateTracker synthesis;
+        // Win is pressed first and released last: neither its press nor its
+        // release is ever delivered (Win's grab needs Control, Ctrl's grab
+        // needs Win); only Ctrl's press/release under Mod4 arrive. Two full
+        // cycles.
+        const std::vector<ObservedXEvent> events = {
+            {kX11Mod4Mask, HotkeyBinding::kCtrl, true},
+            {kX11Mod4Mask, HotkeyBinding::kCtrl, false},
+            {kX11Mod4Mask, HotkeyBinding::kCtrl, true},
+            {kX11Mod4Mask, HotkeyBinding::kCtrl, false},
+        };
+        const auto emitted = FeedObservedXEvents(tracker, synthesis, events, 4'000'000);
+        CHECK(JoinTypes(emitted) == "PttPress,PttPress");
     }
 }
 

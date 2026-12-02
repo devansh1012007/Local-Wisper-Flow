@@ -171,6 +171,15 @@ struct LinuxHotkeyListener::Impl {
     std::atomic<bool> regrab_requested{false};
     std::atomic<bool> worker_running{false};
 
+    // REV-2 (P1-1 follow-up): set by UpdateBindings right before it requests
+    // the re-grab. SetBindings (the tracker-side half of UpdateBindings)
+    // clears every chord's state, so the worker-side synthesis mask is stale
+    // chord knowledge: the re-grab path consumes this bit and drops it, so
+    // the next event re-synthesizes every participant its state shows.
+    // Stored BEFORE regrab_requested so the worker never consumes a re-grab
+    // without seeing this bit set for the same swap.
+    std::atomic<bool> bindings_swapped{false};
+
     // P1-2 (audit H2, decision D-6): armed state of the cancel key. The
     // engine arms it exactly while a cancel is actionable (recording);
     // a change requests a re-grab so the cancel key is held by us only
@@ -308,6 +317,11 @@ void LinuxHotkeyListener::UpdateBindings(std::vector<Binding> bindings) {
     if (impl_->worker_running.load()) {
         // The Xlib Display is worker-owned; the worker re-grabs on its next
         // loop pass.
+        // REV-2: SetBindings above also cleared every chord's tracker state,
+        // so the synthesis previous-state mask must be dropped too (the
+        // worker owns it). Stored before the re-grab request so the worker
+        // never handles that re-grab without the swap flag.
+        impl_->bindings_swapped.store(true);
         impl_->regrab_requested.store(true);
     }
 }
@@ -427,6 +441,15 @@ void LinuxHotkeyListener::RunLoop() {
     bool connection_lost = false;
     while (!impl_->stop.load()) {
         if (impl_->regrab_requested.exchange(false)) {
+            // REV-2 (P1-1 follow-up): UpdateBindings swapped the bindings and
+            // SetBindings cleared every chord's tracker state with it - the
+            // synthesis previous-state mask is stale chord knowledge, so it
+            // must be dropped here or the first events after a SIGHUP reload
+            // / TUI save would synthesize against pre-swap modifier state
+            // (the same never-matches-again failure as a completed chord).
+            if (impl_->bindings_swapped.exchange(false)) {
+                impl_->synthesis.OnChordReset();
+            }
             std::vector<HotkeyGrab> grabs;
             {
                 std::lock_guard<std::mutex> lock(impl_->state_mutex);
@@ -507,15 +530,19 @@ void LinuxHotkeyListener::RunLoop() {
         }
 
         std::vector<EngineEvent> ticked;
+        bool tick_chord_reset = false;
         {
             std::lock_guard<std::mutex> lock(impl_->state_mutex);
-            ticked = impl_->tracker.Tick(NowMs()).events;
+            const TrackerResult tick_result = impl_->tracker.Tick(NowMs());
+            ticked = tick_result.events;
+            tick_chord_reset = tick_result.chord_reset;
         }
         PushEvents(ticked);
-        // P1-1: a stuck-chord force release also resets the tracker's chord
-        // knowledge (PttRelease = ResetChord), so the synthesis must forget
-        // its previous-state mask for the same reason as below.
-        if (ContainsEngineEvent(ticked, EngineEventType::PttRelease)) {
+        // P1-1 + REV-2: the stuck-chord force release resets the tracker's
+        // chord knowledge for EVERY role (fully-matched PTT chords emit
+        // PttRelease; incomplete and non-PTT chords reset silently), so the
+        // synthesis must forget its previous-state mask in all those cases.
+        if (tick_chord_reset) {
             impl_->synthesis.OnChordReset();
         }
     }
@@ -574,11 +601,13 @@ void LinuxHotkeyListener::HandlePendingEvents(void* display_ptr) {
                 result = impl_->tracker.Feed(raw);
             }
             PushEvents(result.events);
-            // P1-1: PttRelease is the tracker's ResetChord marker - the
-            // chord's key state was forgotten, so the next event must
-            // re-synthesize every participant its state shows (without
-            // this, a repeated PTT cycle never matches again).
-            if (ContainsEngineEvent(result.events, EngineEventType::PttRelease)) {
+            // P1-1 + REV-2: the tracker reset a chord (any role's completed
+            // chord or a drained incomplete one - PttRelease is only the
+            // PushToTalk-visible case), so the chord's key state was
+            // forgotten and the next event must re-synthesize every
+            // participant its state shows (without this, only repeated PTT
+            // cycles worked; non-PTT chords fired once, then never again).
+            if (result.chord_reset) {
                 impl_->synthesis.OnChordReset();
             }
         }

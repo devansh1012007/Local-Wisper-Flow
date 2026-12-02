@@ -162,15 +162,6 @@ inline unsigned int ModifierMaskForVk(std::uint32_t vk) {
     }
 }
 
-inline bool ContainsEngineEvent(const std::vector<EngineEvent>& events, EngineEventType type) {
-    for (const EngineEvent& event : events) {
-        if (event.type == type) {
-            return true;
-        }
-    }
-    return false;
-}
-
 // P1-1 (audit H1, +UP-N1/N16): the RawKeyEvent sequence for one X key
 // event. X11 delivers only the grabbed key, so chord participants that were
 // never the grabbed key would stay invisible to the portable tracker (which
@@ -246,12 +237,15 @@ public:
         return sequence;
     }
 
-    // Called when the tracker reset a chord (PttRelease = ResetChord): the
-    // tracker's knowledge of the chord's keys is gone even though X may
-    // still report them down in the next event's state, so the previous
+    // Called when the tracker reset a chord (REV-2: every completion,
+    // drained chord or stuck-guard reset is reported as
+    // TrackerResult::chord_reset - PttRelease is only the PushToTalk-visible
+    // case): the tracker's knowledge of the chord's keys is gone even though
+    // X may still report them down in the next event's state, so the previous
     // mask is dropped and the next event re-synthesizes every participant
     // its state shows. Without this, a second PTT cycle (hold Ctrl, tap
-    // Win, tap Win again) would never match.
+    // Win, tap Win again) would never match - and, before REV-2, any
+    // non-PTT chord fired once and then never matched again.
     void OnChordReset() { prev_state_ = 0; }
 
 private:

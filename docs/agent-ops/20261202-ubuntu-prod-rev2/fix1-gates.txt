@@ -1,0 +1,61 @@
+Date: Wed Dec  2 07:20 UTC 2026 (REV-2 repair round, fix 1)
+HEAD: 16ee214 + FIX 1 (working tree)
+
+FIX 1 (MAJOR): chord-synthesis reset invariant broke for non-PTT chords.
+Design: TrackerResult::chord_reset (src/core/HotkeyTracker.h) is set at
+every ResetChord() site in the tracker (fully-matched release for ANY role,
+in-progress chord draining to empty on release, stuck-key guard tick); the
+X11 listener calls synthesis.OnChordReset() off that bit in
+HandlePendingEvents and after Tick; UpdateBindings sets a bindings_swapped
+flag consumed by the worker's re-grab path, which drops the synthesis mask
+there (SetBindings cleared all chord knowledge). The now-dead
+ContainsEngineEvent helper was removed from LinuxHotkeyListener.h.
+
+=== RED (HEAD 16ee214, test added before the fix) ===
+Command: lwf_tests --test-case="synthesized x11 stream keeps non-ptt chords firing*"
+(full capture: fix1-red.txt in this directory)
+  command-mode main-key chord (Ctrl+F13):
+    CHECK( CommandMode == CommandMode,CommandMode ) FAILED  <- fires once, never again
+  hands-free modifiers-only chord (Ctrl+Win):
+    CHECK( PttPress == PttPress,PttPress ) FAILED
+Matches the reviewer's paper analysis exactly: after a completed non-PTT
+chord the synthesis prev_state_ mask kept the never-released modifiers, the
+next cycle's state delta was empty and the missing participant was never
+re-synthesized.
+
+=== GREEN (working tree with the fix) ===
+Targeted run (--test-case="synthesized x11 stream keeps non-ptt chords
+firing*","tracker reports chord_reset*","stuck chord*","synthesized x11
+stream completes*"):
+[doctest] test cases:  4 |  4 passed | 0 failed | 354 skipped
+[doctest] assertions: 34 | 34 passed | 0 failed |
+[doctest] Status: SUCCESS!
+
+=== G1 BUILD (-j2, zero new warnings) ===
+build_exit=0, warning count: 0
+[100%] Built target local-wisper-flow
+
+=== G2 CTEST ===
+100% tests passed out of 1
+Total Test time (real) =   9.53 sec
+
+=== full doctest suite ===
+[doctest] test cases:   358 |   358 passed | 0 failed | 0 skipped
+[doctest] assertions: 11394 | 11394 passed | 0 failed |
+[doctest] Status: SUCCESS!
+
+=== G4 HYGIENE ===
+hygiene: OK
+
+=== PRIVACY ===
+no-network: OK
+
+=== G3 zig ===
+pending (no zig on this box)
+
+Notes: the UpdateBindings re-grab-path reset is worker-side X11 code with no
+pure seam (the Display is worker-owned), so it is covered by reasoning +
+the startup reset, not a unit test; every pure seam (Feed sites, Tick site)
+is asserted in tests/test_hotkey.cpp ("tracker reports chord_reset at every
+chord reset site (REV-2)") and the two-cycle seam cases live in
+tests/test_linux_hotkey_x11.cpp.

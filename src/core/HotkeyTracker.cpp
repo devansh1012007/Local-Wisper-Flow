@@ -152,7 +152,11 @@ TrackerResult HotkeyTracker::Feed(const RawKeyEvent& event) {
                 result.events.push_back(
                     MakeEvent(EngineEventType::PttRelease, event.timestamp_ms));
             }
+            // REV-2: the reset happens for EVERY role - only the event is
+            // PTT-only - so the caller's chord knowledge (the X11 synthesis
+            // previous-state mask) is stale for non-PTT chords too.
             ResetChord(chord);
+            result.chord_reset = true;
             continue;
         }
         if (was_swallowed) {
@@ -160,6 +164,7 @@ TrackerResult HotkeyTracker::Feed(const RawKeyEvent& event) {
         }
         if (chord.in_progress && chord.down_keys.empty()) {
             ResetChord(chord);
+            result.chord_reset = true;
         }
     }
 
@@ -179,6 +184,9 @@ TrackerResult HotkeyTracker::Tick(std::int64_t now_ms) {
                 result.events.push_back(MakeEvent(EngineEventType::PttRelease, now_ms));
             }
             ResetChord(chord);
+            // REV-2: the stuck guard resets chords of every role - including
+            // incomplete non-PTT chords that emit no event at all.
+            result.chord_reset = true;
         }
     }
     return result;

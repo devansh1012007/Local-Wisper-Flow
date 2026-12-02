@@ -1,0 +1,26 @@
+Date: Wed Dec  2 07:17 UTC 2026 (REV-2 repair round)
+HEAD: 16ee214 (red run before the fix)
+Command: lwf_tests --test-case="synthesized x11 stream keeps non-ptt chords firing*"
+
+[doctest] doctest version is "2.4.12"
+[doctest] run with "--help" for options
+===============================================================================
+/home/z/my-project/Local-Wisper-Flow/tests/test_linux_hotkey_x11.cpp:266:
+TEST CASE:  synthesized x11 stream keeps non-ptt chords firing across repeat cycles
+  command-mode main-key chord (Ctrl+F13): the modifier is never delivered
+
+/home/z/my-project/Local-Wisper-Flow/tests/test_linux_hotkey_x11.cpp:283: ERROR: CHECK( JoinTypes(emitted) == "CommandMode,CommandMode" ) is NOT correct!
+  values: CHECK( CommandMode == CommandMode,CommandMode )
+
+===============================================================================
+/home/z/my-project/Local-Wisper-Flow/tests/test_linux_hotkey_x11.cpp:266:
+TEST CASE:  synthesized x11 stream keeps non-ptt chords firing across repeat cycles
+  hands-free modifiers-only chord (Ctrl+Win): the last release is never delivered
+
+/home/z/my-project/Local-Wisper-Flow/tests/test_linux_hotkey_x11.cpp:303: ERROR: CHECK( JoinTypes(emitted) == "PttPress,PttPress" ) is NOT correct!
+  values: CHECK( PttPress == PttPress,PttPress )
+
+===============================================================================
+[doctest] test cases: 1 | 0 passed | 1 failed | 356 skipped
+[doctest] assertions: 4 | 2 passed | 2 failed |
+[doctest] Status: FAILURE!

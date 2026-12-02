@@ -215,13 +215,72 @@ TEST_CASE("stuck chord is force released by tick") {
 
     const auto early = tracker.Tick(500);
     CHECK(early.events.empty());
+    CHECK_FALSE(early.chord_reset);
 
     const auto late = tracker.Tick(1500);
     REQUIRE(late.events.size() == 1);
     CHECK(late.events[0].type == EngineEventType::PttRelease);
+    CHECK(late.chord_reset);
 
     const auto after = tracker.Feed({HotkeyBinding::kWin, false, false, 1600});
     CHECK_FALSE(after.swallow);
+}
+
+// REV-2 (P1-1 follow-up): the X11 listeners key their chord-synthesis reset
+// off the result's chord_reset bit, so the bit must be set at EVERY
+// ResetChord site - not only where a PttRelease event happens to be emitted.
+TEST_CASE("tracker reports chord_reset at every chord reset site (REV-2)") {
+    SUBCASE("fully-matched release of a PTT chord") {
+        HotkeyTracker tracker = MakeTracker();
+        (void)tracker.Feed({HotkeyBinding::kCtrl, true, false, 0});
+        (void)tracker.Feed({HotkeyBinding::kWin, true, false, 10});
+        const auto release = tracker.Feed({HotkeyBinding::kWin, false, false, 20});
+        REQUIRE(release.events.size() == 1);
+        CHECK(release.events[0].type == EngineEventType::PttRelease);
+        CHECK(release.chord_reset);
+    }
+
+    SUBCASE("fully-matched release of a non-PTT chord emits no event but still resets") {
+        HotkeyTracker tracker;
+        const auto command = HotkeyBinding::Parse("Ctrl+F13", Role::CommandMode);
+        REQUIRE(command.has_value());
+        tracker.SetBindings({*command});
+        (void)tracker.Feed({HotkeyBinding::kCtrl, true, false, 0});
+        const auto press = tracker.Feed({HotkeyBinding::kF1 + 12, true, false, 10});
+        REQUIRE(press.events.size() == 1);
+        CHECK(press.events[0].type == EngineEventType::CommandMode);
+        const auto release = tracker.Feed({HotkeyBinding::kF1 + 12, false, false, 20});
+        CHECK(release.events.empty());
+        CHECK(release.chord_reset);
+    }
+
+    SUBCASE("an incomplete chord draining to empty on release resets too") {
+        HotkeyTracker tracker;
+        const auto command = HotkeyBinding::Parse("Ctrl+F13", Role::CommandMode);
+        REQUIRE(command.has_value());
+        tracker.SetBindings({*command});
+        (void)tracker.Feed({HotkeyBinding::kF1 + 12, true, false, 0});
+        const auto release = tracker.Feed({HotkeyBinding::kF1 + 12, false, false, 10});
+        CHECK(release.events.empty());
+        CHECK(release.chord_reset);
+    }
+
+    SUBCASE("the stuck guard resets a non-PTT chord with no event at all") {
+        HotkeyTracker tracker;
+        const auto command = HotkeyBinding::Parse("Ctrl+F13", Role::CommandMode);
+        REQUIRE(command.has_value());
+        tracker.SetBindings({*command});
+        HotkeyTracker::Options options;
+        options.stuck_key_guard_ms = 1000;
+        tracker.SetOptions(options);
+        (void)tracker.Feed({HotkeyBinding::kCtrl, true, false, 0});  // incomplete
+        const auto early = tracker.Tick(500);
+        CHECK(early.events.empty());
+        CHECK_FALSE(early.chord_reset);
+        const auto late = tracker.Tick(1500);
+        CHECK(late.events.empty());  // non-PTT and incomplete: no PttRelease
+        CHECK(late.chord_reset);
+    }
 }
 
 TEST_CASE("injected events are never swallowed nor tracked") {
