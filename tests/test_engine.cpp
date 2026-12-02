@@ -184,7 +184,7 @@ TEST_CASE("two hundred consecutive dictations leave thread count and buffers fla
 
     const int threads_after = CountThreads();
     CHECK(threads_after == threads_before);
-    CHECK(h.capture.buffer.size() == static_cast<std::size_t>(4 * kChunkSamples));
+    CHECK(h.capture.RecordedSampleCount() == static_cast<std::size_t>(4 * kChunkSamples));
 #else
     CHECK(true);
 #endif

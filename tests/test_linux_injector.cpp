@@ -254,6 +254,33 @@ struct ClipboardHarness {
     }
 };
 
+// Records every command the fake notify-send runner sees. The P1-6 clipboard
+// restore thread reaches LinuxNotifier::Notify (and with it this runner) while
+// the test thread reads the recordings, so the vector is guarded by a mutex
+// and readers take a snapshot copy (TSan, P1-5).
+class NotifierRecorder {
+public:
+    lwf::process::Runner runner() {
+        return [this](const Command& command, const std::string&, int) {
+            std::lock_guard<std::mutex> lock(mutex_);
+            calls_.push_back(command);
+            RunResult result;
+            result.launched = true;
+            result.exit_code = 0;
+            return result;
+        };
+    }
+
+    std::vector<Command> calls() const {
+        std::lock_guard<std::mutex> lock(mutex_);
+        return calls_;
+    }
+
+private:
+    mutable std::mutex mutex_;
+    std::vector<Command> calls_;
+};
+
 }  // namespace
 
 TEST_CASE("clipboard restore leaves a fresh user copy alone (P1-6)") {
@@ -304,15 +331,8 @@ TEST_CASE("wayland keeps the dictation on the clipboard instead of restoring (P1
     // moment, so an early restore would make the user's paste read the OLD
     // clipboard. The restore must be skipped and the user told.
     ClipboardHarness clip;
-    std::vector<Command> notifier_calls;
-    LinuxNotifier notifier(
-        [&notifier_calls](const Command& command, const std::string&, int) -> RunResult {
-            notifier_calls.push_back(command);
-            RunResult result;
-            result.launched = true;
-            result.exit_code = 0;
-            return result;
-        });
+    NotifierRecorder notifier_calls;
+    LinuxNotifier notifier(notifier_calls.runner());
 
     LinuxTextInjector injector;
     injector.SetRunner(clip.runner());
@@ -332,7 +352,7 @@ TEST_CASE("wayland keeps the dictation on the clipboard instead of restoring (P1
     // Two toasts: the Ctrl+V hint and the "previous clipboard left in place"
     // notice (FR-11 wording).
     int body_hits = 0;
-    for (const Command& call : notifier_calls) {
+    for (const Command& call : notifier_calls.calls()) {
         for (const std::string& arg : call.args) {
             body_hits += arg.find("left in place") != std::string::npos ? 1 : 0;
         }
@@ -370,15 +390,8 @@ TEST_CASE("synchronous restore decision checks the clipboard first (P1-6)") {
 
 TEST_CASE("synchronous wayland restore is skipped with a notice (P1-6)") {
     ClipboardHarness clip;
-    std::vector<Command> notifier_calls;
-    LinuxNotifier notifier(
-        [&notifier_calls](const Command& command, const std::string&, int) -> RunResult {
-            notifier_calls.push_back(command);
-            RunResult result;
-            result.launched = true;
-            result.exit_code = 0;
-            return result;
-        });
+    NotifierRecorder notifier_calls;
+    LinuxNotifier notifier(notifier_calls.runner());
 
     LinuxTextInjector injector;
     injector.SetRunner(clip.runner());
@@ -401,7 +414,7 @@ TEST_CASE("synchronous wayland restore is skipped with a notice (P1-6)") {
     // place" notice (FR-11).
     int left_in_place = 0;
     int press_ctrl_v = 0;
-    for (const Command& call : notifier_calls) {
+    for (const Command& call : notifier_calls.calls()) {
         for (const std::string& arg : call.args) {
             left_in_place += arg.find("left in place") != std::string::npos ? 1 : 0;
             press_ctrl_v += arg.find("Ctrl+V") != std::string::npos ? 1 : 0;
