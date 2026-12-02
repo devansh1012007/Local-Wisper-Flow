@@ -20,3 +20,6 @@ build-full/
 *.exe
 *.gguf
 *.bin
+
+# P1-5 acceptance: local ThreadSanitizer build dir
+build-tsan/

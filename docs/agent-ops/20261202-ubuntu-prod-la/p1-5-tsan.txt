@@ -1,0 +1,45 @@
+P1-5 + P1-8 + UP-N10 - ThreadSanitizer acceptance (local, no CI job yet - LD owns it)
+
+build-tsan configure: cmake -DCMAKE_BUILD_TYPE=RelWithDebInfo
+  -DCMAKE_CXX_FLAGS="-fsanitize=thread -fPIE -g -O1"
+  -DCMAKE_EXE_LINKER_FLAGS="-fsanitize=thread -pie" (fresh dir in this worktree)
+build: lwf_tests + local-wisper-flow -j2, rc=0; only -Wtsan notes from
+  /usr/include/c++/14 headers ('atomic_thread_fence' not supported with
+  -fsanitize=thread) - toolchain-level, not from our sources.
+
+Suite under TSan (TSAN_OPTIONS="halt_on_error=0"), run 1:
+  test cases: 275 | 273 passed | 2 failed | assertions: 10652 | 10648 passed
+  ThreadSanitizer: reported 1 warnings
+Suite run 2:
+  test cases: 275 | 274 passed | 1 failed | assertions: 10653 | 10650 passed
+  ThreadSanitizer: reported 2 warnings
+The failing cases (test_resilience "one thousand dictations", test_streaming
+"segment failure falls back") PASS IN ISOLATION under TSan and the normal
+suite is green - TSan-slowdown timing flakes, not regressions.
+
+TSan races found - BOTH in the TEST FAKE tests/Fakes.h (LD's file set), NOT
+in production code and NOT in the reload block; reported for LD, not fixed
+here (lane ownership):
+  1) FakeAudioCapture::Append (Fakes.h:52, vector insert from the test
+     thread) vs FakeClock-time engine tick FakeAudioCapture::GetRecordedAudio
+     (Fakes.h:45, vector copy on the engine thread) - SUMMARY in
+     bits/vector.tcc _M_range_insert; stacks: test_streaming.cpp:328 -> Fakes.h:52
+     vs DictationEngine::MaybeCommitStreamingSegment (DictationEngine.cpp:237)
+     -> Fakes.h:45.
+  2) FakeClock::NowMs() (Fakes.h:28) - Advance() on the test thread vs NowMs()
+     read on the engine thread.
+Production capture implementations lock internally; the fakes do not.
+
+Daemon reload-path smoke under TSan (Xvfb :77 so the X11 hotkey backend is
+live, hotkey != nullptr):
+  state line: "daemon degraded: no speech engine in this build (E-01)"
+    (light build - expected; accepted per card)
+  kill -HUP -> "hotkey bindings reloaded (2 active)" +
+    "config reloaded (live: hotkey bindings, daemon_toasts, inject_delay_ms,
+    spoken_commands_aggressive, snippet_mode, cleanup_enabled,
+    dictation_enabled); restart-only keys NOT applied: ..."
+  kill -TERM -> clean exit, rc=0
+  TSan stderr: 0 warnings, 0 bytes
+=> the SIGHUP reload block (now: notifier atomic, spoken aggressive_ atomic,
+cleanup enabled_ atomic, injector inject_delay_ms_ atomic, snippet mode COW
+shared_ptr under mutex, hotkey UpdateBindings) runs RACE-FREE under TSan.

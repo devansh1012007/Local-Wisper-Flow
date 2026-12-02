@@ -1075,13 +1075,44 @@ int RunDaemon() {
         if (g_reload_requested) {
             g_reload_requested = 0;
             config.Reload();
+            // P1-5 (audit M2): this block runs on the main thread while the
+            // engine thread reads the same knobs inside TextPipeline /
+            // LinuxTextInjector. Every setter below is now race-safe:
+            // notifier enabled_ went atomic with P1-13, spoken aggressive_,
+            // cleanup enabled_ and injector inject_delay_ms_ are atomic
+            // scalars, and the snippet mode swaps a copy-on-write
+            // shared_ptr under a small mutex (std::string move-assign was a
+            // torn-read hazard).
             notifier.SetEnabled(config.Store().GetBool("daemon_toasts"));
             injector->SetInjectDelayMs(config.Store().GetInt("inject_delay_ms"));
             spoken.SetAggressive(config.Store().GetBool("spoken_commands_aggressive"));
             snippets.SetMode(config.Store().GetString("snippet_mode"));
             cleanup.SetEnabled(cleanup_llm_available &&
                                config.Store().GetBool("cleanup_enabled"));
-            lwf::Log::Info("config reloaded");
+            // P1-8 (FR-16, UP-N10): apply the hotkey binding immediately -
+            // the X11 backend re-grabs on its next loop pass and the evdev
+            // backend swaps its tracker bindings under its own lock, so a
+            // changed hotkey takes effect without a restart.
+            if (hotkey != nullptr) {
+                const std::vector<Binding> reloaded =
+                    lwf::linuxplatform::LoadBindingsLinux(config.Store());
+                hotkey->UpdateBindings(reloaded);
+                lwf::Log::Info("hotkey bindings reloaded (" +
+                               std::to_string(reloaded.size()) + " active)");
+            }
+            // Honest scope (FR-16): what a reload does NOT touch. These
+            // keys stay flagged hot_apply=true in the schema; flipping
+            // them is a TUI/label change deferred to LE (SettingsMenuModel
+            // owns the "daemon reloaded" claim) - the restart set is
+            // documented in docs/PROGRESS.md (P1-5 + P1-8 row).
+            lwf::Log::Info(
+                "config reloaded (live: hotkey bindings, daemon_toasts, "
+                "inject_delay_ms, spoken_commands_aggressive, snippet_mode, "
+                "cleanup_enabled, dictation_enabled); restart-only keys NOT "
+                "applied: engine settings (min_hold_ms, max_recording_ms, "
+                "hands_free_silence_ms, streaming_*), sound_*, history_*, "
+                "cleanup_min_words, cleanup_timeout_ms, vad_threshold, "
+                "model/stt paths");
         }
 
         EngineEvent event;

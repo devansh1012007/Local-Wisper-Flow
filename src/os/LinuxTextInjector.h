@@ -30,6 +30,7 @@
 #include "os/ActiveWindow.h"
 #include "os/LinuxProcess.h"
 
+#include <atomic>
 #include <cstdint>
 #include <functional>
 #include <string>
@@ -91,7 +92,10 @@ private:
     lwf::process::Runner runner_;
     std::function<FocusedWindowOwner()> focus_probe_;
     std::thread restore_thread_;
-    int inject_delay_ms_ = 0;
+    // P1-5: SetInjectDelayMs runs on the main thread (SIGHUP reload)
+    // while the engine thread's Inject path reads it - atomic so the
+    // reload never tears the read.
+    std::atomic<int> inject_delay_ms_{0};
     bool restore_async_ = true;
     bool focus_unknown_logged_ = false;
 };

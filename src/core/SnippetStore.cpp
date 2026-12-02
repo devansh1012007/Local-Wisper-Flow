@@ -134,7 +134,8 @@ void SnippetStore::SetEntries(std::vector<Entry> entries) {
 }
 
 void SnippetStore::SetMode(std::string mode) {
-    mode_ = std::move(mode);
+    std::lock_guard<std::mutex> lock(mode_mutex_);
+    mode_ = std::make_shared<const std::string>(std::move(mode));
 }
 
 const std::vector<SnippetStore::Entry>& SnippetStore::Entries() const {
@@ -155,7 +156,15 @@ std::string SnippetStore::Expand(const std::string& text) const {
     }
     const std::string lowered = ToLowerUtf8Safe(text);
 
-    if (mode_ != "contains") {
+    // P1-5: snapshot the COW mode pointer under the lock, then read the
+    // immutable string without it - a concurrent SetMode swap can never
+    // tear this read.
+    const std::shared_ptr<const std::string> mode = [this] {
+        std::lock_guard<std::mutex> lock(mode_mutex_);
+        return mode_;
+    }();
+
+    if (*mode != "contains") {
         const std::string normalized = Normalize(text);
         for (const Entry& entry : entries_) {
             if (Normalize(entry.trigger) == normalized) {

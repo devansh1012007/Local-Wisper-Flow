@@ -27,7 +27,11 @@ private:
     std::string ApplyGuards(const std::string& raw, std::string cleaned) const;
 
     ILlmProvider* llm_;
-    bool enabled_ = true;
+    // P1-5: SetEnabled runs on the main thread (SIGHUP reload) while the
+    // engine thread's Process() reads it - atomic so the reload never
+    // tears the read. The other knobs are written only during startup,
+    // before the engine thread exists.
+    std::atomic<bool> enabled_{true};
     int min_words_ = 4;
     int timeout_ms_ = 2000;
     std::string prompt_addendum_;
