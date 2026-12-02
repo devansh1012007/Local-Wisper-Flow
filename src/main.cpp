@@ -850,15 +850,33 @@ std::string ConfigPath(const std::string& data_dir) {
 }
 
 int RunDaemon() {
-    SingleInstance instance("localwisperflow-daemon");
-    if (!instance.IsFirstInstance()) {
-        std::cout << "Local Wisper Flow daemon is already running." << std::endl;
-        return 0;
-    }
-
     const std::string data_dir = GetDataDir();
     const std::string logs_dir = data_dir + "/logs";
     lwf::Log::Init(logs_dir);
+
+    // P1-10 (audit M9): tri-state single-instance gate. A real conflict
+    // (another live daemon holds the flock) exits 0 like before; a lock
+    // that cannot be OPENED (missing dir, permissions, symlink at the lock
+    // path) is an error and exits 1 - it must not masquerade as "already
+    // running". The lock file lives under $XDG_RUNTIME_DIR or the
+    // per-user data dir, never /tmp. The log is initialized first so all
+    // three outcomes leave a distinct line in lwf.log.
+    SingleInstance instance("localwisperflow-daemon");
+    switch (instance.Result()) {
+        case SingleInstanceResult::Conflict:
+            lwf::Log::Info("single-instance: another daemon holds the lock; exiting");
+            std::cout << "Local Wisper Flow daemon is already running." << std::endl;
+            return 0;
+        case SingleInstanceResult::Error:
+            lwf::Log::Error("single-instance: daemon lock could not be opened; exiting");
+            std::cout << "Local Wisper Flow daemon lock could not be opened (see " << logs_dir
+                      << "/lwf.log)." << std::endl;
+            return 1;
+        case SingleInstanceResult::Ok:
+            lwf::Log::Info("single-instance: daemon lock acquired");
+            break;
+    }
+
     lwf::Log::Info(std::string("Local Wisper Flow daemon ") + lwf::AppVersion() +
                    " starting, data dir " + data_dir + ", session " +
                    lwf::linuxplatform::ToString(lwf::linuxplatform::DetectSession()));

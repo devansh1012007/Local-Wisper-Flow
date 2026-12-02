@@ -47,8 +47,8 @@ std::unique_ptr<IHotkeyListener> CreateHotkeyListener(const SettingsStore& setti
 std::unique_ptr<LinuxTextInjector> CreateTextInjector();
 
 // Daemon control used by the TUI: the flock'd lock file under
-// XDG_RUNTIME_DIR (or /tmp) carries the daemon pid; SIGHUP is the reload
-// handshake.
+// XDG_RUNTIME_DIR (or the per-user lwf data dir, never /tmp) carries the
+// daemon pid; SIGHUP is the reload handshake.
 std::string DaemonLockFile();
 int ReadDaemonPid();              // 0 when no daemon is running
 bool IsProcessAlive(int pid);     // false for 0/negative/dead pids

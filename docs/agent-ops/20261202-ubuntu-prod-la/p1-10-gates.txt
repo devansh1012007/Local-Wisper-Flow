@@ -1,0 +1,15 @@
+P1-10 gates (commit follows)
+- G1 incremental build -j2: 0 warnings (rc=0)
+- G2 ctest green; lwf_tests: test cases: 275 | 275 passed | 0 failed | 0 skipped
+  (10655 assertions; focused new case: 1 case / 5 subcases, 21 assertions)
+- G4 hygiene OK (rc=0); privacy check_no_network.sh OK (rc=0)
+- G3 zig pending (no zig on this box); G5 in suite
+- red: seam absent at HEAD (compile) - p1-10-red.txt
+- daemon-level tri-state smoke (headless, light build):
+  * 1st daemon: "single-instance: daemon lock acquired", runs, TERM -> rc 0
+  * 2nd daemon while 1st alive: stdout "already running", exit code 0, log
+    line "single-instance: another daemon holds the lock; exiting"
+  * symlink at the lock path: stdout "lock could not be opened (see ...)",
+    exit code 1, log line "single-instance: daemon lock could not be opened;
+    exiting"
+  * lock file mode 0600, content = exactly the daemon pid

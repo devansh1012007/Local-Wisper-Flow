@@ -236,6 +236,7 @@ if(CMAKE_SYSTEM_NAME STREQUAL "Linux")
         src/os/LinuxNotifier.cpp
         src/os/LinuxHotkeyEvdev.cpp
         src/os/LinuxTextInjector.cpp
+        src/os/SingleInstance.cpp
         src/ui/tui/SettingsMenuModel.cpp
         tests/test_linux_keysym.cpp
         tests/test_linux_process.cpp
@@ -244,6 +245,7 @@ if(CMAKE_SYSTEM_NAME STREQUAL "Linux")
         tests/test_linux_injector.cpp
         tests/test_linux_notifier.cpp
         tests/test_datadir_permissions.cpp
+        tests/test_singleinstance.cpp
         tests/test_tui_model.cpp
     )
 endif()
