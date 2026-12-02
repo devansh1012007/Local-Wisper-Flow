@@ -20,6 +20,7 @@
 
 #include <atomic>
 #include <cstdint>
+#include <functional>
 #include <map>
 #include <memory>
 #include <mutex>
@@ -256,6 +257,109 @@ public:
 private:
     unsigned int prev_state_ = 0;  // tracked-modifier bits of the last event
 };
+
+// P1-2 (audit H2, decision D-6): one XGrabKey entry to install.
+struct X11KeyGrab {
+    std::uint32_t keycode = 0;
+    unsigned int modifiers = 0;
+};
+
+// Resolves a keysym to the server keycode for it (0 when the layout has no
+// such key); the daemon injects XKeysymToKeycode, tests inject fakes, so
+// the grab plan below is a pure function of (bindings, armed).
+using X11KeycodeResolver = std::function<std::uint32_t(std::uint32_t keysym)>;
+
+// P1-2 (audit H2, decision D-6 = YES): the pure XGrabKey plan for a binding
+// list. The plan is the same chord logic the listener always installed -
+// the non-modifier key (if any) grabbed under the chord's modifier mask,
+// modifiers-only chords grabbing each participant under the mask formed by
+// the others, every grab under all four lock combinations so CapsLock or
+// NumLock cannot silently disable the hotkey - with one role filter:
+// CANCEL-role bindings join the plan only while armed. The engine arms the
+// cancel key exactly while it can act on a cancel (recording/armed); while
+// idle the cancel key stays free for the user and every other application
+// (Escape by default was previously swallowed system-wide for the whole
+// daemon uptime).
+inline std::vector<X11KeyGrab> PlanX11Grabs(const std::vector<Binding>& bindings,
+                                            bool cancel_armed,
+                                            const X11KeycodeResolver& keycode_of) {
+    std::vector<X11KeyGrab> grabs;
+    for (const Binding& binding : bindings) {
+        if (binding.role == BindingRole::Cancel && !cancel_armed) {
+            continue;  // D-6: idle users keep the cancel key
+        }
+        unsigned int modmask = 0;
+        std::vector<std::uint32_t> main_keys;
+        std::vector<std::uint32_t> modifier_keys;
+        for (const std::uint32_t vk : binding.keys) {
+            const std::uint32_t keycode = keycode_of(lwf::linuxkeys::CoreVkToKeysym(vk));
+            switch (vk) {
+                case lwf::linuxkeys::kVkCtrl:
+                    modmask |= kX11ControlMask;
+                    modifier_keys.push_back(keycode);
+                    break;
+                case lwf::linuxkeys::kVkShift:
+                    modmask |= kX11ShiftMask;
+                    modifier_keys.push_back(keycode);
+                    break;
+                case lwf::linuxkeys::kVkAlt:
+                case lwf::linuxkeys::kVkLeftAlt:
+                case lwf::linuxkeys::kVkRightAlt:
+                    modmask |= kX11Mod1Mask;
+                    modifier_keys.push_back(keycode);
+                    break;
+                case lwf::linuxkeys::kVkWin:
+                    modmask |= kX11Mod4Mask;
+                    modifier_keys.push_back(keycode);
+                    break;
+                default:
+                    main_keys.push_back(keycode);
+                    break;
+            }
+        }
+        const unsigned int lock_masks[] = {0, kX11LockMask, kX11Mod2Mask,
+                                           kX11LockMask | kX11Mod2Mask};
+        const auto add_grab = [&](std::uint32_t keycode, unsigned int mask) {
+            if (keycode == 0) {
+                return;
+            }
+            for (const unsigned int lock : lock_masks) {
+                grabs.push_back(X11KeyGrab{keycode, mask | lock});
+            }
+        };
+        if (!main_keys.empty()) {
+            for (const std::uint32_t keycode : main_keys) {
+                add_grab(keycode, modmask);
+            }
+        } else {
+            // Modifiers-only chord (e.g. RightAlt alone): grab each modifier
+            // keycode under the mask formed by the other participants.
+            for (std::size_t i = 0; i < modifier_keys.size() && i < binding.keys.size(); ++i) {
+                unsigned int others = modmask;
+                switch (binding.keys[i]) {
+                    case lwf::linuxkeys::kVkCtrl:
+                        others = modmask & ~kX11ControlMask;
+                        break;
+                    case lwf::linuxkeys::kVkShift:
+                        others = modmask & ~kX11ShiftMask;
+                        break;
+                    case lwf::linuxkeys::kVkAlt:
+                    case lwf::linuxkeys::kVkLeftAlt:
+                    case lwf::linuxkeys::kVkRightAlt:
+                        others = modmask & ~kX11Mod1Mask;
+                        break;
+                    case lwf::linuxkeys::kVkWin:
+                        others = modmask & ~kX11Mod4Mask;
+                        break;
+                    default:
+                        break;
+                }
+                add_grab(modifier_keys[i], others);
+            }
+        }
+    }
+    return grabs;
+}
 
 class LinuxHotkeyListener final : public IHotkeyListener {
 public:

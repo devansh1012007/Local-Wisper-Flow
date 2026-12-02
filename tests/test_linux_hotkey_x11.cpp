@@ -4,7 +4,9 @@
 
 #include <poll.h>
 
+#include <algorithm>
 #include <cstdint>
+#include <set>
 #include <string>
 #include <vector>
 
@@ -249,4 +251,98 @@ TEST_CASE("synthesized x11 stream completes ctrl+win PTT holds across repeat cyc
         const auto emitted = FeedObservedXEvents(tracker, synthesis, events, 2'000'000);
         CHECK(JoinTypes(emitted) == "PttPress,PttRelease,PttPress,PttRelease");
     }
+}
+
+// P1-2 (audit H2, decision D-6 = YES): the cancel key (Escape by default)
+// used to be grabbed unconditionally for the whole daemon uptime, so Escape
+// was swallowed system-wide even while idle - no other application could
+// use it. The grab plan below is a pure function of (bindings, armed):
+// cancel-role bindings join the grab set only while armed (the engine is
+// recording/armed and can act on a cancel); every other binding is grabbed
+// identically in both states.
+namespace {
+
+// Deterministic injective keysym -> keycode stand-in (identity): the planner
+// only needs distinct keycodes; 0 stays reserved for "no keycode here".
+std::uint32_t IdentityKeycode(std::uint32_t keysym) { return keysym; }
+
+std::vector<std::string> GrabSignatures(const std::vector<X11KeyGrab>& grabs,
+                                        std::uint32_t skip_keycode) {
+    std::vector<std::string> signatures;
+    for (const X11KeyGrab& grab : grabs) {
+        if (grab.keycode == skip_keycode) {
+            continue;
+        }
+        signatures.push_back(std::to_string(grab.keycode) + ":" +
+                              std::to_string(grab.modifiers));
+    }
+    std::sort(signatures.begin(), signatures.end());
+    return signatures;
+}
+
+}  // namespace
+
+TEST_CASE("grab plan holds the cancel key only while armed (D-6)") {
+    std::vector<Binding> bindings;
+    const auto ptt = HotkeyBinding::Parse("Ctrl+Win", BindingRole::PushToTalk);
+    const auto cancel = HotkeyBinding::Parse("Escape", BindingRole::Cancel);
+    const auto command = HotkeyBinding::Parse("F13", BindingRole::CommandMode);
+    REQUIRE(ptt.has_value());
+    REQUIRE(cancel.has_value());
+    REQUIRE(command.has_value());
+    bindings.push_back(*ptt);
+    bindings.push_back(*cancel);
+    bindings.push_back(*command);
+
+    const std::uint32_t escape_keycode = IdentityKeycode(lwf::linuxkeys::XK_Escape);
+    const std::vector<X11KeyGrab> idle = PlanX11Grabs(bindings, false, IdentityKeycode);
+    const std::vector<X11KeyGrab> armed = PlanX11Grabs(bindings, true, IdentityKeycode);
+
+    SUBCASE("idle: the cancel keycode is not grabbed - Escape stays free") {
+        for (const X11KeyGrab& grab : idle) {
+            CHECK(grab.keycode != escape_keycode);
+        }
+        CHECK_FALSE(idle.empty());  // the other bindings still are
+    }
+
+    SUBCASE("armed: the cancel keycode is grabbed (all lock combos)") {
+        int escape_grabs = 0;
+        for (const X11KeyGrab& grab : armed) {
+            if (grab.keycode == escape_keycode) {
+                ++escape_grabs;
+            }
+        }
+        CHECK(escape_grabs == 4);  // 0, Lock, Mod2, Lock|Mod2
+    }
+
+    SUBCASE("all non-cancel keys are unaffected by the armed state") {
+        CHECK(GrabSignatures(idle, escape_keycode) ==
+              GrabSignatures(armed, escape_keycode));
+    }
+}
+
+TEST_CASE("grab plan keeps chords under every lock combination") {
+    std::vector<Binding> bindings;
+    const auto ptt = HotkeyBinding::Parse("Ctrl+Win", BindingRole::PushToTalk);
+    REQUIRE(ptt.has_value());
+    bindings.push_back(*ptt);
+    const std::vector<X11KeyGrab> grabs = PlanX11Grabs(bindings, false, IdentityKeycode);
+    // Ctrl+Win is modifiers-only: each participant is grabbed under the
+    // other's mask, each under all four lock combinations.
+    REQUIRE(grabs.size() == 8);
+    std::set<unsigned int> win_masks;
+    std::set<unsigned int> ctrl_masks;
+    for (const X11KeyGrab& grab : grabs) {
+        if (grab.keycode == IdentityKeycode(lwf::linuxkeys::XK_Super_L)) {
+            win_masks.insert(grab.modifiers & ~kX11LockMask & ~kX11Mod2Mask);
+        }
+        if (grab.keycode == IdentityKeycode(lwf::linuxkeys::XK_Control_L)) {
+            ctrl_masks.insert(grab.modifiers & ~kX11LockMask & ~kX11Mod2Mask);
+        }
+    }
+    // Base masks survive the lock bits: Win under Control, Ctrl under Mod4.
+    REQUIRE(win_masks.size() == 1);
+    REQUIRE(ctrl_masks.size() == 1);
+    CHECK(*win_masks.begin() == kX11ControlMask);
+    CHECK(*ctrl_masks.begin() == kX11Mod4Mask);
 }

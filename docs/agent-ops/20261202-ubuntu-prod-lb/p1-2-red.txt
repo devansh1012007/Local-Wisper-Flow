@@ -1,0 +1,11 @@
+Date: Wed Dec  2 05:16:07 UTC 2026
+HEAD: ac4d49d + P1-2 red tests (working tree)
+
+=== RED evidence: pure grab-plan seam absent at HEAD, tests fail to compile ===
+/home/z/my-project/wt-lb/tests/test_linux_hotkey_x11.cpp:267:59: error: ‘X11KeyGrab’ was not declared in this scope
+/home/z/my-project/wt-lb/tests/test_linux_hotkey_x11.cpp:267:69: error: template argument 1 is invalid
+/home/z/my-project/wt-lb/tests/test_linux_hotkey_x11.cpp:267:69: error: template argument 2 is invalid
+/home/z/my-project/wt-lb/tests/test_linux_hotkey_x11.cpp:270:16: error: ‘X11KeyGrab’ does not name a type
+... (37 errors total; all in tests/test_linux_hotkey_x11.cpp for the P1-2 seam: X11KeyGrab, PlanX11Grabs)
+
+The behavior is red at HEAD by inspection (no role filter anywhere in the grab path: ComputeGrabs has no armed parameter and SetCancelArmed is tracker-only) - the seam test proves the pure planner once it exists.

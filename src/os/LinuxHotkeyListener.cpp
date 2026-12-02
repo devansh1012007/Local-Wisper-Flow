@@ -42,17 +42,7 @@ static_assert(kX11Mod4Mask == Mod4Mask, "modifier mask pin drifted from Mod4Mask
 
 namespace {
 
-using lwf::linuxkeys::CoreVkToKeysym;
 using lwf::linuxkeys::KeysymToCoreVk;
-
-// Grab each chord under every lock-modifier combination, so NumLock or
-// CapsLock being on does not silently disable the hotkey.
-constexpr unsigned int kLockMasks[] = {
-    0,
-    LockMask,
-    Mod2Mask,
-    LockMask | Mod2Mask,
-};
 
 struct X11ErrorState {
     bool bad_access = false;  // another client already grabbed the key
@@ -129,10 +119,31 @@ void EnsureXlibInit() {
 
 }  // namespace
 
+namespace {
+
 struct HotkeyGrab {
     KeyCode keycode = 0;
     unsigned int modifiers = 0;
 };
+
+// P1-2 (audit H2, decision D-6): the daemon-side resolver for the pure
+// PlanX11Grabs seam; 0 (no keycode for the keysym on this layout) flows
+// through and keeps that chord inactive, exactly like before.
+std::vector<HotkeyGrab> ComputeGrabs(Display* display, const std::vector<Binding>& bindings,
+                                    bool cancel_armed) {
+    const std::vector<X11KeyGrab> plan =
+        PlanX11Grabs(bindings, cancel_armed, [display](std::uint32_t keysym) {
+            return static_cast<std::uint32_t>(XKeysymToKeycode(display, keysym));
+        });
+    std::vector<HotkeyGrab> grabs;
+    grabs.reserve(plan.size());
+    for (const X11KeyGrab& grab : plan) {
+        grabs.push_back(HotkeyGrab{static_cast<KeyCode>(grab.keycode), grab.modifiers});
+    }
+    return grabs;
+}
+
+}  // namespace
 
 struct LinuxHotkeyListener::Impl {
 
@@ -152,6 +163,12 @@ struct LinuxHotkeyListener::Impl {
     std::atomic<bool> learn_requested{false};
     std::atomic<bool> regrab_requested{false};
     std::atomic<bool> worker_running{false};
+
+    // P1-2 (audit H2, decision D-6): armed state of the cancel key. The
+    // engine arms it exactly while a cancel is actionable (recording);
+    // a change requests a re-grab so the cancel key is held by us only
+    // while armed and stays free for the user while idle.
+    std::atomic<bool> cancel_armed{false};
 
     // Startup handshake: the worker owns the Xlib Display end to end (Xlib
     // Displays are thread-bound), and Start() blocks until the worker has
@@ -180,87 +197,6 @@ struct LinuxHotkeyListener::Impl {
     Window root = 0;
     std::thread worker;
 };
-
-namespace {
-
-// The XGrabKey set for one binding list: the non-modifier key (if any)
-// grabbed under the chord's modifier mask; modifiers-only chords grab each
-// participating modifier under the mask formed by the others.
-std::vector<HotkeyGrab> ComputeGrabs(Display* display, const std::vector<Binding>& bindings) {
-    std::vector<HotkeyGrab> grabs;
-    for (const Binding& binding : bindings) {
-        unsigned int modmask = 0;
-        std::vector<KeyCode> main_keys;
-        std::vector<KeyCode> modifier_keys;
-        for (const std::uint32_t vk : binding.keys) {
-            const KeyCode keycode = XKeysymToKeycode(display, CoreVkToKeysym(vk));
-            switch (vk) {
-                case lwf::linuxkeys::kVkCtrl:
-                    modmask |= ControlMask;
-                    modifier_keys.push_back(keycode);
-                    break;
-                case lwf::linuxkeys::kVkShift:
-                    modmask |= ShiftMask;
-                    modifier_keys.push_back(keycode);
-                    break;
-                case lwf::linuxkeys::kVkAlt:
-                case lwf::linuxkeys::kVkLeftAlt:
-                case lwf::linuxkeys::kVkRightAlt:
-                    modmask |= Mod1Mask;
-                    modifier_keys.push_back(keycode);
-                    break;
-                case lwf::linuxkeys::kVkWin:
-                    modmask |= Mod4Mask;
-                    modifier_keys.push_back(keycode);
-                    break;
-                default:
-                    main_keys.push_back(keycode);
-                    break;
-            }
-        }
-        const auto add_grab = [&](KeyCode keycode, unsigned int mask) {
-            if (keycode == 0) {
-                return;
-            }
-            for (const unsigned int lock : kLockMasks) {
-                grabs.push_back(HotkeyGrab{keycode, mask | lock});
-            }
-        };
-        if (!main_keys.empty()) {
-            for (const KeyCode keycode : main_keys) {
-                add_grab(keycode, modmask);
-            }
-        } else {
-            // Modifiers-only chord (e.g. RightAlt alone): grab each modifier
-            // keycode under the mask formed by the other participants.
-            for (std::size_t i = 0; i < modifier_keys.size() && i < binding.keys.size(); ++i) {
-                unsigned int others = modmask;
-                switch (binding.keys[i]) {
-                    case lwf::linuxkeys::kVkCtrl:
-                        others = modmask & ~ControlMask;
-                        break;
-                    case lwf::linuxkeys::kVkShift:
-                        others = modmask & ~ShiftMask;
-                        break;
-                    case lwf::linuxkeys::kVkAlt:
-                    case lwf::linuxkeys::kVkLeftAlt:
-                    case lwf::linuxkeys::kVkRightAlt:
-                        others = modmask & ~Mod1Mask;
-                        break;
-                    case lwf::linuxkeys::kVkWin:
-                        others = modmask & ~Mod4Mask;
-                        break;
-                    default:
-                        break;
-                }
-                add_grab(modifier_keys[i], others);
-            }
-        }
-    }
-    return grabs;
-}
-
-}  // namespace
 
 LinuxHotkeyListener::LinuxHotkeyListener(std::vector<Binding> bindings,
                                          HotkeyTracker::Options options)
@@ -338,8 +274,17 @@ bool LinuxHotkeyListener::PollEvent(EngineEvent& out) {
 }
 
 void LinuxHotkeyListener::SetCancelArmed(bool armed) {
-    std::lock_guard<std::mutex> lock(impl_->state_mutex);
-    impl_->tracker.SetCancelArmed(armed);
+    {
+        std::lock_guard<std::mutex> lock(impl_->state_mutex);
+        impl_->tracker.SetCancelArmed(armed);
+    }
+    // P1-2 (audit H2, decision D-6): re-grab on state changes only (the
+    // daemon calls this every loop pass with the same value); the worker
+    // re-grabs excluding the cancel binding while idle so Escape (default)
+    // stays free for the user and other applications.
+    if (impl_->cancel_armed.exchange(armed) != armed && impl_->worker_running.load()) {
+        impl_->regrab_requested.store(true);
+    }
 }
 
 void LinuxHotkeyListener::UpdateBindings(std::vector<Binding> bindings) {
@@ -417,9 +362,12 @@ void LinuxHotkeyListener::RunLoop() {
     // Grab phase: a non-fatal error handler records BadAccess (key owned by
     // another client — the documented fail-fast case) and bad values
     // (keysym without keycode on this layout — chord stays inactive).
+    // P1-2 (audit H2, D-6): the cancel binding is excluded while idle
+    // (cancel_armed starts false; the engine arms it when recording).
     g_grab_errors = X11ErrorState{};
     int (*previous_handler)(Display*, XErrorEvent*) = XSetErrorHandler(&GrabErrorHandler);
-    const std::vector<HotkeyGrab> grabs = ComputeGrabs(display, impl_->bindings);
+    const std::vector<HotkeyGrab> grabs =
+        ComputeGrabs(display, impl_->bindings, impl_->cancel_armed.load());
     for (const HotkeyGrab& grab : grabs) {
         XGrabKey(display, grab.keycode, grab.modifiers, impl_->root, False, GrabModeAsync,
                  GrabModeAsync);
@@ -470,7 +418,7 @@ void LinuxHotkeyListener::RunLoop() {
             std::vector<HotkeyGrab> grabs;
             {
                 std::lock_guard<std::mutex> lock(impl_->state_mutex);
-                grabs = ComputeGrabs(display, impl_->bindings);
+                grabs = ComputeGrabs(display, impl_->bindings, impl_->cancel_armed.load());
             }
             for (const HotkeyGrab& grab : impl_->grabs) {
                 XUngrabKey(display, grab.keycode, grab.modifiers, impl_->root);

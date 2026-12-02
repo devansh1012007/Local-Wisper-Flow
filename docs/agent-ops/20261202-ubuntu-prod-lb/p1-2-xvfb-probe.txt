@@ -1,0 +1,27 @@
+Date: Wed Dec  2 05:20:37 UTC 2026
+P1-2 Xvfb escape-scope probe (audit H2, decision D-6) - daemon-level red->green
+
+Setup: Xvfb :96, light build, LWF_HOME=$(mktemp -d) with config.json
+{ "schema_version": 1, "hotkey_code": 0 }  # code-default PTT = Ctrl+Win (D-8)
+Probe: docs/agent-ops/20261202-ubuntu-prod-lb/probe/escape_scope_probe.c
+  Selects KeyPress/KeyRelease on the root window, taps Escape via XTest and
+  counts events FOR THE ESCAPE KEYCODE ONLY (chord keys legitimately leak
+  to root when pressed without their grab's modifier mask). Phase 2 holds
+  the Ctrl+Win PTT chord via XTest so the engine records (cancel armed).
+
+=== RED (HEAD ac4d49d, no armed filter: ComputeGrabs has no armed param, SetCancelArmed tracker-only) ===
+daemon log: 'x11 hotkey: 12 grabs installed' (8 Ctrl+Win + 4 Escape: cancel grabbed at startup)
+phase1 idle_escape_events=0   <- Escape swallowed system-wide while idle
+phase2 armed_escape_events=0
+phase3 idle_again_escape_events=0  <- still swallowed forever after
+
+=== GREEN (working tree with the D-6 fix) ===
+daemon log: 'x11 hotkey: 8 grabs installed' (Ctrl+Win only; Escape excluded while idle)
+phase1 idle_escape_events=2      <- free while idle
+phase2 armed_escape_events=0      <- consumed by the daemon's cancel grab while recording
+phase3 idle_again_escape_events=2  <- free again after the hold ended
+dictation cycles for the one phase-2 hold: 1 (proves the engine was actually recording = armed)
+
+Pure grab-plan cases (tests/test_linux_hotkey_x11.cpp): idle -> no Cancel keycode in
+grab set; armed -> Cancel keycode present under all 4 lock combos; non-cancel grabs
+identical in both states.
