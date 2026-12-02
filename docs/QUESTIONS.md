@@ -51,26 +51,33 @@ evidence gathered so far.
    this snapshot also never calls engine.Start() (the Linux daemon does);
    verify against the operator's newer main before merging.
 
-8. P1-14 ci.yml push blocked: the PAT used for this session authenticates fine
-   for pushes but lacks the `workflow` scope, and GitHub refuses pushes that
-   touch `.github/workflows/` without it ("refusing to allow a Personal
-   Access Token to create or update workflow"). The complete workflow fix for
-   `.github/workflows/ci.yml` is committed as a patch at
-   docs/agent-ops/20261201-ubuntu-prod-l0/ci-yml-p1-14-p0-1.patch
-   (supersedes ci-yml-p1-14.patch) and validated as YAML + against the real
+8. P1-14 ci.yml push blocked (re-tested 2026-12-02, still blocked): the
+   PAT authenticates fine for normal pushes but lacks the `workflow` scope,
+   and GitHub refuses pushes that touch `.github/workflows/` without it
+   ("refusing to allow a Personal Access Token to create or update
+   workflow"). A 2026-12-02 re-test with the session token (push of the
+   ci.yml fix to the chore/wf-scope-probe branch) was refused again, so
+   the blocker is confirmed current. Consequence: the remote ci.yml keeps
+   the old daemon smoke (fixed sleeps + grep "daemon ready"), which
+   false-fails CI on light builds ever since P0-1 made the daemon log the
+   honest "daemon degraded" state line; local gates stay the proof of
+   record until this lands. The complete workflow fix is committed as a
+   patch at docs/agent-ops/20261201-ubuntu-prod-l0/
+   ci-yml-p1-14-p0-1-upb4.patch and validated as YAML + against the real
    headless binary locally. It bundles: P1-14 (pipefail via `shell: bash`,
-   `test -s build.log` before the G1 grep, poll-with-deadline daemon smoke
-   instead of fixed sleeps) and the P0-1 follow-up (the daemon smoke
-   accepts the honest state line - "daemon ready" OR "daemon degraded" per
-   FR-12, since a light build correctly refuses to claim readiness after
-   P0-1; without this grep update the smoke false-fails on light builds). Needed from
-   Devansh (pick one): (a) provide a PAT with the `workflow` scope so the
-   patch can be pushed, (b) apply the patch on GitHub (edit ci.yml on the
-   linux/ubuntu-24.04-prod branch per the patch), or (c) approve leaving it
-   as a patch until merge time. The same constraint will apply to the
-   planned ThreadSanitizer CI job and the ONNX/VAD full-leg additions
-   (P1-15/UP-N8), so a workflow-scoped credential unblocks all of them.
-
+   `test -s build.log` before the G1 grep, poll-with-deadline daemon
+   smoke), the P0-1 follow-up (the smoke accepts the honest state line -
+   "daemon ready" OR "daemon degraded" per FR-12), and UP-B4 (the full
+   leg becomes two-phase like the Windows release pipeline: phase 1
+   tolerates only the expected ggml-closure link failure, phase 2
+   re-configures + builds + ctests). Needed from Devansh (pick one):
+   (a) provide a PAT with the `workflow` scope so the patch can be pushed,
+   (b) apply the patch on GitHub (edit ci.yml on the
+   linux/ubuntu-24.04-prod branch per the patch), or (c) approve leaving
+   it as a patch until merge time. The same constraint applies to the
+   planned ThreadSanitizer CI leg (P1-5) and the ONNX/VAD full-leg
+   additions (P1-15/UP-N8), which will ship as patches with local
+   evidence until unblocked.
 9. UP-B2 Windows release chain restore (decision recorded): the branch's C01
    CMake rewrite was based on a pre-branding main snapshot and silently
    dropped the whole Windows release chain from CMakeLists.txt, not just the
