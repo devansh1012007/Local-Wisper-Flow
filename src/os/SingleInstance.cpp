@@ -5,6 +5,8 @@
 #else
 #include "os/DataDir.h"
 
+#include "core/Log.h"
+
 #include <cerrno>
 #include <fcntl.h>
 #include <sys/file.h>
@@ -145,8 +147,26 @@ void SingleInstance::Acquire(const std::string& mutex_name, const std::string& l
     char pid_text[32];
     std::snprintf(pid_text, sizeof(pid_text), "%d\n", static_cast<int>(::getpid()));
     const std::size_t length = std::strlen(pid_text);
-    const ssize_t ignored = ::write(fd, pid_text, length);
-    (void)ignored;
+    // REV-2: loop on EINTR and require the full pid text. A short or failed
+    // write (e.g. ENOSPC on a full runtime tmpfs) used to leave the lock
+    // file empty while Result() still reported Ok, so ReadDaemonPid() read 0
+    // and the TUI's SIGHUP targeting silently broke. The flock remains the
+    // single-instance authority (Result() semantics unchanged); the failure
+    // is only logged so the daemon-side symptom is diagnosable.
+    std::size_t written = 0;
+    while (written < length) {
+        const ssize_t n = ::write(fd, pid_text + written, length - written);
+        if (n < 0) {
+            if (errno == EINTR) {
+                continue;
+            }
+            lwf::Log::Error("single-instance: writing the pid to " + lock_path +
+                           " failed (errno " + std::to_string(errno) +
+                           "); the TUI's SIGHUP reload targeting has no pid");
+            break;
+        }
+        written += static_cast<std::size_t>(n);
+    }
     handle_ = reinterpret_cast<void*>(static_cast<std::intptr_t>(fd));
     result_ = SingleInstanceResult::Ok;
 #endif

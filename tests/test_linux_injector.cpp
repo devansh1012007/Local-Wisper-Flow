@@ -11,7 +11,9 @@
 #include <filesystem>
 #include <fstream>
 #include <mutex>
+#include <string>
 #include <thread>
+#include <unistd.h>
 
 using lwf::process::Command;
 using lwf::process::RunResult;
@@ -43,10 +45,15 @@ private:
     bool had_previous_ = false;
 };
 
-// A PATH pointing at a temp dir where tests plant fake tools.
+// A PATH pointing at a temp dir where tests plant fake tools. The dir is
+// pid-scoped (same pattern as test_datadir_permissions.cpp /
+// test_singleinstance.cpp) so two concurrent lwf_tests runs (e.g. CI + a
+// TSan job) cannot remove each other's fake tools mid-run.
 class FakePath {
 public:
-    FakePath() : dir_(std::filesystem::temp_directory_path() / "lwf-fake-bin") {
+    FakePath()
+        : dir_(std::filesystem::temp_directory_path() /
+              ("lwf-fake-bin-" + std::to_string(::getpid()))) {
         std::filesystem::create_directories(dir_);
         old_path_ = std::getenv("PATH") != nullptr ? std::getenv("PATH") : "";
         ::setenv("PATH", dir_.c_str(), 1);
