@@ -9,6 +9,11 @@
 #include <fstream>
 #include <stdexcept>
 
+#ifndef _WIN32
+// P1-9 (audit M5): config.json (and its .bak/.tmp) is user-private.
+#include <sys/stat.h>
+#endif
+
 namespace {
 
 const std::vector<SettingsStore::SchemaEntry>& BuildSchema() {
@@ -229,11 +234,19 @@ void SettingsStore::Save() {
         if (!tmp.is_open()) {
             return;
         }
+#ifndef _WIN32
+        ::chmod(tmp_path.c_str(), 0600);  // P1-9: survives the rename
+#endif
         tmp << json.dump(4) << '\n';
         tmp.flush();
     }
     std::error_code ec;
     std::filesystem::copy_file(path_, path_ + ".bak", std::filesystem::copy_options::overwrite_existing, ec);
+#ifndef _WIN32
+    if (!ec) {
+        ::chmod((path_ + ".bak").c_str(), 0600);  // P1-9
+    }
+#endif
     std::filesystem::rename(tmp_path, path_, ec);
 }
 

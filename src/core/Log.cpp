@@ -8,6 +8,13 @@
 #include <mutex>
 #include <vector>
 
+#ifndef _WIN32
+// P1-9 (audit M5): log files carry status (and optionally transcripts) -
+// they are user-private. chmod is POSIX; the Windows build keeps fopen's
+// default (ACLs inherit from the user profile dir).
+#include <sys/stat.h>
+#endif
+
 namespace lwf {
 
 struct Log::State {
@@ -34,6 +41,9 @@ void Log::Init(const std::string& directory) {
     state.directory = directory;
     std::error_code ec;
     std::filesystem::create_directories(directory, ec);
+#ifndef _WIN32
+    ::chmod(directory.c_str(), 0700);  // P1-9: user-private log dir
+#endif
     state.file_path = (std::filesystem::path(directory) / "lwf.log").string();
     state.initialized = true;
 }
@@ -112,6 +122,11 @@ void Log::Write(LogLevel level, const std::string& tag, const std::string& messa
 
     FILE* file = std::fopen(state.file_path.c_str(), "a");
     if (file != nullptr) {
+#ifndef _WIN32
+        // P1-9 (audit M5): enforced per write so the mode also applies to
+        // files created by an earlier, more permissive run.
+        ::chmod(state.file_path.c_str(), 0600);
+#endif
         std::fprintf(file, "%s [%s] %s\n", stamp, tag.c_str(), message.c_str());
         std::fclose(file);
     }

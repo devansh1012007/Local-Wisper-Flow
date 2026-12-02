@@ -726,6 +726,7 @@ int main() {
 #include <optional>
 #include <stdexcept>
 #include <string>
+#include <sys/stat.h>
 #include <thread>
 #include <vector>
 
@@ -1124,6 +1125,14 @@ int RunInteractive() {
 }  // namespace
 
 int main(int argc, char** argv) {
+    // P1-9 (audit M5): everything the daemon creates under the user's data
+    // dir - history with transcripts, logs, config, crash reports - is
+    // private. umask(077) makes every created file 0600 and dir 0700 no
+    // matter what umask the launcher (autostart, systemd --user, a shell)
+    // brought; the writers additionally chmod explicitly so pre-existing
+    // files from a more permissive run are tightened too. First statement:
+    // before any data-dir or file creation in any mode.
+    ::umask(077);
     try {
         bool daemon = false;
         bool smoke = false;

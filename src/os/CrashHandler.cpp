@@ -136,7 +136,9 @@ extern "C" void FatalSignalHandler(int signal_number, siginfo_t* info, void*) {
                   reinterpret_cast<long long>(info != nullptr ? info->si_addr : nullptr));
     AppendText(body, body_length, sizeof(body) - 1, "\n");
 
-    const int fd = ::open(path, O_WRONLY | O_CREAT | O_TRUNC, 0644);
+    // P1-9 (audit M5): crash reports carry the log tail - created private
+    // (0600, further masked by umask). Async-signal-safe: mode at creation.
+    const int fd = ::open(path, O_WRONLY | O_CREAT | O_TRUNC, 0600);
     if (fd >= 0) {
         ssize_t ignored = ::write(fd, body, body_length);
         (void)ignored;

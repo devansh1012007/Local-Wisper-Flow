@@ -10,6 +10,7 @@
 #include <windows.h>
 #include <shlobj.h>
 #else
+#include <sys/stat.h>
 #include <unistd.h>
 #endif
 
@@ -59,6 +60,11 @@ std::string GetDataDir() {
     std::filesystem::path dir = base / "LocalWisperFlow";
     std::error_code ec;
     std::filesystem::create_directories(dir, ec);
+    // P1-9 (audit M5): transcripts, logs and the crash report live under
+    // here - the data dir is user-private no matter what umask the caller
+    // brought. Best effort; a failure leaves whatever create_directories
+    // produced.
+    ::chmod(dir.c_str(), 0700);
     return dir.string();
 #endif
 }
