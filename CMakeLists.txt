@@ -185,6 +185,18 @@ add_executable(lwf_tests
     src/os/CrashHandler.cpp
     src/os/DataDir.cpp
     src/os/WindowStyles.cpp
+    # D-9 (UP-N7): subjects that live outside lwf_core compiled directly
+    # into the test binary (same pattern as the src/os sources above) so
+    # their recovered orphan tests can link. Full disposition (wired /
+    # deleted / left un-wired with reasons) in
+    # docs/agent-ops/20261202-ubuntu-prod-ld/d9-orphan-tests.txt.
+    src/core/AtomicFile.cpp
+    src/core/InsightsModel.cpp
+    src/core/TextDiff.cpp
+    src/core/TransformStore.cpp
+    src/core/Utf8.cpp
+    src/core/VersionCheck.cpp
+    src/core/WhisperText.cpp
     tests/main.cpp
     tests/test_cleanup.cpp
     tests/test_appcontext.cpp
@@ -219,6 +231,20 @@ add_executable(lwf_tests
     tests/test_tones.cpp
     tests/test_transform.cpp
     tests/test_uibus.cpp
+    # D-9 (UP-N7): orphan test files wired back into lwf_tests - each
+    # compiles against current HEAD and all its cases pass; preroll_test
+    # and test_history_page only need header-inline subjects.
+    tests/fsm_test.cpp
+    tests/preroll_test.cpp
+    tests/router_test.cpp
+    tests/test_atomicfile.cpp
+    tests/test_history_page.cpp
+    tests/test_insights.cpp
+    tests/test_textdiff.cpp
+    tests/test_transformstore.cpp
+    tests/test_versioncheck.cpp
+    tests/utf8_test.cpp
+    tests/whisperfilter_test.cpp
 )
 target_include_directories(lwf_tests PRIVATE "${CMAKE_CURRENT_SOURCE_DIR}/src" "${CMAKE_CURRENT_SOURCE_DIR}")
 target_compile_definitions(lwf_tests PRIVATE LWF_SOURCE_DIR="${CMAKE_CURRENT_SOURCE_DIR}")
