@@ -1,0 +1,43 @@
+Light-build gates after the TSan fixture fixes (card W1-LD3, P1-5 follow-up).
+Lane LD, branch lane/ld-tests-p1 @ c633715 + this commit, 2026-12-02, same
+sandbox as the baseline (Debian trixie stand-in, 2 cores, g++ 14.2,
+cmake 4.5.1, headless). Post-fix TSan evidence itself: tsan-clean.txt.
+
+G1 - incremental light build, zero new warnings
+  cmake --build build -j2
+  (a) after the fixture edits: rc=0, recompiled the 10 Fakes.h-dependent
+      test TUs + the edited test_linux_injector/test_resilience/
+      test_streaming/test_engine, 0 lines matching -i "warning".
+  (b) forced re-verification (touch of every edited test TU, full recompile
+      of the 10 affected objects + link): rc=0, "Building CXX object"
+      lines x10, warning-line count 0.
+  TSan build (same check): cmake --build build-tsan -j2 --target lwf_tests
+  local-wisper-flow rc=0, 0 warnings from our sources (the only -Wtsan
+  notes are the known toolchain-level ones from /usr/include/c++/14 headers,
+  recorded by the LA lane in p1-5-tsan.txt).
+
+G2 - ctest (light build)
+  ctest --test-dir build --output-on-failure
+  1/1 lwf-tests Passed, 100% tests passed, 6.42-6.45s per run.
+  Direct doctest summary: test cases 330 | 330 passed | 0 failed;
+  assertions 11143 | 11143 passed | 0 failed. (Same counts as the
+  pre-fix suite: the fixes change no test case set or assertion, only
+  synchronization and drive-loop determinism.)
+  Stability: 3 additional consecutive light runs all green (plus the G2
+  run above); the known ~1/15 light timing flake did not appear in any of
+  the 4 post-fix runs.
+
+G4 - hygiene
+  sh scripts/check_hygiene.sh  ->  "hygiene: OK", rc=0
+
+Privacy - no-network gate
+  sh scripts/check_no_network.sh  ->  "no-network: OK", rc=0
+
+G3 - zig: pending (no zig toolchain in this sandbox, unchanged from every
+prior LD card).
+
+G5: in-suite (the lwf-tests binary covers it); TSan-side G2-equivalent is
+in tsan-clean.txt (330/330 green under TSan, 0 races).
+
+TSAN-FIX GATES SUMMARY: G1 green, G2 green, G4 green, privacy green,
+G3 pending (no zig).

@@ -1,0 +1,118 @@
+--- a/.github/workflows/ci.yml
++++ b/.github/workflows/ci.yml
+@@ -77,3 +77,115 @@
+ 
+       - name: Test full
+         run: ctest --test-dir build-full --output-on-failure
++
++  # TSan leg (P1-5 acceptance infrastructure, owned by LD - UBUNTU_PROD_PLAN
++  # Section 7 item 4). Composes with the pending ci-yml-p1-14-p0-1-upb4.patch
++  # (QUESTIONS #8): that patch rewrites steps inside the linux-ubuntu-24 job,
++  # this one only appends a new job after it.
++  #
++  # Races are findings, not noise. TSAN_OPTIONS (job env) uses exitcode=0 -
++  # NOTE the TSan flag has NO underscore: exit_code=... is silently ignored
++  # and the default exit 66 would fail the suite run at the first racing
++  # test binary before the rest is collected - so every race is collected
++  # before anything fails. log_path records every report to a file because
++  # ctest only prints the output of FAILING tests (verified locally: a
++  # passing test's stderr never reaches ctest's console output or its -O
++  # log). The final "TSan findings" step counts the collected reports and
++  # fails the job if there is any. Stacks symbolize via addr2line (binutils)
++  # when llvm-symbolizer is absent.
++  tsan-ubuntu-24:
++    name: ubuntu-24.04 (ThreadSanitizer)
++    runs-on: ubuntu-24.04
++    env:
++      TSAN_OPTIONS: halt_on_error=0 exitcode=0 log_path=${{ github.workspace }}/tsan-reports/suite
++    steps:
++      - uses: actions/checkout@v4
++
++      - name: Install platform dependencies
++        run: |
++          sudo apt-get update -qq
++          sudo apt-get install -y --no-install-recommends \
++            libx11-dev libxtst-dev libxi-dev libncurses-dev libnotify-bin
++
++      - name: Configure (TSan build)
++        run: cmake -S . -B build-tsan -DCMAKE_BUILD_TYPE=RelWithDebInfo -DCMAKE_CXX_FLAGS="-fsanitize=thread -fPIE -g -O1" -DCMAKE_EXE_LINKER_FLAGS="-fsanitize=thread -pie"
++
++      - name: Build
++        run: cmake --build build-tsan -j4
++
++      - name: Test (G2 under TSan)
++        run: ctest --test-dir build-tsan --output-on-failure
++
++      # Poll with a deadline instead of fixed sleeps (TSan slows the runtime;
++      # same shape as the pending P1-14 patch) and accept the honest state
++      # line - a light/TSan build logs "daemon degraded" (FR-12). if: always()
++      # so the SIGHUP-reload race baseline is still collected when the suite
++      # step above is red.
++      - name: Daemon headless smoke (start, SIGHUP, SIGTERM, under TSan)
++        if: always()
++        env:
++          LWF_HOME: /tmp/lwf-tsan-home
++          TSAN_OPTIONS: halt_on_error=0 exitcode=0 log_path=${{ github.workspace }}/tsan-reports/daemon
++        run: |
++          set -u
++          if [ ! -x ./build-tsan/local-wisper-flow ]; then
++            echo "::error::no TSan binary - build failed; cannot smoke"
++            exit 1
++          fi
++          ./build-tsan/local-wisper-flow --daemon > tsan-daemon-console.log 2>&1 &
++          pid=$!
++          state=0
++          for _ in $(seq 1 100); do
++            if grep -qE "daemon (ready|degraded)" "$LWF_HOME/logs/lwf.log" 2>/dev/null; then state=1; break; fi
++            if ! kill -0 $pid 2>/dev/null; then echo "::error::daemon exited early"; exit 1; fi
++            sleep 0.2
++          done
++          if [ "$state" -ne 1 ]; then echo "::error::no daemon state line within 20s"; exit 1; fi
++          kill -HUP $pid
++          reloaded=0
++          for _ in $(seq 1 100); do
++            if grep -q "config reloaded" "$LWF_HOME/logs/lwf.log" 2>/dev/null; then reloaded=1; break; fi
++            if ! kill -0 $pid 2>/dev/null; then echo "::error::daemon exited during reload"; exit 1; fi
++            sleep 0.2
++          done
++          if [ "$reloaded" -ne 1 ]; then echo "::error::no config reloaded line within 20s"; exit 1; fi
++          kill -TERM $pid
++          wait $pid
++          echo "daemon headless smoke (TSan): OK"
++
++      # P1-5 acceptance: any race report fails the job. if: always() so the
++      # races are counted and printed before the job goes red even when an
++      # earlier step failed.
++      - name: TSan findings (fail on any race)
++        if: always()
++        run: |
++          count_reports() {
++            if [ -f "$1" ]; then
++              grep -c "WARNING: ThreadSanitizer" "$1" || true
++            else
++              echo 0
++            fi
++          }
++          suite_total=0
++          daemon_total=0
++          for f in tsan-reports/suite.*; do
++            [ -f "$f" ] || continue
++            n=$(count_reports "$f")
++            suite_total=$((suite_total + n))
++            echo "$f: $n report(s)"
++          done
++          for f in tsan-reports/daemon.*; do
++            [ -f "$f" ] || continue
++            n=$(count_reports "$f")
++            daemon_total=$((daemon_total + n))
++            echo "$f: $n report(s)"
++          done
++          total=$((suite_total + daemon_total))
++          echo "TSan race reports: suite=$suite_total daemon=$daemon_total total=$total"
++          if [ "$total" -ne 0 ]; then
++            echo "===== full TSan reports follow ====="
++            cat tsan-reports/suite.* tsan-reports/daemon.* 2>/dev/null || true
++            echo "::error::ThreadSanitizer reported $total race(s) (suite=$suite_total, daemon=$daemon_total) - see the reports above"
++            exit 1
++          fi
++          echo "TSan findings: none"

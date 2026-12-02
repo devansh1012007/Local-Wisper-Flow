@@ -23,45 +23,76 @@ namespace lwf_test {
 
 class FakeClock final : public IClock {
 public:
-    std::int64_t now_ms = 1'000'000;
+    std::int64_t NowMs() const override {
+        return now_ms_.load(std::memory_order_relaxed);
+    }
+    void Advance(std::int64_t ms) {
+        now_ms_.fetch_add(ms, std::memory_order_relaxed);
+    }
 
-    std::int64_t NowMs() const override { return now_ms; }
-    void Advance(std::int64_t ms) { now_ms += ms; }
+private:
+    // Tests call Advance() on the test thread while a started engine's worker
+    // thread reads NowMs() in Tick(); an atomic keeps both sides TSan-clean
+    // (P1-5) without changing any call site.
+    std::atomic<std::int64_t> now_ms_{1'000'000};
 };
 
 class FakeAudioCapture : public IAudioCapture {
 public:
     void Start() override {
-        ++start_count;
-        buffer.clear();
-        capturing = true;
+        start_count.fetch_add(1, std::memory_order_relaxed);
+        capturing.store(true, std::memory_order_relaxed);
+        const std::lock_guard<std::mutex> lock(mutex_);
+        buffer_.clear();
     }
 
     void Stop() override {
-        ++stop_count;
-        capturing = false;
+        stop_count.fetch_add(1, std::memory_order_relaxed);
+        capturing.store(false, std::memory_order_relaxed);
     }
 
-    std::vector<float> GetRecordedAudio() override { return buffer; }
+    std::vector<float> GetRecordedAudio() override {
+        const std::lock_guard<std::mutex> lock(mutex_);
+        return buffer_;
+    }
 
     void SetChunkSink(IAudioChunkSink* sink) override { sink_ = sink; }
 
     int SampleRate() const override { return sample_rate; }
 
+    // Test-thread drive hook: appends the chunk to the recording and then
+    // hands it to the engine's chunk sink. A started engine's worker thread
+    // calls GetRecordedAudio()/Start() concurrently with this, so the buffer
+    // itself is guarded by a mutex (P1-5).
     void Append(const std::vector<float>& samples) {
-        buffer.insert(buffer.end(), samples.begin(), samples.end());
+        {
+            const std::lock_guard<std::mutex> lock(mutex_);
+            buffer_.insert(buffer_.end(), samples.begin(), samples.end());
+        }
         if (sink_ != nullptr) {
             sink_->OnAudioChunk(samples.data(), samples.size());
         }
     }
 
-    std::vector<float> buffer;
-    int start_count = 0;
-    int stop_count = 0;
-    bool capturing = false;
+    // Test-thread readout helpers; snapshot under the same mutex the engine
+    // thread's Start()/GetRecordedAudio() path takes.
+    std::vector<float> RecordedAudio() const {
+        const std::lock_guard<std::mutex> lock(mutex_);
+        return buffer_;
+    }
+    std::size_t RecordedSampleCount() const {
+        const std::lock_guard<std::mutex> lock(mutex_);
+        return buffer_.size();
+    }
+
+    std::atomic<int> start_count{0};
+    std::atomic<int> stop_count{0};
+    std::atomic<bool> capturing{false};
     int sample_rate = 16000;
 
 private:
+    mutable std::mutex mutex_;
+    std::vector<float> buffer_;
     IAudioChunkSink* sink_ = nullptr;
 };
 

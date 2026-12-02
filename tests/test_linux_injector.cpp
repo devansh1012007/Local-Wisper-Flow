@@ -254,6 +254,33 @@ struct ClipboardHarness {
     }
 };
 
+// Records every command the fake notify-send runner sees. The P1-6 clipboard
+// restore thread reaches LinuxNotifier::Notify (and with it this runner) while
+// the test thread reads the recordings, so the vector is guarded by a mutex
+// and readers take a snapshot copy (TSan, P1-5).
+class NotifierRecorder {
+public:
+    lwf::process::Runner runner() {
+        return [this](const Command& command, const std::string&, int) {
+            std::lock_guard<std::mutex> lock(mutex_);
+            calls_.push_back(command);
+            RunResult result;
+            result.launched = true;
+            result.exit_code = 0;
+            return result;
+        };
+    }
+
+    std::vector<Command> calls() const {
+        std::lock_guard<std::mutex> lock(mutex_);
+        return calls_;
+    }
+
+private:
+    mutable std::mutex mutex_;
+    std::vector<Command> calls_;
+};
+
 }  // namespace
 
 TEST_CASE("clipboard restore leaves a fresh user copy alone (P1-6)") {
@@ -305,22 +332,8 @@ TEST_CASE("wayland keeps the dictation on the clipboard instead of restoring (P1
     // clipboard. The restore must be skipped and the user told.
     ClipboardHarness clip;
     // P1-13: toasts are delivered by the notifier worker; the recorder is
-    // mutex-guarded and settled via WaitUntilIdleFor before it is read.
-    struct NotifierRecorder {
-        std::mutex mutex;
-        std::vector<Command> calls;
-
-        lwf::process::Runner runner() {
-            return [this](const Command& command, const std::string&, int) {
-                std::lock_guard<std::mutex> lock(mutex);
-                calls.push_back(command);
-                RunResult result;
-                result.launched = true;
-                result.exit_code = 0;
-                return result;
-            };
-        }
-    } recorder;
+    // mutex-guarded (TSan, P1-5) and settled via WaitUntilIdleFor before read.
+    NotifierRecorder recorder;
     LinuxNotifier notifier(recorder.runner());
 
     LinuxTextInjector injector;
@@ -341,11 +354,7 @@ TEST_CASE("wayland keeps the dictation on the clipboard instead of restoring (P1
     // Two toasts: the Ctrl+V hint and the "previous clipboard left in place"
     // notice (FR-11 wording).
     REQUIRE(notifier.WaitUntilIdleFor(3000));
-    std::vector<Command> notifier_calls;
-    {
-        std::lock_guard<std::mutex> lock(recorder.mutex);
-        notifier_calls = recorder.calls;
-    }
+    std::vector<Command> notifier_calls = recorder.calls();
     int body_hits = 0;
     for (const Command& call : notifier_calls) {
         for (const std::string& arg : call.args) {
@@ -385,23 +394,9 @@ TEST_CASE("synchronous restore decision checks the clipboard first (P1-6)") {
 
 TEST_CASE("synchronous wayland restore is skipped with a notice (P1-6)") {
     ClipboardHarness clip;
-    // P1-13: notifier calls are delivered by the worker thread; guard and
-    // settle before reading.
-    struct NotifierRecorder {
-        std::mutex mutex;
-        std::vector<Command> calls;
-
-        lwf::process::Runner runner() {
-            return [this](const Command& command, const std::string&, int) {
-                std::lock_guard<std::mutex> lock(mutex);
-                calls.push_back(command);
-                RunResult result;
-                result.launched = true;
-                result.exit_code = 0;
-                return result;
-            };
-        }
-    } recorder;
+    // P1-13: notifier calls are delivered by the worker thread; the recorder
+    // is mutex-guarded (TSan, P1-5) and settled before reading.
+    NotifierRecorder recorder;
     LinuxNotifier notifier(recorder.runner());
 
     LinuxTextInjector injector;
@@ -424,11 +419,7 @@ TEST_CASE("synchronous wayland restore is skipped with a notice (P1-6)") {
     // Both toasts: the Ctrl+V hint and the "previous clipboard left in
     // place" notice (FR-11).
     REQUIRE(notifier.WaitUntilIdleFor(3000));
-    std::vector<Command> notifier_calls;
-    {
-        std::lock_guard<std::mutex> lock(recorder.mutex);
-        notifier_calls = recorder.calls;
-    }
+    std::vector<Command> notifier_calls = recorder.calls();
     int left_in_place = 0;
     int press_ctrl_v = 0;
     for (const Command& call : notifier_calls) {

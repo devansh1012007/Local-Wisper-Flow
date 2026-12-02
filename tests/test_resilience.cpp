@@ -31,8 +31,11 @@ public:
 
 class LostCapture final : public FakeAudioCapture {
 public:
-    bool lost = false;
-    bool DeviceLost() const override { return lost; }
+    // Written by the test thread ("capture.lost = true") while a started
+    // engine's worker thread reads it via DeviceLost() in Tick(); atomic
+    // keeps that pair TSan-clean (P1-5).
+    std::atomic<bool> lost{false};
+    bool DeviceLost() const override { return lost.load(std::memory_order_relaxed); }
 };
 
 TEST_CASE("mic lost during capturing emits miclost and returns to idle") {
@@ -109,7 +112,16 @@ TEST_CASE("one thousand dictations with random failures always return to idle") 
     EngineSettings settings;
 
     DictationEngine engine(h.capture, &h.vad, stt, pipeline, injector, fsm, clock, sink, settings);
-    engine.Start();
+    // Deterministic drive loop (P1-5, TSan): this soak asserts the exact
+    // end-of-iteration IDLE state 1000 times. With a started worker thread
+    // the worker can steal posted events out of the queue (PopFor(20) races
+    // the test's ProcessOne(0)); the iteration then ends while the worker is
+    // still mid-HandleEvent ("fsm stuck in state 4" under TSan's slowdown)
+    // or a stolen PttRelease is consumed as a no-op while the worker is
+    // still mid-HandlePress, leaving the FSM wedged in ARMED. Single-threaded
+    // ProcessOne drive keeps the same error-path soak (random STT/injector
+    // failures always returning to IDLE) deterministic; the started-worker
+    // Run() loop keeps coverage in "mic lost" above and in test_privacy.
 
     unsigned seed = 12345;
     auto next = [&seed]() {
@@ -163,7 +175,6 @@ TEST_CASE("one thousand dictations with random failures always return to idle") 
         sink.statuses.clear();
         clock.Advance(1000);
     }
-    engine.Stop();
     CHECK(injected > 0);
     CHECK(errors > 0);
 }

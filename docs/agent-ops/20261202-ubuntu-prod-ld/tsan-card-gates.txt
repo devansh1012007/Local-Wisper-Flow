@@ -1,0 +1,40 @@
+Gates for the TSan card (P1-5 CI leg patch + local TSan baseline evidence),
+branch lane/ld-tests-p1 @ b9de7c5 + this commit, 2026-12-02.
+G3 zig type-check of Windows sources: pending (no zig, no Windows on this box; no Windows sources touched).
+TSan build itself: configure re-run first-hand (exit 0) with the exact card flags - see
+docs/agent-ops/20261202-ubuntu-prod-ld/tsan-local.txt; cmake --build build-tsan -j2 --target
+lwf_tests local-wisper-flow up to date (objects newer than HEAD sources), exit 0, 0 warnings.
+
+== G1: cmake --build build -j2 (light) - 2026-12-02T05:52:44Z
+[ 35%] Built target lwf_core
+[ 46%] Built target local-wisper-flow
+[ 48%] Built target lwf-bench
+[ 49%] Built target lwf-cloud-bench
+[100%] Built target lwf_tests
+
+real	0m0.360s
+user	0m0.147s
+sys	0m0.062s
+G1 exit=0
+
+== G2: ctest --test-dir build - 2026-12-02T05:52:51Z
+Test project /home/z/my-project/wt-ld/build
+    Start 1: lwf-tests
+1/1 Test #1: lwf-tests ........................   Passed    7.90 sec
+
+100% tests passed out of 1
+
+Total Test time (real) =   7.90 sec
+
+real	0m8.105s
+user	0m0.355s
+sys	0m0.131s
+G2 exit=0
+
+== G4: sh scripts/check_hygiene.sh - 2026-12-02T05:52:59Z
+hygiene: OK
+G4 exit=0
+
+== G5 (privacy): sh scripts/check_no_network.sh - 2026-12-02T05:52:59Z
+no-network: OK
+G5-privacy exit=0

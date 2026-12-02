@@ -185,6 +185,18 @@ add_executable(lwf_tests
     src/os/CrashHandler.cpp
     src/os/DataDir.cpp
     src/os/WindowStyles.cpp
+    # D-9 (UP-N7): subjects that live outside lwf_core compiled directly
+    # into the test binary (same pattern as the src/os sources above) so
+    # their recovered orphan tests can link. Full disposition (wired /
+    # deleted / left un-wired with reasons) in
+    # docs/agent-ops/20261202-ubuntu-prod-ld/d9-orphan-tests.txt.
+    src/core/AtomicFile.cpp
+    src/core/InsightsModel.cpp
+    src/core/TextDiff.cpp
+    src/core/TransformStore.cpp
+    src/core/Utf8.cpp
+    src/core/VersionCheck.cpp
+    src/core/WhisperText.cpp
     tests/main.cpp
     tests/test_cleanup.cpp
     tests/test_appcontext.cpp
@@ -219,6 +231,20 @@ add_executable(lwf_tests
     tests/test_tones.cpp
     tests/test_transform.cpp
     tests/test_uibus.cpp
+    # D-9 (UP-N7): orphan test files wired back into lwf_tests - each
+    # compiles against current HEAD and all its cases pass; preroll_test
+    # and test_history_page only need header-inline subjects.
+    tests/fsm_test.cpp
+    tests/preroll_test.cpp
+    tests/router_test.cpp
+    tests/test_atomicfile.cpp
+    tests/test_history_page.cpp
+    tests/test_insights.cpp
+    tests/test_textdiff.cpp
+    tests/test_transformstore.cpp
+    tests/test_versioncheck.cpp
+    tests/utf8_test.cpp
+    tests/whisperfilter_test.cpp
 )
 target_include_directories(lwf_tests PRIVATE "${CMAKE_CURRENT_SOURCE_DIR}/src" "${CMAKE_CURRENT_SOURCE_DIR}")
 target_compile_definitions(lwf_tests PRIVATE LWF_SOURCE_DIR="${CMAKE_CURRENT_SOURCE_DIR}")
@@ -557,6 +583,18 @@ if(LWF_BUILD_FULL)
         else()
             set_target_properties(vad-selftest PROPERTIES BUILD_RPATH "${ONNXRUNTIME_DIR}/lib")
         endif()
+
+        # UP-N8 (P1-15 follow-up): run the VAD self-test under ctest whenever
+        # the target is built. add_test lives in the same conditional so a
+        # light build (no ONNX Runtime, no LWF_BUILD_FULL) has no
+        # vad-selftest entry at all - absent from ctest, never failing. The
+        # self-test takes optional model/speech-sample args; the defaults
+        # (models/silero_vad.onnx, models/jfk.wav) resolve relative to the
+        # source root, and a missing data file exits 77, which ctest reports
+        # as "Not Run" via SKIP_RETURN_CODE instead of a failure.
+        add_test(NAME vad-selftest COMMAND vad-selftest
+                 WORKING_DIRECTORY "${CMAKE_CURRENT_SOURCE_DIR}")
+        set_tests_properties(vad-selftest PROPERTIES SKIP_RETURN_CODE 77)
     else()
         message(STATUS "ONNX Runtime not found under '${ONNXRUNTIME_DIR}' - VAD provider and "
                        "vad-selftest skipped (see README section 'ONNX Runtime setup')")
