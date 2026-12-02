@@ -66,6 +66,13 @@ std::int64_t NowMs() {
         .count();
 }
 
+// UP-N2 (learn-mode lockup): the learn-cancel keysym, pinned locally because
+// <X11/keysym.h> defines XK_Escape as a MACRO, which would rewrite the
+// lwf::linuxkeys::XK_Escape constant's name into gibberish in this TU. The
+// static_assert proves the pin against the X11 macro itself.
+constexpr std::uint32_t kLearnEscapeKeysym = 0xff1b;  // XK_Escape
+static_assert(kLearnEscapeKeysym == XK_Escape, "learn escape keysym pin drifted");
+
 // P0-7 (audit H6): the pre-opened fd for the fatal X I/O marker. The Xlib
 // contract says the installed I/O error handler must not return, so it may
 // only use async-signal-safe calls: one fixed, pre-rendered line written
@@ -179,6 +186,11 @@ struct LinuxHotkeyListener::Impl {
     std::string start_error;
 
     bool learn_active = false;  // worker-side learn state
+    // UP-N2 (learn-mode lockup): the absolute steady-clock deadline of the
+    // active learn session (set when the keyboard grab succeeds); the loop
+    // and the event path feed it to EvaluateLearnEvent so an abandoned
+    // session auto-cancels even when nothing is pressed at all.
+    std::int64_t learn_deadline_ms = 0;
 
     // P1-1 (audit H1, +UP-N1/N16): worker-side chord synthesis state. X11
     // delivers only the grabbed key's events; this machine reconstructs the
@@ -444,10 +456,26 @@ void LinuxHotkeyListener::RunLoop() {
                               CurrentTime);
             if (grab_result == GrabSuccess) {
                 impl_->learn_active = true;
-                lwf::Log::Info("learn mode: press the new hotkey");
+                // UP-N2 (learn-mode lockup): the deadline auto-cancels a
+                // session the user abandoned, and the hint makes the Escape
+                // exit discoverable instead of a surprise capture.
+                impl_->learn_deadline_ms = NowMs() + kLearnModeTimeoutMs;
+                lwf::Log::Info("learn mode: press the new hotkey (Escape cancels; "
+                               "auto-cancels after 10 s)");
             } else {
                 lwf::Log::Warning("learn mode: could not grab the keyboard");
             }
+        }
+
+        // UP-N2 (learn-mode lockup): a hesitant user pressing nothing must
+        // not keep the whole keyboard swallowed forever. The poll above
+        // sleeps at most 100 ms, so the deadline is honored within ~100 ms;
+        // feeding "nothing pressed" to the same predicate the event path
+        // uses keeps one decision table (the timeout wins over capture).
+        if (impl_->learn_active &&
+            EvaluateLearnEvent(false, false, false, NowMs(), impl_->learn_deadline_ms) ==
+                LearnExit::Cancel) {
+            CancelLearnMode(display, "learn mode: timed out after 10 s; cancelled");
         }
 
         // Poll the X socket with a timeout so stop/regrab/learn flags are
@@ -561,8 +589,23 @@ void LinuxHotkeyListener::HandleLearnEvent(void* display_ptr, const void* event_
                                            std::uint32_t keysym) {
     Display* display = static_cast<Display*>(display_ptr);
     const XEvent& event = *static_cast<const XEvent*>(event_ptr);
-    if (event.type != KeyPress || lwf::linuxkeys::IsModifierKeysym(keysym)) {
-        return;  // modifiers alone do not finish learning
+    // UP-N2 (learn-mode lockup): the pure decision table decides whether
+    // this event captures, cancels (Escape) or keeps learning; the timeout
+    // also cancels through the loop-side deadline check when nothing is
+    // pressed at all. Before this, the ONLY exit was a non-modifier
+    // KeyPress - so Escape was captured as the new binding and a hesitant
+    // user had every keystroke swallowed system-wide with no way out.
+    const bool is_escape = keysym == kLearnEscapeKeysym;
+    const LearnExit decision = EvaluateLearnEvent(
+        event.type == KeyPress, lwf::linuxkeys::IsModifierKeysym(keysym), is_escape,
+        NowMs(), impl_->learn_deadline_ms);
+    if (decision == LearnExit::Ignore) {
+        return;  // releases and modifier-only presses do not finish learning
+    }
+    if (decision == LearnExit::Cancel) {
+        CancelLearnMode(display, is_escape ? "learn mode: cancelled by Escape"
+                                          : "learn mode: timed out after 10 s; cancelled");
+        return;
     }
     impl_->learn_active = false;
     XUngrabKeyboard(display, CurrentTime);
@@ -588,6 +631,34 @@ void LinuxHotkeyListener::HandleLearnEvent(void* display_ptr, const void* event_
         impl_->has_learned = true;
     }
     lwf::Log::Info("learn mode: captured " + binding.label);
+}
+
+// UP-N2 (learn-mode lockup): the cancel exit of learn mode. Releasing the
+// active keyboard grab IS "restore the normal grabs": the passive XGrabKey
+// chord grabs stay installed the whole time (an active keyboard grab merely
+// shadows them), so they take effect again the moment the grab is released.
+// The synthesis reset mirrors the capture path: learn mode swallowed every
+// keystroke, so the previous-state mask is stale either way. A toast for the
+// timeout is deliberately NOT attempted here: LinuxNotifier::Notify blocks
+// on the notify-send child (the runner enforces a wall-clock timeout of up
+// to 5 s) and this worker is the thread that must release the keyboard -
+// the toast is recorded as follow-up for the engine/bridge layer, which owns
+// the notifier.
+void LinuxHotkeyListener::CancelLearnMode(void* display_ptr, const char* log_line) {
+    Display* display = static_cast<Display*>(display_ptr);
+    impl_->learn_active = false;
+    XUngrabKeyboard(display, CurrentTime);
+    // UP-N2: Xlib does not flush a request that needs no reply, and the
+    // poll(2) below waits for input only - without this XSync the ungrab
+    // sits in the output buffer until the next event forces a flush, and
+    // the FIRST keystroke after the timeout cancel is still routed to the
+    // learn-mode grab (probe-verified: it fed the tracker a phantom
+    // modifier-down whose release escaped to the root, and the next chord
+    // hold synthesized a spurious double-tap Toggle). XSync flushes AND
+    // confirms, so the keyboard is really back when this returns.
+    XSync(display, False);
+    impl_->synthesis.OnChordReset();
+    lwf::Log::Info(log_line);
 }
 
 void LinuxHotkeyListener::PushEvents(const std::vector<EngineEvent>& events) {

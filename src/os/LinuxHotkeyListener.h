@@ -361,6 +361,45 @@ inline std::vector<X11KeyGrab> PlanX11Grabs(const std::vector<Binding>& bindings
     return grabs;
 }
 
+// UP-N2 (learn-mode lockup): what one keyboard event - or the deadline -
+// does to an ACTIVE learn session. Learn mode XGrabKeyboards the whole
+// keyboard, and the old exit condition was ONLY a non-modifier KeyPress:
+// a hesitant user had every keystroke swallowed system-wide with no cancel
+// and no timeout, and Escape itself was captured as the new binding. The
+// pure decision table below restores the exits:
+//   - Escape ALWAYS cancels (press or release; it never captures);
+//   - reaching the deadline (learn start + kLearnModeTimeoutMs) cancels,
+//     timeout winning over a capture press; the worker loop feeds the same
+//     predicate "nothing pressed" so the deadline fires between events too;
+//   - a non-modifier KeyPress before the deadline captures (unchanged);
+//   - modifiers alone never exit (unchanged).
+// (Ignore, not None: X11's X.h defines None as a macro, and this header is
+// compiled into the Xlib TU.)
+enum class LearnExit {
+    Ignore,   // keep learning: releases and modifier-only presses
+    Capture,  // the event's key completes the new binding
+    Cancel,   // release the keyboard without learning anything
+};
+
+// UP-N2: the auto-cancel budget for one learn session. 10 s is far more
+// than any deliberate chord needs and short enough that a swallowed
+// keyboard is a nuisance, not a lockup.
+inline constexpr std::int64_t kLearnModeTimeoutMs = 10'000;
+
+inline LearnExit EvaluateLearnEvent(bool is_press, bool is_modifier, bool is_escape,
+                                    std::int64_t now_ms, std::int64_t deadline_ms) {
+    if (now_ms >= deadline_ms) {
+        return LearnExit::Cancel;  // the timeout wins, even over a capture
+    }
+    if (is_escape) {
+        return LearnExit::Cancel;  // Escape always exits as a cancel
+    }
+    if (!is_press || is_modifier) {
+        return LearnExit::Ignore;  // releases and modifier-only presses
+    }
+    return LearnExit::Capture;
+}
+
 class LinuxHotkeyListener final : public IHotkeyListener {
 public:
     LinuxHotkeyListener(std::vector<Binding> bindings, HotkeyTracker::Options options);
@@ -392,5 +431,7 @@ private:
     void RunLoop();
     void HandlePendingEvents(void* display);
     void HandleLearnEvent(void* display, const void* event, std::uint32_t keysym);
+    // UP-N2: the cancel exit (Escape/timeout) - ungrab + synthesis reset + log.
+    void CancelLearnMode(void* display, const char* log_line);
     void PushEvents(const std::vector<EngineEvent>& events);
 };

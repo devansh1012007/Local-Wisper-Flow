@@ -346,3 +346,50 @@ TEST_CASE("grab plan keeps chords under every lock combination") {
     CHECK(*win_masks.begin() == kX11ControlMask);
     CHECK(*ctrl_masks.begin() == kX11Mod4Mask);
 }
+
+// UP-N2 (learn-mode lockup): learn mode XGrabKeyboards the WHOLE keyboard
+// and exited only on a non-modifier KeyPress. A hesitant user had every
+// keystroke swallowed system-wide with no cancel and no timeout - and
+// Escape itself was captured as the new binding instead of cancelling. The
+// pure decision table below restores the exits: Escape always cancels, the
+// 10 s deadline cancels (even with nothing pressed - the loop checks the
+// same predicate between events), a non-modifier KeyPress captures, and
+// modifiers alone never exit.
+TEST_CASE("learn exit predicate: escape cancels, timeout cancels, key captures, modifiers never") {
+    const std::int64_t start = 1'000'000;
+    const std::int64_t deadline = start + kLearnModeTimeoutMs;
+
+    // Documented budget: 10 s auto-cancel.
+    CHECK(kLearnModeTimeoutMs == 10'000);
+
+    // Escape ALWAYS exits as a cancel, press or release - it never becomes
+    // the learned binding (the swallowed-keyboard regression). The decision
+    // is on the event's own key, so held chord modifiers change nothing.
+    CHECK(EvaluateLearnEvent(true, false, true, start + 100, deadline) == LearnExit::Cancel);
+    CHECK(EvaluateLearnEvent(false, false, true, start + 100, deadline) == LearnExit::Cancel);
+
+    // Reaching the deadline exits as a cancel, timeout winning over a
+    // capture press that arrives too late.
+    CHECK(EvaluateLearnEvent(false, false, false, deadline, deadline) == LearnExit::Cancel);
+    CHECK(EvaluateLearnEvent(false, false, false, deadline + 1, deadline) ==
+          LearnExit::Cancel);
+    CHECK(EvaluateLearnEvent(true, false, false, deadline + 1, deadline) ==
+          LearnExit::Cancel);
+    CHECK(EvaluateLearnEvent(true, false, true, deadline + 1, deadline) ==
+          LearnExit::Cancel);
+    // One ms before the deadline a capture is still legitimate.
+    CHECK(EvaluateLearnEvent(true, false, false, deadline - 1, deadline) ==
+          LearnExit::Capture);
+
+    // A non-modifier KeyPress before the deadline captures (unchanged).
+    CHECK(EvaluateLearnEvent(true, false, false, start + 500, deadline) ==
+          LearnExit::Capture);
+
+    // Modifiers alone never exit: neither their presses nor their releases.
+    CHECK(EvaluateLearnEvent(true, true, false, start + 100, deadline) == LearnExit::Ignore);
+    CHECK(EvaluateLearnEvent(false, true, false, start + 100, deadline) == LearnExit::Ignore);
+    CHECK(EvaluateLearnEvent(true, true, false, start + 9'999, deadline) == LearnExit::Ignore);
+
+    // Releases of capture keys do not end the session either.
+    CHECK(EvaluateLearnEvent(false, false, false, start + 100, deadline) == LearnExit::Ignore);
+}

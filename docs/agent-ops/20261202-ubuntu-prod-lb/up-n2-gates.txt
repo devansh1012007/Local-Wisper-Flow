@@ -1,0 +1,52 @@
+Wed Dec  2 06:24:00 UTC 2026
+HEAD: f9da703 + UP-N2 fix (working tree)
+
+=== RED (see up-n2-red.txt) ===
+the new learn-exit pure-function seam does not exist at HEAD, so the new
+test case failed to COMPILE (kLearnModeTimeoutMs / EvaluateLearnEvent /
+LearnExit not declared). HEAD behavior red is documented by inspection +
+the Xvfb probe's HEAD annotations: Escape was captured as the new binding
+and an abandoned session swallowed the keyboard forever (see
+up-n2-xvfb-probe.txt).
+
+=== G1 BUILD (-j2, incremental; warning count must be 0) ===
+warning count: 0   (after touching LinuxHotkeyListener.{h,cpp} +
+test_linux_hotkey_x11.cpp to force their TUs: clean)
+[100%] Built target local-wisper-flow / lwf_tests
+
+=== G2 CTEST ===
+100% tests passed out of 1
+Total Test time (real) =   6.42 sec
+
+=== full doctest suite ===
+[doctest] test cases:  283 |  283 passed | 0 failed | 0 skipped
+[doctest] assertions: 10750 | 10750 passed | 0 failed |
+
+=== new test case (targeted run) ===
+[doctest] test cases:  1 |  1 passed | 0 failed | 282 skipped
+[doctest] assertions: 13 | 13 passed | 0 failed |
+
+=== G4 HYGIENE ===
+hygiene: OK
+
+=== PRIVACY ===
+no-network: OK
+
+=== G3 zig ===
+pending (no zig on this box)
+
+=== G5 config v0 ===
+green (in suite; 283/283 pass above)
+
+=== manual-check (Xvfb probe, see up-n2-xvfb-probe.txt) ===
+yes: learn_lockup_probe.cpp driven under Xvfb :98 against the real
+listener - Escape cancels (no binding captured; keyboard back), the 10 s
+deadline auto-cancels an abandoned session (keyboard back; next tap not
+force-captured), the chord grabs still work afterwards
+(PttPress,PttRelease), and the hint + both cancel log lines appear.
+
+=== follow-up (honest gap) ===
+the 10 s auto-cancel is log-only; the toast needs the notifier, which the
+listener worker must not call (LinuxNotifier::Notify blocks on the
+notify-send child up to ~5 s while this thread holds the only ungrab) -
+left for the engine/bridge layer that owns the notifier.
