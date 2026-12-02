@@ -3,10 +3,18 @@
 #include "core/ErrorCode.h"
 #include "core/Log.h"
 
+#include <utility>
+
 namespace {
 
 // notification spec icon names; a missing icon degrades to the default one.
 const char* kIconName = "audio-input-microphone";
+
+// P1-13 (audit M8, spec 3.6) collapse windows.
+constexpr std::chrono::milliseconds kStartCueMinGap{2000};   // <= 1 cue / 2 s
+constexpr std::chrono::seconds kErrorRepeatWindow{60};      // same error / 60 s
+constexpr std::chrono::milliseconds kErrorDebounce{300};    // burst quiet gap
+constexpr int kToolTimeoutMs = 5000;                         // runner wall clock
 
 const char* UrgencyFlag(LinuxNotifier::Urgency urgency) {
     switch (urgency) {
@@ -22,45 +30,69 @@ const char* UrgencyFlag(LinuxNotifier::Urgency urgency) {
 
 }  // namespace
 
-LinuxNotifier::LinuxNotifier(lwf::process::Runner runner) : runner_(std::move(runner)) {}
+LinuxNotifier::LinuxNotifier(lwf::process::Runner runner) : runner_(std::move(runner)) {
+    worker_ = std::thread([this] { RunWorker(); });
+}
+
+LinuxNotifier::~LinuxNotifier() {
+    stop_.store(true);
+    worker_cv_.notify_all();
+    if (worker_.joinable()) {
+        worker_.join();
+    }
+    // Queued-but-undelivered toasts are advisory: they are discarded here so
+    // shutdown stays bounded; every error was already logged synchronously
+    // on the caller side before it ever reached the queue.
+}
 
 bool LinuxNotifier::Available() {
-    if (available_ < 0) {
-        available_ = lwf::process::Exists("notify-send") ? 1 : 0;
+    if (available_.load() < 0) {
+        available_.store(lwf::process::Exists("notify-send") ? 1 : 0);
     }
-    return available_ == 1;
+    return available_.load() == 1;
 }
 
 bool LinuxNotifier::Notify(const std::string& title, const std::string& body, int timeout_ms,
                            Urgency urgency) {
-    if (!enabled_) {
+    Item item;
+    item.title = title;
+    item.body = body;
+    item.timeout_ms = timeout_ms > 0 ? timeout_ms : 4000;
+    item.urgency = urgency;
+    item.is_error = false;
+    return Enqueue(std::move(item));
+}
+
+bool LinuxNotifier::NotifyStartCue(const std::string& title, const std::string& body,
+                                   int timeout_ms, Urgency urgency) {
+    if (!enabled_.load()) {
         return true;  // deliberately silenced: not an error
     }
     if (!Available()) {
-        if (!missing_logged_) {
+        if (!missing_logged_.exchange(true)) {
             lwf::Log::Warning("notify-send not found; desktop toasts disabled "
                               "(install libnotify-bin)");
-            missing_logged_ = true;
         }
         return false;
     }
-    lwf::process::Command command;
-    command.executable = "notify-send";
-    command.args = {
-        "--app-name", "Local Wisper Flow",
-        "--icon", kIconName,
-        "--urgency", UrgencyFlag(urgency),
-        "--expire-time", std::to_string(timeout_ms > 0 ? timeout_ms : 4000),
-        title,
-        body,
-    };
-    const lwf::process::RunResult result = runner_(command, "", 5000);
-    if (!result.launched || result.exit_code != 0) {
-        lwf::Log::Warning("notify-send failed: " +
-                          (result.error.empty() ? ("exit " + std::to_string(result.exit_code))
-                                                : result.error));
-        return false;
+    // Spec 3.6: one start cue per dictation, never more than one per 2 s.
+    const auto now = std::chrono::steady_clock::now();
+    {
+        std::lock_guard<std::mutex> lock(mutex_);
+        if (have_last_cue_ && now - last_start_cue_ < kStartCueMinGap) {
+            return true;  // dropped inside the window: not an error
+        }
+        last_start_cue_ = now;
+        have_last_cue_ = true;
+        Item item;
+        item.title = title;
+        item.body = body;
+        item.timeout_ms = timeout_ms > 0 ? timeout_ms : 4000;
+        item.urgency = urgency;
+        item.is_error = false;
+        queue_.push_back(std::move(item));
     }
+    worker_cv_.notify_one();
     return true;
 }
 
@@ -69,5 +101,122 @@ void LinuxNotifier::NotifyError(ErrorCode code, const std::string& detail) {
     if (!detail.empty() && detail != body) {
         body += ": " + detail;
     }
-    Notify("Dictation error", body, 6000, Urgency::Normal);
+    Item item;
+    item.title = "Dictation error";
+    item.body = std::move(body);
+    item.timeout_ms = 6000;
+    item.urgency = Urgency::Normal;
+    item.is_error = true;
+    Enqueue(std::move(item));
+}
+
+bool LinuxNotifier::Enqueue(Item item) {
+    if (!enabled_.load()) {
+        return true;  // deliberately silenced: not an error
+    }
+    if (!Available()) {
+        if (!missing_logged_.exchange(true)) {
+            lwf::Log::Warning("notify-send not found; desktop toasts disabled "
+                              "(install libnotify-bin)");
+        }
+        return false;
+    }
+    {
+        std::lock_guard<std::mutex> lock(mutex_);
+        queue_.push_back(std::move(item));
+    }
+    worker_cv_.notify_one();
+    return true;
+}
+
+bool LinuxNotifier::WaitUntilIdleFor(int timeout_ms) {
+    std::unique_lock<std::mutex> lock(mutex_);
+    const auto deadline =
+        std::chrono::steady_clock::now() + std::chrono::milliseconds(timeout_ms);
+    return idle_cv_.wait_until(lock, deadline, [this] {
+        return queue_.empty() && !busy_.load() && pending_error_.count == 0;
+    });
+}
+
+void LinuxNotifier::Deliver(std::unique_lock<std::mutex>& lock, const Item& item,
+                            int repeat_count) {
+    std::string body = item.body;
+    if (repeat_count > 1) {
+        body += " (x" + std::to_string(repeat_count) + ")";
+    }
+    lwf::process::Command command;
+    command.executable = "notify-send";
+    command.args = {
+        "--app-name", "Local Wisper Flow",
+        "--icon", kIconName,
+        "--urgency", UrgencyFlag(item.urgency),
+        "--expire-time", std::to_string(item.timeout_ms > 0 ? item.timeout_ms : 4000),
+        item.title,
+        body,
+    };
+    busy_.store(true);
+    lock.unlock();
+    const lwf::process::RunResult result = runner_(command, "", kToolTimeoutMs);
+    lock.lock();
+    busy_.store(false);
+    idle_cv_.notify_all();
+    if (!result.launched || result.exit_code != 0) {
+        lwf::Log::Warning("notify-send failed: " +
+                          (result.error.empty() ? ("exit " + std::to_string(result.exit_code))
+                                                : result.error));
+    }
+}
+
+void LinuxNotifier::RunWorker() {
+    std::unique_lock<std::mutex> lock(mutex_);
+    while (!stop_.load()) {
+        const auto now = std::chrono::steady_clock::now();
+
+        // A quiet error aggregate fires now; a still-arriving one waits for
+        // its debounce gap (spec 3.6 collapse rule).
+        if (pending_error_.count > 0 && now - pending_error_.last_arrival >= kErrorDebounce) {
+            ErrorAggregate fire = pending_error_;
+            pending_error_ = ErrorAggregate{};
+            Deliver(lock, fire.item, fire.count);
+            continue;
+        }
+
+        if (!queue_.empty()) {
+            Item item = std::move(queue_.front());
+            queue_.pop_front();
+            if (!item.is_error) {
+                Deliver(lock, item, 1);
+                continue;
+            }
+            // Error: fold into the pending aggregate when it repeats within
+            // the 60 s window; otherwise flush the old one first.
+            const std::string key = item.title + "\n" + item.body;
+            const bool repeats = pending_error_.count > 0 && pending_error_.key == key &&
+                                 now - pending_error_.last_arrival < kErrorRepeatWindow;
+            if (!repeats && pending_error_.count > 0) {
+                ErrorAggregate fire = pending_error_;
+                pending_error_ = ErrorAggregate{};
+                Deliver(lock, fire.item, fire.count);
+            }
+            if (!repeats) {
+                pending_error_.key = key;
+                pending_error_.item = std::move(item);
+                pending_error_.count = 1;
+            } else {
+                ++pending_error_.count;
+            }
+            pending_error_.last_arrival = std::chrono::steady_clock::now();
+            continue;
+        }
+
+        // Nothing ready: wait for the next item, the debounce deadline, or
+        // stop.
+        if (pending_error_.count > 0) {
+            worker_cv_.wait_until(lock, pending_error_.last_arrival + kErrorDebounce, [this] {
+                return stop_.load() || !queue_.empty();
+            });
+        } else {
+            worker_cv_.wait(lock, [this] { return stop_.load() || !queue_.empty(); });
+        }
+    }
 }

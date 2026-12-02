@@ -1079,8 +1079,9 @@ int RunDaemon() {
             hotkey->SetCancelArmed(state == State::CAPTURING || state == State::TRANSCRIBING);
         }
         if (state == State::CAPTURING && previous_state != State::CAPTURING) {
-            notifier.Notify("Listening...", "release the hotkey to transcribe", 2000,
-                            LinuxNotifier::Urgency::Low);
+            // Start cue: at most one per 2 s (P1-13, spec 3.6).
+            notifier.NotifyStartCue("Listening...", "release the hotkey to transcribe", 2000,
+                                    LinuxNotifier::Urgency::Low);
         }
         if (state == State::IDLE && previous_state == State::EMITTING) {
             notifier.Notify("Done", "text was pasted", 2000, LinuxNotifier::Urgency::Low);

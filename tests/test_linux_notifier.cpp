@@ -1,0 +1,183 @@
+#include <doctest/doctest.h>
+
+#include "core/ErrorCode.h"
+#include "os/LinuxNotifier.h"
+
+#include <algorithm>
+#include <chrono>
+#include <cstdlib>
+#include <filesystem>
+#include <fstream>
+#include <mutex>
+#include <string>
+#include <thread>
+#include <vector>
+
+using lwf::process::Command;
+using lwf::process::RunResult;
+
+namespace {
+
+// A PATH pointing at a temp dir where tests plant a fake notify-send so the
+// availability probe (process::Exists) passes; the runner seam intercepts
+// the actual exec.
+class FakePath {
+public:
+    FakePath() : dir_(std::filesystem::temp_directory_path() / "lwf-fake-bin-notifier") {
+        std::filesystem::create_directories(dir_);
+        old_path_ = std::getenv("PATH") != nullptr ? std::getenv("PATH") : "";
+        ::setenv("PATH", dir_.c_str(), 1);
+    }
+    ~FakePath() {
+        std::error_code ec;
+        std::filesystem::remove_all(dir_, ec);
+        ::setenv("PATH", old_path_.c_str(), 1);
+    }
+
+    void Plant(const std::string& name) {
+        const std::filesystem::path script = dir_ / name;
+        std::ofstream(script) << "#!/bin/sh\nexit 0\n";
+        std::filesystem::permissions(script,
+                                     std::filesystem::perms::owner_exec |
+                                         std::filesystem::perms::group_exec |
+                                         std::filesystem::perms::others_exec |
+                                         std::filesystem::perms::owner_read |
+                                         std::filesystem::perms::group_read |
+                                         std::filesystem::perms::others_read);
+    }
+
+private:
+    std::filesystem::path dir_;
+    std::string old_path_;
+};
+
+// Captures every command the notifier hands to the runner. Calls happen on
+// the worker thread, so state is mutex-guarded; the first call can sleep to
+// model a stuck notify-send.
+struct RecordingRunner {
+    mutable std::mutex mutex;
+    std::vector<Command> calls;
+    int first_call_sleep_ms = 0;
+
+    lwf::process::Runner runner() {
+        return [this](const Command& command, const std::string&, int) {
+            bool sleep_first = false;
+            {
+                std::lock_guard<std::mutex> lock(mutex);
+                sleep_first = calls.empty() && first_call_sleep_ms > 0;
+                calls.push_back(command);
+            }
+            if (sleep_first) {
+                std::this_thread::sleep_for(std::chrono::milliseconds(first_call_sleep_ms));
+            }
+            RunResult result;
+            result.launched = true;
+            result.exit_code = 0;
+            return result;
+        };
+    }
+
+    std::vector<Command> snapshot() const {
+        std::lock_guard<std::mutex> lock(mutex);
+        return calls;
+    }
+};
+
+bool any_arg_contains(const std::vector<Command>& calls, const std::string& needle) {
+    for (const Command& call : calls) {
+        for (const std::string& arg : call.args) {
+            if (arg.find(needle) != std::string::npos) {
+                return true;
+            }
+        }
+    }
+    return false;
+}
+
+}  // namespace
+
+TEST_CASE("a slow notify-send never blocks the caller (P1-13, audit M8)") {
+    // Spec 3.6: notifications are sent from a worker thread and never block
+    // the engine. The old Notify ran notify-send synchronously (5 s timeout)
+    // on the caller's thread - the engine thread, the main loop and the
+    // injection path all stalled behind every toast.
+    RecordingRunner slow;
+    slow.first_call_sleep_ms = 2000;
+    LinuxNotifier notifier(slow.runner());
+    FakePath path;
+    path.Plant("notify-send");
+
+    const auto started = std::chrono::steady_clock::now();
+    CHECK(notifier.Notify("Dictation daemon", "ready", 1000));
+    const auto elapsed = std::chrono::duration_cast<std::chrono::milliseconds>(
+                             std::chrono::steady_clock::now() - started)
+                             .count();
+    CHECK(elapsed < 100);  // queue accepted; the worker owns the runner
+
+    REQUIRE(notifier.WaitUntilIdleFor(6000));  // the 2 s call settles
+    REQUIRE(slow.snapshot().size() == 1);
+    CHECK(slow.snapshot()[0].executable == "notify-send");
+}
+
+TEST_CASE("identical errors within 60 s collapse into one counted toast (P1-13, spec 3.6)") {
+    // Spec 3.6: notifications that repeat the same error within 60 s are
+    // collapsed into a count. Five identical errors must surface as ONE
+    // toast whose body carries the repeat count.
+    RecordingRunner recorder;
+    LinuxNotifier notifier(recorder.runner());
+    FakePath path;
+    path.Plant("notify-send");
+
+    for (int i = 0; i < 5; ++i) {
+        notifier.NotifyError(ErrorCode::ModelMissing, "speech model is missing");
+    }
+    REQUIRE(notifier.WaitUntilIdleFor(5000));
+    const std::vector<Command> calls = recorder.snapshot();
+    REQUIRE(calls.size() == 1);
+    CHECK(any_arg_contains(calls, "(x5)"));
+}
+
+TEST_CASE("start cues are throttled to at most one per 2 s (P1-13, spec 3.6)") {
+    // Spec 3.6: the start cue ("Listening") is one per dictation, no more
+    // than one per 2 s. Extra cues inside the window are dropped.
+    RecordingRunner recorder;
+    LinuxNotifier notifier(recorder.runner());
+    FakePath path;
+    path.Plant("notify-send");
+
+    CHECK(notifier.NotifyStartCue("Listening...", "release the hotkey", 2000));
+    CHECK(notifier.NotifyStartCue("Listening...", "release the hotkey", 2000));
+    CHECK(notifier.NotifyStartCue("Listening...", "release the hotkey", 2000));
+    REQUIRE(notifier.WaitUntilIdleFor(5000));
+    CHECK(recorder.snapshot().size() == 1);  // two dropped inside the window
+}
+
+TEST_CASE("different errors do not collapse into each other (P1-13)") {
+    // Collapse is keyed on the identical error body: a different error must
+    // still surface on its own, without a count.
+    RecordingRunner recorder;
+    LinuxNotifier notifier(recorder.runner());
+    FakePath path;
+    path.Plant("notify-send");
+
+    notifier.NotifyError(ErrorCode::ModelMissing, "speech model is missing");
+    notifier.NotifyError(ErrorCode::SttFailed, "provider exploded");
+    REQUIRE(notifier.WaitUntilIdleFor(5000));
+    const std::vector<Command> calls = recorder.snapshot();
+    REQUIRE(calls.size() == 2);
+    CHECK_FALSE(any_arg_contains(calls, "(x"));
+}
+
+TEST_CASE("silenced notifier still runs nothing (daemon_toasts=0)") {
+    RecordingRunner recorder;
+    LinuxNotifier notifier(recorder.runner());
+    FakePath path;
+    path.Plant("notify-send");
+    notifier.SetEnabled(false);
+    CHECK_FALSE(notifier.Enabled());
+    CHECK(notifier.Notify("t", "b", 100));  // silenced is success, not error
+    notifier.NotifyError(ErrorCode::ModelMissing, "detail");
+    notifier.NotifyStartCue("Listening...", "cue", 1000);
+    CHECK(notifier.WaitUntilIdleFor(1000));
+    CHECK(recorder.snapshot().empty());
+}
