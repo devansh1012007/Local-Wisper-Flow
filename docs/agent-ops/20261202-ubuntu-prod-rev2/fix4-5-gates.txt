@@ -1,0 +1,65 @@
+Date: Wed Dec  2 07:32 UTC 2026 (REV-2 repair round, fixes 4 + 5)
+HEAD: 650b229 + FIX 4 + FIX 5 (working tree, docs/evidence only)
+
+FIX 4a (MINOR): docs/agent-ops/20261202-ubuntu-prod-lb/probe/xtest_chord_hold_probe.c
+- the "events_delivered_to_probe=0 (0 expected)" counter was vacuous (the
+  probe never called XSelectInput and owned no window, so it could never
+  receive a key event). The probe was made REAL: XSelectInput(root,
+  KeyPressMask|KeyReleaseMask) and counting only the chord's own keycodes,
+  with honest header comments that Win's press/release legitimately leak to
+  the root window (its grab needs Control) while Ctrl's events are consumed
+  by the chord's activated passive grab.
+- p1-1-xvfb-probe.txt: the historical vacuous claims are annotated with a
+  REV-2 retraction note (kept as the record of what was printed; the real
+  red/green signal was always the dictation-cycle count), and a dated
+  addendum records the honest re-run under Xvfb (:97, light build, fresh
+  LWF_HOME, hotkey_code 0):
+    probe: chord holds=2 hold_ms=1200 root_events: ctrl=0 (0 expected:
+           consumed by the chord's activated passive grab), win=4 (2 per
+           cycle expected: the un-grabbed press/release legitimately leak)
+    dictation cycles ("engine: dictation discarded: no speech detected"): 2
+  No numbers were fabricated - all addendum numbers are from this re-run
+  (daemon log: 'x11 hotkey: 8 grabs installed', detectable auto-repeat on).
+
+FIX 4b (MINOR): p1-2-xvfb-probe.txt + probe/escape_scope_probe.c
+- the phase-2 attribution "consumed by the daemon's cancel grab" was wrong:
+  a mask-0 passive grab does not match an event state of Control|Mod4. The
+  evidence and the probe's printed expectation now attribute it correctly
+  to the ACTIVE keyboard grab established by the chord's activated passive
+  grab.
+- the real edge gap is recorded honestly (evidence + probe comment): with
+  cancel armed while NO chord is held and the user holding extra modifiers,
+  the mask-0 cancel passive grab does not match, so Escape reaches the app
+  in that corner (known limitation, P1-2 follow-up). Probe reword only -
+  no re-run (behavior unchanged, only wording/comments).
+
+FIX 5 (MINOR, docs only): the D-9 row's notes cell in docs/PROGRESS.md now
+records the coverage debt from deleting tests/test_command.cpp while
+src/core/CommandModeController.cpp is still compiled and used (main.cpp:467
++ DictationEngine): the CommandModeController test rewrite is scheduled
+before any command-mode-touching P2 work (the deletion reason "fixing =
+restructuring the harness" stands). No new row; edited row was 216.
+
+Gate checks (docs/probe-only change; probes compile-checked outside cmake):
+- both edited probes compile clean with the sysroot gcc line from their
+  headers (xtest_chord_hold_probe.c also ran live under Xvfb, above).
+
+=== G1 BUILD (-j2, zero new warnings) ===
+build_exit=0, warning count: 0
+
+=== G2 CTEST ===
+100% tests passed out of 1
+
+=== full doctest suite ===
+[doctest] test cases:   358 |   358 passed | 0 failed | 0 skipped
+[doctest] assertions: 11394 | 11394 passed | 0 failed |
+[doctest] Status: SUCCESS!
+
+=== G4 HYGIENE ===
+hygiene: OK
+
+=== PRIVACY ===
+no-network: OK
+
+=== G3 zig ===
+pending (no zig on this box)

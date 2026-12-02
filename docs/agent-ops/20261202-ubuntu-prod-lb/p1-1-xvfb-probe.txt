@@ -8,18 +8,26 @@ Probe:  docs/agent-ops/20261202-ubuntu-prod-lb/probe/xtest_chord_hold_probe.c
         gcc probe.c -I<sysroot>/usr/include -L<sysroot>/usr/lib/x86_64-linux-gnu -lX11 -lXtst
         It presses Win then Ctrl (XTest), holds hold_ms, releases in reverse
         order - the harder case where neither key's press reaches a client
-        on its own - and counts events delivered to the probe.
+        on its own.
+NOTE (REV-2 retraction): the original probe's "events_delivered_to_probe"
+counter was vacuous - it never called XSelectInput and owned no window, so
+it could never receive a key event and the "(0 expected)" claim below
+asserted nothing about the daemon's grabs. The quoted historical runs keep
+that line only as a record of what was printed; the meaningful red/green
+signal was and is the dictation-cycle count from the daemon log. The probe
+was fixed to count real root-window events for the chord's own keycodes
+and re-run - see the dated addendum at the bottom.
 
 === RED (HEAD 7e90695, synthesis absent; probe driven against HEAD binary) ===
 daemon log: 'x11 hotkey: 12 grabs installed' (8 Ctrl+Win + 4 Escape)
-chord holds=2 hold_ms=1200 events_delivered_to_probe=0
+chord holds=2 hold_ms=1200 events_delivered_to_probe=0   [vacuous counter, see REV-2 note]
 dictation cycles ("engine: dictation discarded: no speech detected"): 0
 -> chords never fire AND the grabbed keys are consumed (UP-N16: the user
    loses the keystrokes and gets no dictation).
 
 === GREEN (working tree with the P1-1 synthesis) ===
 daemon log: 'x11 hotkey: 12 grabs installed' + detectable auto-repeat enabled
-chord holds=2 hold_ms=1200 events_delivered_to_probe=0
+chord holds=2 hold_ms=1200 events_delivered_to_probe=0   [vacuous counter, see REV-2 note]
 dictation cycles: 2  (exactly one per hold, incl. the second hold = the
    repeat-cycle case that needs the previous-state reset after the
    tracker's ResetChord)
@@ -30,3 +38,28 @@ engine lines:
 Note: light build has no speech engine (E-01 degraded per P0-1), so each
 cycle surfaces as the engine's no-speech discard line - one line per
 completed PttPress/PttRelease hold.
+
+--- Addendum: Wed Dec 2 07:25:13 UTC 2026 (REV-2 repair round) ---
+The probe was made real: XSelectInput(root, KeyPressMask|KeyReleaseMask)
+and the counter now reports events for the CHORD'S OWN keycodes only.
+Honest expectations (documented in the probe source): Win's press (no
+modifiers held yet, matches no passive grab) and Win's release (chord
+already ended, no modifiers held) legitimately leak to the root window -
+2 per cycle; Ctrl's press/release are consumed by the chord's activated
+passive grab - 0 expected. The daemon-side claim under test is that the
+completing key is consumed and the chord fires; the leak of the
+never-grabbed participant is by design (the daemon reconstructs it from
+the state mask - that IS the P1-1 fix).
+
+Re-run (GREEN state, current HEAD 650b229 incl. the REV-2 chord-reset fix):
+setup: Xvfb :97, light build (lwf-build-gate/local-wisper-flow), fresh
+LWF_HOME=$(mktemp -d) with { "schema_version": 1, "hotkey_code": 0 }
+daemon log: 'x11 hotkey: 8 grabs installed' (Ctrl+Win only; hotkey_code=0
+maps to no single-key Escape binding) + detectable auto-repeat enabled
+probe: chord holds=2 hold_ms=1200 root_events: ctrl=0 (0 expected:
+consumed by the chord's activated passive grab), win=4 (2 per cycle
+expected: the un-grabbed press/release legitimately leak)
+dictation cycles ("engine: dictation discarded: no speech detected"): 2
+-> ctrl=0 confirms the completing key is swallowed by the daemon's grab;
+win=4 matches the honest per-cycle leak; exactly one dictation cycle per
+hold, including the second hold (repeat-cycle case).

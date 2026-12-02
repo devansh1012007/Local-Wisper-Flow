@@ -18,9 +18,18 @@ phase3 idle_again_escape_events=0  <- still swallowed forever after
 === GREEN (working tree with the D-6 fix) ===
 daemon log: 'x11 hotkey: 8 grabs installed' (Ctrl+Win only; Escape excluded while idle)
 phase1 idle_escape_events=2      <- free while idle
-phase2 armed_escape_events=0      <- consumed by the daemon's cancel grab while recording
+phase2 armed_escape_events=0      <- consumed by the ACTIVE keyboard grab of the chord's
+   activated passive grab, NOT by the cancel key's own grab (REV-2 correction: a mask-0
+   passive grab does not match an event state that also holds Control|Mod4; the daemon's
+   Win press under Control activates the Ctrl+Win chord grab, and while that active grab
+   lasts all key events are delivered to the daemon, Escape included)
 phase3 idle_again_escape_events=2  <- free again after the hold ended
 dictation cycles for the one phase-2 hold: 1 (proves the engine was actually recording = armed)
+
+Known limitation (REV-2, recorded honestly): with cancel armed while NO chord is held
+and the user holding extra modifiers, the mask-0 cancel passive grab does not match the
+event state, so Escape reaches the application in that corner (P1-2 follow-up; not
+covered by this probe's three phases - see the probe source comment).
 
 Pure grab-plan cases (tests/test_linux_hotkey_x11.cpp): idle -> no Cancel keycode in
 grab set; armed -> Cancel keycode present under all 4 lock combos; non-cancel grabs

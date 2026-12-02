@@ -5,9 +5,23 @@
  *
  *   1. idle daemon            -> events must reach the root window (free)
  *   2. while a PTT hold is
- *      recording (cancel armed) -> events must be consumed by the daemon
+ *      recording (cancel armed) -> events must be consumed. REV-2
+ *      correction: NOT by the cancel key's own passive grab - a
+ *      mask-0 passive grab does not match an event state that also
+ *      holds the chord's modifiers (Control|Mod4 here) - but by the
+ *      ACTIVE keyboard grab that the chord's activated passive grab
+ *      established (the daemon's Win press under Control activates the
+ *      Ctrl+Win chord grab; while that active grab lasts, ALL key events
+ *      are delivered to the daemon, Escape included)
  *   3. idle again after the
  *      hold ended              -> events must reach the root window again
+ *
+ * Known limitation (REV-2, recorded honestly): with cancel armed while
+ * NO chord is held, the mask-0 cancel passive grab does not match an
+ * event state with extra modifiers held (e.g. the user holds Shift and
+ * taps Escape while recording without holding the PTT chord) - in that
+ * corner Escape reaches the application. P1-2 follow-up, not covered by
+ * this probe's three phases.
  *
  * The PTT hold in phase 2 is driven through XTest from this same probe
  * (Ctrl+Win, the code-default chord), so the orchestrating shell can also
@@ -84,7 +98,9 @@ int main(int argc, char** argv) {
     XTestFakeKeyEvent(dpy, ctrl, True, 0);
     XSync(dpy, False);
     usleep(hold_ms * 1000); /* recording + cancel armed + re-grab */
-    printf("phase2 armed_escape_events=%d (0 expected: consumed by the daemon's cancel grab)\n",
+    printf("phase2 armed_escape_events=%d (0 expected: consumed by the active keyboard grab of "
+           "the chord's activated passive grab - the mask-0 cancel passive grab itself does not "
+           "match the Control|Mod4 state)\n",
            tap_and_count(dpy, esc, 200));
     XTestFakeKeyEvent(dpy, ctrl, False, 0);
     XSync(dpy, False);
