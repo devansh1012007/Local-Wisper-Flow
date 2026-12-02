@@ -12,6 +12,7 @@ tests/data/
 transforms_test_tmp.json
 build-linux/
 build-full/
+build-tsan/
 
 # Build artifacts, releases, and cached dependencies
 /dist/
