@@ -2,6 +2,16 @@
 
 #include <doctest/doctest.h>
 
+// P1-4: the .cpp pins the kernel EVIOCGBIT request number locally (the file
+// pins all kernel ABI constants for review); include the real kernel header
+// here only to prove the pin matches, so ABI drift fails this compile.
+#include <linux/input.h>
+
+static_assert(EVIOCGBIT(0, 4) == ((2u << 30) | (4u << 16) | (0x45u << 8) | 0x20u),
+              "pinned EVIOCGBIT(0, len) formula drifted from linux/input.h");
+static_assert(EVIOCGBIT(EV_KEY, 96) == ((2u << 30) | (96u << 16) | (0x45u << 8) | 0x21u),
+              "pinned EVIOCGBIT(EV_KEY, len) formula drifted from linux/input.h");
+
 #include <chrono>
 #include <cstdio>
 #include <string>
@@ -159,4 +169,102 @@ TEST_CASE("evdev poll step reports readable fds without dropping them") {
     CHECK_FALSE(result.empty);
     // The fd stays open and usable; the destructor closes it.
     ::close(pipefds[1]);
+}
+
+// P1-4 (audit H7, +UP-N6): the evdev backend used to open the first 8
+// devices of a LEXICALLY sorted list ("event10" before "event2") with no
+// capability probe at all, so mice/touchpads occupied the slots and real
+// keyboards could be excluded. The selection below is pure with an injected
+// capability probe: natural (numeric) device ordering, non-key devices
+// filtered with a reason, and a documented cap on accepted devices.
+namespace {
+
+bool AlwaysKeyboard(const std::string&, std::string&) { return true; }
+
+bool KeyboardOnlyForKeyboard(const std::string& path, std::string& exclude_reason) {
+    if (path.find("mouse") != std::string::npos || path.find("touchpad") != std::string::npos) {
+        exclude_reason = "EV_KEY has no KEY_* codes (buttons only)";
+        return false;
+    }
+    return true;
+}
+
+}  // namespace
+
+TEST_CASE("evdev selection orders devices naturally, not lexically") {
+    // Lexical order puts event10 before event2 (and would cut event2 from
+    // the cap when >= 9 devices exist); natural order is numeric.
+    const EvdevDeviceSelection selection =
+        SelectEvdevDevices({"/dev/input/event10", "/dev/input/event2", "/dev/input/event1",
+                            "/dev/input/event0"},
+                           AlwaysKeyboard, kEvdevMaxDevices);
+    REQUIRE(selection.accepted.size() == 4);
+    CHECK(selection.accepted[0] == "/dev/input/event0");
+    CHECK(selection.accepted[1] == "/dev/input/event1");
+    CHECK(selection.accepted[2] == "/dev/input/event2");
+    CHECK(selection.accepted[3] == "/dev/input/event10");
+    CHECK(selection.excluded.empty());
+}
+
+TEST_CASE("evdev selection filters non-key devices with an excluding reason") {
+    const EvdevDeviceSelection selection = SelectEvdevDevices(
+        {"/dev/input/event0-mouse", "/dev/input/event1", "/dev/input/event2-touchpad"},
+        KeyboardOnlyForKeyboard, kEvdevMaxDevices);
+    REQUIRE(selection.accepted.size() == 1);
+    CHECK(selection.accepted[0] == "/dev/input/event1");
+    // One log line per excluded device, naming the path and the reason.
+    REQUIRE(selection.excluded.size() == 2);
+    CHECK(selection.excluded[0].find("/dev/input/event0-mouse") != std::string::npos);
+    CHECK(selection.excluded[0].find("KEY_*") != std::string::npos);
+    CHECK(selection.excluded[1].find("/dev/input/event2-touchpad") != std::string::npos);
+}
+
+TEST_CASE("evdev selection caps accepted devices at the documented limit") {
+    // The cap must cut in natural order and count only ACCEPTED devices
+    // (non-key devices never consume cap slots).
+    std::vector<std::string> paths;
+    for (int i = 0; i < 20; ++i) {
+        paths.push_back("/dev/input/event" + std::to_string(i));
+    }
+    const EvdevDeviceSelection selection =
+        SelectEvdevDevices(paths, AlwaysKeyboard, kEvdevMaxDevices);
+    CHECK(kEvdevMaxDevices == 16);  // documented constant (was 8)
+    REQUIRE(selection.accepted.size() == 16);
+    CHECK(selection.accepted.front() == "/dev/input/event0");
+    CHECK(selection.accepted.back() == "/dev/input/event15");
+    REQUIRE(selection.excluded.size() == 4);
+    for (const std::string& line : selection.excluded) {
+        CHECK(line.find("cap") != std::string::npos);
+    }
+    CHECK(selection.excluded.back().find("/dev/input/event19") != std::string::npos);
+}
+
+TEST_CASE("evdev selection cap does not count filtered-out devices") {
+    std::vector<std::string> paths;
+    for (int i = 0; i < 18; ++i) {
+        paths.push_back("/dev/input/event" + std::to_string(i) + (i % 2 ? "" : "-mouse"));
+    }
+    const EvdevDeviceSelection selection =
+        SelectEvdevDevices(paths, KeyboardOnlyForKeyboard, kEvdevMaxDevices);
+    // 9 keyboards (odd numbers) all fit although 18 devices were listed.
+    REQUIRE(selection.accepted.size() == 9);
+    CHECK(selection.accepted[0] == "/dev/input/event1");
+    CHECK(selection.excluded.size() == 9);
+}
+
+TEST_CASE("evdev KEY bitmap test accepts KEY_* and rejects button-only devices") {
+    // KEY_* codes live below BTN_MISC (0x100 = byte 32): a keyboard sets
+    // bits in bytes 0..15; a mouse/touchpad's EV_KEY bitmap holds only
+    // BTN_* button codes (BTN_LEFT = 0x110 = byte 34).
+    unsigned char keyboard_bits[96] = {};
+    keyboard_bits[KEY_A >> 3] |= static_cast<unsigned char>(1u << (KEY_A & 7));
+    CHECK(EvdevKeyBitsIndicateKeyboard(keyboard_bits, sizeof(keyboard_bits)));
+
+    unsigned char mouse_bits[96] = {};
+    const int btn_left = 0x110;  // BTN_LEFT (frozen ABI)
+    mouse_bits[btn_left >> 3] |= static_cast<unsigned char>(1u << (btn_left & 7));
+    CHECK_FALSE(EvdevKeyBitsIndicateKeyboard(mouse_bits, sizeof(mouse_bits)));
+
+    unsigned char empty_bits[96] = {};
+    CHECK_FALSE(EvdevKeyBitsIndicateKeyboard(empty_bits, sizeof(empty_bits)));
 }
