@@ -1,0 +1,39 @@
+Date: Wed Dec  2 05:13:48 UTC 2026
+HEAD: 7e90695 + P1-1 fix (working tree)
+
+=== G1 BUILD (-j2, warning count must be 0) ===
+warning count: 0
+[ 60%] Linking CXX executable lwf_tests
+[100%] Built target lwf_tests
+
+=== G2 CTEST ===
+100% tests passed out of 1
+
+Total Test time (real) =   6.43 sec
+
+=== full doctest suite ===
+[doctest] test cases:   274 |   274 passed | 0 failed | 0 skipped
+[doctest] assertions: 10622 | 10622 passed | 0 failed |
+[doctest] Status: SUCCESS!
+
+=== new test cases (targeted run) ===
+===============================================================================
+[doctest] test cases:  7 |  7 passed | 0 failed | 267 skipped
+[doctest] assertions: 29 | 29 passed | 0 failed |
+[doctest] Status: SUCCESS!
+===============================================================================
+[doctest] test cases: 1 | 1 passed | 0 failed | 273 skipped
+[doctest] assertions: 4 | 4 passed | 0 failed |
+[doctest] Status: SUCCESS!
+
+=== G4 HYGIENE ===
+hygiene: OK
+
+=== PRIVACY ===
+no-network: OK
+
+=== G3 zig ===
+pending (no zig on this box)
+
+=== G5 config v0 ===
+green (in suite: test cases include config_v0 backward-compat; 274/274 pass above)

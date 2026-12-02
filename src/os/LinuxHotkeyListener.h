@@ -5,9 +5,10 @@
 // Grabs each configured chord on the root window with XGrabKey (the X11
 // equivalent of the Windows keyboard hook): events for the grabbed
 // combinations are delivered to this app and swallowed from the focused
-// application, press and release alike. Key state comes from the event's
-// modifier mask, so chords like Ctrl+D work even though only the final key
-// is grabbed. Everything is funneled through the portable HotkeyTracker,
+// application, press and release alike. X11 delivers only the grabbed key's
+// own events, so chord participants that are never the grabbed key are
+// synthesized from the event's state mask (X11ModifierStateTracker below,
+// P1-1) before everything is funneled through the portable HotkeyTracker,
 // exactly like the Windows adapter, so double-tap hands-free, cancel-armed
 // and the AltGr guard behave identically.
 
@@ -15,12 +16,14 @@
 #include "core/HotkeyBinding.h"
 #include "core/HotkeyTracker.h"
 #include "core/IHotkeyListener.h"
+#include "os/LinuxKeysym.h"
 
 #include <atomic>
 #include <cstdint>
 #include <map>
 #include <memory>
 #include <mutex>
+#include <set>
 #include <string>
 #include <thread>
 #include <vector>
@@ -103,6 +106,156 @@ inline XConnectionPollStatus ClassifyXConnectionPoll(short revents) {
 // (CrashHandler). A supervisor (systemd Restart=on-failure, autostart logs)
 // can therefore see an X-death restart observably and tell it apart.
 inline constexpr int kXIoErrorExitCode = 86;
+
+// P1-1 (audit H1, +UP-N1/N16): X11 protocol modifier-mask bits (X.h),
+// pinned here so the pure chord-synthesis seam below needs no X11 headers
+// and stays portable for the core test suite.
+// LinuxHotkeyListener.cpp static_asserts the pins against the real X11
+// values. Lock (CapsLock) and Mod2 (NumLock) are lock states, not chord
+// participants: they are deliberately NOT tracked.
+constexpr unsigned int kX11ShiftMask = 0x01;
+constexpr unsigned int kX11LockMask = 0x02;
+constexpr unsigned int kX11ControlMask = 0x04;
+constexpr unsigned int kX11Mod1Mask = 0x08;
+constexpr unsigned int kX11Mod2Mask = 0x10;
+constexpr unsigned int kX11Mod4Mask = 0x40;
+constexpr unsigned int kX11TrackedModifierMask =
+    kX11ShiftMask | kX11ControlMask | kX11Mod1Mask | kX11Mod4Mask;
+
+// The modifier set implied by an X key event's state mask. Mod1 carries no
+// left/right information, so both the generic and the left code count as
+// pressed: "Alt+X" chords match either physical Alt key. (Moved here from
+// LinuxHotkeyListener.cpp so the chord synthesis and the learn-mode capture
+// share one mapping.)
+inline void AddStateModifiers(unsigned int state, std::set<std::uint32_t>& pressed) {
+    if ((state & kX11ControlMask) != 0) {
+        pressed.insert(lwf::linuxkeys::kVkCtrl);
+    }
+    if ((state & kX11ShiftMask) != 0) {
+        pressed.insert(lwf::linuxkeys::kVkShift);
+    }
+    if ((state & kX11Mod1Mask) != 0) {
+        pressed.insert(lwf::linuxkeys::kVkAlt);
+        pressed.insert(lwf::linuxkeys::kVkLeftAlt);
+    }
+    if ((state & kX11Mod4Mask) != 0) {
+        pressed.insert(lwf::linuxkeys::kVkWin);
+    }
+}
+
+// The X modifier mask a core VK participates in (0 for non-modifiers).
+inline unsigned int ModifierMaskForVk(std::uint32_t vk) {
+    switch (vk) {
+        case lwf::linuxkeys::kVkCtrl:
+            return kX11ControlMask;
+        case lwf::linuxkeys::kVkShift:
+            return kX11ShiftMask;
+        case lwf::linuxkeys::kVkAlt:
+        case lwf::linuxkeys::kVkLeftAlt:
+        case lwf::linuxkeys::kVkRightAlt:
+            return kX11Mod1Mask;
+        case lwf::linuxkeys::kVkWin:
+            return kX11Mod4Mask;
+        default:
+            return 0;
+    }
+}
+
+inline bool ContainsEngineEvent(const std::vector<EngineEvent>& events, EngineEventType type) {
+    for (const EngineEvent& event : events) {
+        if (event.type == type) {
+            return true;
+        }
+    }
+    return false;
+}
+
+// P1-1 (audit H1, +UP-N1/N16): the RawKeyEvent sequence for one X key
+// event. X11 delivers only the grabbed key, so chord participants that were
+// never the grabbed key would stay invisible to the portable tracker (which
+// needs every binding key down) and chords - including the code-default
+// Ctrl+Win PTT - never matched. This translation derives modifier
+// down/up events from the delta between the previous event's state mask and
+// this event's state mask:
+//   - modifiers newly present synthesize a down BEFORE the event's own key
+//     (a chord must be complete when the event's key press arrives);
+//   - modifiers newly absent synthesize an up before the event's own key
+//     (the release happened between the two events);
+//   - a release event whose own key just appeared in the state (its
+//     prior-state still shows the key down) synthesizes no down for that
+//     key - only the release is fed;
+//   - lock bits are ignored; the event's own key comes last and is omitted
+//     when its keysym has no core VK (the deltas still apply).
+inline std::vector<RawKeyEvent> TranslateXKeyEvent(unsigned int prev_state,
+                                                  unsigned int new_state,
+                                                  std::uint32_t event_vk,
+                                                  bool event_is_down,
+                                                  std::int64_t now_ms) {
+    std::set<std::uint32_t> before;
+    AddStateModifiers(prev_state & kX11TrackedModifierMask, before);
+    std::set<std::uint32_t> now;
+    AddStateModifiers(new_state & kX11TrackedModifierMask, now);
+
+    std::vector<RawKeyEvent> sequence;
+    const auto push = [&](std::uint32_t vk, bool is_down) {
+        RawKeyEvent raw;
+        raw.vk = vk;
+        raw.is_down = is_down;
+        raw.injected = false;  // synthesized from real X state, not injected
+        raw.timestamp_ms = now_ms;
+        sequence.push_back(raw);
+    };
+    for (const std::uint32_t vk : now) {
+        if (before.count(vk) == 0 && !(vk == event_vk && !event_is_down)) {
+            push(vk, true);
+        }
+    }
+    for (const std::uint32_t vk : before) {
+        if (now.count(vk) == 0) {
+            push(vk, false);
+        }
+    }
+    if (event_vk != 0) {
+        push(event_vk, event_is_down);
+    }
+    return sequence;
+}
+
+// P1-1: per-connection synthesis state. Owns the previous state mask and
+// corrects it for the event's own modifier key: a release event's prior
+// state still carries its own bit (the key was down immediately before) and
+// a press event's prior state lacks it, so without the correction the next
+// event's delta would synthesize a spurious transition for a key whose
+// state the event itself already reported.
+class X11ModifierStateTracker {
+public:
+    std::vector<RawKeyEvent> OnKeyEvent(unsigned int xkey_state, std::uint32_t event_vk,
+                                        bool event_is_down, std::int64_t now_ms) {
+        const std::vector<RawKeyEvent> sequence =
+            TranslateXKeyEvent(prev_state_, xkey_state, event_vk, event_is_down, now_ms);
+        prev_state_ = xkey_state & kX11TrackedModifierMask;
+        const unsigned int own_mask = ModifierMaskForVk(event_vk);
+        if (own_mask != 0) {
+            if (event_is_down) {
+                prev_state_ |= own_mask;
+            } else {
+                prev_state_ &= ~own_mask;
+            }
+        }
+        return sequence;
+    }
+
+    // Called when the tracker reset a chord (PttRelease = ResetChord): the
+    // tracker's knowledge of the chord's keys is gone even though X may
+    // still report them down in the next event's state, so the previous
+    // mask is dropped and the next event re-synthesizes every participant
+    // its state shows. Without this, a second PTT cycle (hold Ctrl, tap
+    // Win, tap Win again) would never match.
+    void OnChordReset() { prev_state_ = 0; }
+
+private:
+    unsigned int prev_state_ = 0;  // tracked-modifier bits of the last event
+};
 
 class LinuxHotkeyListener final : public IHotkeyListener {
 public:

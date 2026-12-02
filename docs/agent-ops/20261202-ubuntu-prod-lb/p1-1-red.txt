@@ -1,0 +1,11 @@
+Date: Wed Dec  2 05:09:26 UTC 2026
+HEAD: 7e90695 + P1-1 red tests (working tree)
+
+=== RED evidence: chord-synthesis seam absent at HEAD, tests fail to compile ===
+/home/z/my-project/wt-lb/tests/test_linux_hotkey_x11.cpp:76:31: error: ‘kX11ControlMask’ was not declared in this scope
+/home/z/my-project/wt-lb/tests/test_linux_hotkey_x11.cpp:76:9: error: ‘TranslateXKeyEvent’ was not declared in this scope
+/home/z/my-project/wt-lb/tests/test_linux_hotkey_x11.cpp:89:28: error: ‘kX11ControlMask’ was not declared in this scope
+/home/z/my-project/wt-lb/tests/test_linux_hotkey_x11.cpp:89:9: error: ‘TranslateXKeyEvent’ was not declared in this scope
+/home/z/my-project/wt-lb/tests/test_linux_hotkey_x11.cpp:101:9: error: ‘kX11ControlMask’ was not declared in this scope
+/home/z/my-project/wt-lb/tests/test_linux_hotkey_x11.cpp:100:42: error: ‘TranslateXKeyEvent’ was not declared in this scope
+... (30 errors total; all in tests/test_linux_hotkey_x11.cpp for the P1-1 seam: kX11*ModifierMask pins, TranslateXKeyEvent, X11ModifierStateTracker, ContainsEngineEvent)

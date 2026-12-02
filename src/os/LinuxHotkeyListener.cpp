@@ -29,6 +29,17 @@ static_assert(kXPollError == POLLERR, "X connection poll bit pin drifted from PO
 static_assert(kXPollHangup == POLLHUP, "X connection poll bit pin drifted from POLLHUP");
 static_assert(kXPollInvalid == POLLNVAL, "X connection poll bit pin drifted from POLLNVAL");
 
+// P1-1: the header pins the X11 protocol modifier-mask bits (X.h) for the
+// portable chord-synthesis seam; prove the pins against the real X11
+// headers this file includes.
+static_assert(kX11ShiftMask == ShiftMask, "modifier mask pin drifted from ShiftMask");
+static_assert(kX11LockMask == LockMask, "modifier mask pin drifted from LockMask");
+static_assert(kX11ControlMask == ControlMask,
+              "modifier mask pin drifted from ControlMask");
+static_assert(kX11Mod1Mask == Mod1Mask, "modifier mask pin drifted from Mod1Mask");
+static_assert(kX11Mod2Mask == Mod2Mask, "modifier mask pin drifted from Mod2Mask");
+static_assert(kX11Mod4Mask == Mod4Mask, "modifier mask pin drifted from Mod4Mask");
+
 namespace {
 
 using lwf::linuxkeys::CoreVkToKeysym;
@@ -116,25 +127,6 @@ void EnsureXlibInit() {
     });
 }
 
-// The modifier set implied by an event's state mask. Mod1 carries no
-// left/right information, so both the generic and the left code count as
-// pressed: "Alt+X" chords match either physical Alt key.
-void AddStateModifiers(unsigned int state, std::set<std::uint32_t>& pressed) {
-    if ((state & ControlMask) != 0) {
-        pressed.insert(lwf::linuxkeys::kVkCtrl);
-    }
-    if ((state & ShiftMask) != 0) {
-        pressed.insert(lwf::linuxkeys::kVkShift);
-    }
-    if ((state & Mod1Mask) != 0) {
-        pressed.insert(lwf::linuxkeys::kVkAlt);
-        pressed.insert(lwf::linuxkeys::kVkLeftAlt);
-    }
-    if ((state & Mod4Mask) != 0) {
-        pressed.insert(lwf::linuxkeys::kVkWin);
-    }
-}
-
 }  // namespace
 
 struct HotkeyGrab {
@@ -170,6 +162,11 @@ struct LinuxHotkeyListener::Impl {
     std::string start_error;
 
     bool learn_active = false;  // worker-side learn state
+
+    // P1-1 (audit H1, +UP-N1/N16): worker-side chord synthesis state. X11
+    // delivers only the grabbed key's events; this machine reconstructs the
+    // other chord participants from the state-mask delta between events.
+    X11ModifierStateTracker synthesis;
 
     // P0-3 (audit C2): worker-side repeat defense. detectable_autorepeat is
     // the primary fix (the server stops synthesizing fake releases); the
@@ -383,6 +380,9 @@ bool LinuxHotkeyListener::HookInstalled() const {
 
 void LinuxHotkeyListener::RunLoop() {
     impl_->worker_running.store(true);
+    // P1-1: fresh connection, fresh synthesis state (a restart after Stop()
+    // must not inherit a stale previous-state mask).
+    impl_->synthesis.OnChordReset();
 
     Display* display = XOpenDisplay(nullptr);
     if (display == nullptr) {
@@ -536,6 +536,12 @@ void LinuxHotkeyListener::RunLoop() {
             ticked = impl_->tracker.Tick(NowMs()).events;
         }
         PushEvents(ticked);
+        // P1-1: a stuck-chord force release also resets the tracker's chord
+        // knowledge (PttRelease = ResetChord), so the synthesis must forget
+        // its previous-state mask for the same reason as below.
+        if (ContainsEngineEvent(ticked, EngineEventType::PttRelease)) {
+            impl_->synthesis.OnChordReset();
+        }
     }
 
     // Release the keyboard (learn mode may hold it) and every grab.
@@ -564,32 +570,42 @@ void LinuxHotkeyListener::HandlePendingEvents(void* display_ptr) {
             HandleLearnEvent(display, &event, keysym);
             continue;
         }
-        if (vk == 0) {
-            continue;
-        }
-
         // P0-3 (audit C2): keycode-keyed synthetic-release filter, active
         // only when the server could not enable detectable auto-repeat (a
         // detectable server already suppresses fake releases; running the
-        // filter there would eat real sub-50ms taps).
+        // filter there would eat real sub-50ms taps). The filter decides on
+        // the event's own key only: a fake release reports the held state,
+        // so no modifier delta is lost by dropping the whole event.
         if (!impl_->detectable_autorepeat &&
             impl_->repeat_filter.ShouldDrop(event.xkey.keycode,
                                             event.type == KeyPress, NowMs())) {
             continue;  // synthetic auto-repeat release: drop it
         }
 
-        RawKeyEvent raw;
-        raw.vk = vk;
-        raw.is_down = event.type == KeyPress;
-        raw.injected = false;
-        raw.timestamp_ms = NowMs();
-
-        TrackerResult result;
-        {
-            std::lock_guard<std::mutex> lock(impl_->state_mutex);
-            result = impl_->tracker.Feed(raw);
+        // P1-1 (audit H1, +UP-N1/N16): X11 delivered only this key's events;
+        // synthesize the other chord participants from the state-mask delta
+        // (downs before the key so the chord is complete at its press, ups
+        // for modifiers that went away) and feed the whole sequence to the
+        // tracker so chords finally match - including the code-default
+        // Ctrl+Win PTT binding.
+        const std::vector<RawKeyEvent> sequence =
+            impl_->synthesis.OnKeyEvent(event.xkey.state, vk, event.type == KeyPress,
+                                        NowMs());
+        for (const RawKeyEvent& raw : sequence) {
+            TrackerResult result;
+            {
+                std::lock_guard<std::mutex> lock(impl_->state_mutex);
+                result = impl_->tracker.Feed(raw);
+            }
+            PushEvents(result.events);
+            // P1-1: PttRelease is the tracker's ResetChord marker - the
+            // chord's key state was forgotten, so the next event must
+            // re-synthesize every participant its state shows (without
+            // this, a repeated PTT cycle never matches again).
+            if (ContainsEngineEvent(result.events, EngineEventType::PttRelease)) {
+                impl_->synthesis.OnChordReset();
+            }
         }
-        PushEvents(result.events);
     }
 }
 
@@ -602,6 +618,10 @@ void LinuxHotkeyListener::HandleLearnEvent(void* display_ptr, const void* event_
     }
     impl_->learn_active = false;
     XUngrabKeyboard(display, CurrentTime);
+    // P1-1: learn mode consumed the whole keyboard; the state masks of the
+    // events it swallowed were never observed, so the synthesis must
+    // re-derive every modifier from the next event's state.
+    impl_->synthesis.OnChordReset();
 
     std::set<std::uint32_t> pressed;
     AddStateModifiers(event.xkey.state, pressed);
