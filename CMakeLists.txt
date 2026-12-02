@@ -579,6 +579,18 @@ if(LWF_BUILD_FULL)
         else()
             set_target_properties(vad-selftest PROPERTIES BUILD_RPATH "${ONNXRUNTIME_DIR}/lib")
         endif()
+
+        # UP-N8 (P1-15 follow-up): run the VAD self-test under ctest whenever
+        # the target is built. add_test lives in the same conditional so a
+        # light build (no ONNX Runtime, no LWF_BUILD_FULL) has no
+        # vad-selftest entry at all - absent from ctest, never failing. The
+        # self-test takes optional model/speech-sample args; the defaults
+        # (models/silero_vad.onnx, models/jfk.wav) resolve relative to the
+        # source root, and a missing data file exits 77, which ctest reports
+        # as "Not Run" via SKIP_RETURN_CODE instead of a failure.
+        add_test(NAME vad-selftest COMMAND vad-selftest
+                 WORKING_DIRECTORY "${CMAKE_CURRENT_SOURCE_DIR}")
+        set_tests_properties(vad-selftest PROPERTIES SKIP_RETURN_CODE 77)
     else()
         message(STATUS "ONNX Runtime not found under '${ONNXRUNTIME_DIR}' - VAD provider and "
                        "vad-selftest skipped (see README section 'ONNX Runtime setup')")
