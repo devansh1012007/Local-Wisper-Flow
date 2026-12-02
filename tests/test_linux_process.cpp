@@ -95,6 +95,40 @@ TEST_CASE("argv is passed verbatim: no shell interpretation") {
     CHECK(result.output == "hello $(rm -rf /tmp) `id` ; ls");
 }
 
+TEST_CASE("a child that exits before consuming stdin fails loudly (P1-12, audit M7)") {
+    // The runner used to push stdin through a blocking pipe and silently
+    // break out of the write loop on EPIPE, so a tool that exited without
+    // reading still reported success - the payload was truncated with no
+    // error and the caller could not tell.
+    Command command;
+    command.executable = "sh";
+    command.args = {"-c", "exit 0"};
+    std::string big(200000, 'x');
+    const RunResult result = lwf::process::Run(command, big, 3000);
+    CHECK_FALSE(result.launched);
+    CHECK_FALSE(result.error.empty());
+}
+
+TEST_CASE("a full stdin pipe cannot hang the caller past its timeout (P1-12, audit M7)") {
+    // The tool timeout used to start only AFTER the blocking stdin write
+    // returned, so a live child that never drained its stdin stalled the
+    // caller far past its budget (and forever for an immortal child). The
+    // write must honor the same wall-clock deadline as the supervision.
+    Command command;
+    command.executable = "sh";
+    command.args = {"-c", "sleep 5"};
+    std::string big(200000, 'x');
+    const auto started = std::chrono::steady_clock::now();
+    const RunResult result = lwf::process::Run(command, big, 400);
+    const auto elapsed = std::chrono::duration_cast<std::chrono::milliseconds>(
+                             std::chrono::steady_clock::now() - started)
+                             .count();
+    CHECK(elapsed < 2500);  // 400ms budget + slack, nowhere near the 5s child
+    CHECK_FALSE(result.launched);
+    CHECK(result.timed_out);  // the budget expired, not the child
+    CHECK_FALSE(result.error.empty());
+}
+
 TEST_CASE("run observes exit codes even when SIGCHLD is SIG_IGN (P0-2, audit C1)") {
     // The daemon startup used to set SIGCHLD to SIG_IGN; the kernel then
     // auto-reaps children, Run's waitpid fails with ECHILD, and every

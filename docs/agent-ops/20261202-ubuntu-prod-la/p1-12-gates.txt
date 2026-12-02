@@ -1,0 +1,7 @@
+P1-12 gates (commit follows) at 7e90695 + fix
+- G1 build -j2: 0 warnings (la-c1-build.log incremental; baseline full build 0 warnings)
+- G2 ctest: 1/1 test passed (lwf-tests: test cases:   268 |   268 passed | 0 failed | 0 skipped)
+- G4 hygiene: OK; privacy: OK (output above)
+- G3 zig: pending (no zig)
+- G5 config_v0: covered in suite (config compat cases green)
+- red: p1-12-red.txt (SIGPIPE suite kill at HEAD)
