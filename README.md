@@ -102,6 +102,11 @@ See [`PRIVACY.md`](PRIVACY.md), [`SECURITY.md`](SECURITY.md), and [`docs/STT_CLO
 
 The `docs/` directory contains architecture notes, speech-provider details, build notes, and operational guidance. See [`NOTICE.md`](NOTICE.md) for third-party component and model notices.
 
+## Project governance
+
+- [Contributing guidelines](CONTRIBUTING.md)
+- [Security policy and private vulnerability reporting](SECURITY.md)
+
 ## License
 
 MIT — see [`LICENSE`](LICENSE).
