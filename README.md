@@ -1,6 +1,7 @@
 # EchoFlow — Local-First Voice Dictation
 
 [![CI](https://github.com/devansh1012007/Local-Wisper-Flow/actions/workflows/ci.yml/badge.svg)](https://github.com/devansh1012007/Local-Wisper-Flow/actions/workflows/ci.yml)
+[![Release workflow](https://github.com/devansh1012007/Local-Wisper-Flow/actions/workflows/.github/workflows/release.yml/badge.svg)](https://github.com/devansh1012007/Local-Wisper-Flow/actions/workflows/.github/workflows/release.yml)
 
 EchoFlow is a Windows desktop dictation application: hold a hotkey, speak, and the recognized text is inserted into the active application. Speech recognition and optional text cleanup can run locally, with cloud speech-to-text available only through an explicit opt-in flow.
 
