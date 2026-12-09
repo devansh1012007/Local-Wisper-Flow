@@ -368,8 +368,6 @@ TEST_CASE("dictionary rows compensate cursor restore by ItemSpacing before Dummy
     REQUIRE_FALSE(dict.empty());
     REQUIRE_FALSE(snips.empty());
     REQUIRE_FALSE(insights.empty());
-    REQUIRE_FALSE(dict.empty());
-    REQUIRE_FALSE(snips.empty());
     // (Insights left this test with the simplification: its two-card layout
     // does no per-row cursor repositioning, so there is nothing to pin.)
     const std::string dummy = "ImGui::Dummy(ImVec2(0.0f, 0.0f))";
@@ -398,5 +396,4 @@ TEST_CASE("dictionary rows compensate cursor restore by ItemSpacing before Dummy
         };
     CHECK(dummy_within_two_lines(dict, dict_pos, saved_restore));
     CHECK(dummy_within_two_lines(snips, snips_pos, saved_restore));
-    CHECK(dummy_within_two_lines(insights, insights_pos, insights_restore));
 }
