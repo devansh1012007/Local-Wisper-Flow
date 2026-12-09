@@ -1,5 +1,7 @@
 # EchoFlow — Local-First Voice Dictation
 
+[![License: MIT](https://img.shields.io/badge/License-MIT-yellow.svg)](LICENSE)
+
 [![CI](https://github.com/devansh1012007/Local-Wisper-Flow/actions/workflows/ci.yml/badge.svg)](https://github.com/devansh1012007/Local-Wisper-Flow/actions/workflows/ci.yml)
 [![Release workflow](https://github.com/devansh1012007/Local-Wisper-Flow/actions/workflows/.github/workflows/release.yml/badge.svg)](https://github.com/devansh1012007/Local-Wisper-Flow/actions/workflows/.github/workflows/release.yml)
 
@@ -110,7 +112,9 @@ The `docs/` directory contains architecture notes, speech-provider details, buil
 
 ## License
 
-MIT — see [`LICENSE`](LICENSE).
+This project is licensed under the **MIT License**. You may use, modify, distribute, and sublicense the project in accordance with the terms in [`LICENSE`](LICENSE).
+
+Third-party dependencies, model weights, datasets, and other bundled assets may be governed by separate licenses. See their respective notices and terms.
 
 ## Repository metadata, releases, and deployment
 
