@@ -91,3 +91,22 @@ std::string GetExeDir() {
 std::string ResolveModelPath(const std::string& configured_path) {
     return ResolveDataPath(configured_path, GetDataDir(), GetExeDir());
 }
+
+std::string ConfigPathWithSeeding(const std::string& data_dir) {
+    // First run: import a config.json sitting next to the binary (the
+    // packaged defaults) into the per-user data dir, mirroring the Windows
+    // bootstrap. Never overwrites an existing user config.
+    const std::string config_path = data_dir + "/config.json";
+    if (!std::filesystem::exists(config_path)) {
+        const std::string exe_side = GetExeDir() + "/config.json";
+        std::error_code import_ec;
+        if (std::filesystem::exists(exe_side)) {
+            std::filesystem::copy_file(exe_side, config_path,
+                                       std::filesystem::copy_options::overwrite_existing,
+                                       import_ec);
+            // P1-9 discipline: the seed must be user-private.
+            ::chmod(config_path.c_str(), 0600);
+        }
+    }
+    return config_path;
+}

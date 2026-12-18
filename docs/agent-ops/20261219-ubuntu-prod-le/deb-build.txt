@@ -1,0 +1,49 @@
+=== .deb build evidence (P2-8, light-tree validation) 2026-12-18T19:04:08Z ===
+tree: prod @ 5a91ae6
+(the extraction smoke is in deb-binary-smoke.txt; this file records cpack + contents + control)
+
+--- contents (note: no doctest dev leak, DOCTEST_NO_INSTALL=ON) ---
+drwxrwxr-x root/root         0 2026-12-18 19:03 ./usr/
+drwxrwxr-x root/root         0 2026-12-18 19:03 ./usr/bin/
+-rwxr-xr-x root/root       340 2026-12-18 18:56 ./usr/bin/local-wisper-flow
+drwxrwxr-x root/root         0 2026-12-18 19:03 ./usr/lib/
+drwxrwxr-x root/root         0 2026-12-18 19:03 ./usr/lib/local-wisper-flow/
+-rw-r--r-- root/root       617 2026-12-18 18:56 ./usr/lib/local-wisper-flow/config.json
+-rwxr-xr-x root/root   1308472 2026-12-18 19:03 ./usr/lib/local-wisper-flow/local-wisper-flow
+-rw-r--r-- root/root      3272 2026-12-18 18:16 ./usr/lib/local-wisper-flow/models.json
+-rw-r--r-- root/root       556 2026-12-18 18:16 ./usr/lib/local-wisper-flow/transforms.json
+drwxrwxr-x root/root         0 2026-12-18 19:03 ./usr/lib/systemd/
+drwxrwxr-x root/root         0 2026-12-18 19:03 ./usr/lib/systemd/user/
+-rw-r--r-- root/root       308 2026-12-18 18:56 ./usr/lib/systemd/user/localwisperflow.service
+drwxrwxr-x root/root         0 2026-12-18 19:03 ./usr/share/
+drwxrwxr-x root/root         0 2026-12-18 19:03 ./usr/share/applications/
+-rw-r--r-- root/root       342 2026-12-18 18:56 ./usr/share/applications/local-wisper-flow.desktop
+drwxrwxr-x root/root         0 2026-12-18 19:03 ./usr/share/doc/
+drwxrwxr-x root/root         0 2026-12-18 19:03 ./usr/share/doc/local-wisper-flow/
+-rw-r--r-- root/root      1078 2026-12-18 18:16 ./usr/share/doc/local-wisper-flow/LICENSE
+-rw-r--r-- root/root      2083 2026-12-18 18:16 ./usr/share/doc/local-wisper-flow/PRIVACY.md
+-rw-r--r-- root/root     10643 2026-12-18 19:00 ./usr/share/doc/local-wisper-flow/README.md
+-rw-r--r-- root/root      3539 2026-12-18 18:16 ./usr/share/doc/local-wisper-flow/SECURITY.md
+-rw-r--r-- root/root      5680 2026-12-18 19:01 ./usr/share/doc/local-wisper-flow/UBUNTU_DEPS.md
+-rw-r--r-- root/root      3445 2026-12-18 18:16 ./usr/share/doc/local-wisper-flow/UBUNTU_TEST_MATRIX.md
+
+--- control ---
+ new Debian package, version 2.0.
+ size 546928 bytes: control archive=1013 bytes.
+     635 bytes,    11 lines      control
+     994 bytes,    13 lines      md5sums
+ Architecture: amd64
+ Depends: libcurl4 (>= 7.0), libnotify-bin | notification-daemon, xclip, wl-clipboard
+ Description: Local-first voice dictation for Ubuntu 24.04 - hold a key, speak, release
+  Offline-by-default dictation daemon: press-to-talk capture, local whisper transcription, text injection into the focused app, a settings TUI and doctor/status/report CLI. Speech models download only on explicit consent with sha256 verification.
+ Homepage: https://github.com/devansh1012007/Local-Wisper-Flow
+ Maintainer: Local Wisper Flow project
+ Package: local-wisper-flow
+ Priority: optional
+ Section: sound
+ Version: 0.1.0
+ Installed-Size: 1349
+
+NOTE: this deb carries the LIGHT binary (this sandbox was mid full-build); the
+release package builds from a LWF_BUILD_FULL=ON tree (D-1). Layout, control
+fields, unit file and defaults are identical - only the engine payload differs.

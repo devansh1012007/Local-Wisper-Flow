@@ -56,6 +56,8 @@ FetchContent_Declare(
     GIT_TAG        v2.4.12
     GIT_SHALLOW    TRUE
 )
+# The test framework must never leak into the .deb (P2-8).
+set(DOCTEST_NO_INSTALL ON)
 FetchContent_MakeAvailable(doctest)
 
 set(LWF_CORE_SOURCES
@@ -99,6 +101,10 @@ set(LWF_CORE_SOURCES
     src/core/SpokenCommandProcessor.cpp
     src/core/Onboarding.cpp
     src/core/StreamingDictation.cpp
+    # P2-4/P2-10: usage counters + message catalog are portable core - the
+    # daemon, doctor/status/report and the notifier consume them.
+    src/core/StatsStore.cpp
+    src/core/MessageCatalog.cpp
     src/core/SettingsStore.cpp
     src/core/SettingsUiModel.cpp
     src/core/Sha256.cpp
@@ -132,7 +138,19 @@ endif()
 # a minimal box still produces a working daemon with graceful degradation
 # (clipboard-only injection, no TUI, documented in docs/UBUNTU_DEPS.md).
 if(CMAKE_SYSTEM_NAME STREQUAL "Linux")
+    # Lane LE (P2-1..P2-7): the CLI product surface - doctor, status, report,
+    # setup, model, autostart, trigger. Pure layers live in their own TUs so
+    # the test binary links them; Mains.cpp (input gathering + printing) and
+    # LinuxDownloader.cpp (the only new network surface, D-4) are app-only.
     set(LWF_LINUX_SOURCES
+        src/cli/Autostart.cpp
+        src/cli/Doctor.cpp
+        src/cli/Mains.cpp
+        src/cli/ModelCommand.cpp
+        src/cli/SetupFlow.cpp
+        src/cli/StatusCommand.cpp
+        src/cli/TriggerSocket.cpp
+        src/os/LinuxDownloader.cpp
         src/os/LinuxKeysym.cpp
         src/os/LinuxProcess.cpp
         src/os/LinuxNotifier.cpp
@@ -142,6 +160,17 @@ if(CMAKE_SYSTEM_NAME STREQUAL "Linux")
         src/os/SingleInstance.cpp
         src/ui/tui/SettingsMenuModel.cpp
     )
+
+    # P2-2 (D-4): the model downloader is the only libcurl consumer; when
+    # the dev headers are absent it degrades to an honest refusal (see
+    # docs/UBUNTU_DEPS.md).
+    find_package(CURL QUIET)
+    if(CURL_FOUND)
+        message(STATUS "libcurl found: model install downloads enabled")
+    else()
+        message(STATUS "libcurl not found: `model install` degrades with a message "
+                       "(install libcurl4-openssl-dev and rebuild for downloads)")
+    endif()
 
     find_package(X11 QUIET)
     if(X11_FOUND)
@@ -162,6 +191,11 @@ if(CMAKE_SYSTEM_NAME STREQUAL "Linux")
     endif()
 
     target_sources(local-wisper-flow PRIVATE ${LWF_LINUX_SOURCES})
+    if(CURL_FOUND)
+        target_compile_definitions(local-wisper-flow PRIVATE LWF_HAVE_CURL)
+        target_include_directories(local-wisper-flow PRIVATE ${CURL_INCLUDE_DIRS})
+        target_link_libraries(local-wisper-flow PRIVATE ${CURL_LIBRARIES})
+    endif()
     if(X11_FOUND)
         target_include_directories(local-wisper-flow PRIVATE ${X11_INCLUDE_DIR})
         target_compile_definitions(local-wisper-flow PRIVATE LWF_HAVE_X11)
@@ -256,7 +290,25 @@ add_test(NAME lwf-tests COMMAND lwf_tests WORKING_DIRECTORY "${CMAKE_CURRENT_SOU
 # tables, subprocess runner, session detection, clipboard tool choice, menu
 # model) on any Linux box.
 if(CMAKE_SYSTEM_NAME STREQUAL "Linux")
+    # Lane LE pure layers (P2-1..P2-10): the doctor diagnosis, status/report
+    # rendering + redaction, model catalog state, setup helpers, autostart
+    # unit content and trigger parsing are unit-tested headless. Mains.cpp /
+    # LinuxDownloader.cpp stay app-only (platform + network surfaces).
     target_sources(lwf_tests PRIVATE
+        src/cli/Autostart.cpp
+        src/cli/Doctor.cpp
+        src/cli/ModelCommand.cpp
+        src/cli/SetupFlow.cpp
+        src/cli/StatusCommand.cpp
+        src/cli/TriggerSocket.cpp
+        tests/test_message_catalog.cpp
+        tests/test_doctor.cpp
+        tests/test_statsstore.cpp
+        tests/test_status_report.cpp
+        tests/test_cli_autostart.cpp
+        tests/test_model_command.cpp
+        tests/test_setup_flow.cpp
+        tests/test_trigger_socket.cpp
         src/os/LinuxKeysym.cpp
         src/os/LinuxProcess.cpp
         src/os/LinuxNotifier.cpp
@@ -599,4 +651,57 @@ if(LWF_BUILD_FULL)
         message(STATUS "ONNX Runtime not found under '${ONNXRUNTIME_DIR}' - VAD provider and "
                        "vad-selftest skipped (see README section 'ONNX Runtime setup')")
     endif()
+endif()
+
+# --- .deb packaging (P2-8, FR-01, D-1: full build) --------------------------
+# Layout decision: the binary lives in a private lib dir (/usr/lib/
+# local-wisper-flow) next to the packaged defaults (config.json, models.json,
+# transforms.json) so GetExeDir() - the app's only asset-lookup rule - finds
+# them; /usr/bin/local-wisper-flow is a tiny exec wrapper. No maintainer
+# scripts run anything as root beyond placing files: CPack DEB generates no
+# postinst, the user unit is merely INSTALLED (activation is `local-wisper-flow
+# autostart enable`, a user-level systemctl call), and the desktop entry is a
+# plain file (FR-01). Build the package from a FULL tree: cmake -DLWF_BUILD_
+# FULL=ON ... && cpack -G DEB (D-1: the package ships the speech engine).
+if(CMAKE_SYSTEM_NAME STREQUAL "Linux")
+    install(TARGETS local-wisper-flow
+            RUNTIME DESTINATION lib/local-wisper-flow)
+    install(FILES packaging/config.json models.json transforms.json
+            DESTINATION lib/local-wisper-flow)
+    install(PROGRAMS packaging/local-wisper-flow.sh
+            RENAME local-wisper-flow
+            DESTINATION bin)
+    install(FILES packaging/localwisperflow.service
+            DESTINATION lib/systemd/user)
+    install(FILES packaging/local-wisper-flow.desktop
+            DESTINATION share/applications)
+    install(FILES README.md PRIVACY.md SECURITY.md LICENSE docs/UBUNTU_DEPS.md
+                  docs/UBUNTU_TEST_MATRIX.md
+            DESTINATION share/doc/local-wisper-flow)
+
+    set(CPACK_PACKAGE_NAME "local-wisper-flow")
+    set(CPACK_PACKAGE_VERSION "${PROJECT_VERSION}")
+    # Canonical Debian filename: local-wisper-flow_0.1.0_amd64.deb (CPack
+    # would otherwise append -Linux).
+    set(CPACK_SYSTEM_NAME amd64)
+    set(CPACK_PACKAGE_FILE_NAME "${CPACK_PACKAGE_NAME}_${PROJECT_VERSION}_amd64")
+    set(CPACK_PACKAGE_DESCRIPTION_SUMMARY
+        "Local-first voice dictation for Ubuntu 24.04 - hold a key, speak, release")
+    set(CPACK_PACKAGE_DESCRIPTION
+        "Offline-by-default dictation daemon: press-to-talk capture, local whisper transcription, text injection into the focused app, a settings TUI and doctor/status/report CLI. Speech models download only on explicit consent with sha256 verification.")
+    set(CPACK_PACKAGE_CONTACT "Local Wisper Flow project")
+    set(CPACK_PACKAGE_HOMEPAGE_URL "https://github.com/devansh1012007/Local-Wisper-Flow")
+    set(CPACK_DEBIAN_PACKAGE_MAINTAINER "Local Wisper Flow project")
+    set(CPACK_DEBIAN_PACKAGE_SECTION "sound")
+    set(CPACK_DEBIAN_PACKAGE_PRIORITY "optional")
+    set(CPACK_DEBIAN_PACKAGE_ARCHITECTURE "amd64")
+    # Runtime deps the light layer needs (dpkg-shlibdeps would compute this,
+    # but the static full build links almost nothing dynamically beyond the
+    # toolchain: libcurl stays optional for the model downloader).
+    set(CPACK_DEBIAN_PACKAGE_DEPENDS
+        "libcurl4 (>= 7.0), libnotify-bin | notification-daemon, xclip, wl-clipboard")
+    set(CPACK_DEBIAN_PACKAGE_SHLIBDEPS OFF)
+    set(CPACK_GENERATOR "DEB")
+    set(CPACK_PACKAGING_INSTALL_PREFIX "/usr")
+    include(CPack)
 endif()

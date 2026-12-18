@@ -16,4 +16,8 @@ public:
     // dictation ends as delivered text, saved text, or a stated reason -
     // never as nothing). Default no-op keeps existing sinks compiling.
     virtual void OnDictationResult(const HistoryEntry& entry) { (void)entry; }
+    // P2-4 (FR-14): fired after a transcript was successfully injected into
+    // the target app, so counters can distinguish delivered from failed.
+    // Default no-op keeps existing sinks compiling.
+    virtual void OnDictationInjected() {}
 };

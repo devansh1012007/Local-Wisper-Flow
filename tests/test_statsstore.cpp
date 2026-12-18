@@ -1,0 +1,366 @@
+// StatsStore tests (P2-4 revival): recovered from the pre-drift suite
+// (tests/test_statsstore.cpp at 50ed327) and adapted to the revived subject -
+// categories now come from the record's app profile (lowercased) instead of
+// the removed AppContextResolver::CategoryFor, and the delivery counters
+// (delivered/failed/by_reason) are new. The old AppContextResolver-specific
+// cases are gone with that API.
+
+#include "core/StatsStore.h"
+
+#include <doctest/doctest.h>
+#include <nlohmann/json.hpp>
+
+#include <chrono>
+#include <filesystem>
+#include <fstream>
+#include <string>
+#include <thread>
+#include <vector>
+
+namespace {
+
+std::string TempPath(const char* name) {
+    return (std::filesystem::temp_directory_path() /
+            (std::string("lwf_stats_p24_") + name + ".json"))
+        .string();
+}
+
+std::int64_t NowSeconds() {
+    return std::chrono::duration_cast<std::chrono::seconds>(
+               std::chrono::system_clock::now().time_since_epoch())
+        .count();
+}
+
+DictationRecord MakeRecord(std::int64_t ts, const std::string& text,
+                           const std::string& process) {
+    DictationRecord record;
+    record.timestamp_local = ts;
+    record.duration_ms = 1000;
+    record.final_text = text;
+    record.raw_text = text;
+    record.app_profile = "default";
+    record.process_name = process;
+    record.words_corrected = 0;
+    record.dictionary_fixes = 0;
+    return record;
+}
+
+void WriteJson(const std::string& path, const nlohmann::json& json) {
+    std::ofstream file(path, std::ios::trunc);
+    file << json.dump(4) << '\n';
+}
+
+}  // namespace
+
+TEST_CASE("stats store record and load round trip") {
+    const std::string path = TempPath("roundtrip");
+    std::filesystem::remove(path);
+    const std::int64_t now = NowSeconds();
+    {
+        StatsStore store(path);
+        DictationRecord record = MakeRecord(now, "hello world again", "slack.exe");
+        record.duration_ms = 1500;
+        record.session_ms = 2500;
+        record.words_corrected = 1;
+        record.dictionary_fixes = 2;
+        store.Record(record);
+        REQUIRE(store.Generation() == 1);
+    }
+    StatsStore reloaded(path);
+    const auto snap = reloaded.Snapshot();
+    const std::string key = StatsStore::DateKey(now);
+    REQUIRE(snap.find(key) != snap.end());
+    const DayStats& day = snap.at(key);
+    CHECK(day.words == 3);
+    CHECK(day.dictations == 1);
+    CHECK(day.speaking_ms == 1500);
+    CHECK(day.session_ms == 2500);
+    CHECK(day.words_corrected == 1);
+    CHECK(day.dictionary_fixes == 2);
+    // P2-4: category = the record's app profile (lowercased)
+    REQUIRE(day.by_category.find("default") != day.by_category.end());
+    CHECK(day.by_category.at("default") == 3);
+    REQUIRE(day.apps.find("slack.exe") != day.apps.end());
+    CHECK(day.apps.at("slack.exe") == 3);
+    // P2-4: delivery counters round-trip too
+    CHECK(day.delivered == 0);
+    CHECK(day.failed == 0);
+    std::filesystem::remove(path);
+}
+
+TEST_CASE("stats store toggle off is no-op") {
+    const std::string path = TempPath("toggle");
+    std::filesystem::remove(path);
+    StatsStore store(path, true);
+    store.SetUsageStatsEnabled(false);
+    CHECK_FALSE(store.UsageStatsEnabled());
+    store.Record(MakeRecord(NowSeconds(), "hello world", "slack.exe"));
+    CHECK(store.Snapshot().empty());
+    CHECK(store.Generation() == 0);
+    store.SetUsageStatsEnabled(true);
+    CHECK(store.UsageStatsEnabled());
+    std::filesystem::remove(path);
+}
+
+TEST_CASE("stats store session_ms floors to the capture duration") {
+    const std::string path = TempPath("sessionfloor");
+    std::filesystem::remove(path);
+    const std::int64_t now = NowSeconds();
+    StatsStore store(path);
+    DictationRecord short_session = MakeRecord(now, "hello world", "slack.exe");
+    short_session.duration_ms = 1500;
+    short_session.session_ms = 900;
+    store.Record(short_session);
+    DictationRecord legacy = MakeRecord(now, "more words here", "slack.exe");
+    legacy.duration_ms = 1000;
+    legacy.session_ms = 0;
+    store.Record(legacy);
+    const auto snap = store.Snapshot();
+    const std::string key = StatsStore::DateKey(now);
+    REQUIRE(snap.find(key) != snap.end());
+    CHECK(snap.at(key).speaking_ms == 2500);
+    CHECK(snap.at(key).session_ms == 2500);
+    std::filesystem::remove(path);
+}
+
+TEST_CASE("stats store legacy files without the P2-4 fields load as zero") {
+    const std::string path = TempPath("legacysession");
+    std::filesystem::remove(path);
+    const std::int64_t now = NowSeconds();
+    nlohmann::json planted = nlohmann::json::object();
+    nlohmann::json day;
+    day["words"] = 10;
+    day["dictations"] = 2;
+    day["speaking_ms"] = 3000;
+    day["session_ms"] = 4000;
+    day["words_corrected"] = 0;
+    day["dictionary_fixes"] = 0;
+    planted[StatsStore::DateKey(now)] = day;
+    WriteJson(path, planted);
+
+    StatsStore store(path);
+    const auto snap = store.Snapshot();
+    const std::string key = StatsStore::DateKey(now);
+    REQUIRE(snap.find(key) != snap.end());
+    CHECK(snap.at(key).delivered == 0);
+    CHECK(snap.at(key).failed == 0);
+    CHECK(snap.at(key).by_reason.empty());
+    CHECK(snap.at(key).session_ms == 4000);
+    std::filesystem::remove(path);
+}
+
+TEST_CASE("P2-4: delivery and failure counters persist by day and reason") {
+    const std::string path = TempPath("delivery");
+    std::filesystem::remove(path);
+    const std::int64_t now = NowSeconds();
+    {
+        StatsStore store(path);
+        store.Record(MakeRecord(now, "hello world", "app"));
+        store.RecordDelivery(now);
+        store.RecordDelivery(now);
+        store.RecordFailure(now, "InjectFailed");
+        store.RecordFailure(now, "InjectBlockedElevated");
+        store.RecordFailure(now, "InjectFailed");
+    }
+    StatsStore reloaded(path);
+    const auto snap = reloaded.Snapshot();
+    const std::string key = StatsStore::DateKey(now);
+    REQUIRE(snap.find(key) != snap.end());
+    const DayStats& day = snap.at(key);
+    CHECK(day.dictations == 1);
+    CHECK(day.delivered == 2);
+    CHECK(day.failed == 3);
+    CHECK(day.by_reason.at("InjectFailed") == 2);
+    CHECK(day.by_reason.at("InjectBlockedElevated") == 1);
+    std::filesystem::remove(path);
+}
+
+TEST_CASE("P2-4: disabled store ignores delivery/failure records") {
+    const std::string path = TempPath("deliveryoff");
+    std::filesystem::remove(path);
+    StatsStore store(path, false);
+    const std::int64_t now = NowSeconds();
+    store.RecordDelivery(now);
+    store.RecordFailure(now, "InjectFailed");
+    CHECK(store.Snapshot().empty());
+    std::filesystem::remove(path);
+}
+
+TEST_CASE("stats store ignores empty final text") {
+    const std::string path = TempPath("empty");
+    std::filesystem::remove(path);
+    StatsStore store(path);
+    store.Record(MakeRecord(NowSeconds(), "", "slack.exe"));
+    store.Record(MakeRecord(NowSeconds(), "   \t\n ", "slack.exe"));
+    CHECK(store.Snapshot().empty());
+    CHECK(store.Generation() == 0);
+    std::filesystem::remove(path);
+}
+
+TEST_CASE("stats store evicts older than 730 days") {
+    const std::string path = TempPath("evict");
+    std::filesystem::remove(path);
+    const std::int64_t now = NowSeconds();
+    nlohmann::json planted = nlohmann::json::object();
+    for (int i = 0; i < 731; ++i) {
+        const std::string key = StatsStore::DateKey(now - static_cast<std::int64_t>(i) * 86400);
+        nlohmann::json day;
+        day["words"] = 1;
+        day["dictations"] = 1;
+        day["speaking_ms"] = 1000;
+        day["words_corrected"] = 0;
+        day["dictionary_fixes"] = 0;
+        nlohmann::json cats = nlohmann::json::object();
+        cats["uncategorized"] = 0;
+        day["by_category"] = cats;
+        nlohmann::json apps = nlohmann::json::object();
+        apps["slack.exe"] = 1;
+        day["apps"] = apps;
+        planted[key] = day;
+    }
+    WriteJson(path, planted);
+    StatsStore store(path);
+    const auto snap = store.Snapshot();
+    CHECK(snap.size() == 730);
+    const std::string oldest = StatsStore::DateKey(now - 730 * 86400);
+    CHECK(snap.find(oldest) == snap.end());
+    const std::string today = StatsStore::DateKey(now);
+    CHECK(snap.find(today) != snap.end());
+    std::filesystem::remove(path);
+}
+
+TEST_CASE("stats store concurrent records are thread safe") {
+    const std::string path = TempPath("threads");
+    std::filesystem::remove(path);
+    StatsStore store(path);
+    const std::int64_t now = NowSeconds();
+    std::vector<std::thread> workers;
+    for (int t = 0; t < 8; ++t) {
+        workers.emplace_back([&store, now]() {
+            for (int i = 0; i < 50; ++i) {
+                store.Record(MakeRecord(now, "hello world", "slack.exe"));
+            }
+        });
+    }
+    for (auto& worker : workers) {
+        worker.join();
+    }
+    const auto snap = store.Snapshot();
+    const std::string key = StatsStore::DateKey(now);
+    REQUIRE(snap.find(key) != snap.end());
+    CHECK(snap.at(key).dictations == 400);
+    CHECK(snap.at(key).words == 800);
+    CHECK(snap.at(key).by_category.at("default") == 800);
+    std::filesystem::remove(path);
+}
+
+TEST_CASE("stats store tolerates corrupt file") {
+    const std::string path = TempPath("corrupt");
+    std::filesystem::remove(path);
+    {
+        std::ofstream file(path, std::ios::trunc);
+        file << "THIS IS NOT JSON";
+    }
+    StatsStore store(path);
+    CHECK(store.Snapshot().empty());
+    store.Record(MakeRecord(NowSeconds(), "fresh start words", "notepad.exe"));
+    CHECK(store.Snapshot().size() == 1);
+    std::filesystem::remove(path);
+}
+
+TEST_CASE("stats word count splits on unicode whitespace") {
+    CHECK(StatsStore::CountWords("") == 0);
+    CHECK(StatsStore::CountWords("  one   two\tthree\nfour") == 4);
+    CHECK(StatsStore::CountWords("hello world") == 2);
+    CHECK(StatsStore::CountWords("a\xC2\xA0" "b") == 2);
+    CHECK(StatsStore::CountWords("a\xE3\x80\x80" "b") == 2);
+}
+
+TEST_CASE("stats record clamps negative durations and counts to zero") {
+    const std::string path = TempPath("negclamp");
+    std::filesystem::remove(path);
+    StatsStore store(path);
+    const std::int64_t now = NowSeconds();
+    DictationRecord record = MakeRecord(now, "hello world", "slack.exe");
+    record.duration_ms = -100;
+    record.words_corrected = -3;
+    record.dictionary_fixes = -7;
+    store.Record(record);
+    const auto snap = store.Snapshot();
+    const std::string key = StatsStore::DateKey(now);
+    REQUIRE(snap.find(key) != snap.end());
+    CHECK(snap.at(key).words == 2);
+    CHECK(snap.at(key).speaking_ms == 0);
+    CHECK(snap.at(key).words_corrected == 0);
+    CHECK(snap.at(key).dictionary_fixes == 0);
+    std::filesystem::remove(path);
+}
+
+TEST_CASE("stats record with empty process attributes to unknown app") {
+    const std::string path = TempPath("unknownapp");
+    std::filesystem::remove(path);
+    StatsStore store(path);
+    const std::int64_t now = NowSeconds();
+    DictationRecord record = MakeRecord(now, "hello world", "");
+    record.app_profile = "";  // no profile either -> the uncategorized bucket
+    store.Record(record);
+    const auto snap = store.Snapshot();
+    const std::string key = StatsStore::DateKey(now);
+    REQUIRE(snap.find(key) != snap.end());
+    REQUIRE(snap.at(key).apps.find("unknown") != snap.at(key).apps.end());
+    CHECK(snap.at(key).apps.at("unknown") == 2);
+    // no app profile -> uncategorized (P2-4 revival contract)
+    CHECK(snap.at(key).by_category.at("uncategorized") == 2);
+    std::filesystem::remove(path);
+}
+
+TEST_CASE("stats generation does not advance when persistence fails") {
+    const std::string dir =
+        (std::filesystem::temp_directory_path() / "lwf_stats_p24_absent_dir").string();
+    std::filesystem::remove_all(dir);
+    const std::string path = dir + "/stats.json";
+    StatsStore store(path);
+    store.Record(MakeRecord(NowSeconds(), "hello world", "slack.exe"));
+    CHECK(store.Snapshot().size() == 1);
+    CHECK(store.Generation() == 0);
+    CHECK_FALSE(std::filesystem::exists(path));
+    CHECK_FALSE(std::filesystem::exists(path + ".tmp"));
+}
+
+TEST_CASE("stats load clamps negative day values to zero") {
+    const std::string path = TempPath("negload");
+    std::filesystem::remove(path);
+    const std::int64_t now = NowSeconds();
+    const std::string key = StatsStore::DateKey(now);
+    nlohmann::json planted = nlohmann::json::object();
+    nlohmann::json day;
+    day["words"] = -5;
+    day["dictations"] = -1;
+    day["speaking_ms"] = -100;
+    day["words_corrected"] = -2;
+    day["dictionary_fixes"] = -3;
+    day["delivered"] = -8;
+    day["failed"] = -9;
+    nlohmann::json cats = nlohmann::json::object();
+    cats["work"] = -9;
+    day["by_category"] = cats;
+    nlohmann::json reasons = nlohmann::json::object();
+    reasons["InjectFailed"] = -4;
+    day["by_reason"] = reasons;
+    nlohmann::json apps = nlohmann::json::object();
+    apps["slack.exe"] = -4;
+    day["apps"] = apps;
+    planted[key] = day;
+    WriteJson(path, planted);
+    StatsStore store(path);
+    const auto snap = store.Snapshot();
+    REQUIRE(snap.find(key) != snap.end());
+    CHECK(snap.at(key).words == 0);
+    CHECK(snap.at(key).dictations == 0);
+    CHECK(snap.at(key).delivered == 0);
+    CHECK(snap.at(key).failed == 0);
+    CHECK(snap.at(key).by_reason.at("InjectFailed") == 0);
+    CHECK(snap.at(key).by_category.at("work") == 0);
+    CHECK(snap.at(key).apps.at("slack.exe") == 0);
+    std::filesystem::remove(path);
+}

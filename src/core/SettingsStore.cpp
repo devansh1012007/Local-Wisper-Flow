@@ -201,7 +201,10 @@ void SettingsStore::LoadLocked() {
     raw_unknown_ = unknown.dump();
 }
 
-void SettingsStore::Save() {
+// UP-N12 (P2-9, FR-17): Save reports whether the config actually landed
+// on disk. A false return keeps the caller's unsaved-changes state set and
+// lets the TUI say so instead of claiming success.
+bool SettingsStore::Save() {
     std::lock_guard<std::mutex> lock(mutex_);
     nlohmann::json json;
     if (!raw_unknown_.empty()) {
@@ -232,13 +235,18 @@ void SettingsStore::Save() {
     {
         std::ofstream tmp(tmp_path, std::ios::trunc);
         if (!tmp.is_open()) {
-            return;
+            return false;
         }
 #ifndef _WIN32
         ::chmod(tmp_path.c_str(), 0600);  // P1-9: survives the rename
 #endif
         tmp << json.dump(4) << '\n';
         tmp.flush();
+        if (!tmp) {
+            std::error_code cleanup_ec;
+            std::filesystem::remove(tmp_path, cleanup_ec);
+            return false;
+        }
     }
     std::error_code ec;
     std::filesystem::copy_file(path_, path_ + ".bak", std::filesystem::copy_options::overwrite_existing, ec);
@@ -248,6 +256,7 @@ void SettingsStore::Save() {
     }
 #endif
     std::filesystem::rename(tmp_path, path_, ec);
+    return !ec;
 }
 
 double SettingsStore::GetNumber(const std::string& key) const {

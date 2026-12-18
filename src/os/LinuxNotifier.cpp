@@ -2,6 +2,7 @@
 
 #include "core/ErrorCode.h"
 #include "core/Log.h"
+#include "core/MessageCatalog.h"
 
 #include <utility>
 
@@ -97,7 +98,11 @@ bool LinuxNotifier::NotifyStartCue(const std::string& title, const std::string& 
 }
 
 void LinuxNotifier::NotifyError(ErrorCode code, const std::string& detail) {
-    std::string body = UserMessage(code);
+    // P2-10: the notification body carries the catalog row (message + next
+    // step) when one exists, so toasts, `doctor` and `report` show the same
+    // text for the same state; engine-internal codes fall back to the plain
+    // user message.
+    std::string body = lwf::catalog::FormatForNotification(code);
     if (!detail.empty() && detail != body) {
         body += ": " + detail;
     }

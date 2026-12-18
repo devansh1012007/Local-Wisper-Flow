@@ -25,7 +25,21 @@ namespace lwf::linuxplatform {
 enum class Session { X11, Wayland, Headless };
 
 Session DetectSession();
-const char* ToString(Session session);
+
+// Inline since P2-3: doctor's pure diagnosis layer renders it, and that
+// layer must not link the whole platform TU (X11 chain) for a two-word
+// label.
+inline const char* ToString(Session session) {
+    switch (session) {
+        case Session::X11:
+            return "x11";
+        case Session::Wayland:
+            return "wayland";
+        case Session::Headless:
+            return "headless";
+    }
+    return "unknown";
+}
 
 // Capability report for logs, the TUI status page and tests.
 struct Capabilities {

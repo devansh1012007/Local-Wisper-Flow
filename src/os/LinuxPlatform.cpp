@@ -52,18 +52,6 @@ Session DetectSession() {
     return Session::Headless;
 }
 
-const char* ToString(Session session) {
-    switch (session) {
-        case Session::X11:
-            return "x11";
-        case Session::Wayland:
-            return "wayland";
-        case Session::Headless:
-            return "headless";
-    }
-    return "unknown";
-}
-
 Capabilities ProbeCapabilities() {
     Capabilities caps;
     caps.x11_hotkey = X11BuildEnabled() && LinuxHotkeyListener::DisplayAvailable();

@@ -1,5 +1,4 @@
 #include "core/StatsStore.h"
-#include "core/AppContextResolver.h"
 
 #include <nlohmann/json.hpp>
 
@@ -8,6 +7,14 @@
 #include <filesystem>
 #include <fstream>
 #include <utility>
+
+// P2-4 revival (D-9 disposition): StatsStore was "dead but complete" but
+// had drifted onto the removed AppContextResolver::CategoryNames/CategoryFor
+// API. It is revived without that dependency: the category of a record is
+// its app profile name (lowercased) when the caller supplies one, else
+// "uncategorized". The Linux daemon passes no profile (it does not resolve
+// app contexts), so rows land in "uncategorized" and the persisted
+// by_category shape is preserved for pre-existing stats.json files.
 
 namespace {
 
@@ -44,11 +51,17 @@ bool IsWhitespace(std::uint32_t cp) {
 }
 
 void EnsureCategories(DayStats& day) {
-    for (const std::string& name : AppContextResolver::CategoryNames()) {
-        if (day.by_category.find(name) == day.by_category.end()) {
-            day.by_category[name] = 0;
-        }
+    if (day.by_category.find("uncategorized") == day.by_category.end()) {
+        day.by_category["uncategorized"] = 0;
     }
+}
+
+std::string NormalizeCategory(const std::string& app_profile) {
+    std::string category = ToLower(app_profile);
+    if (category.empty()) {
+        return "uncategorized";
+    }
+    return category;
 }
 
 std::int64_t JsonNumber(const nlohmann::json& obj, const char* key) {
@@ -160,7 +173,7 @@ void StatsStore::Record(const DictationRecord& record) {
     const std::int64_t session = record.session_ms > duration ? record.session_ms : duration;
     const std::int64_t corrected = record.words_corrected < 0 ? 0 : record.words_corrected;
     const std::int64_t fixes = record.dictionary_fixes < 0 ? 0 : record.dictionary_fixes;
-    const std::string category = AppContextResolver::CategoryFor(record.process_name, "");
+    const std::string category = NormalizeCategory(record.app_profile);
     const std::string process = NormalizeProcess(record.process_name);
     DayStats& day = days_[key];
     EnsureCategories(day);
@@ -172,6 +185,41 @@ void StatsStore::Record(const DictationRecord& record) {
     day.dictionary_fixes += fixes;
     day.by_category[category] += words;
     day.apps[process] += words;
+    EvictLocked();
+    if (PersistLocked()) {
+        generation_.fetch_add(1);
+    }
+}
+
+void StatsStore::RecordDelivery(std::int64_t timestamp_local) {
+    std::lock_guard<std::mutex> lock(mutex_);
+    if (!enabled_) {
+        return;
+    }
+    std::int64_t ts = timestamp_local;
+    if (ts <= 0) {
+        ts = NowSeconds();
+    }
+    DayStats& day = days_[DateKey(ts)];
+    day.delivered += 1;
+    EvictLocked();
+    if (PersistLocked()) {
+        generation_.fetch_add(1);
+    }
+}
+
+void StatsStore::RecordFailure(std::int64_t timestamp_local, const std::string& reason) {
+    std::lock_guard<std::mutex> lock(mutex_);
+    if (!enabled_) {
+        return;
+    }
+    std::int64_t ts = timestamp_local;
+    if (ts <= 0) {
+        ts = NowSeconds();
+    }
+    DayStats& day = days_[DateKey(ts)];
+    day.failed += 1;
+    day.by_reason[reason] += 1;
     EvictLocked();
     if (PersistLocked()) {
         generation_.fetch_add(1);
@@ -239,6 +287,9 @@ void StatsStore::LoadLocked() {
         day.session_ms = JsonNumber(*it, "session_ms");
         day.words_corrected = JsonNumber(*it, "words_corrected");
         day.dictionary_fixes = JsonNumber(*it, "dictionary_fixes");
+        // P2-4 (additive): absent in pre-P2-4 files, treated as 0.
+        day.delivered = JsonNumber(*it, "delivered");
+        day.failed = JsonNumber(*it, "failed");
         if (day.words < 0) {
             day.words = 0;
         }
@@ -256,6 +307,22 @@ void StatsStore::LoadLocked() {
         }
         if (day.dictionary_fixes < 0) {
             day.dictionary_fixes = 0;
+        }
+        if (day.delivered < 0) {
+            day.delivered = 0;
+        }
+        if (day.failed < 0) {
+            day.failed = 0;
+        }
+        if (it->contains("by_reason") &&
+            (*it)["by_reason"].is_object()) {
+            for (auto reason_it = (*it)["by_reason"].begin();
+                 reason_it != (*it)["by_reason"].end(); ++reason_it) {
+                if (reason_it->is_number()) {
+                    const std::int64_t value = reason_it->get<std::int64_t>();
+                    day.by_reason[reason_it.key()] = value < 0 ? 0 : value;
+                }
+            }
         }
         if (it->contains("by_category") &&
             (*it)["by_category"].is_object()) {
@@ -295,6 +362,13 @@ bool StatsStore::PersistLocked() {
         day_json["session_ms"] = entry.second.session_ms;
         day_json["words_corrected"] = entry.second.words_corrected;
         day_json["dictionary_fixes"] = entry.second.dictionary_fixes;
+        day_json["delivered"] = entry.second.delivered;
+        day_json["failed"] = entry.second.failed;
+        nlohmann::json reasons = nlohmann::json::object();
+        for (const auto& kv : entry.second.by_reason) {
+            reasons[kv.first] = kv.second;
+        }
+        day_json["by_reason"] = reasons;
         nlohmann::json categories = nlohmann::json::object();
         for (const auto& kv : entry.second.by_category) {
             categories[kv.first] = kv.second;

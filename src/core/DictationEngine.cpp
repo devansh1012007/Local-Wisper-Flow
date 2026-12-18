@@ -484,6 +484,9 @@ void DictationEngine::StopAndTranscribe(std::int64_t now_ms, bool timeout_fired)
         std::lock_guard<std::mutex> lock(text_mutex_);
         last_text_ = final_text;
     }
+    // P2-4 (FR-14): the delivery outcome is a structured signal, not a
+    // status string to parse - the daemon's counters ride on it.
+    sink_.OnDictationInjected();
     sink_.OnStatus("injected: text ready");
     CompleteToIdle(fsm_);
 }

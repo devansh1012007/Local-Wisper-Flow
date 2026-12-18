@@ -109,6 +109,7 @@ $NEED_SUDO apt-get install -y --no-install-recommends \
     build-essential cmake ninja-build git \
     libx11-dev libxtst-dev libxi-dev \
     libncurses-dev \
+    libcurl4-openssl-dev \
     libnotify-bin \
     wl-clipboard xclip
 

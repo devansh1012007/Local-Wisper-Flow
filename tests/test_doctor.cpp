@@ -1,0 +1,216 @@
+// Doctor tests (P2-3, FR-13): the diagnosis is a pure function of gathered
+// inputs - light-build honesty (E-01 required), model presence/hash rows
+// (E-02/E-03), the session-dependent hotkey policy (required on X11,
+// advisory on Wayland with the toggle fallback), the P1-9 permission row,
+// and the exit-code contract (required rows only).
+
+#include "cli/Doctor.h"
+
+#include <doctest/doctest.h>
+
+#include <algorithm>
+#include <string>
+#include <vector>
+
+namespace {
+
+lwf::cli::DoctorInputs BaseInputs() {
+    lwf::cli::DoctorInputs in;
+    // A healthy full-build X11 desktop with everything present.
+    in.session = lwf::linuxplatform::Session::X11;
+    in.caps.x11_hotkey = true;
+    in.caps.evdev_hotkey = false;
+    in.build_has_engine = true;
+    in.build_has_capture = true;
+    in.model_path = "/data/models/ggml-base.en.bin";
+    in.model_exists = true;
+    in.model_expected_sha = std::string(64, 'a');
+    in.model_actual_sha = std::string(64, 'a');
+    in.model_size_bytes = 147964211ull;
+    in.vad_model_present = true;
+    in.data_dir = "/data";
+    in.config_path = "/data/config.json";
+    in.config_ok = true;
+    in.config_exists = true;
+    in.clipboard_tool = "xclip";
+    in.toasts_available = true;
+    in.systemd_user = true;
+    in.autostart_unit_exists = false;
+    in.daemon_pid = 0;
+    in.data_dir_mode = "0700";
+    in.config_mode = "0600";
+    in.sound_cards_present = true;
+    return in;
+}
+
+const lwf::cli::CheckResult* Find(const std::vector<lwf::cli::CheckResult>& rows,
+                                  const std::string& name) {
+    for (const auto& row : rows) {
+        if (row.name == name) {
+            return &row;
+        }
+    }
+    return nullptr;
+}
+
+}  // namespace
+
+TEST_CASE("a configured desktop passes every required check") {
+    const auto rows = lwf::cli::Diagnose(BaseInputs());
+    REQUIRE_FALSE(rows.empty());
+    CHECK(lwf::cli::AllRequiredPass(rows));
+    for (const auto& row : rows) {
+        if (row.required) {
+            CHECK(row.ok);
+        }
+    }
+}
+
+TEST_CASE("light build fails the required engine row with E-01") {
+    lwf::cli::DoctorInputs in = BaseInputs();
+    in.build_has_engine = false;
+    in.build_has_capture = false;
+    const auto rows = lwf::cli::Diagnose(in);
+    const auto* engine = Find(rows, "speech engine (build)");
+    REQUIRE(engine != nullptr);
+    CHECK_FALSE(engine->ok);
+    CHECK(engine->required);
+    CHECK(engine->catalog_id == "E-01");
+    CHECK(engine->fix.find("LWF_BUILD_FULL=ON") != std::string::npos);
+    CHECK_FALSE(lwf::cli::AllRequiredPass(rows));
+    // the model row is NOT required in a build that cannot transcribe
+    const auto* model = Find(rows, "speech model");
+    REQUIRE(model != nullptr);
+    CHECK_FALSE(model->required);
+}
+
+TEST_CASE("missing model in a full build fails with E-02 and a fix command") {
+    lwf::cli::DoctorInputs in = BaseInputs();
+    in.model_exists = false;
+    const auto rows = lwf::cli::Diagnose(in);
+    const auto* model = Find(rows, "speech model");
+    REQUIRE(model != nullptr);
+    CHECK_FALSE(model->ok);
+    CHECK(model->required);
+    CHECK(model->catalog_id == "E-02");
+    CHECK(model->fix == "local-wisper-flow model install");
+    CHECK_FALSE(lwf::cli::AllRequiredPass(rows));
+}
+
+TEST_CASE("hash mismatch fails with E-03") {
+    lwf::cli::DoctorInputs in = BaseInputs();
+    in.model_actual_sha = std::string(64, 'b');
+    const auto rows = lwf::cli::Diagnose(in);
+    const auto* model = Find(rows, "speech model");
+    REQUIRE(model != nullptr);
+    CHECK_FALSE(model->ok);
+    CHECK(model->catalog_id == "E-03");
+}
+
+TEST_CASE("hotkey policy: required on X11, advisory on Wayland and headless") {
+    lwf::cli::DoctorInputs in = BaseInputs();
+    in.caps.x11_hotkey = false;
+    in.session = lwf::linuxplatform::Session::X11;
+    auto rows = lwf::cli::Diagnose(in);
+    const auto* hotkey = Find(rows, "hotkey backend");
+    REQUIRE(hotkey != nullptr);
+    CHECK_FALSE(hotkey->ok);
+    CHECK(hotkey->required);
+    CHECK_FALSE(lwf::cli::AllRequiredPass(rows));
+
+    in.session = lwf::linuxplatform::Session::Wayland;
+    in.caps.x11_hotkey = true;  // irrelevant on Wayland
+    in.caps.evdev_hotkey = false;
+    rows = lwf::cli::Diagnose(in);
+    hotkey = Find(rows, "hotkey backend");
+    REQUIRE(hotkey != nullptr);
+    CHECK_FALSE(hotkey->ok);
+    CHECK_FALSE(hotkey->required);  // the --trigger fallback keeps dictation reachable
+    CHECK(hotkey->catalog_id == "E-05");
+    CHECK(lwf::cli::AllRequiredPass(rows));
+
+    in.caps.evdev_hotkey = true;
+    rows = lwf::cli::Diagnose(in);
+    hotkey = Find(rows, "hotkey backend");
+    REQUIRE(hotkey != nullptr);
+    CHECK(hotkey->ok);
+}
+
+TEST_CASE("data dir permissions are required (P1-9 contract)") {
+    lwf::cli::DoctorInputs in = BaseInputs();
+    in.data_dir_mode = "0755";
+    auto rows = lwf::cli::Diagnose(in);
+    const auto* perms = Find(rows, "data dir permissions");
+    REQUIRE(perms != nullptr);
+    CHECK_FALSE(perms->ok);
+    CHECK(perms->required);
+    CHECK(perms->fix.find("chmod 700") != std::string::npos);
+    CHECK_FALSE(lwf::cli::AllRequiredPass(rows));
+
+    in.data_dir_mode = "0700";
+    in.config_mode = "0644";
+    rows = lwf::cli::Diagnose(in);
+    perms = Find(rows, "data dir permissions");
+    REQUIRE(perms != nullptr);
+    CHECK_FALSE(perms->ok);
+    CHECK(perms->fix.find("chmod 600") != std::string::npos);
+}
+
+TEST_CASE("corrupt config fails with E-14") {
+    lwf::cli::DoctorInputs in = BaseInputs();
+    in.config_ok = false;
+    const auto rows = lwf::cli::Diagnose(in);
+    const auto* config = Find(rows, "config");
+    REQUIRE(config != nullptr);
+    CHECK_FALSE(config->ok);
+    CHECK(config->required);
+    CHECK(config->catalog_id == "E-14");
+}
+
+TEST_CASE("advisory rows can be red without failing doctor") {
+    lwf::cli::DoctorInputs in = BaseInputs();
+    in.clipboard_tool = "";
+    in.toasts_available = false;
+    in.vad_model_present = false;
+    in.sound_cards_present = false;
+    in.systemd_user = false;
+    const auto rows = lwf::cli::Diagnose(in);
+    CHECK(lwf::cli::AllRequiredPass(rows));
+    int red = 0;
+    for (const auto& row : rows) {
+        if (!row.ok) {
+            CHECK_FALSE(row.required);
+            ++red;
+        }
+    }
+    CHECK(red >= 4);
+}
+
+TEST_CASE("FormatChecks marks failures with a fix line and advisory rows") {
+    lwf::cli::DoctorInputs in = BaseInputs();
+    in.model_exists = false;
+    const auto rows = lwf::cli::Diagnose(in);
+    const auto lines = lwf::cli::FormatChecks(rows);
+    REQUIRE_FALSE(lines.empty());
+    bool saw_model_fix = false;
+    bool saw_optional_marker = false;
+    for (const std::string& line : lines) {
+        if (line.find("speech model") != std::string::npos && line.find("[FAIL]") != std::string::npos) {
+            saw_model_fix = true;
+        }
+        if (line.find("(optional)") != std::string::npos) {
+            saw_optional_marker = true;
+        }
+    }
+    CHECK(saw_model_fix);
+    CHECK(saw_optional_marker);
+    // every FAIL row with a fix prints the fix line
+    for (const auto& row : rows) {
+        if (!row.ok && !row.fix.empty()) {
+            const auto it = std::find_if(lines.begin(), lines.end(), [&](const std::string& l) {
+                return l.find(row.fix) != std::string::npos;
+            });
+            CHECK(it != lines.end());
+        }
+    }
+}
