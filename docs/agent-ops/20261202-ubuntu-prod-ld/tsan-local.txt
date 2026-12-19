@@ -1,0 +1,208 @@
+Local TSan baseline evidence - TSan CI leg card (P1-5 acceptance infrastructure;
+also serves P1-15). Lane LD, branch lane/ld-tests-p1 @ b9de7c5, 2026-12-02.
+Sandbox: Debian trixie stand-in, 2 cores, g++ 14.2 (working -fsanitize=thread),
+cmake 4.5.1, kernel 5.10, sysroot XTest/XInput/ncurses, no display (headless).
+
+HOW PRODUCED
+------------
+Configure (re-run first-hand for this record, exit 0, 0.5s; flags verified in
+build-tsan/CMakeCache.txt - identical to the predecessor's partial setup, which
+was kept):
+
+  cmake -S . -B build-tsan -DCMAKE_BUILD_TYPE=RelWithDebInfo \
+    -DCMAKE_CXX_FLAGS="-fsanitize=thread -fPIE -g -O1" \
+    -DCMAKE_EXE_LINKER_FLAGS="-fsanitize=thread -pie" \
+    -DCMAKE_INCLUDE_PATH=/home/z/my-project/.work/sysroot/usr/include \
+    -DCMAKE_LIBRARY_PATH=/home/z/my-project/.work/sysroot/usr/lib/x86_64-linux-gnu
+
+Build: cmake --build build-tsan -j2 --target lwf_tests local-wisper-flow
+(nothing to do - the predecessor's objects are newer than every source at HEAD
+b9de7c5, verified by mtime before reusing them; incremental build returns in
+0.3s). All runs: LD_LIBRARY_PATH=/home/z/my-project/.work/sysroot/
+usr/lib/x86_64-linux-gnu. Report collection: TSAN_OPTIONS="halt_on_error=0
+exitcode=0 log_path=<abs prefix>" so every process writes its reports to
+<prefix>.<pid> files (see finding 2 below for why log_path is required).
+
+TWO TOOL FINDINGS THAT SHAPED THE CI LEG DESIGN (both verified with probes)
+---------------------------------------------------------------------------
+1. The TSan exit-code flag is "exitcode", NOT "exit_code". The card text said
+   TSAN_OPTIONS="halt_on_error=0 exit_code=0"; exit_code=... is silently
+   ignored, so a racing-but-passing test binary exits with TSan's default 66
+   and fails the suite before the remaining races are collected. Probe
+   (2-thread data-race program, gcc -fsanitize=thread -fPIE -g -O1 -pie):
+     TSAN_OPTIONS="halt_on_error=0 exit_code=0" ./race  -> exit 66 (ignored)
+     TSAN_OPTIONS="halt_on_error=0 exitcode=0" ./race   -> exit 0
+   The patch therefore uses exitcode=0 (with a comment naming this trap).
+
+2. ctest only prints the output of FAILING tests: a passing test's stderr
+   never reaches ctest's console or its -O/--output-log-filename log (probe:
+   passing test writing a SENTINEL line to stderr -> NOT-IN-LOG). TSan reports
+   on stderr of passing tests would therefore be swallowed. The CI leg (and
+   this evidence run) collects reports via TSAN_OPTIONS log_path files; TSan
+   creates the parent directory itself and creates files lazily (only when a
+   process actually has a report - verified with a clean program: no file).
+   The final "TSan findings" step greps exactly those files (one "WARNING:
+   ThreadSanitizer" line per report).
+
+SUITE RUN (lwf-tests, the single light-build ctest entry)
+---------------------------------------------------------
+  ctest --test-dir build-tsan --output-on-failure
+  wall time 12.5-12.6s per run (light build, same suite: 6.4s).
+
+Result: ctest FAILED - one test case red under TSan, deterministic over 3
+runs, while the light build of the same tree is green in the same session
+(100% tests passed, see tsan-card-gates.txt):
+
+  tests/test_streaming.cpp:287 "segment failure falls back to one-shot
+  transcription of the full buffer"
+    CHECK( engine.StreamedSegments() == 2 ) is NOT correct!  values: 3 == 2
+    CHECK( stt.calls == 3 ) is NOT correct!                values: 4 == 3
+    REQUIRE_FALSE( injector.injected.empty() ) is NOT correct! (FATAL)
+  [doctest] test cases: 330 | 329 passed | 1 failed
+  [doctest] assertions: 11141 | 11138 passed | 3 failed
+
+Interpretation (recorded factually, NOT fixed here): TSan's runtime slowdown
+makes the engine's streaming worker lag the test's manual ProcessOne() drive
+loop - a third committed-samples segment is committed where the test expects
+two, so the fail_at segment failure never triggers the one-shot full-buffer
+fallback and nothing is injected. Green in the light build + deterministic red
+under TSan = worker-interleave sensitivity in the streaming commit path
+(DictationEngine streaming logic - LA-owned src) and/or an under-synchronized
+drive loop in the test (tests/test_streaming.cpp - LD-owned). Consequence for
+the CI leg: the "Test (G2 under TSan)" step is red at HEAD until that is
+resolved. The patch's daemon-smoke and findings steps are if: always() so the
+race baseline is still collected and printed before the job goes red.
+
+TSan race reports from the suite (grep -c "WARNING: ThreadSanitizer" over the
+log_path files): run1=8, run2=8, run3=7 (TSan's own per-process summary lines
+agree: "reported 8/8/7 warnings"). All reports come from the lwf-tests
+process; the forked child of the LinuxProcess tests (e.g. suite.24937, 37
+bytes) writes only a 1-line "reported N warnings" fork artifact with zero
+reports - fork under TSan, not a race.
+
+UNIQUE RACES: 3 - all data races, and ALL shared state lives in test fixtures
+(LD lane). The src frames in the stacks are the real code paths that reach the
+test-owned state; none of the P1-5 reload-race sites (main.cpp:1023-1033 vs
+TextPipeline.cpp:79/86/101) appear in the suite.
+
+RACE 1 (6 of 8 reports in run 1; 6 in runs 2 and 3) - test's command-recording
+vector appended by the REAL injector restore thread while the test main thread
+reads it. tests/test_linux_injector.cpp (LD-owned recording seam):
+
+  WARNING: ThreadSanitizer: data race
+    Read of size 8 ... by main thread:
+      #2 DOCTEST_ANON_FUNC_14  tests/test_linux_injector.cpp:335   (iterate commands)
+      #3 doctest::Context::run() / main tests/main.cpp:6
+    Previous write of size 8 ... by thread T57:
+      #2 operator()  tests/test_linux_injector.cpp:310              (push_back Command)
+      #7 LinuxNotifier::Notify(...)            src/os/LinuxNotifier.cpp
+      #8 LinuxTextInjector::RestoreClipboardIfOurs(...)  src/os/LinuxTextInjector.cpp
+    Thread T57 (finished) created by main thread at:
+      #2 LinuxTextInjector::InjectViaClipboard(...)  src/os/LinuxTextInjector.cpp:304
+      #3 LinuxTextInjector::InjectText(...)          src/os/LinuxTextInjector.cpp:450
+  (the other 5 reports are the same defect observed through the vector's
+  reallocated storage and the Command std::string payload - memchr/memcpy/
+  operator new frames, all reached from the same two test lines.)
+
+RACE 2 (1 report in runs 1-2, 0 in run 3) - FakeClock unsynchronized between
+the engine worker thread and the test main thread. tests/Fakes.h (LD-owned
+fake):
+
+  WARNING: ThreadSanitizer: data race
+    Read of size 8 ... by thread T69:
+      #0 lwf_test::FakeClock::NowMs() const    tests/Fakes.h:28
+      #1 DictationEngine::Tick()                src/core/DictationEngine.cpp:567
+      #2 DictationEngine::Run()                 src/core/DictationEngine.cpp:89
+    Previous write of size 8 ... by main thread:
+      #0 lwf_test::FakeClock::Advance(long)     tests/Fakes.h:29
+      #1 DOCTEST_ANON_FUNC_8                    tests/test_resilience.cpp:144
+    Thread T69 (running) created by main thread at:
+      #2 DOCTEST_ANON_FUNC_8                    tests/test_resilience.cpp:112
+
+RACE 3 (1 report in each of the 3 runs) - FakeAudioCapture buffer
+unsynchronized between the engine worker thread and the test main thread.
+tests/Fakes.h (LD-owned fake):
+
+  WARNING: ThreadSanitizer: data race
+    Write of size 8 ... by main thread:
+      #2 lwf_test::FakeAudioCapture::Append(...)      tests/Fakes.h:52
+      #3 DOCTEST_ANON_FUNC_24                         tests/test_streaming.cpp:328
+    Previous read of size 8 ... by thread T99:
+      #2 lwf_test::FakeAudioCapture::GetRecordedAudio() tests/Fakes.h:45
+      #3 DictationEngine::MaybeCommitStreamingSegment() src/core/DictationEngine.cpp:237
+      #4 DictationEngine::Tick()                       src/core/DictationEngine.cpp:579
+    Thread T99 (running) created by main thread at:
+      #2 DOCTEST_ANON_FUNC_24                         tests/test_streaming.cpp:306
+
+Ownership: all three are LD-owned test fixtures (tests/test_linux_injector.cpp
+recording seam at :310 vs readers :329-336; tests/Fakes.h FakeClock now_ms_ and
+FakeAudioCapture buffer). Fixes are a separate LD card - NOT this card and NOT
+the LA lane's files.
+
+DAEMON HEADLESS SMOKE UNDER TSAN (3 runs, poll-with-deadline shape of the patch)
+---------------------------------------------------------------------------------
+  LWF_HOME=/home/z/my-project/.work/ld-tsan-home (rm -rf before each run)
+  ./build-tsan/local-wisper-flow --daemon & ; poll lwf.log for
+  "daemon (ready|degraded)" (0.2s steps); kill -HUP; poll "config reloaded";
+  kill -TERM; wait.
+
+  run 1: state line after 203ms, config reloaded after 203ms, exit code 0
+         ~9ms  after SIGTERM
+  run 2: 203ms / 203ms / exit 0 after 10ms
+  run 3: 204ms / 203ms / exit 0 after 9ms
+  3/3 OK, no flakes, poll granularity is 200ms so both phases are <= ~400ms
+  wall even under TSan.
+
+TSan race reports from the daemon: 0 in all three runs.
+
+WHY 0 (the important honest finding): the light headless daemon logs
+"daemon degraded: no speech engine in this build (E-01)" and never runs a
+dictation cycle, so the P1-5/P1-8 reload races (main.cpp:1023-1033 mutating
+notifier.enabled_ / injector.inject_delay_ms_ / spoken.aggressive_ /
+snippets.mode_ / cleanup.enabled_ on SIGHUP while the engine thread reads
+them in TextPipeline.cpp:79/86/101, LinuxTextInjector.cpp:261) have no
+concurrent reader during this smoke - a race report needs both sides to
+execute. The daemon part of the TSan leg is therefore a lifecycle sanity
+(start / SIGHUP reload / clean SIGTERM exit under TSan), NOT proof of the
+P1-5 fix. For P1-5 acceptance to be TSan-proven, the leg (or a follow-up
+scenario on top of it) needs dictation traffic - full build with models, or a
+scripted active-engine run. INTEGRATOR: expect the tsan-ubuntu-24 job to be
+green on the reload-race axis only after the LA fix AND once an
+engine-active scenario exists; at HEAD it is red via the suite races above.
+
+Representative lwf.log of a smoke run (LWF_HOME=/home/z/my-project/.work/
+ld-tsan-home):
+
+  [INFO] Local Wisper Flow daemon 0.1.0 starting, data dir /home/z/my-project/.work/ld-tsan-home, session headless
+  [INFO] capabilities: x11_hotkey=0 evdev_hotkey=0 xtest_inject=1 tui=1 toasts=0
+  [WARN] built with LWF_BUILD_FULL=OFF: dictation needs a full build (see docs/UBUNTU_DEPS.md)
+  [WARN] notify-send not found; desktop toasts disabled (install libnotify-bin)
+  [ERROR] daemon degraded: no speech engine in this build (E-01); dictation unavailable - install the full package or rebuild with LWF_BUILD_FULL=ON (see docs/UBUNTU_DEPS.md)
+  [INFO] config reloaded
+  [INFO] shutdown complete
+
+PATCH VALIDATION (docs/agent-ops/20261202-ubuntu-prod-ld/ci-yml-tsan-job.patch)
+------------------------------------------------------------------------------
+- git apply against a copy of the HEAD ci.yml: clean; result identical to the
+  intended target file.
+- python3 yaml.safe_load on the patched copy: OK; jobs [linux-ubuntu-24,
+  tsan-ubuntu-24]; tsan job has 7 steps (checkout, Install platform
+  dependencies, Configure (TSan build), Build, Test (G2 under TSan), Daemon
+  headless smoke (start, SIGHUP, SIGTERM, under TSan), TSan findings (fail on
+  any race)); runs-on ubuntu-24.04; job env TSAN_OPTIONS as designed.
+- Composition with the pending workflow patch (docs/agent-ops/
+  20261201-ubuntu-prod-l0/ci-yml-p1-14-p0-1-upb4.patch, QUESTIONS #8): applied
+  that patch to a copy first, then this one - applies cleanly (hunk offset
+  +42) and the combined YAML parses with both jobs and the P1-14 step names
+  present. Both land together when the workflow-scope blocker clears.
+- The findings-step shell logic was executed against the real report files:
+  8 races -> step prints per-file counts + full reports + "::error::
+  ThreadSanitizer reported 8 race(s) (suite=8, daemon=0)" and exits 1;
+  empty reports dir -> "TSan findings: none", exit 0.
+- Local reproduction of the smoke steps: the exact poll loops of the patch ran
+  green 3/3 above.
+
+PUSH STATUS
+.github/workflows/ edits remain blocked (PAT lacks workflow scope; QUESTIONS
+#8, re-confirmed 2026-12-02). The TSan leg therefore ships as this committed
+patch, like the P1-14/UP-B4 bundle.

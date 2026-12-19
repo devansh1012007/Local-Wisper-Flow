@@ -6,10 +6,10 @@
 #include "os/LinuxKeysym.h"
 #include "os/LinuxNotifier.h"
 #include "os/LinuxTextInjector.h"
+#include "os/SingleInstance.h"
 
 #include <csignal>
 #include <cstdlib>
-#include <filesystem>
 #include <fstream>
 #include <unistd.h>
 
@@ -40,14 +40,6 @@ bool TuiBuildEnabled() {
 #endif
 }
 
-std::string RuntimeDir() {
-    const char* xdg = std::getenv("XDG_RUNTIME_DIR");
-    if (xdg != nullptr && *xdg != '\0') {
-        return std::string(xdg);
-    }
-    return "/tmp";
-}
-
 }  // namespace
 
 Session DetectSession() {
@@ -58,18 +50,6 @@ Session DetectSession() {
         return Session::X11;
     }
     return Session::Headless;
-}
-
-const char* ToString(Session session) {
-    switch (session) {
-        case Session::X11:
-            return "x11";
-        case Session::Wayland:
-            return "wayland";
-        case Session::Headless:
-            return "headless";
-    }
-    return "unknown";
 }
 
 Capabilities ProbeCapabilities() {
@@ -150,7 +130,10 @@ std::vector<Binding> LoadBindingsLinux(const SettingsStore& settings) {
 }
 
 std::string DaemonLockFile() {
-    return (std::filesystem::path(RuntimeDir()) / "localwisperflow-daemon.lock").string();
+    // P1-10: resolve the same canonical path SingleInstance locks (under
+    // $XDG_RUNTIME_DIR, else the per-user lwf data dir - never /tmp), so
+    // the TUI's SIGHUP targeting always finds the daemon's lock file.
+    return SingleInstance::LockFilePath("localwisperflow-daemon");
 }
 
 int ReadDaemonPid() {

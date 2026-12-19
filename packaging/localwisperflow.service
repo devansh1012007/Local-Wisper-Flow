@@ -1,0 +1,13 @@
+[Unit]
+Description=Local Wisper Flow dictation daemon (installed unit)
+Documentation=https://github.com/devansh1012007/Local-Wisper-Flow
+
+[Service]
+Type=simple
+ExecStart=/usr/lib/local-wisper-flow/local-wisper-flow --daemon
+Restart=on-failure
+RestartSec=2
+TimeoutStopSec=5
+
+[Install]
+WantedBy=default.target

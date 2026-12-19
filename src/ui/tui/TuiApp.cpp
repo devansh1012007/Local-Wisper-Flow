@@ -8,6 +8,7 @@
 
 #include <algorithm>
 #include <csignal>
+#include <cstdlib>
 #include <new>
 #include <string>
 #include <vector>
@@ -19,6 +20,22 @@ namespace {
 // open.
 constexpr int kKeyBarHeight = 1;
 constexpr int kStatusHeight = 1;
+// P2-9 (FR-17): the minimum usable size - below it the TUI shows a clear
+// message instead of a corrupt layout.
+constexpr int kMinCols = 80;
+constexpr int kMinRows = 24;
+
+// P2-9 (audit L2): endwin() on EVERY exit path - normal quit, the
+// exception path, and stack unwinding past a throwing draw call. Without
+// this a throw left the terminal raw and the user's shell broken.
+struct NcursesGuard {
+    bool active = false;
+    ~NcursesGuard() {
+        if (active) {
+            endwin();
+        }
+    }
+};
 
 }  // namespace
 
@@ -33,23 +50,37 @@ void TuiApp::ShowOverlay(OverlayPage page) {
 }
 
 bool TuiApp::SaveNow() {
-    config_.Save();
-    const int pid = lwf::linuxplatform::ReadDaemonPid();
-    const bool daemon_running = pid > 0 && lwf::linuxplatform::SendReloadToDaemon(pid);
-    if (daemon_running) {
-        lwf::Log::Info("config saved by TUI; SIGHUP sent to daemon " + std::to_string(pid));
+    // UP-N12 (P2-9, FR-17): the save's failure is a first-class result. A
+    // failed persist keeps the unsaved flag (the model says so in the status
+    // line) instead of the old unconditional "saved".
+    const bool saved = config_.Save();
+    bool daemon_reloaded = false;
+    if (saved) {
+        const int pid = lwf::linuxplatform::ReadDaemonPid();
+        daemon_reloaded = pid > 0 && lwf::linuxplatform::SendReloadToDaemon(pid);
+        if (daemon_reloaded) {
+            lwf::Log::Info("config saved by TUI; SIGHUP sent to daemon " + std::to_string(pid));
+        }
+    } else {
+        lwf::Log::Error("config save failed (TUI)");
+        status_flash_ = "save failed; changes still unsaved";
     }
-    model_.MarkSaved(daemon_running);
-    return true;
+    model_.MarkSaved(saved, daemon_reloaded);
+    return saved;
 }
 
 int TuiApp::Run() {
     initscr();
+    NcursesGuard guard;
+    guard.active = true;
     raw();
     noecho();
     keypad(stdscr, TRUE);
     curs_set(0);
-    if (has_colors()) {
+    // P2-9 (FR-17): NO_COLOR is respected - https://no-color.org; color is
+    // never the only signal anyway (">" markers, [ok]/[FAIL] text).
+    const bool color_ok = has_colors() && std::getenv("NO_COLOR") == nullptr;
+    if (color_ok) {
         start_color();
         use_default_colors();
         init_pair(1, COLOR_CYAN, -1);     // selection
@@ -59,30 +90,37 @@ int TuiApp::Run() {
     }
 
     int exit_code = 0;
-    while (!quit_) {
-        DrawFrame();
-        const int key = getch();
-        if (overlay_ != OverlayPage::None) {
-            if (!HandleOverlayKey(key)) {
+    try {
+        while (!quit_) {
+            DrawFrame();
+            const int key = getch();
+            if (key == KEY_RESIZE) {
+                continue;  // redraw at the new size on the next pass
+            }
+            if (overlay_ != OverlayPage::None) {
+                if (!HandleOverlayKey(key)) {
+                    quit_ = true;
+                    exit_code = model_.dirty() ? 2 : 0;
+                }
+                continue;
+            }
+            if (model_.page() == SettingsMenuModel::Page::Editor) {
+                if (!HandleEditorKey(key)) {
+                    quit_ = true;
+                    exit_code = model_.dirty() ? 2 : 0;
+                }
+                continue;
+            }
+            if (!HandleKey(key)) {
                 quit_ = true;
                 exit_code = model_.dirty() ? 2 : 0;
             }
-            continue;
         }
-        if (model_.page() == SettingsMenuModel::Page::Editor) {
-            if (!HandleEditorKey(key)) {
-                quit_ = true;
-                exit_code = model_.dirty() ? 2 : 0;
-            }
-            continue;
-        }
-        if (!HandleKey(key)) {
-            quit_ = true;
-            exit_code = model_.dirty() ? 2 : 0;
-        }
+    } catch (...) {
+        // audit L2: the guard's destructor runs endwin() while unwinding, so
+        // the terminal is restored before the exception surfaces in main().
+        throw;
     }
-
-    endwin();
     return exit_code;
 }
 
@@ -147,8 +185,17 @@ bool TuiApp::HandleKey(int key) {
             ShowOverlay(OverlayPage::Help);
             return true;
         case KEY_F(10):
-        case 'q':
-            return model_.Apply(SettingsMenuModel::Action::Quit) == "quit" ? false : true;
+        case 'q': {
+            // P2-9 (FR-17): quitting with unsaved changes asks first - the
+            // model returns "confirm-quit" once, the second press quits.
+            const std::string result = model_.Apply(SettingsMenuModel::Action::Quit);
+            if (result == "confirm-quit") {
+                status_flash_ =
+                    "unsaved changes - press q again to quit without saving, or F2 to save";
+                return true;
+            }
+            return result == "quit" ? false : true;
+        }
         default:
             return true;
     }
@@ -157,7 +204,6 @@ bool TuiApp::HandleKey(int key) {
 }
 
 bool TuiApp::HandleEditorKey(int key) {
-    std::string draft = model_.editor_draft();
     switch (key) {
         case KEY_ENTER:
         case '\n':
@@ -171,19 +217,21 @@ bool TuiApp::HandleEditorKey(int key) {
         }
         case KEY_BACKSPACE:
         case 127:
-            if (!draft.empty()) {
-                draft.pop_back();
-                model_.SetEditorText(draft);
-            }
+            // P2-9 (audit L1): one CHARACTER per press, not one byte - the
+            // model strips the UTF-8 continuation bytes back to the lead.
+            model_.EditorBackspaceChar();
             return true;
         case 27:  // Esc
             model_.Apply(SettingsMenuModel::Action::Back);
             curs_set(0);
             return true;
         default:
-            if (key >= 32 && key < 127) {
-                draft += static_cast<char>(key);
-                model_.SetEditorText(draft);
+            // P2-9 (audit L1): UTF-8 input. ncurses hands us the raw bytes of
+            // a multibyte character one getch() at a time (128..255 in raw
+            // mode), so every byte >= 32 joins the draft; the schema-side
+            // type validation still runs on commit.
+            if (key >= 32 && key < 256) {
+                model_.EditorInsertByte(static_cast<char>(key));
             }
             return true;
     }
@@ -206,6 +254,21 @@ bool TuiApp::HandleOverlayKey(int key) {
 
 void TuiApp::DrawFrame() {
     erase();
+    // P2-9 (FR-17): below the minimum size, one clear message instead of a
+    // corrupted layout.
+    int width = 0;
+    int height = 0;
+    getmaxyx(stdscr, height, width);
+    if (height < kMinRows || width < kMinCols) {
+        attron(A_BOLD);
+        mvprintw(1, 1, "terminal too small: %dx%d (need %dx%d)", width, height, kMinCols,
+                 kMinRows);
+        attroff(A_BOLD);
+        mvprintw(2, 1, "resize the window to continue");
+        DrawKeyBar();
+        refresh();
+        return;
+    }
     if (overlay_ != OverlayPage::None) {
         DrawOverlay();
         DrawKeyBar();
@@ -261,8 +324,11 @@ void TuiApp::DrawGroupsItems() {
         if (value.empty()) {
             value = "(empty)";
         }
+        // P2-9 (FR-16): the honest apply-mode label - what the Linux
+        // daemon's reload actually applies, not the Windows schema flag.
+        const char* apply_mode = items[i].linux_applies_now ? "[applies now]" : "[restart]   ";
         mvprintw(row, item_x, "%c %-28s %-20s %s", selected ? '>' : ' ', label.c_str(),
-                 value.substr(0, 20).c_str(), items[i].hot_apply ? "*" : " ");
+                 value.substr(0, 20).c_str(), apply_mode);
         if (selected) {
             attroff(COLOR_PAIR(1) | A_BOLD);
         }
@@ -334,8 +400,9 @@ void TuiApp::DrawOverlay() {
         mvprintw(row++, 2, "r               reload from disk (discard edits)");
         mvprintw(row++, 2, "L               log viewer");
         mvprintw(row++, 2, "i               status");
-        mvprintw(row++, 2, "q / F10         quit");
-        mvprintw(row++, 2, "*               hot-apply key (daemon applies on reload)");
+        mvprintw(row++, 2, "q / F10         quit (asks when unsaved)");
+        mvprintw(row++, 2, "[applies now]   the daemon reloads this key live (SIGHUP)");
+        mvprintw(row++, 2, "[restart]       this key applies after a daemon restart");
     }
 }
 

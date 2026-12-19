@@ -1,0 +1,24 @@
+--- first daemon log (head):
+2026-12-02 05:45:34 [INFO] single-instance: daemon lock acquired
+2026-12-02 05:45:34 [INFO] Local Wisper Flow daemon 0.1.0 starting, data dir /home/z/my-project/.work/lwf-p110-a-LtaJUz, session headless
+2026-12-02 05:45:34 [INFO] capabilities: x11_hotkey=0 evdev_hotkey=0 xtest_inject=1 tui=1 toasts=0
+2026-12-02 05:45:34 [WARN] built with LWF_BUILD_FULL=OFF: dictation needs a full build (see docs/UBUNTU_DEPS.md)
+2026-12-02 05:45:34 [WARN] notify-send not found; desktop toasts disabled (install libnotify-bin)
+--- second instance (expect conflict, exit 0):
+Local Wisper Flow daemon is already running.
+second rc=0
+--- log after second attempt (tail 3):
+2026-12-02 05:45:34 [WARN] notify-send not found; desktop toasts disabled (install libnotify-bin)
+2026-12-02 05:45:34 [ERROR] daemon degraded: no speech engine in this build (E-01); dictation unavailable - install the full package or rebuild with LWF_BUILD_FULL=ON (see docs/UBUNTU_DEPS.md)
+2026-12-02 05:45:34 [INFO] single-instance: another daemon holds the lock; exiting
+first daemon rc=0
+--- lock file mode:
+600
+--- lock file content:
+27012
+
+=== symlink error case ===
+Local Wisper Flow daemon lock could not be opened (see /home/z/my-project/.work/lwf-p110-b-k4ZWXJ/logs/lwf.log).
+symlink rc=1
+--- log tail (symlink case):
+2026-12-02 05:45:34 [ERROR] single-instance: daemon lock could not be opened; exiting

@@ -1,0 +1,7 @@
+P1-13 gates (commit follows)
+- G1 build -j2: 0 warnings (la-c2-build.log)
+- G2 ctest green; lwf_tests: test cases:   273 |   273 passed | 0 failed | 0 skipped
+- G4 hygiene OK; privacy OK (above)
+- G3 zig pending (no zig); G5 in suite
+- red: p1-13-red.txt (seam absent at HEAD: NotifyStartCue/WaitUntilIdleFor compile errors)
+- stability: 12+ full/focused runs; two one-off failures matched the documented known-flake signature (test_resilience timing + one injector PATH test) and passed on re-run; transient /tmp/lwf-fake-bin leftover observed once - shared /tmp path across parallel lane worktrees (pre-existing hermeticity hazard, noted for LD)

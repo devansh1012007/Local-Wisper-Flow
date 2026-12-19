@@ -10,6 +10,7 @@
 #include <windows.h>
 #include <shlobj.h>
 #else
+#include <sys/stat.h>
 #include <unistd.h>
 #endif
 
@@ -59,6 +60,11 @@ std::string GetDataDir() {
     std::filesystem::path dir = base / "LocalWisperFlow";
     std::error_code ec;
     std::filesystem::create_directories(dir, ec);
+    // P1-9 (audit M5): transcripts, logs and the crash report live under
+    // here - the data dir is user-private no matter what umask the caller
+    // brought. Best effort; a failure leaves whatever create_directories
+    // produced.
+    ::chmod(dir.c_str(), 0700);
     return dir.string();
 #endif
 }
@@ -84,4 +90,23 @@ std::string GetExeDir() {
 
 std::string ResolveModelPath(const std::string& configured_path) {
     return ResolveDataPath(configured_path, GetDataDir(), GetExeDir());
+}
+
+std::string ConfigPathWithSeeding(const std::string& data_dir) {
+    // First run: import a config.json sitting next to the binary (the
+    // packaged defaults) into the per-user data dir, mirroring the Windows
+    // bootstrap. Never overwrites an existing user config.
+    const std::string config_path = data_dir + "/config.json";
+    if (!std::filesystem::exists(config_path)) {
+        const std::string exe_side = GetExeDir() + "/config.json";
+        std::error_code import_ec;
+        if (std::filesystem::exists(exe_side)) {
+            std::filesystem::copy_file(exe_side, config_path,
+                                       std::filesystem::copy_options::overwrite_existing,
+                                       import_ec);
+            // P1-9 discipline: the seed must be user-private.
+            ::chmod(config_path.c_str(), 0600);
+        }
+    }
+    return config_path;
 }

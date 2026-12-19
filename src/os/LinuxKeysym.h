@@ -6,12 +6,20 @@
 // codes: modifiers use the VK constants (Ctrl 0x11, Shift 0x10, Alt 0x12,
 // LWIN 0x5B) while letters, digits and punctuation use ASCII 0x20..0x5F and
 // F-keys 0x70.. — which is exactly the X11 keysym encoding for those keys.
+// EXCEPT the VK-colliding values below (P1-11, audit M9): 11 byte values in
+// 0x20..0x5F are real Windows VK constants, so those keysyms must not pass
+// through as ASCII or punctuation would alias End/Home/arrows/Insert/Delete/
+// Win ('-' behaved as Insert, '[' as Win).
 // Only modifiers and a few named keys need a real mapping, plus the evdev
 // scan codes read from /dev/input on Wayland.
 //
 // Pure tables and functions: no X11 headers required, unit-testable on any
 // platform. Evdev constants mirror the frozen <linux/input-event-codes.h>
 // ABI values (KEY_*); X11 keysym constants mirror <X11/keysymdef.h>.
+//
+// Future work (deferred per plan P1-11): a native-keysym representation
+// through HotkeyBinding/HotkeyTracker would let the colliding keys be bound
+// directly instead of mapping to Unknown.
 
 #include <cstdint>
 #include <optional>
@@ -52,9 +60,24 @@ constexpr std::uint32_t kVkRightAlt = 0xA5;
 constexpr std::uint32_t kVkWin = 0x5B;
 constexpr std::uint32_t kVkF1 = 0x70;
 
+// P1-11 (audit M9): the ASCII byte values inside the printable passthrough
+// range 0x20..0x5F that are ALSO Windows VK constants. A keysym with one of
+// these values must not pass through as printable ASCII — it would alias the
+// VK meaning ('#'->VK_END, '$'->VK_HOME, '%'->VK_LEFT, '&'->VK_UP, '\''->
+// VK_RIGHT, '('->VK_DOWN, '-'->VK_INSERT, '.'->VK_DELETE, '['->VK_LWIN,
+// '\'->VK_RWIN, ']'->VK_APPS). KeysymToCoreVk maps them to 0 (Unknown) and
+// CoreVkToKeysym never decodes them as ASCII; the real VKs keep their named
+// keysym mappings (XK_End, XK_Insert, XK_Super_L, ...).
+constexpr std::uint32_t kVkCollidingAsciiCodes[] = {
+    0x23, 0x24, 0x25, 0x26, 0x27, 0x28,  // # $ % & ' (  vs End Home Left Up Right Down
+    0x2D, 0x2E,                           // - .          vs Insert Delete
+    0x5B, 0x5C, 0x5D,                     // [ \ ]        vs LWIN RWIN APPS
+};
+
 // Translates an X11 keysym to the core VK-ish code used by the hotkey
-// tracker. Letters, digits and printable ASCII pass through unchanged
-// (the two encodings coincide there). Returns 0 for unmapped keysyms.
+// tracker. Letters, digits and printable ASCII pass through unchanged where
+// the two encodings coincide — except the VK-colliding codes above (P1-11),
+// which map to 0. Returns 0 for unmapped keysyms.
 std::uint32_t KeysymToCoreVk(std::uint32_t keysym);
 
 // True when the keysym is one of the modifier keys the tracker reasons about.

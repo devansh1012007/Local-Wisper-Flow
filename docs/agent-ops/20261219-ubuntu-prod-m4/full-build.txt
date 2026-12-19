@@ -1,0 +1,716 @@
+=== full build (two-phase, UP-B4) start 2026-12-19T04:23:09Z ===
+--- phase 1: configure ---
+-- The C compiler identification is GNU 14.2.0
+-- The CXX compiler identification is GNU 14.2.0
+-- Detecting C compiler ABI info
+-- Detecting C compiler ABI info - done
+-- Check for working C compiler: /usr/bin/cc - skipped
+-- Detecting C compile features
+-- Detecting C compile features - done
+-- Detecting CXX compiler ABI info
+-- Detecting CXX compiler ABI info - done
+-- Check for working CXX compiler: /usr/bin/c++ - skipped
+-- Detecting CXX compile features
+-- Detecting CXX compile features - done
+-- Performing Test CMAKE_HAVE_LIBC_PTHREAD
+-- Performing Test CMAKE_HAVE_LIBC_PTHREAD - Success
+-- Found Threads: TRUE
+-- Using the multi-header code from /home/z/my-project/lwf-full/build-full/_deps/json-src/include/
+CMake Warning (deprecated) at build-full/_deps/doctest-src/CMakeLists.txt:1 (cmake_minimum_required):
+  Compatibility with CMake < 3.10 will be removed from a future version of
+  CMake.
+
+  Update the VERSION argument <min> value.  Or, use the <min>...<max> syntax
+  to tell CMake that the project requires at least <min> but has been updated
+  to work with policies introduced by <max> or earlier.
+This warning is for project developers.  Use -Wno-author or -Wno-deprecated
+to suppress it.
+
+-- libcurl found: model install downloads enabled
+-- ncurses not found: the interactive TUI is disabled (banner mode only)
+CMake Warning (author) at /home/z/.venv/lib/python3.12/site-packages/cmake/data/share/cmake-4.5/Modules/ExternalProject/shared_internal_commands.cmake:1285 (message):
+  The DOWNLOAD_EXTRACT_TIMESTAMP option was not given and policy CMP0135 is
+  not set.  The policy's OLD behavior will be used.  When using a URL
+  download, the timestamps of extracted files should preferably be that of
+  the time of extraction, otherwise code that depends on the extracted
+  contents might not be rebuilt if the URL changes.  The OLD behavior
+  preserves the timestamps from the archive instead, but this is usually not
+  what you want.  Update your project to the NEW behavior or specify the
+  DOWNLOAD_EXTRACT_TIMESTAMP option with a value of true to avoid this
+  robustness issue.
+Call Stack (most recent call first):
+  /home/z/.venv/lib/python3.12/site-packages/cmake/data/share/cmake-4.5/Modules/ExternalProject.cmake:3313 (_ep_add_download_command)
+  CMakeLists.txt:366 (ExternalProject_Add)
+This warning is for project developers.  Use -Wno-author to suppress it.
+
+-- llama.cpp builds during this build - re-run cmake configure afterwards so the full static-link closure is picked up
+-- Checking for module 'vorbisfile'
+--   Found vorbisfile, version 1.3.7
+-- Found vorbisfile via pkg-config: vorbisfile
+-- Checking for module 'opusfile'
+--   Package 'opusfile', required by 'virtual:world', not found
+-- libopusfile not found. miniaudio_libopus will be excluded.
+-- SDL2 not found. SDL2 examples will be excluded.
+-- SteamAudio not found. miniaudio_engine_steamaudio will be excluded.
+-- Library list: miniaudio;miniaudio_libvorbis;miniaudio_channel_combiner_node;miniaudio_channel_separator_node;miniaudio_ltrim_node;miniaudio_reverb_node;miniaudio_vocoder_node
+CMake Warning (deprecated) at build-full/_deps/whisper-src/CMakeLists.txt:1 (cmake_minimum_required):
+  Compatibility with CMake < 3.10 will be removed from a future version of
+  CMake.
+
+  Update the VERSION argument <min> value.  Or, use the <min>...<max> syntax
+  to tell CMake that the project requires at least <min> but has been updated
+  to work with policies introduced by <max> or earlier.
+This warning is for project developers.  Use -Wno-author or -Wno-deprecated
+to suppress it.
+
+-- whisper.cpp version: 1.9.3-dev
+-- Found Git: /usr/bin/git (found version "2.47.3")
+-- The ASM compiler identification is GNU
+-- Found assembler: /usr/bin/cc
+-- Warning: ccache not found - consider installing it for faster compilation or disable this warning with GGML_CCACHE=OFF
+-- CMAKE_SYSTEM_PROCESSOR: x86_64
+-- GGML_SYSTEM_ARCH: x86
+-- Found OpenMP_C: -fopenmp (found version "4.5")
+-- Found OpenMP_CXX: -fopenmp (found version "4.5")
+-- Found OpenMP: TRUE (found version "4.5")
+-- Including CPU backend
+-- x86 detected
+-- Adding CPU backend variant ggml-cpu: -march=native 
+-- ggml version: 0.20.2
+-- ggml commit:  371b5a7
+-- Performing Test HAVE_STDC_FORMAT_MACROS
+-- Performing Test HAVE_STDC_FORMAT_MACROS - Success
+-- Performing Test ABSL_INTERNAL_AT_LEAST_CXX17
+-- Performing Test ABSL_INTERNAL_AT_LEAST_CXX17 - Success
+-- Performing Test ABSL_INTERNAL_AT_LEAST_CXX20
+-- Performing Test ABSL_INTERNAL_AT_LEAST_CXX20 - Failed
+CMake Warning (deprecated) at build-full/_deps/grpc-src/third_party/cares/cares/CMakeLists.txt:1 (CMAKE_MINIMUM_REQUIRED):
+  Compatibility with CMake < 3.10 will be removed from a future version of
+  CMake.
+
+  Update the VERSION argument <min> value.  Or, use the <min>...<max> syntax
+  to tell CMake that the project requires at least <min> but has been updated
+  to work with policies introduced by <max> or earlier.
+This warning is for project developers.  Use -Wno-author or -Wno-deprecated
+to suppress it.
+
+-- Looking for res_servicename
+-- Looking for res_servicename - not found
+-- Looking for res_servicename in resolv
+-- Looking for res_servicename in resolv - not found
+-- Looking for gethostbyname
+-- Looking for gethostbyname - found
+-- Looking for socket
+-- Looking for socket - found
+-- Looking for clock_gettime
+-- Looking for clock_gettime - found
+-- Looking for include file sys/types.h
+-- Looking for include file sys/types.h - found
+-- Looking for include file sys/socket.h
+-- Looking for include file sys/socket.h - found
+-- Looking for include file sys/sockio.h
+-- Looking for include file sys/sockio.h - not found
+-- Looking for include file arpa/inet.h
+-- Looking for include file arpa/inet.h - found
+-- Looking for include file arpa/nameser_compat.h
+-- Looking for include file arpa/nameser_compat.h - found
+-- Looking for include file arpa/nameser.h
+-- Looking for include file arpa/nameser.h - found
+-- Looking for include file assert.h
+-- Looking for include file assert.h - found
+-- Looking for include file errno.h
+-- Looking for include file errno.h - found
+-- Looking for include file fcntl.h
+-- Looking for include file fcntl.h - found
+-- Looking for include file inttypes.h
+-- Looking for include file inttypes.h - found
+-- Looking for include file limits.h
+-- Looking for include file limits.h - found
+-- Looking for include file malloc.h
+-- Looking for include file malloc.h - found
+-- Looking for include file memory.h
+-- Looking for include file memory.h - found
+-- Looking for include file netdb.h
+-- Looking for include file netdb.h - found
+-- Looking for include file netinet/in.h
+-- Looking for include file netinet/in.h - found
+-- Looking for include file net/if.h
+-- Looking for include file net/if.h - found
+-- Looking for include file signal.h
+-- Looking for include file signal.h - found
+-- Looking for include file socket.h
+-- Looking for include file socket.h - not found
+-- Looking for include file stdbool.h
+-- Looking for include file stdbool.h - found
+-- Looking for include file stdint.h
+-- Looking for include file stdint.h - found
+-- Looking for include file stdlib.h
+-- Looking for include file stdlib.h - found
+-- Looking for include file strings.h
+-- Looking for include file strings.h - found
+-- Looking for include file string.h
+-- Looking for include file string.h - found
+-- Looking for include file stropts.h
+-- Looking for include file stropts.h - not found
+-- Looking for include file sys/ioctl.h
+-- Looking for include file sys/ioctl.h - found
+-- Looking for include file sys/param.h
+-- Looking for include file sys/param.h - found
+-- Looking for include file sys/select.h
+-- Looking for include file sys/select.h - found
+-- Looking for include file sys/stat.h
+-- Looking for include file sys/stat.h - found
+-- Looking for include file sys/time.h
+-- Looking for include file sys/time.h - found
+-- Looking for include file sys/uio.h
+-- Looking for include file sys/uio.h - found
+-- Looking for include file time.h
+-- Looking for include file time.h - found
+-- Looking for include file dlfcn.h
+-- Looking for include file dlfcn.h - found
+-- Looking for include file unistd.h
+-- Looking for include file unistd.h - found
+-- Looking for include files sys/types.h, netinet/tcp.h
+-- Looking for include files sys/types.h, netinet/tcp.h - found
+-- Performing Test HAVE_SOCKLEN_T
+-- Performing Test HAVE_SOCKLEN_T - Success
+-- Performing Test HAVE_TYPE_SOCKET
+-- Performing Test HAVE_TYPE_SOCKET - Failed
+-- Performing Test HAVE_BOOL_T
+-- Performing Test HAVE_BOOL_T - Success
+-- Performing Test HAVE_SSIZE_T
+-- Performing Test HAVE_SSIZE_T - Success
+-- Performing Test HAVE_LONGLONG
+-- Performing Test HAVE_LONGLONG - Success
+-- Performing Test HAVE_SIG_ATOMIC_T
+-- Performing Test HAVE_SIG_ATOMIC_T - Success
+-- Performing Test HAVE_STRUCT_ADDRINFO
+-- Performing Test HAVE_STRUCT_ADDRINFO - Success
+-- Performing Test HAVE_STRUCT_IN6_ADDR
+-- Performing Test HAVE_STRUCT_IN6_ADDR - Success
+-- Performing Test HAVE_STRUCT_SOCKADDR_IN6
+-- Performing Test HAVE_STRUCT_SOCKADDR_IN6 - Success
+-- Performing Test HAVE_STRUCT_SOCKADDR_STORAGE
+-- Performing Test HAVE_STRUCT_SOCKADDR_STORAGE - Success
+-- Performing Test HAVE_STRUCT_TIMEVAL
+-- Performing Test HAVE_STRUCT_TIMEVAL - Success
+-- Looking for AF_INET6
+-- Looking for AF_INET6 - found
+-- Looking for O_NONBLOCK
+-- Looking for O_NONBLOCK - found
+-- Looking for FIONBIO
+-- Looking for FIONBIO - found
+-- Looking for SIOCGIFADDR
+-- Looking for SIOCGIFADDR - found
+-- Looking for MSG_NOSIGNAL
+-- Looking for MSG_NOSIGNAL - found
+-- Looking for PF_INET6
+-- Looking for PF_INET6 - found
+-- Looking for SO_NONBLOCK
+-- Looking for SO_NONBLOCK - not found
+-- Looking for CLOCK_MONOTONIC
+-- Looking for CLOCK_MONOTONIC - found
+-- Performing Test HAVE_SOCKADDR_IN6_SIN6_SCOPE_ID
+-- Performing Test HAVE_SOCKADDR_IN6_SIN6_SCOPE_ID - Success
+-- Performing Test HAVE_LL
+-- Performing Test HAVE_LL - Success
+-- Looking for bitncmp
+-- Looking for bitncmp - not found
+-- Looking for closesocket
+-- Looking for closesocket - not found
+-- Looking for CloseSocket
+-- Looking for CloseSocket - not found
+-- Looking for connect
+-- Looking for connect - found
+-- Looking for fcntl
+-- Looking for fcntl - found
+-- Looking for freeaddrinfo
+-- Looking for freeaddrinfo - found
+-- Looking for getaddrinfo
+-- Looking for getaddrinfo - found
+-- Looking for getenv
+-- Looking for getenv - found
+-- Looking for gethostbyaddr
+-- Looking for gethostbyaddr - found
+-- Looking for gethostbyname
+-- Looking for gethostbyname - found
+-- Looking for gethostname
+-- Looking for gethostname - found
+-- Looking for getnameinfo
+-- Looking for getnameinfo - found
+-- Looking for getservbyport_r
+-- Looking for getservbyport_r - found
+-- Looking for getservbyname_r
+-- Looking for getservbyname_r - found
+-- Looking for gettimeofday
+-- Looking for gettimeofday - found
+-- Looking for if_indextoname
+-- Looking for if_indextoname - found
+-- Looking for inet_net_pton
+-- Looking for inet_net_pton - not found
+-- Looking for inet_ntop
+-- Looking for inet_ntop - found
+-- Looking for inet_pton
+-- Looking for inet_pton - found
+-- Looking for ioctl
+-- Looking for ioctl - found
+-- Looking for ioctlsocket
+-- Looking for ioctlsocket - not found
+-- Looking for IoctlSocket
+-- Looking for IoctlSocket - not found
+-- Looking for recv
+-- Looking for recv - found
+-- Looking for recvfrom
+-- Looking for recvfrom - found
+-- Looking for send
+-- Looking for send - found
+-- Looking for setsockopt
+-- Looking for setsockopt - found
+-- Looking for socket
+-- Looking for socket - found
+-- Looking for strcasecmp
+-- Looking for strcasecmp - found
+-- Looking for strcmpi
+-- Looking for strcmpi - not found
+-- Looking for strdup
+-- Looking for strdup - found
+-- Looking for stricmp
+-- Looking for stricmp - not found
+-- Looking for strncasecmp
+-- Looking for strncasecmp - found
+-- Looking for strncmpi
+-- Looking for strncmpi - not found
+-- Looking for strnicmp
+-- Looking for strnicmp - not found
+-- Looking for writev
+-- Looking for writev - found
+-- Looking for arc4random_buf
+-- Looking for arc4random_buf - found
+-- Looking for __system_property_get
+-- Looking for __system_property_get - not found
+CMake Warning (deprecated) at build-full/_deps/grpc-src/third_party/protobuf/CMakeLists.txt:7 (cmake_policy):
+  The OLD behavior for policy CMP0141 will be removed from a future version
+  of CMake.
+
+  The cmake-policies(7) manual explains that the OLD behaviors of all
+  policies are deprecated and that a policy should be set to OLD only under
+  specific short-term circumstances.  Projects should be ported to the NEW
+  behavior and not rely on setting a policy to OLD.
+This warning is for project developers.  Use -Wno-author or -Wno-deprecated
+to suppress it.
+
+-- 
+-- 29.0.0
+-- Performing Test protobuf_HAVE_LD_VERSION_SCRIPT
+-- Performing Test protobuf_HAVE_LD_VERSION_SCRIPT - Success
+-- Performing Test protobuf_HAVE_BUILTIN_ATOMICS
+-- Performing Test protobuf_HAVE_BUILTIN_ATOMICS - Success
+CMake Warning (deprecated) at build-full/_deps/grpc-src/third_party/protobuf/third_party/utf8_range/CMakeLists.txt:1 (cmake_minimum_required):
+  Compatibility with CMake < 3.10 will be removed from a future version of
+  CMake.
+
+  Update the VERSION argument <min> value.  Or, use the <min>...<max> syntax
+  to tell CMake that the project requires at least <min> but has been updated
+  to work with policies introduced by <max> or earlier.
+This warning is for project developers.  Use -Wno-author or -Wno-deprecated
+to suppress it.
+
+CMake Warning (deprecated) at build-full/_deps/grpc-src/third_party/re2/CMakeLists.txt:6 (cmake_minimum_required):
+  Compatibility with CMake < 3.10 will be removed from a future version of
+  CMake.
+
+  Update the VERSION argument <min> value.  Or, use the <min>...<max> syntax
+  to tell CMake that the project requires at least <min> but has been updated
+  to work with policies introduced by <max> or earlier.
+This warning is for project developers.  Use -Wno-author or -Wno-deprecated
+to suppress it.
+
+-- Looking for stddef.h
+-- Looking for stddef.h - found
+-- Check size of off64_t
+-- Check size of off64_t - done
+-- Looking for fseeko
+-- Looking for fseeko - found
+-- Looking for unistd.h
+-- Looking for unistd.h - found
+-- Renaming
+--     /home/z/my-project/lwf-full/build-full/_deps/grpc-src/third_party/zlib/zconf.h
+-- to 'zconf.h.included' because this file is included with zlib
+-- but CMake generates it automatically in the build directory.
+-- Found PkgConfig: /usr/bin/pkg-config (found version "1.8.1")
+-- Checking for module 'libsystemd>=233'
+--   Package 'libsystemd', required by 'virtual:world', not found
+-- ONNX Runtime not found under '/home/z/my-project/lwf-full/third_party/onnxruntime' - VAD provider and vad-selftest skipped (see README section 'ONNX Runtime setup')
+-- Configuring done (533.0s)
+-- Generating done (1.0s)
+-- Build files have been written to: /home/z/my-project/lwf-full/build-full
+--- phase 1: build (expect app-link ggml closure failure) ---
+/usr/bin/ld: llama-install/lib/libllama.a(deepseek4.cpp.o):deepseek4.cpp:(.text+0x5335): more undefined references to `ggml_rope_set_offset' follow
+collect2: error: ld returned 1 exit status
+gmake[2]: *** [CMakeFiles/local-wisper-flow.dir/build.make:630: local-wisper-flow] Error 1
+gmake[1]: *** [CMakeFiles/Makefile2:1654: CMakeFiles/local-wisper-flow.dir/all] Error 2
+gmake: *** [Makefile:166: all] Error 2
+phase 1 exit: 2
+expected closure failure confirmed; re-configuring for phase 2
+--- phase 2: re-configure ---
+-- Using the multi-header code from /home/z/my-project/lwf-full/build-full/_deps/json-src/include/
+CMake Warning (deprecated) at build-full/_deps/doctest-src/CMakeLists.txt:1 (cmake_minimum_required):
+  Compatibility with CMake < 3.10 will be removed from a future version of
+  CMake.
+
+  Update the VERSION argument <min> value.  Or, use the <min>...<max> syntax
+  to tell CMake that the project requires at least <min> but has been updated
+  to work with policies introduced by <max> or earlier.
+This warning is for project developers.  Use -Wno-author or -Wno-deprecated
+to suppress it.
+
+-- libcurl found: model install downloads enabled
+-- ncurses not found: the interactive TUI is disabled (banner mode only)
+CMake Warning (author) at /home/z/.venv/lib/python3.12/site-packages/cmake/data/share/cmake-4.5/Modules/ExternalProject/shared_internal_commands.cmake:1285 (message):
+  The DOWNLOAD_EXTRACT_TIMESTAMP option was not given and policy CMP0135 is
+  not set.  The policy's OLD behavior will be used.  When using a URL
+  download, the timestamps of extracted files should preferably be that of
+  the time of extraction, otherwise code that depends on the extracted
+  contents might not be rebuilt if the URL changes.  The OLD behavior
+  preserves the timestamps from the archive instead, but this is usually not
+  what you want.  Update your project to the NEW behavior or specify the
+  DOWNLOAD_EXTRACT_TIMESTAMP option with a value of true to avoid this
+  robustness issue.
+Call Stack (most recent call first):
+  /home/z/.venv/lib/python3.12/site-packages/cmake/data/share/cmake-4.5/Modules/ExternalProject.cmake:3313 (_ep_add_download_command)
+  CMakeLists.txt:366 (ExternalProject_Add)
+This warning is for project developers.  Use -Wno-author to suppress it.
+
+-- Found /home/z/my-project/lwf-full/build-full/llama-install/lib/libggml-cpu.a
+-- Found vorbisfile via pkg-config: vorbisfile
+-- Checking for module 'opusfile'
+--   Package 'opusfile', required by 'virtual:world', not found
+-- libopusfile not found. miniaudio_libopus will be excluded.
+-- SDL2 not found. SDL2 examples will be excluded.
+-- SteamAudio not found. miniaudio_engine_steamaudio will be excluded.
+-- Library list: miniaudio;miniaudio_libvorbis;miniaudio_channel_combiner_node;miniaudio_channel_separator_node;miniaudio_ltrim_node;miniaudio_reverb_node;miniaudio_vocoder_node
+CMake Warning (deprecated) at build-full/_deps/whisper-src/CMakeLists.txt:1 (cmake_minimum_required):
+  Compatibility with CMake < 3.10 will be removed from a future version of
+  CMake.
+
+  Update the VERSION argument <min> value.  Or, use the <min>...<max> syntax
+  to tell CMake that the project requires at least <min> but has been updated
+  to work with policies introduced by <max> or earlier.
+This warning is for project developers.  Use -Wno-author or -Wno-deprecated
+to suppress it.
+
+-- whisper.cpp version: 1.9.3-dev
+CMake Warning (deprecated) at build-full/_deps/grpc-src/third_party/cares/cares/CMakeLists.txt:1 (CMAKE_MINIMUM_REQUIRED):
+  Compatibility with CMake < 3.10 will be removed from a future version of
+  CMake.
+
+  Update the VERSION argument <min> value.  Or, use the <min>...<max> syntax
+  to tell CMake that the project requires at least <min> but has been updated
+  to work with policies introduced by <max> or earlier.
+This warning is for project developers.  Use -Wno-author or -Wno-deprecated
+to suppress it.
+
+CMake Warning (deprecated) at build-full/_deps/grpc-src/third_party/protobuf/CMakeLists.txt:7 (cmake_policy):
+  The OLD behavior for policy CMP0141 will be removed from a future version
+  of CMake.
+
+  The cmake-policies(7) manual explains that the OLD behaviors of all
+  policies are deprecated and that a policy should be set to OLD only under
+  specific short-term circumstances.  Projects should be ported to the NEW
+  behavior and not rely on setting a policy to OLD.
+This warning is for project developers.  Use -Wno-author or -Wno-deprecated
+to suppress it.
+
+-- 
+-- 29.0.0
+CMake Warning (deprecated) at build-full/_deps/grpc-src/third_party/protobuf/third_party/utf8_range/CMakeLists.txt:1 (cmake_minimum_required):
+  Compatibility with CMake < 3.10 will be removed from a future version of
+  CMake.
+
+  Update the VERSION argument <min> value.  Or, use the <min>...<max> syntax
+  to tell CMake that the project requires at least <min> but has been updated
+  to work with policies introduced by <max> or earlier.
+This warning is for project developers.  Use -Wno-author or -Wno-deprecated
+to suppress it.
+
+CMake Warning (deprecated) at build-full/_deps/grpc-src/third_party/re2/CMakeLists.txt:6 (cmake_minimum_required):
+  Compatibility with CMake < 3.10 will be removed from a future version of
+  CMake.
+
+  Update the VERSION argument <min> value.  Or, use the <min>...<max> syntax
+  to tell CMake that the project requires at least <min> but has been updated
+  to work with policies introduced by <max> or earlier.
+This warning is for project developers.  Use -Wno-author or -Wno-deprecated
+to suppress it.
+
+-- Checking for module 'libsystemd>=233'
+--   Package 'libsystemd', required by 'virtual:world', not found
+-- ONNX Runtime not found under '/home/z/my-project/lwf-full/third_party/onnxruntime' - VAD provider and vad-selftest skipped (see README section 'ONNX Runtime setup')
+-- Configuring done (1.0s)
+-- Generating done (0.9s)
+-- Build files have been written to: /home/z/my-project/lwf-full/build-full
+--- phase 2: build ---
+[  1%] Built target zlibstatic
+[  1%] Built target llama_ext
+[  1%] Built target address_sorting
+[  2%] Built target absl_log_severity
+[  2%] Built target absl_spinlock_wait
+[  3%] Built target lwf_core
+[  3%] Built target absl_strerror
+[  3%] Built target absl_utf8_for_code_point
+[  3%] Built target absl_time_zone
+[  4%] Built target absl_int128
+[  4%] Built target absl_exponential_biased
+[  4%] Built target absl_flags_commandlineflag_internal
+[  4%] Built target absl_civil_time
+[  4%] Built target absl_log_internal_nullguard
+[  5%] Built target absl_random_seed_gen_exception
+[  5%] Built target absl_random_internal_platform
+[  6%] Built target upb_base_lib
+[  6%] Built target utf8_range_lib
+[  6%] Built target upb_mem_lib
+[  7%] Built target re2
+[  9%] Built target c-ares
+[  9%] Built target absl_leak_check
+[  9%] Built target miniaudio
+[  9%] Building CXX object _deps/whisper-build/src/CMakeFiles/whisper.dir/whisper.cpp.o
+[ 21%] Built target crypto
+[ 24%] Built target lwf_tests
+[ 24%] Built target lwf-bench
+[ 24%] Built target lwf-cloud-bench
+[ 24%] Built target miniaudio_libvorbis
+[ 24%] Built target miniaudio_channel_combiner_node
+[ 25%] Built target miniaudio_channel_separator_node
+[ 25%] Built target miniaudio_ltrim_node
+[ 25%] Built target miniaudio_reverb_node
+[ 25%] Built target miniaudio_vocoder_node
+[ 25%] Building CXX object _deps/whisper-build/src/CMakeFiles/parakeet.dir/parakeet.cpp.o
+[ 25%] Linking CXX static library libparakeet.a
+[ 25%] Built target parakeet
+[ 25%] Built target absl_periodic_sampler
+[ 25%] Built target ahost
+[ 26%] Built target adig
+[ 26%] Built target acountry
+[ 26%] Built target utf8_range
+[ 26%] Built target testing
+[ 27%] Built target zlib
+[ 27%] Built target absl_raw_logging_internal
+[ 27%] Built target absl_decode_rust_punycode
+[ 27%] Built target absl_bad_optional_access
+[ 27%] Built target absl_cordz_functions
+[ 27%] Built target absl_random_internal_randen_hwaes_impl
+[ 27%] Built target absl_random_internal_randen_slow
+[ 27%] Built target absl_random_internal_randen_hwaes
+[ 28%] Built target upb_message_lib
+[ 28%] Built target upb_mini_descriptor_lib
+[ 28%] Built target upb_wire_lib
+[ 29%] Built target ssl
+[ 29%] Built target absl_scoped_set_env
+[ 29%] Built target absl_bad_any_cast_impl
+[ 31%] Built target libupb
+[ 31%] Built target charclass_test
+[ 31%] Built target compile_test
+[ 31%] Built target filtered_re2_test
+[ 31%] Built target mimics_pcre_test
+[ 31%] Built target parse_test
+[ 31%] Built target possible_match_test
+[ 31%] Built target re2_test
+[ 31%] Built target re2_arg_test
+[ 31%] Built target regexp_test
+[ 32%] Built target required_prefix_test
+[ 32%] Built target search_test
+[ 32%] Built target set_test
+[ 32%] Built target simplify_test
+[ 32%] Built target string_generator_test
+[ 32%] Built target dfa_test
+[ 32%] Built target exhaustive1_test
+[ 33%] Built target exhaustive2_test
+[ 33%] Built target exhaustive3_test
+[ 33%] Built target exhaustive_test
+[ 33%] Built target random_test
+[ 33%] Built target regexp_benchmark
+[ 33%] Built target bssl
+[ 33%] Built target example
+[ 33%] Built target minigzip
+[ 33%] Built target example64
+[ 33%] Built target minigzip64
+[ 33%] Built target absl_bad_variant_access
+[ 33%] Built target absl_base
+[ 33%] Built target absl_throw_delegate
+[ 33%] Built target absl_debugging_internal
+[ 33%] Built target absl_strings_internal
+[ 33%] Built target absl_demangle_rust
+[ 33%] Built target absl_string_view
+[ 33%] Built target absl_city
+[ 33%] Built target absl_low_level_hash
+[ 33%] Built target absl_crc_cpu_detect
+[ 33%] Built target absl_log_internal_conditions
+[ 33%] Built target absl_random_internal_randen
+[ 33%] Built target upb_json_lib
+[ 34%] Built target upb_textformat_lib
+[ 34%] Built target absl_malloc_internal
+[ 34%] Built target absl_stacktrace
+[ 34%] Built target absl_demangle_internal
+[ 35%] Built target absl_strings
+[ 35%] Built target absl_graphcycles_internal
+[ 35%] Built target absl_time
+[ 35%] Built target absl_hash
+[ 35%] Built target absl_crc_internal
+[ 35%] Built target absl_str_format_internal
+[ 35%] Built target absl_flags_commandlineflag
+[ 35%] Built target absl_log_internal_globals
+[ 35%] Built target absl_log_internal_proto
+[ 35%] Built target absl_log_internal_fnmatch
+[ 35%] Built target absl_log_entry
+[ 35%] Built target absl_random_distributions
+[ 35%] Built target absl_random_internal_seed_material
+[ 35%] Built target utf8_validity
+[ 35%] Built target absl_poison
+[ 35%] Built target absl_random_internal_distribution_test_util
+[ 35%] Built target absl_symbolize
+[ 35%] Built target absl_kernel_timeout_internal
+[ 35%] Built target absl_crc32c
+[ 35%] Built target absl_examine_stack
+[ 35%] Built target absl_flags_marshalling
+[ 35%] Built target absl_flags_private_handle_accessor
+[ 35%] Built target absl_log_internal_format
+[ 35%] Built target absl_log_sink
+[ 35%] Built target absl_random_internal_pool_urbg
+[ 36%] Built target absl_failure_signal_handler
+[ 37%] Built target absl_synchronization
+[ 37%] Built target absl_crc_cord_state
+[ 37%] Built target absl_flags_program_name
+[ 37%] Built target absl_cord_internal
+[ 37%] Built target absl_cordz_handle
+[ 37%] Built target absl_vlog_config_internal
+[ 37%] Built target absl_random_seed_sequences
+[ 37%] Built target absl_hashtablez_sampler
+[ 37%] Built target absl_flags_config
+[ 38%] Built target absl_cordz_info
+[ 38%] Built target absl_flags_internal
+[ 38%] Built target absl_log_globals
+[ 38%] Built target absl_cordz_sample_token
+[ 38%] Built target absl_raw_hash_set
+[ 38%] Built target absl_cord
+[ 38%] Built target absl_log_internal_log_sink_set
+[ 38%] Built target absl_status
+[ 38%] Built target absl_log_initialize
+[ 38%] Built target absl_flags_reflection
+[ 38%] Built target absl_log_internal_message
+[ 38%] Built target absl_statusor
+[ 38%] Built target absl_die_if_null
+[ 38%] Built target absl_flags_usage_internal
+[ 38%] Built target absl_log_flags
+[ 38%] Built target absl_log_internal_check_op
+[ 38%] Built target absl_flags_usage
+[ 38%] Built target libprotobuf-lite
+[ 39%] Built target protoc-gen-upb
+[ 39%] Built target protoc-gen-upbdefs
+[ 39%] Built target protoc-gen-upb_minitable
+[ 40%] Built target gpr
+[ 43%] Built target libprotobuf
+[ 56%] Built target grpc_unsecure
+[ 65%] Built target grpc_authorization_provider
+[ 65%] Built target absl_flags_parse
+[ 91%] Built target grpc
+[ 96%] Built target libprotoc
+[ 97%] Built target grpc++_unsecure
+[ 99%] Built target grpc++
+[ 99%] Built target grpc_plugin_support
+[ 99%] Built target protoc
+[ 99%] Built target grpc++_alts
+[ 99%] Built target grpc++_error_details
+[ 99%] Built target grpc_csharp_plugin
+[ 99%] Built target grpc_node_plugin
+[ 99%] Built target grpc_objective_c_plugin
+[ 99%] Built target grpc_php_plugin
+[ 99%] Built target grpc_python_plugin
+[ 99%] Built target grpc_ruby_plugin
+[ 99%] Built target grpc_cpp_plugin
+[ 99%] Built target lwf_proto
+[ 99%] Built target grpc++_reflection
+[ 99%] Built target grpcpp_channelz
+[ 99%] Linking CXX static library libwhisper.a
+[ 99%] Built target whisper
+[100%] Building CXX object CMakeFiles/local-wisper-flow.dir/src/audio/MiniaudioCapture.cpp.o
+[100%] Building CXX object CMakeFiles/local-wisper-flow.dir/src/audio/miniaudio_impl.cpp.o
+[100%] Building CXX object CMakeFiles/local-wisper-flow.dir/src/cli/Autostart.cpp.o
+[100%] Building CXX object CMakeFiles/local-wisper-flow.dir/src/cli/Doctor.cpp.o
+[100%] Building CXX object CMakeFiles/local-wisper-flow.dir/src/cli/Mains.cpp.o
+[100%] Building CXX object CMakeFiles/local-wisper-flow.dir/src/cli/ModelCommand.cpp.o
+[100%] Building CXX object CMakeFiles/local-wisper-flow.dir/src/cli/SetupFlow.cpp.o
+[100%] Building CXX object CMakeFiles/local-wisper-flow.dir/src/cli/StatusCommand.cpp.o
+[100%] Building CXX object CMakeFiles/local-wisper-flow.dir/src/cli/TriggerSocket.cpp.o
+[100%] Building CXX object CMakeFiles/local-wisper-flow.dir/src/llm/LocalLlamaProvider.cpp.o
+[100%] Building CXX object CMakeFiles/local-wisper-flow.dir/src/main.cpp.o
+[100%] Building CXX object CMakeFiles/local-wisper-flow.dir/src/os/ActiveWindow.cpp.o
+[100%] Building CXX object CMakeFiles/local-wisper-flow.dir/src/os/CrashHandler.cpp.o
+[100%] Building CXX object CMakeFiles/local-wisper-flow.dir/src/os/DataDir.cpp.o
+[100%] Building CXX object CMakeFiles/local-wisper-flow.dir/src/os/LinuxDownloader.cpp.o
+[100%] Building CXX object CMakeFiles/local-wisper-flow.dir/src/os/LinuxHotkeyEvdev.cpp.o
+[100%] Building CXX object CMakeFiles/local-wisper-flow.dir/src/os/LinuxHotkeyListener.cpp.o
+[100%] Building CXX object CMakeFiles/local-wisper-flow.dir/src/os/LinuxKeysym.cpp.o
+[100%] Building CXX object CMakeFiles/local-wisper-flow.dir/src/os/LinuxNotifier.cpp.o
+[100%] Building CXX object CMakeFiles/local-wisper-flow.dir/src/os/LinuxPlatform.cpp.o
+[100%] Building CXX object CMakeFiles/local-wisper-flow.dir/src/os/LinuxProcess.cpp.o
+[100%] Building CXX object CMakeFiles/local-wisper-flow.dir/src/os/LinuxTextInjector.cpp.o
+[100%] Building CXX object CMakeFiles/local-wisper-flow.dir/src/os/SingleInstance.cpp.o
+[100%] Building CXX object CMakeFiles/local-wisper-flow.dir/src/os/WindowStyles.cpp.o
+[100%] Building CXX object CMakeFiles/local-wisper-flow.dir/src/stt/GrpcInferenceProvider.cpp.o
+[100%] Building CXX object CMakeFiles/local-wisper-flow.dir/src/stt/LocalWhisperProvider.cpp.o
+[100%] Building CXX object CMakeFiles/local-wisper-flow.dir/src/ui/tui/SettingsMenuModel.cpp.o
+[100%] Linking CXX executable local-wisper-flow
+[100%] Built target local-wisper-flow
+--- phase 2: ctest ---
+Test project /home/z/my-project/lwf-full/build-full
+      Start  1: lwf-tests
+ 1/23 Test  #1: lwf-tests ........................   Passed    9.65 sec
+      Start  2: charclass_test
+ 2/23 Test  #2: charclass_test ...................   Passed    0.00 sec
+      Start  3: compile_test
+ 3/23 Test  #3: compile_test .....................   Passed    0.00 sec
+      Start  4: filtered_re2_test
+ 4/23 Test  #4: filtered_re2_test ................   Passed    0.00 sec
+      Start  5: mimics_pcre_test
+ 5/23 Test  #5: mimics_pcre_test .................   Passed    0.00 sec
+      Start  6: parse_test
+ 6/23 Test  #6: parse_test .......................   Passed    0.00 sec
+      Start  7: possible_match_test
+ 7/23 Test  #7: possible_match_test ..............   Passed    0.93 sec
+      Start  8: re2_test
+ 8/23 Test  #8: re2_test .........................   Passed    0.11 sec
+      Start  9: re2_arg_test
+ 9/23 Test  #9: re2_arg_test .....................   Passed    0.00 sec
+      Start 10: regexp_test
+10/23 Test #10: regexp_test ......................   Passed    0.01 sec
+      Start 11: required_prefix_test
+11/23 Test #11: required_prefix_test .............   Passed    0.01 sec
+      Start 12: search_test
+12/23 Test #12: search_test ......................   Passed    0.10 sec
+      Start 13: set_test
+13/23 Test #13: set_test .........................   Passed    0.00 sec
+      Start 14: simplify_test
+14/23 Test #14: simplify_test ....................   Passed    0.00 sec
+      Start 15: string_generator_test
+15/23 Test #15: string_generator_test ............   Passed    0.00 sec
+      Start 16: dfa_test
+16/23 Test #16: dfa_test .........................   Passed    9.12 sec
+      Start 17: exhaustive1_test
+17/23 Test #17: exhaustive1_test .................   Passed  196.46 sec
+      Start 18: exhaustive2_test
+18/23 Test #18: exhaustive2_test .................   Passed   55.23 sec
+      Start 19: exhaustive3_test
+19/23 Test #19: exhaustive3_test .................   Passed   23.53 sec
+      Start 20: exhaustive_test
+20/23 Test #20: exhaustive_test ..................   Passed  186.10 sec
+      Start 21: random_test
+21/23 Test #21: random_test ......................   Passed   23.68 sec
+      Start 22: example
+22/23 Test #22: example ..........................   Passed    0.00 sec
+      Start 23: example64
+23/23 Test #23: example64 ........................   Passed    0.00 sec
+
+100% tests passed out of 23
+
+Total Test time (real) = 504.95 sec
+=== full build OK 2026-12-19T05:24:44Z ===

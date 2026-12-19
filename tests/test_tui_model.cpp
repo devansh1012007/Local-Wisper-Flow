@@ -182,19 +182,190 @@ TEST_CASE("editor cancel leaves the value untouched") {
     std::remove(path.c_str());
 }
 
-TEST_CASE("mark saved clears the dirty flag") {
+TEST_CASE("mark saved: success paths name what actually happened (FR-16/UP-N12)") {
     const std::string path = TempConfigPath("saved");
     std::remove(path.c_str());
     SettingsStore store(path);
     SettingsMenuModel model(store);
     CHECK_FALSE(model.dirty());
-    store.SetBool("daemon_toasts", !store.GetBool("daemon_toasts"));
-    // The model only marks dirty on its own edits; emulate one via the menu.
+
+    // A live-only edit (hotkey_ptt is re-grabbed live since P1-8) reloads
+    // cleanly: enter the first group, open its first item (hotkey_ptt),
+    // change the text, commit.
     model.Apply(SettingsMenuModel::Action::Enter);
-    model.Apply(SettingsMenuModel::Action::Enter);  // toggles first item if bool
-    model.MarkSaved(true);
+    model.Apply(SettingsMenuModel::Action::Enter);
+    REQUIRE(model.page() == SettingsMenuModel::Page::Editor);
+    model.SetEditorText("ctrl+shift+d");
+    REQUIRE_FALSE(model.CommitEditor().has_value());
+    REQUIRE(model.dirty());
+    CHECK(model.ChangedRestartOnlyKeys().empty());
+    model.MarkSaved(true, true);
     CHECK_FALSE(model.dirty());
-    CHECK(model.status().find("saved") != std::string::npos);
+    CHECK(model.status().find("saved; daemon reloaded (all changed keys apply now)") !=
+          std::string::npos);
+
+    // A restart-only edit (min_hold_ms) names the key and cites E-15: find
+    // its group/item index, open the editor on it, change the value.
+    int found_group = -1;
+    int found_item = -1;
+    for (int group = 0; group < static_cast<int>(model.group_names().size()); ++group) {
+        SettingsMenuModel walker(store);
+        for (int step = 0; step < group; ++step) {
+            walker.Apply(SettingsMenuModel::Action::Down);
+        }
+        walker.Apply(SettingsMenuModel::Action::Enter);
+        for (int item = 0; item < static_cast<int>(walker.item_rows().size()); ++item) {
+            if (walker.item_rows()[item].key == "min_hold_ms") {
+                found_group = group;
+                found_item = item;
+            }
+        }
+    }
+    REQUIRE(found_group >= 0);
+    // leave the items page first - Down on Items moves the item cursor.
+    model.Apply(SettingsMenuModel::Action::Back);
+    REQUIRE(model.page() == SettingsMenuModel::Page::Groups);
+    for (int step = 0; step < found_group; ++step) {
+        model.Apply(SettingsMenuModel::Action::Down);
+    }
+    model.Apply(SettingsMenuModel::Action::Enter);
+    for (int item = 0; item < found_item; ++item) {
+        model.Apply(SettingsMenuModel::Action::Down);
+    }
+    model.Apply(SettingsMenuModel::Action::Enter);  // opens the editor
+    REQUIRE(model.page() == SettingsMenuModel::Page::Editor);
+    model.SetEditorText("500");
+    REQUIRE_FALSE(model.CommitEditor().has_value());
+    CHECK(model.dirty());
+    const auto restart_keys = model.ChangedRestartOnlyKeys();
+    REQUIRE(restart_keys.size() == 1);
+    CHECK(restart_keys[0] == "min_hold_ms");
+    const std::string status = model.MarkSaved(true, true);
+    CHECK(status.find("restart required for: min_hold_ms") != std::string::npos);
+    CHECK(status.find("(E-15)") != std::string::npos);
+    CHECK_FALSE(model.dirty());
+    std::remove(path.c_str());
+}
+
+TEST_CASE("mark saved: a failed save keeps the unsaved flag and says so (UP-N12)") {
+    const std::string path = TempConfigPath("savefail");
+    std::remove(path.c_str());
+    SettingsStore store(path);
+    SettingsMenuModel model(store);
+    // dirty the model through its own edit path: group -> editor -> commit.
+    model.Apply(SettingsMenuModel::Action::Enter);
+    model.Apply(SettingsMenuModel::Action::Enter);
+    REQUIRE(model.page() == SettingsMenuModel::Page::Editor);
+    model.SetEditorText("ctrl+d");
+    REQUIRE_FALSE(model.CommitEditor().has_value());
+    REQUIRE(model.dirty());
+    const std::string status = model.MarkSaved(false, false);
+    CHECK(status.find("save failed; changes still unsaved") != std::string::npos);
+    CHECK(model.dirty());  // FR-17: the unsaved flag survives the failure
+    // A later successful save still clears it.
+    model.MarkSaved(true, false);
+    CHECK_FALSE(model.dirty());
+    CHECK(model.status().find("no daemon running") != std::string::npos);
+    std::remove(path.c_str());
+}
+
+TEST_CASE("quit with unsaved changes asks first, then goes through (FR-17)") {
+    const std::string path = TempConfigPath("quitchange");
+    std::remove(path.c_str());
+    SettingsStore store(path);
+    SettingsMenuModel model(store);
+    // clean state quits immediately
+    CHECK(model.Apply(SettingsMenuModel::Action::Quit) == "quit");
+    // dirty state asks first
+    model.Apply(SettingsMenuModel::Action::Enter);
+    model.Apply(SettingsMenuModel::Action::Enter);
+    REQUIRE(model.page() == SettingsMenuModel::Page::Editor);
+    model.SetEditorText("ctrl+d");
+    REQUIRE_FALSE(model.CommitEditor().has_value());
+    REQUIRE(model.dirty());
+    CHECK(model.Apply(SettingsMenuModel::Action::Quit) == "confirm-quit");
+    CHECK(model.dirty());
+    // the second consecutive Quit quits
+    CHECK(model.Apply(SettingsMenuModel::Action::Quit) == "quit");
+    // navigation after the first Quit disarms the confirmation again
+    model.Apply(SettingsMenuModel::Action::Back);
+    model.Apply(SettingsMenuModel::Action::Enter);
+    model.Apply(SettingsMenuModel::Action::Enter);
+    model.SetEditorText("ctrl+e");
+    REQUIRE_FALSE(model.CommitEditor().has_value());
+    REQUIRE(model.dirty());
+    CHECK(model.Apply(SettingsMenuModel::Action::Quit) == "confirm-quit");
+    (void)model.Apply(SettingsMenuModel::Action::Down);
+    CHECK(model.Apply(SettingsMenuModel::Action::Quit) == "confirm-quit");
+    std::remove(path.c_str());
+}
+
+TEST_CASE("UTF-8 editor: insert bytes, backspace removes one character (audit L1)") {
+    const std::string path = TempConfigPath("utf8");
+    std::remove(path.c_str());
+    SettingsStore store(path);
+    SettingsMenuModel model(store);
+    model.SetEditorText("");
+
+    // Feed the UTF-8 bytes of "é" (0xC3 0xA9) one byte at a time.
+    model.EditorInsertByte(static_cast<char>(0xC3));
+    model.EditorInsertByte(static_cast<char>(0xA9));
+    // A 4-byte character: U+1F600 (0xF0 0x9F 0x98 0x80)
+    model.EditorInsertByte(static_cast<char>(0xF0));
+    model.EditorInsertByte(static_cast<char>(0x9F));
+    model.EditorInsertByte(static_cast<char>(0x98));
+    model.EditorInsertByte(static_cast<char>(0x80));
+    model.EditorInsertByte('x');
+    CHECK(model.editor_draft() == "\xC3\xA9\xF0\x9F\x98\x80x");
+
+    // One backspace removes exactly one CHARACTER.
+    REQUIRE(model.EditorBackspaceChar());
+    CHECK(model.editor_draft() == "\xC3\xA9\xF0\x9F\x98\x80");
+    REQUIRE(model.EditorBackspaceChar());
+    CHECK(model.editor_draft() == "\xC3\xA9");
+    REQUIRE(model.EditorBackspaceChar());
+    CHECK(model.editor_draft().empty());
+    CHECK_FALSE(model.EditorBackspaceChar());
+    // Editing never commits by itself and never touches the store values.
+    CHECK_FALSE(model.dirty());
+    std::remove(path.c_str());
+}
+
+TEST_CASE("apply-mode labels mirror the daemon's live reload set (FR-16)") {
+    CHECK(SettingsMenuModel::LinuxKeyAppliesOnReload("hotkey_keysym"));
+    CHECK(SettingsMenuModel::LinuxKeyAppliesOnReload("daemon_toasts"));
+    CHECK(SettingsMenuModel::LinuxKeyAppliesOnReload("inject_delay_ms"));
+    CHECK(SettingsMenuModel::LinuxKeyAppliesOnReload("cleanup_enabled"));
+    CHECK(SettingsMenuModel::LinuxKeyAppliesOnReload("dictation_enabled"));
+    // the daemon's own reload log names these as restart-only
+    CHECK_FALSE(SettingsMenuModel::LinuxKeyAppliesOnReload("min_hold_ms"));
+    CHECK_FALSE(SettingsMenuModel::LinuxKeyAppliesOnReload("max_recording_ms"));
+    CHECK_FALSE(SettingsMenuModel::LinuxKeyAppliesOnReload("streaming_stt"));
+    CHECK_FALSE(SettingsMenuModel::LinuxKeyAppliesOnReload("sound_enabled"));
+    CHECK_FALSE(SettingsMenuModel::LinuxKeyAppliesOnReload("vad_threshold"));
+    CHECK_FALSE(SettingsMenuModel::LinuxKeyAppliesOnReload("whisper_model_path"));
+    CHECK_FALSE(SettingsMenuModel::LinuxKeyAppliesOnReload("history_max_entries"));
+
+    // and the rows actually carry the label
+    const std::string path = TempConfigPath("labels");
+    std::remove(path.c_str());
+    SettingsStore store(path);
+    SettingsMenuModel model(store);
+    bool saw_live = false;
+    bool saw_restart = false;
+    for (int group = 0; group < static_cast<int>(model.group_names().size()); ++group) {
+        SettingsMenuModel walker(store);
+        for (int step = 0; step < group; ++step) {
+            walker.Apply(SettingsMenuModel::Action::Down);
+        }
+        walker.Apply(SettingsMenuModel::Action::Enter);
+        for (const auto& row : walker.item_rows()) {
+            saw_live = saw_live || row.linux_applies_now;
+            saw_restart = saw_restart || !row.linux_applies_now;
+        }
+    }
+    CHECK(saw_live);
+    CHECK(saw_restart);
     std::remove(path.c_str());
 }
 

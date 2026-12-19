@@ -25,7 +25,21 @@ namespace lwf::linuxplatform {
 enum class Session { X11, Wayland, Headless };
 
 Session DetectSession();
-const char* ToString(Session session);
+
+// Inline since P2-3: doctor's pure diagnosis layer renders it, and that
+// layer must not link the whole platform TU (X11 chain) for a two-word
+// label.
+inline const char* ToString(Session session) {
+    switch (session) {
+        case Session::X11:
+            return "x11";
+        case Session::Wayland:
+            return "wayland";
+        case Session::Headless:
+            return "headless";
+    }
+    return "unknown";
+}
 
 // Capability report for logs, the TUI status page and tests.
 struct Capabilities {
@@ -47,8 +61,8 @@ std::unique_ptr<IHotkeyListener> CreateHotkeyListener(const SettingsStore& setti
 std::unique_ptr<LinuxTextInjector> CreateTextInjector();
 
 // Daemon control used by the TUI: the flock'd lock file under
-// XDG_RUNTIME_DIR (or /tmp) carries the daemon pid; SIGHUP is the reload
-// handshake.
+// XDG_RUNTIME_DIR (or the per-user lwf data dir, never /tmp) carries the
+// daemon pid; SIGHUP is the reload handshake.
 std::string DaemonLockFile();
 int ReadDaemonPid();              // 0 when no daemon is running
 bool IsProcessAlive(int pid);     // false for 0/negative/dead pids

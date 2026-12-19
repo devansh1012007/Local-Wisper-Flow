@@ -1,0 +1,11 @@
+[Desktop Entry]
+Type=Application
+Name=Local Wisper Flow
+GenericName=Voice dictation settings
+Comment=Configure the local dictation daemon (hotkeys, model, history)
+Exec=/usr/bin/local-wisper-flow
+Terminal=true
+Categories=Utility;Accessibility;
+Keywords=voice;dictation;speech;transcription;whisper;
+Icon=local-wisper-flow
+StartupNotify=false

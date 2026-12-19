@@ -4,16 +4,34 @@ project(LocalWisperFlow VERSION 0.1.0 LANGUAGES C CXX)
 
 if(WIN32)
     add_compile_definitions(_USE_MATH_DEFINES)
+    # windows.h defines global min/max macros unless NOMINMAX is defined,
+    # which breaks std::min/std::max in any translation unit that pulls in
+    # windows.h (e.g. glfw3native.h -> windows.h). Define it project-wide,
+    # the same guard already used per-file in src/os/*.cpp.
+    add_compile_definitions(NOMINMAX)
 endif()
 
 set(CMAKE_POLICY_VERSION_MINIMUM 3.5 CACHE STRING
     "Compat shim: vendored deps declare pre-3.5 minimums which CMake >= 4 rejects")
+
+# Echo flow Windows resources (exe icon + VERSIONINFO). Generated from
+# assets/app.rc.in so FileVersion/ProductVersion come from project(VERSION)
+# - the single version source (docs/RELEASE.md). The .rc references the
+# icon by absolute path (RC quoted paths resolve relative to the .rc file,
+# and the generated file lives in the build dir).
+set(LWF_ASSETS_DIR "${CMAKE_CURRENT_SOURCE_DIR}/assets")
+configure_file("${LWF_ASSETS_DIR}/app.rc.in"
+               "${CMAKE_CURRENT_BINARY_DIR}/EchoFlow.rc" @ONLY)
 
 set(CMAKE_CXX_STANDARD 17)
 set(CMAKE_CXX_STANDARD_REQUIRED ON)
 set(CMAKE_CXX_EXTENSIONS OFF)
 
 option(LWF_BUILD_FULL "Build the full app with whisper/llama/grpc/onnx providers" OFF)
+# Followups-4 ("cmd opens when I run the app"): the full app is a GUI
+# subsystem executable - no console window. Keep the console only for
+# debugging sessions where stdout/stderr on a terminal is wanted.
+option(LWF_CONSOLE "Attach a console window to the full app (debug builds)" OFF)
 if(WIN32)
     set(LWF_BUILD_FULL ON CACHE BOOL "" FORCE)
 endif()
@@ -38,6 +56,8 @@ FetchContent_Declare(
     GIT_TAG        v2.4.12
     GIT_SHALLOW    TRUE
 )
+# The test framework must never leak into the .deb (P2-8).
+set(DOCTEST_NO_INSTALL ON)
 FetchContent_MakeAvailable(doctest)
 
 set(LWF_CORE_SOURCES
@@ -81,6 +101,10 @@ set(LWF_CORE_SOURCES
     src/core/SpokenCommandProcessor.cpp
     src/core/Onboarding.cpp
     src/core/StreamingDictation.cpp
+    # P2-4/P2-10: usage counters + message catalog are portable core - the
+    # daemon, doctor/status/report and the notifier consume them.
+    src/core/StatsStore.cpp
+    src/core/MessageCatalog.cpp
     src/core/SettingsStore.cpp
     src/core/SettingsUiModel.cpp
     src/core/Sha256.cpp
@@ -98,6 +122,15 @@ target_link_libraries(lwf_core PUBLIC nlohmann_json::nlohmann_json Threads::Thre
 
 add_executable(local-wisper-flow src/main.cpp src/os/ActiveWindow.cpp src/os/CrashHandler.cpp src/os/DataDir.cpp src/os/WindowStyles.cpp)
 target_link_libraries(local-wisper-flow PRIVATE lwf_core)
+# Branding (followups-6): ship as EchoFlow.exe on Windows - the release chain
+# (release.yml, package_windows.ps1, lwf.iss) expects build/Release/EchoFlow.exe.
+# The CMake target keeps the historical local-wisper-flow name - scripts, CI
+# and docs build the target name; only the produced Windows binary is renamed.
+# Linux keeps the local-wisper-flow binary name: ci.yml smoke steps,
+# docs/UBUNTU_*.md and the test matrix all reference it (UP-B2 follow-up).
+if(WIN32)
+    set_target_properties(local-wisper-flow PROPERTIES OUTPUT_NAME EchoFlow)
+endif()
 
 # --- Linux platform layer (plan 2026-11-21, change C01) ---------------------
 # The daemon/TUI sources build on every Linux system; X11 (hotkey), Xtst
@@ -105,7 +138,19 @@ target_link_libraries(local-wisper-flow PRIVATE lwf_core)
 # a minimal box still produces a working daemon with graceful degradation
 # (clipboard-only injection, no TUI, documented in docs/UBUNTU_DEPS.md).
 if(CMAKE_SYSTEM_NAME STREQUAL "Linux")
+    # Lane LE (P2-1..P2-7): the CLI product surface - doctor, status, report,
+    # setup, model, autostart, trigger. Pure layers live in their own TUs so
+    # the test binary links them; Mains.cpp (input gathering + printing) and
+    # LinuxDownloader.cpp (the only new network surface, D-4) are app-only.
     set(LWF_LINUX_SOURCES
+        src/cli/Autostart.cpp
+        src/cli/Doctor.cpp
+        src/cli/Mains.cpp
+        src/cli/ModelCommand.cpp
+        src/cli/SetupFlow.cpp
+        src/cli/StatusCommand.cpp
+        src/cli/TriggerSocket.cpp
+        src/os/LinuxDownloader.cpp
         src/os/LinuxKeysym.cpp
         src/os/LinuxProcess.cpp
         src/os/LinuxNotifier.cpp
@@ -115,6 +160,17 @@ if(CMAKE_SYSTEM_NAME STREQUAL "Linux")
         src/os/SingleInstance.cpp
         src/ui/tui/SettingsMenuModel.cpp
     )
+
+    # P2-2 (D-4): the model downloader is the only libcurl consumer; when
+    # the dev headers are absent it degrades to an honest refusal (see
+    # docs/UBUNTU_DEPS.md).
+    find_package(CURL QUIET)
+    if(CURL_FOUND)
+        message(STATUS "libcurl found: model install downloads enabled")
+    else()
+        message(STATUS "libcurl not found: `model install` degrades with a message "
+                       "(install libcurl4-openssl-dev and rebuild for downloads)")
+    endif()
 
     find_package(X11 QUIET)
     if(X11_FOUND)
@@ -135,6 +191,11 @@ if(CMAKE_SYSTEM_NAME STREQUAL "Linux")
     endif()
 
     target_sources(local-wisper-flow PRIVATE ${LWF_LINUX_SOURCES})
+    if(CURL_FOUND)
+        target_compile_definitions(local-wisper-flow PRIVATE LWF_HAVE_CURL)
+        target_include_directories(local-wisper-flow PRIVATE ${CURL_INCLUDE_DIRS})
+        target_link_libraries(local-wisper-flow PRIVATE ${CURL_LIBRARIES})
+    endif()
     if(X11_FOUND)
         target_include_directories(local-wisper-flow PRIVATE ${X11_INCLUDE_DIR})
         target_compile_definitions(local-wisper-flow PRIVATE LWF_HAVE_X11)
@@ -158,6 +219,18 @@ add_executable(lwf_tests
     src/os/CrashHandler.cpp
     src/os/DataDir.cpp
     src/os/WindowStyles.cpp
+    # D-9 (UP-N7): subjects that live outside lwf_core compiled directly
+    # into the test binary (same pattern as the src/os sources above) so
+    # their recovered orphan tests can link. Full disposition (wired /
+    # deleted / left un-wired with reasons) in
+    # docs/agent-ops/20261202-ubuntu-prod-ld/d9-orphan-tests.txt.
+    src/core/AtomicFile.cpp
+    src/core/InsightsModel.cpp
+    src/core/TextDiff.cpp
+    src/core/TransformStore.cpp
+    src/core/Utf8.cpp
+    src/core/VersionCheck.cpp
+    src/core/WhisperText.cpp
     tests/main.cpp
     tests/test_cleanup.cpp
     tests/test_appcontext.cpp
@@ -192,6 +265,20 @@ add_executable(lwf_tests
     tests/test_tones.cpp
     tests/test_transform.cpp
     tests/test_uibus.cpp
+    # D-9 (UP-N7): orphan test files wired back into lwf_tests - each
+    # compiles against current HEAD and all its cases pass; preroll_test
+    # and test_history_page only need header-inline subjects.
+    tests/fsm_test.cpp
+    tests/preroll_test.cpp
+    tests/router_test.cpp
+    tests/test_atomicfile.cpp
+    tests/test_history_page.cpp
+    tests/test_insights.cpp
+    tests/test_textdiff.cpp
+    tests/test_transformstore.cpp
+    tests/test_versioncheck.cpp
+    tests/utf8_test.cpp
+    tests/whisperfilter_test.cpp
 )
 target_include_directories(lwf_tests PRIVATE "${CMAKE_CURRENT_SOURCE_DIR}/src" "${CMAKE_CURRENT_SOURCE_DIR}")
 target_compile_definitions(lwf_tests PRIVATE LWF_SOURCE_DIR="${CMAKE_CURRENT_SOURCE_DIR}")
@@ -203,15 +290,40 @@ add_test(NAME lwf-tests COMMAND lwf_tests WORKING_DIRECTORY "${CMAKE_CURRENT_SOU
 # tables, subprocess runner, session detection, clipboard tool choice, menu
 # model) on any Linux box.
 if(CMAKE_SYSTEM_NAME STREQUAL "Linux")
+    # Lane LE pure layers (P2-1..P2-10): the doctor diagnosis, status/report
+    # rendering + redaction, model catalog state, setup helpers, autostart
+    # unit content and trigger parsing are unit-tested headless. Mains.cpp /
+    # LinuxDownloader.cpp stay app-only (platform + network surfaces).
     target_sources(lwf_tests PRIVATE
+        src/cli/Autostart.cpp
+        src/cli/Doctor.cpp
+        src/cli/ModelCommand.cpp
+        src/cli/SetupFlow.cpp
+        src/cli/StatusCommand.cpp
+        src/cli/TriggerSocket.cpp
+        tests/test_message_catalog.cpp
+        tests/test_doctor.cpp
+        tests/test_statsstore.cpp
+        tests/test_status_report.cpp
+        tests/test_cli_autostart.cpp
+        tests/test_model_command.cpp
+        tests/test_setup_flow.cpp
+        tests/test_trigger_socket.cpp
         src/os/LinuxKeysym.cpp
         src/os/LinuxProcess.cpp
         src/os/LinuxNotifier.cpp
+        src/os/LinuxHotkeyEvdev.cpp
         src/os/LinuxTextInjector.cpp
+        src/os/SingleInstance.cpp
         src/ui/tui/SettingsMenuModel.cpp
         tests/test_linux_keysym.cpp
         tests/test_linux_process.cpp
+        tests/test_linux_evdev.cpp
+        tests/test_linux_hotkey_x11.cpp
         tests/test_linux_injector.cpp
+        tests/test_linux_notifier.cpp
+        tests/test_datadir_permissions.cpp
+        tests/test_singleinstance.cpp
         tests/test_tui_model.cpp
     )
 endif()
@@ -268,6 +380,19 @@ if(LWF_BUILD_FULL)
         find_package(ggml REQUIRED PATHS "${LLAMA_INSTALL}" NO_DEFAULT_PATH)
         find_package(llama REQUIRED PATHS "${LLAMA_INSTALL}" NO_DEFAULT_PATH)
         set(LLAMA_READY TRUE)
+        # UP-B4 phase-2 fix: whisper.cpp v1.9.3 guards its ggml wiring with
+        # `if (NOT TARGET ggml)` (plain name) and links `whisper PUBLIC ggml`.
+        # ggml's installed config only defines the namespaced ggml::ggml, so
+        # without a plain-name target here whisper.cpp.o compiled with no ggml
+        # include path at all (fatal error: ggml.h) and the alias created by
+        # patches/whisper-v1.9.3-ggml-alias.patch skipped itself because
+        # ggml::ggml already existed. Define the plain-name alias in this
+        # parent scope so whisper takes its documented "assume ggml is added
+        # by a parent CMakeLists.txt" branch and inherits ggml::ggml's
+        # include dirs and link closure (ggml-base + backends).
+        if(NOT TARGET ggml)
+            add_library(ggml ALIAS ggml::ggml)
+        endif()
     else()
         file(MAKE_DIRECTORY "${LLAMA_INSTALL}/include")
         add_library(llama STATIC IMPORTED GLOBAL)
@@ -314,8 +439,16 @@ if(LWF_BUILD_FULL)
     )
     FetchContent_MakeAvailable(whisper)
 
-    set(GRPC_URL "https://github.com/grpc/grpc/archive/refs/tags/v1.71.0.tar.gz"
-        CACHE STRING "gRPC source package; must include vendored third_party sources (see AGENTS.md recipe); pass file:// for offline builds")
+    # UP-B3: the GitHub auto-archive tarball omits gRPC's in-tree third_party/
+    # sources (cares/abseil/protobuf/re2/zlib/boringssl) and configure dies in
+    # cmake/cares.cmake; gRPC publishes no release assets (API-verified
+    # 2026-12-01). Default to a git clone of the tag instead - FetchContent's
+    # GIT download initializes all submodules, which is the only fetch that
+    # produces a working configure without the offline recipe. GRPC_URL stays
+    # as the override for the offline tarball recipe (AGENTS.md): pass
+    # -DGRPC_URL=file://... to use the rebuilt cache tarball.
+    set(GRPC_URL "" CACHE STRING
+        "Optional gRPC source tarball override; must include vendored third_party sources (see AGENTS.md recipe); pass file:// for offline builds. Empty (default) = clone v1.71.0 from git with submodules")
 
     set(BUILD_TESTING            OFF CACHE BOOL "" FORCE)
     set(gRPC_BUILD_TESTS         OFF CACHE BOOL "" FORCE)
@@ -329,12 +462,21 @@ if(LWF_BUILD_FULL)
     set(protobuf_INSTALL         OFF CACHE BOOL "" FORCE)
     set(utf8_range_ENABLE_INSTALL OFF CACHE BOOL "" FORCE)
 
-    FetchContent_Declare(
-        grpc
-        URL              ${GRPC_URL}
-        DOWNLOAD_NAME    grpc-v1.71.0.tar.gz
-        DOWNLOAD_EXTRACT_TIMESTAMP TRUE
-    )
+    if(GRPC_URL)
+        FetchContent_Declare(
+            grpc
+            URL              ${GRPC_URL}
+            DOWNLOAD_NAME    grpc-v1.71.0.tar.gz
+            DOWNLOAD_EXTRACT_TIMESTAMP TRUE
+        )
+    else()
+        FetchContent_Declare(
+            grpc
+            GIT_REPOSITORY https://github.com/grpc/grpc.git
+            GIT_TAG         v1.71.0
+            GIT_SHALLOW     TRUE
+        )
+    endif()
     FetchContent_MakeAvailable(grpc)
 
     set(GEN_DIR "${CMAKE_BINARY_DIR}/generated")
@@ -370,11 +512,18 @@ if(LWF_BUILD_FULL)
     )
     add_dependencies(local-wisper-flow llama_ext)
     target_link_libraries(local-wisper-flow PRIVATE miniaudio whisper llama lwf_proto)
+    # The engine wiring in src/main.cpp and src/cli/Mains.cpp is compiled
+    # behind `#ifdef LWF_BUILD_FULL` (local whisper/llama providers, real
+    # audio capture, doctor's build_has_engine). Without this definition a
+    # full link still produced a binary whose daemon honestly reported
+    # "no speech engine in this build (E-01)" - sources in, registration out.
+    target_compile_definitions(local-wisper-flow PRIVATE LWF_BUILD_FULL=1)
 
     if(WIN32)
         target_sources(local-wisper-flow PRIVATE
             src/os/ActiveWindow.cpp
             src/os/DataDir.cpp
+            src/os/FileDialogs.cpp
             src/os/SingleInstance.cpp
             src/os/WindowsDownloader.cpp
             src/os/WindowsHotkeyListener.cpp
@@ -383,10 +532,43 @@ if(LWF_BUILD_FULL)
             src/os/WindowsTray.cpp
             src/ui/MainWindow.cpp
             src/ui/Overlay.cpp
+            src/ui/pages/DictionaryPage.cpp
+            src/ui/pages/InsightsPage.cpp
+            src/ui/pages/TransformsPage.cpp
+            src/ui/pages/SnippetsPage.cpp
+            src/ui/pages/HistoryPage.cpp
+            src/ui/pages/ProfilesPage.cpp
             src/ui/theme/ThemePalette.cpp
+            src/ui/widgets/Buttons.cpp
+            src/ui/widgets/Display.cpp
+            src/ui/widgets/Overlays.cpp
         )
         if(EXISTS "${CMAKE_CURRENT_SOURCE_DIR}/source/app.manifest")
             target_sources(local-wisper-flow PRIVATE source/app.manifest)
+        endif()
+        # Exe icon + VERSIONINFO (followups-6): Explorer uses the first icon
+        # resource for the exe tile; the tray and the window/taskbar (via
+        # WindowStyles::ApplyAppIcon -> WM_SETICON) load resource id 1.
+        enable_language(RC)
+        target_sources(local-wisper-flow PRIVATE "${CMAKE_CURRENT_BINARY_DIR}/EchoFlow.rc")
+        # Followups-4: GUI subsystem (no console window on double-click).
+        # CMake maps WIN32_EXECUTABLE to -mwindows on MinGW, and the mingw-w64
+        # runtime provides the WinMain stub that forwards to main(), so the
+        # plain main() keeps working. LWF_CONSOLE=ON restores the console for
+        # debug builds (-mconsole, i.e. the previous behaviour).
+        if(NOT LWF_CONSOLE)
+            set_target_properties(local-wisper-flow PROPERTIES WIN32_EXECUTABLE TRUE)
+        endif()
+        # Followups-4 ("share the exe, must work on other PCs"): statically
+        # link the GCC runtime. A dynamically linked MinGW C++ exe needs
+        # libstdc++-6.dll / libgcc_s_seh-1.dll (libwinpthread-1.dll for
+        # std::thread) next to it - none of which exist on a clean machine,
+        # which is the classic "works here, not there" failure. With -static
+        # the import table drops to system DLLs only (KERNEL32, msvcrt,
+        # USER32, ...). scripts/package_windows.ps1 audits this and fails the
+        # package if a foreign DLL reappears.
+        if(NOT MSVC)
+            target_link_options(local-wisper-flow PRIVATE -static -static-libgcc -static-libstdc++)
         endif()
         target_link_libraries(local-wisper-flow PRIVATE user32 wtsapi32 winhttp bcrypt shell32 advapi32 dwmapi)
 
@@ -472,8 +654,89 @@ if(LWF_BUILD_FULL)
         else()
             set_target_properties(vad-selftest PROPERTIES BUILD_RPATH "${ONNXRUNTIME_DIR}/lib")
         endif()
+
+        # UP-N8 (P1-15 follow-up): run the VAD self-test under ctest whenever
+        # the target is built. add_test lives in the same conditional so a
+        # light build (no ONNX Runtime, no LWF_BUILD_FULL) has no
+        # vad-selftest entry at all - absent from ctest, never failing. The
+        # self-test takes optional model/speech-sample args; the defaults
+        # (models/silero_vad.onnx, models/jfk.wav) resolve relative to the
+        # source root, and a missing data file exits 77, which ctest reports
+        # as "Not Run" via SKIP_RETURN_CODE instead of a failure.
+        add_test(NAME vad-selftest COMMAND vad-selftest
+                 WORKING_DIRECTORY "${CMAKE_CURRENT_SOURCE_DIR}")
+        set_tests_properties(vad-selftest PROPERTIES SKIP_RETURN_CODE 77)
     else()
         message(STATUS "ONNX Runtime not found under '${ONNXRUNTIME_DIR}' - VAD provider and "
                        "vad-selftest skipped (see README section 'ONNX Runtime setup')")
     endif()
+endif()
+
+# --- .deb packaging (P2-8, FR-01, D-1: full build) --------------------------
+# Layout decision: the binary lives in a private lib dir (/usr/lib/
+# local-wisper-flow) next to the packaged defaults (config.json, models.json,
+# transforms.json) so GetExeDir() - the app's only asset-lookup rule - finds
+# them; /usr/bin/local-wisper-flow is a tiny exec wrapper. No maintainer
+# scripts run anything as root beyond placing files: CPack DEB generates no
+# postinst, the user unit is merely INSTALLED (activation is `local-wisper-flow
+# autostart enable`, a user-level systemctl call), and the desktop entry is a
+# plain file (FR-01). Build the package from a FULL tree: cmake -DLWF_BUILD_
+# FULL=ON ... && cpack -G DEB (D-1: the package ships the speech engine).
+if(CMAKE_SYSTEM_NAME STREQUAL "Linux")
+    # All our install rules carry COMPONENT lwf and the CPack config below
+    # installs ONLY that component: the FetchContent'd grpc/protobuf/c-ares
+    # subprojects register their own install() rules (headers, cmake
+    # package configs, even their CLI tools) under the default
+    # "Unspecified" component, which a plain `cpack -G DEB` would happily
+    # sweep into the package (found building the release .deb from the
+    # full tree, 2026-12-19: 486 leaked files incl. /usr/bin/adig).
+    install(TARGETS local-wisper-flow
+            RUNTIME DESTINATION lib/local-wisper-flow
+            COMPONENT lwf)
+    install(FILES packaging/config.json models.json transforms.json
+            DESTINATION lib/local-wisper-flow
+            COMPONENT lwf)
+    install(PROGRAMS packaging/local-wisper-flow.sh
+            RENAME local-wisper-flow
+            DESTINATION bin
+            COMPONENT lwf)
+    install(FILES packaging/localwisperflow.service
+            DESTINATION lib/systemd/user
+            COMPONENT lwf)
+    install(FILES packaging/local-wisper-flow.desktop
+            DESTINATION share/applications
+            COMPONENT lwf)
+    install(FILES README.md PRIVACY.md SECURITY.md LICENSE docs/UBUNTU_DEPS.md
+                  docs/UBUNTU_TEST_MATRIX.md
+            DESTINATION share/doc/local-wisper-flow
+            COMPONENT lwf)
+
+    set(CPACK_PACKAGE_NAME "local-wisper-flow")
+    set(CPACK_PACKAGE_VERSION "${PROJECT_VERSION}")
+    # Canonical Debian filename: local-wisper-flow_0.1.0_amd64.deb (CPack
+    # would otherwise append -Linux).
+    set(CPACK_SYSTEM_NAME amd64)
+    set(CPACK_PACKAGE_FILE_NAME "${CPACK_PACKAGE_NAME}_${PROJECT_VERSION}_amd64")
+    set(CPACK_PACKAGE_DESCRIPTION_SUMMARY
+        "Local-first voice dictation for Ubuntu 24.04 - hold a key, speak, release")
+    set(CPACK_PACKAGE_DESCRIPTION
+        "Offline-by-default dictation daemon: press-to-talk capture, local whisper transcription, text injection into the focused app, a settings TUI and doctor/status/report CLI. Speech models download only on explicit consent with sha256 verification.")
+    set(CPACK_PACKAGE_CONTACT "Local Wisper Flow project")
+    set(CPACK_PACKAGE_HOMEPAGE_URL "https://github.com/devansh1012007/Local-Wisper-Flow")
+    set(CPACK_DEBIAN_PACKAGE_MAINTAINER "Local Wisper Flow project")
+    set(CPACK_DEBIAN_PACKAGE_SECTION "sound")
+    set(CPACK_DEBIAN_PACKAGE_PRIORITY "optional")
+    set(CPACK_DEBIAN_PACKAGE_ARCHITECTURE "amd64")
+    # Runtime deps the light layer needs (dpkg-shlibdeps would compute this,
+    # but the static full build links almost nothing dynamically beyond the
+    # toolchain: libcurl stays optional for the model downloader).
+    set(CPACK_DEBIAN_PACKAGE_DEPENDS
+        "libcurl4 (>= 7.0), libnotify-bin | notification-daemon, xclip, wl-clipboard")
+    set(CPACK_DEBIAN_PACKAGE_SHLIBDEPS OFF)
+    set(CPACK_GENERATOR "DEB")
+    set(CPACK_PACKAGING_INSTALL_PREFIX "/usr")
+    # Install ONLY our lwf component (see the COMPONENT note above): keeps
+    # the FetchContent subprojects' install rules out of the package.
+    set(CPACK_INSTALL_CMAKE_PROJECTS "${CMAKE_BINARY_DIR};${CMAKE_PROJECT_NAME};lwf;/")
+    include(CPack)
 endif()

@@ -14,7 +14,7 @@ public:
     ConfigManager& operator=(const ConfigManager&) = delete;
 
     void Reload();
-    void Save();
+    bool Save();
 
     int HotkeyCode();
     std::string WhisperModelPath();

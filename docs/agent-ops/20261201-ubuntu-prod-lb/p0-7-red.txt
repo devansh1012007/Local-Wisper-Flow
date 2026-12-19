@@ -1,0 +1,21 @@
+Date: Tue Dec  1 21:16:29 UTC 2026
+HEAD: a57a77f (P0-6) + P0-7 red test only (tests/test_linux_hotkey_x11.cpp new + CMakeLists registration; no fix yet)
+
+=== RED: build of lwf_tests with the new X fd-set hygiene cases ===
+/home/z/my-project/.work/lane-lb/tests/test_linux_hotkey_x11.cpp:18:11: error: ‘kXPollReadable’ was not declared in this scope
+/home/z/my-project/.work/lane-lb/tests/test_linux_hotkey_x11.cpp:19:11: error: ‘kXPollError’ was not declared in this scope
+/home/z/my-project/.work/lane-lb/tests/test_linux_hotkey_x11.cpp:20:11: error: ‘kXPollHangup’ was not declared in this scope
+/home/z/my-project/.work/lane-lb/tests/test_linux_hotkey_x11.cpp:21:11: error: ‘kXPollInvalid’ was not declared in this scope
+/home/z/my-project/.work/lane-lb/tests/test_linux_hotkey_x11.cpp:25:11: error: ‘ClassifyXConnectionPoll’ was not declared in this scope
+/home/z/my-project/.work/lane-lb/tests/test_linux_hotkey_x11.cpp:25:41: error: ‘XConnectionPollStatus’ has not been declared
+/home/z/my-project/.work/lane-lb/tests/test_linux_hotkey_x11.cpp:26:11: error: ‘ClassifyXConnectionPoll’ was not declared in this scope
+/home/z/my-project/.work/lane-lb/tests/test_linux_hotkey_x11.cpp:26:46: error: ‘XConnectionPollStatus’ has not been declared
+/home/z/my-project/.work/lane-lb/tests/test_linux_hotkey_x11.cpp:27:11: error: ‘ClassifyXConnectionPoll’ was not declared in this scope
+/home/z/my-project/.work/lane-lb/tests/test_linux_hotkey_x11.cpp:27:56: error: ‘XConnectionPollStatus’ has not been declared
+gmake[2]: *** [CMakeFiles/lwf_tests.dir/build.make:737: CMakeFiles/lwf_tests.dir/tests/test_linux_hotkey_x11.cpp.o] Error 1
+gmake[1]: *** [CMakeFiles/Makefile2:208: CMakeFiles/lwf_tests.dir/all] Error 2
+gmake: *** [Makefile:146: all] Error 2
+
+error count: 29
+
+The new cases (x connection poll bits match the POSIX poll constants / classification: idle, ready, dead / dead wins over readable / x io error exit code is distinctive) cannot compile at HEAD: the classification seam, the poll-bit pin and the exit-code contract do not exist yet (audit H6 - no XSetIOErrorHandler in src/, listener poll ignored POLLERR/POLLHUP, Xlib default handler exit() with nothing in lwf.log).

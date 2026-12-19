@@ -8,9 +8,9 @@ void ConfigManager::Reload() {
     store_->Load();
 }
 
-void ConfigManager::Save() {
+bool ConfigManager::Save() {
     std::lock_guard<std::mutex> lock(mutex_);
-    store_->Save();
+    return store_->Save();
 }
 
 int ConfigManager::HotkeyCode() {

@@ -1,0 +1,34 @@
+Date: Tue Dec 01 21:15:57 UTC 2026
+Task: P1-6 clipboard restore (audit H10) - green gates
+HEAD: working tree (P1-6 fix on 9523a4e, lane/lc-injector-p1)
+
+=== G1 REBUILD (-j2) ===
+BUILD_EXIT=0; warning lines in build log: 0
+[ 58%] Built target lwf-cloud-bench
+[100%] Built target lwf_tests
+
+=== G2 CTEST (full) ===
+
+100% tests passed out of 1
+
+Total Test time (real) =   4.43 sec
+[doctest] test cases:   254 |   254 passed | 0 failed | 0 skipped
+[doctest] assertions: 10534 | 10534 passed | 0 failed |
+[doctest] Status: SUCCESS!
+
+=== NEW CASES (P1-6) ===
+===============================================================================
+[doctest] test cases:  5 |  5 passed | 0 failed | 249 skipped
+[doctest] assertions: 15 | 15 passed | 0 failed |
+[doctest] Status: SUCCESS!
+
+=== G4 HYGIENE ===
+hygiene: OK
+HYG_EXIT=0
+
+=== PRIVACY (no-network) ===
+no-network: OK
+PRIV_EXIT=0
+
+=== G-W note ===
+no zig in this sandbox; Linux-only change (LinuxTextInjector.*), Windows adapter untouched.

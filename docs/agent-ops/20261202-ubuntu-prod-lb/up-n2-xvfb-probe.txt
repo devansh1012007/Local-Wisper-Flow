@@ -1,0 +1,55 @@
+Wed Dec  2 06:20:22 UTC 2026
+HEAD: f9da703 + UP-N2 working tree (learn-mode lockup card)
+
+=== Setup ===
+Xvfb :98 -screen 0 1280x800x24 (Xvfb present in the sandbox: cheap to run).
+LWF_HOME=$(mktemp -d) with config.json { "schema_version": 1, "hotkey_code": 0 }
+so the listener loads the code-default PTT chord "Ctrl+Win" (D-8: kept).
+Probe: docs/agent-ops/20261202-ubuntu-prod-lb/probe/learn_lockup_probe.cpp
+Build: the g++ command in the probe header (in-tree core + sysroot X11/Xtst).
+It drives the REAL LinuxHotkeyListener, not fakes: phase A taps Escape mid-
+learn, phase B abandons the session past the 10 s deadline, phase C holds
+the PTT chord; taps are observed through a root-window event selection
+(no WM under Xvfb: ungrabbed key events land there).
+
+=== RED (HEAD f9da703, by inspection + the probe's own annotations) ===
+At HEAD the only learn exit was a non-modifier KeyPress: Escape was
+CAPTURED as the new binding (A would show binding_after_escape="Escape"),
+and an abandoned session never ended: B would show released_after_deadline=0
+(keyboard swallowed FOREVER) and final_tap_after_deadline would be
+force-captured as the binding. Compile-level red for the new pure seam is
+in up-n2-red.txt.
+
+=== GREEN (working tree with the UP-N2 fix), two consecutive runs ===
+A swallowed_ctrl_during_learn=0 (0 expected in both builds)
+A swallowed_escape_tap=1 / 0 (0-1 expected: the press is swallowed by the
+  learn grab and cancels; only the release can land, a benign race)
+A released_after_escape=2 (2 expected in both builds: learn ended)
+A binding_after_escape=none (none expected; HEAD captured "Escape")
+B swallowed_before_deadline=0 (0 expected in both builds)
+B released_after_deadline=2 (2 expected; HEAD: 0 = forever lockup)
+B final_tap_after_deadline=2 (2 expected; HEAD captured it as the binding)
+B binding_after_deadline=none (none expected)
+C ptt_hold_events=2 [PttPress,PttRelease] (grabs restored after the cancels)
+
+listener log (LWF_HOME .../logs -> /tmp/lwf.log), per run:
+  learn mode: press the new hotkey (Escape cancels; auto-cancels after 10 s)
+  learn mode: cancelled by Escape
+  learn mode: press the new hotkey (Escape cancels; auto-cancels after 10 s)
+  learn mode: timed out after 10 s; cancelled      <- exactly 10 s later
+
+=== Extra defect the probe caught (fixed in this card) ===
+First green runs (before the XSync in CancelLearnMode) showed
+B released_after_deadline=1 and C ptt_hold_events=4
+[PttPress,PttRelease,Toggle,PttRelease]. Root cause: Xlib does NOT flush
+XUngrabKeyboard (a request needing no reply) and the worker's poll(2)
+waits for input only, so after the TIMEOUT cancel - where no follow-up
+event forces a flush, unlike the Escape press whose own release flushes -
+the ungrab sat in the output buffer and the next keystroke was still
+routed to the learn grab: its press fed the tracker a phantom Ctrl-down
+(its release escaped to the root), and the next chord hold synthesized
+[Win down, Ctrl up, Ctrl down], i.e. a spurious double-tap Toggle on top
+of the PTT pair. Fix: XSync(display, False) after the ungrab in
+CancelLearnMode; after that the runs above are exactly 2/2/[PttPress,
+PttRelease] every time (verified with a per-step-drain variant of the
+probe kept out of the commit).

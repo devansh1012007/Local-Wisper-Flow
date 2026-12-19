@@ -1,0 +1,11 @@
+Date: Tue Dec  1 19:56:51 UTC 2026
+HEAD: fb1c09c6103717bcd545f6afec20a79907f61f5f
+Task: P1-14 CI can pass on failure
+=== G4 HYGIENE ===
+hygiene: OK
+HYGIENE_EXIT=0
+=== PRIVACY ===
+no-network: OK
+PRIVACY_EXIT=0
+=== LOCAL POLL-SMOKE VALIDATION (real binary, headless) ===
+see docs/agent-ops/20261201-ubuntu-prod-l0/daemon-smoke-local.txt

@@ -1,0 +1,240 @@
+=== Lane LE TSan acceptance 2026-12-18T18:59:30Z ===
+gcc: g++ (Debian 14.2.0-19) 14.2.0
+-- The C compiler identification is GNU 14.2.0
+-- The CXX compiler identification is GNU 14.2.0
+-- Detecting C compiler ABI info
+-- Detecting C compiler ABI info - done
+-- Check for working C compiler: /usr/bin/cc - skipped
+-- Detecting C compile features
+-- Detecting C compile features - done
+-- Detecting CXX compiler ABI info
+-- Detecting CXX compiler ABI info - done
+-- Check for working CXX compiler: /usr/bin/c++ - skipped
+-- Detecting CXX compile features
+-- Detecting CXX compile features - done
+-- Performing Test CMAKE_HAVE_LIBC_PTHREAD
+-- Performing Test CMAKE_HAVE_LIBC_PTHREAD - Success
+-- Found Threads: TRUE
+-- Using the multi-header code from /home/z/my-project/Local-Wisper-Flow/build-tsan/_deps/json-src/include/
+CMake Warning (deprecated) at build-tsan/_deps/doctest-src/CMakeLists.txt:1 (cmake_minimum_required):
+  Compatibility with CMake < 3.10 will be removed from a future version of
+  CMake.
+
+  Update the VERSION argument <min> value.  Or, use the <min>...<max> syntax
+  to tell CMake that the project requires at least <min> but has been updated
+  to work with policies introduced by <max> or earlier.
+This warning is for project developers.  Use -Wno-author or -Wno-deprecated
+to suppress it.
+
+-- libcurl found: model install downloads enabled
+-- Xtst found: direct-typing injection enabled
+-- Configuring done (22.6s)
+CMake Warning at CMakeLists.txt:121 (add_executable):
+  Cannot generate a safe runtime search path for target local-wisper-flow
+  because files in some directories may conflict with libraries in implicit
+  directories:
+
+    runtime library [libXext.so.6] in /usr/lib/x86_64-linux-gnu may be hidden by files in:
+      /home/z/sysroot-debs/sysroot/usr/lib/x86_64-linux-gnu
+
+  Some of these libraries may not be found correctly.
+
+
+-- Generating done (0.1s)
+-- Build files have been written to: /home/z/my-project/Local-Wisper-Flow/build-tsan
+[  1%] Building CXX object CMakeFiles/lwf_core.dir/src/core/AppContextResolver.cpp.o
+[  2%] Building CXX object CMakeFiles/lwf_core.dir/src/core/AudioGain.cpp.o
+[  2%] Building CXX object CMakeFiles/lwf_core.dir/src/core/CommandModeController.cpp.o
+[  3%] Building CXX object CMakeFiles/lwf_core.dir/src/core/ConfigManager.cpp.o
+[  3%] Building CXX object CMakeFiles/lwf_core.dir/src/core/ConsentGate.cpp.o
+[  4%] Building CXX object CMakeFiles/lwf_core.dir/src/core/SttRouter.cpp.o
+[  5%] Building CXX object CMakeFiles/lwf_core.dir/src/stt/cloud/ClipSplitter.cpp.o
+[  5%] Building CXX object CMakeFiles/lwf_core.dir/src/stt/cloud/WavEncoder.cpp.o
+[  6%] Building CXX object CMakeFiles/lwf_core.dir/src/stt/cloud/MultipartBuilder.cpp.o
+[  6%] Building CXX object CMakeFiles/lwf_core.dir/src/stt/cloud/GnaniRequest.cpp.o
+[  7%] Building CXX object CMakeFiles/lwf_core.dir/src/stt/cloud/GnaniResponse.cpp.o
+[  8%] Building CXX object CMakeFiles/lwf_core.dir/src/stt/cloud/GnaniProvider.cpp.o
+[  8%] Building CXX object CMakeFiles/lwf_core.dir/src/stt/cloud/HttpStatus.cpp.o
+[  9%] Building CXX object CMakeFiles/lwf_core.dir/src/stt/cloud/LanguageMap.cpp.o
+[  9%] Building CXX object CMakeFiles/lwf_core.dir/src/stt/cloud/ElevenLabsRequest.cpp.o
+[ 10%] Building CXX object CMakeFiles/lwf_core.dir/src/stt/cloud/ElevenLabsResponse.cpp.o
+[ 10%] Building CXX object CMakeFiles/lwf_core.dir/src/stt/cloud/ElevenLabsProvider.cpp.o
+[ 11%] Building CXX object CMakeFiles/lwf_core.dir/src/stt/cloud/MuseRequest.cpp.o
+[ 12%] Building CXX object CMakeFiles/lwf_core.dir/src/stt/cloud/MuseResponse.cpp.o
+[ 12%] Building CXX object CMakeFiles/lwf_core.dir/src/stt/cloud/MuseProvider.cpp.o
+[ 13%] Building CXX object CMakeFiles/lwf_core.dir/src/core/DictationCleanup.cpp.o
+[ 13%] Building CXX object CMakeFiles/lwf_core.dir/src/core/DictationEngine.cpp.o
+[ 14%] Building CXX object CMakeFiles/lwf_core.dir/src/core/CrashReporter.cpp.o
+[ 15%] Building CXX object CMakeFiles/lwf_core.dir/src/core/DictationFSM.cpp.o
+[ 15%] Building CXX object CMakeFiles/lwf_core.dir/src/core/ErrorCode.cpp.o
+[ 16%] Building CXX object CMakeFiles/lwf_core.dir/src/core/HotkeyBinding.cpp.o
+[ 16%] Building CXX object CMakeFiles/lwf_core.dir/src/core/HotkeyTracker.cpp.o
+[ 17%] Building CXX object CMakeFiles/lwf_core.dir/src/core/HistoryStore.cpp.o
+[ 18%] Building CXX object CMakeFiles/lwf_core.dir/src/core/IClock.cpp.o
+[ 18%] Building CXX object CMakeFiles/lwf_core.dir/src/core/InjectorDecorators.cpp.o
+[ 19%] Building CXX object CMakeFiles/lwf_core.dir/src/core/Languages.cpp.o
+[ 19%] Building CXX object CMakeFiles/lwf_core.dir/src/core/Log.cpp.o
+[ 20%] Building CXX object CMakeFiles/lwf_core.dir/src/core/PersonalDictionary.cpp.o
+[ 21%] Building CXX object CMakeFiles/lwf_core.dir/src/core/OverlayModel.cpp.o
+[ 21%] Building CXX object CMakeFiles/lwf_core.dir/src/core/PathResolver.cpp.o
+[ 22%] Building CXX object CMakeFiles/lwf_core.dir/src/core/ProviderRouter.cpp.o
+[ 22%] Building CXX object CMakeFiles/lwf_core.dir/src/core/RateLimiter.cpp.o
+[ 23%] Building CXX object CMakeFiles/lwf_core.dir/src/core/SpokenCommandProcessor.cpp.o
+[ 24%] Building CXX object CMakeFiles/lwf_core.dir/src/core/Onboarding.cpp.o
+[ 24%] Building CXX object CMakeFiles/lwf_core.dir/src/core/StreamingDictation.cpp.o
+[ 25%] Building CXX object CMakeFiles/lwf_core.dir/src/core/StatsStore.cpp.o
+[ 25%] Building CXX object CMakeFiles/lwf_core.dir/src/core/MessageCatalog.cpp.o
+[ 26%] Building CXX object CMakeFiles/lwf_core.dir/src/core/SettingsStore.cpp.o
+[ 27%] Building CXX object CMakeFiles/lwf_core.dir/src/core/SettingsUiModel.cpp.o
+[ 27%] Building CXX object CMakeFiles/lwf_core.dir/src/core/Sha256.cpp.o
+[ 28%] Building CXX object CMakeFiles/lwf_core.dir/src/core/SnippetStore.cpp.o
+[ 28%] Building CXX object CMakeFiles/lwf_core.dir/src/core/TextPipeline.cpp.o
+[ 29%] Building CXX object CMakeFiles/lwf_core.dir/src/core/ToneGenerator.cpp.o
+[ 30%] Building CXX object CMakeFiles/lwf_core.dir/src/core/TransformManager.cpp.o
+[ 30%] Building CXX object CMakeFiles/lwf_core.dir/src/core/UiBus.cpp.o
+In file included from /usr/include/c++/14/atomic:50,
+                 from /home/z/my-project/Local-Wisper-Flow/src/core/UiBus.h:6,
+                 from /home/z/my-project/Local-Wisper-Flow/src/core/UiBus.cpp:1:
+In function ‘void std::atomic_thread_fence(memory_order)’,
+    inlined from ‘StatusSnapshotValue StatusSnapshot::Read() const’ at /home/z/my-project/Local-Wisper-Flow/src/core/UiBus.cpp:30:33:
+/usr/include/c++/14/bits/atomic_base.h:146:26: warning: ‘atomic_thread_fence’ is not supported with ‘-fsanitize=thread’ [-Wtsan]
+  146 |   { __atomic_thread_fence(int(__m)); }
+      |     ~~~~~~~~~~~~~~~~~~~~~^~~~~~~~~~
+In function ‘void std::atomic_thread_fence(memory_order)’,
+    inlined from ‘StatusSnapshotValue StatusSnapshot::Read() const’ at /home/z/my-project/Local-Wisper-Flow/src/core/UiBus.cpp:44:33:
+/usr/include/c++/14/bits/atomic_base.h:146:26: warning: ‘atomic_thread_fence’ is not supported with ‘-fsanitize=thread’ [-Wtsan]
+  146 |   { __atomic_thread_fence(int(__m)); }
+      |     ~~~~~~~~~~~~~~~~~~~~~^~~~~~~~~~
+[ 31%] Linking CXX static library liblwf_core.a
+[ 31%] Built target lwf_core
+[ 31%] Building CXX object CMakeFiles/local-wisper-flow.dir/src/main.cpp.o
+[ 31%] Building CXX object CMakeFiles/lwf_tests.dir/src/os/ActiveWindow.cpp.o
+[ 32%] Building CXX object CMakeFiles/lwf_tests.dir/src/os/CrashHandler.cpp.o
+[ 33%] Building CXX object CMakeFiles/lwf_tests.dir/src/os/DataDir.cpp.o
+[ 33%] Building CXX object CMakeFiles/lwf_tests.dir/src/os/WindowStyles.cpp.o
+[ 34%] Building CXX object CMakeFiles/lwf_tests.dir/src/core/AtomicFile.cpp.o
+[ 34%] Building CXX object CMakeFiles/lwf_tests.dir/src/core/InsightsModel.cpp.o
+[ 35%] Building CXX object CMakeFiles/lwf_tests.dir/src/core/TextDiff.cpp.o
+[ 36%] Building CXX object CMakeFiles/local-wisper-flow.dir/src/os/ActiveWindow.cpp.o
+[ 36%] Building CXX object CMakeFiles/lwf_tests.dir/src/core/TransformStore.cpp.o
+[ 36%] Building CXX object CMakeFiles/local-wisper-flow.dir/src/os/CrashHandler.cpp.o
+[ 37%] Building CXX object CMakeFiles/local-wisper-flow.dir/src/os/DataDir.cpp.o
+[ 38%] Building CXX object CMakeFiles/local-wisper-flow.dir/src/os/WindowStyles.cpp.o
+[ 38%] Building CXX object CMakeFiles/local-wisper-flow.dir/src/cli/Autostart.cpp.o
+[ 39%] Building CXX object CMakeFiles/local-wisper-flow.dir/src/cli/Doctor.cpp.o
+[ 39%] Building CXX object CMakeFiles/local-wisper-flow.dir/src/cli/Mains.cpp.o
+[ 40%] Building CXX object CMakeFiles/local-wisper-flow.dir/src/cli/ModelCommand.cpp.o
+[ 41%] Building CXX object CMakeFiles/lwf_tests.dir/src/core/Utf8.cpp.o
+[ 42%] Building CXX object CMakeFiles/lwf_tests.dir/src/core/VersionCheck.cpp.o
+[ 43%] Building CXX object CMakeFiles/local-wisper-flow.dir/src/cli/SetupFlow.cpp.o
+[ 43%] Building CXX object CMakeFiles/local-wisper-flow.dir/src/cli/StatusCommand.cpp.o
+[ 44%] Building CXX object CMakeFiles/local-wisper-flow.dir/src/cli/TriggerSocket.cpp.o
+[ 44%] Building CXX object CMakeFiles/local-wisper-flow.dir/src/os/LinuxDownloader.cpp.o
+[ 44%] Building CXX object CMakeFiles/lwf_tests.dir/src/core/WhisperText.cpp.o
+[ 45%] Building CXX object CMakeFiles/lwf_tests.dir/tests/main.cpp.o
+[ 46%] Building CXX object CMakeFiles/local-wisper-flow.dir/src/os/LinuxKeysym.cpp.o
+[ 47%] Building CXX object CMakeFiles/local-wisper-flow.dir/src/os/LinuxProcess.cpp.o
+[ 47%] Building CXX object CMakeFiles/local-wisper-flow.dir/src/os/LinuxNotifier.cpp.o
+[ 48%] Building CXX object CMakeFiles/local-wisper-flow.dir/src/os/LinuxPlatform.cpp.o
+[ 48%] Building CXX object CMakeFiles/local-wisper-flow.dir/src/os/LinuxHotkeyEvdev.cpp.o
+[ 48%] Building CXX object CMakeFiles/lwf_tests.dir/tests/test_cleanup.cpp.o
+[ 49%] Building CXX object CMakeFiles/local-wisper-flow.dir/src/os/LinuxTextInjector.cpp.o
+[ 50%] Building CXX object CMakeFiles/lwf_tests.dir/tests/test_appcontext.cpp.o
+[ 51%] Building CXX object CMakeFiles/local-wisper-flow.dir/src/os/SingleInstance.cpp.o
+[ 51%] Building CXX object CMakeFiles/local-wisper-flow.dir/src/ui/tui/SettingsMenuModel.cpp.o
+[ 52%] Building CXX object CMakeFiles/lwf_tests.dir/tests/test_config_compat.cpp.o
+[ 52%] Building CXX object CMakeFiles/lwf_tests.dir/tests/consent_test.cpp.o
+[ 53%] Building CXX object CMakeFiles/local-wisper-flow.dir/src/os/LinuxHotkeyListener.cpp.o
+[ 54%] Building CXX object CMakeFiles/lwf_tests.dir/tests/secrets_redaction_test.cpp.o
+[ 54%] Building CXX object CMakeFiles/lwf_tests.dir/tests/gnani_provider_test.cpp.o
+[ 54%] Building CXX object CMakeFiles/local-wisper-flow.dir/src/ui/tui/TuiApp.cpp.o
+[ 55%] Linking CXX executable local-wisper-flow
+[ 55%] Built target local-wisper-flow
+[ 56%] Building CXX object CMakeFiles/lwf-bench.dir/bench/lwf_bench.cpp.o
+[ 57%] Building CXX object CMakeFiles/lwf_tests.dir/tests/stt_router_test.cpp.o
+[ 57%] Linking CXX executable lwf-bench
+[ 57%] Built target lwf-bench
+[ 58%] Building CXX object CMakeFiles/lwf-cloud-bench.dir/bench/lwf_cloud_bench.cpp.o
+[ 59%] Building CXX object CMakeFiles/lwf_tests.dir/tests/elevenlabs_provider_test.cpp.o
+[ 59%] Linking CXX executable lwf-cloud-bench
+[ 59%] Built target lwf-cloud-bench
+[ 59%] Building CXX object CMakeFiles/lwf_tests.dir/tests/language_map_test.cpp.o
+[ 60%] Building CXX object CMakeFiles/lwf_tests.dir/tests/muse_provider_test.cpp.o
+[ 60%] Building CXX object CMakeFiles/lwf_tests.dir/tests/test_crash.cpp.o
+[ 61%] Building CXX object CMakeFiles/lwf_tests.dir/tests/test_engine.cpp.o
+[ 62%] Building CXX object CMakeFiles/lwf_tests.dir/tests/test_worker.cpp.o
+[ 62%] Building CXX object CMakeFiles/lwf_tests.dir/tests/test_fsm.cpp.o
+[ 63%] Building CXX object CMakeFiles/lwf_tests.dir/tests/test_gain.cpp.o
+[ 63%] Building CXX object CMakeFiles/lwf_tests.dir/tests/test_history.cpp.o
+[ 64%] Building CXX object CMakeFiles/lwf_tests.dir/tests/test_hotkey.cpp.o
+[ 65%] Building CXX object CMakeFiles/lwf_tests.dir/tests/test_languages.cpp.o
+[ 65%] Building CXX object CMakeFiles/lwf_tests.dir/tests/test_errors.cpp.o
+[ 66%] Building CXX object CMakeFiles/lwf_tests.dir/tests/test_log.cpp.o
+[ 66%] Building CXX object CMakeFiles/lwf_tests.dir/tests/test_dictionary.cpp.o
+[ 67%] Building CXX object CMakeFiles/lwf_tests.dir/tests/test_onboarding.cpp.o
+[ 68%] Building CXX object CMakeFiles/lwf_tests.dir/tests/test_overlay_settings_ui.cpp.o
+[ 68%] Building CXX object CMakeFiles/lwf_tests.dir/tests/test_resilience.cpp.o
+[ 69%] Building CXX object CMakeFiles/lwf_tests.dir/tests/test_privacy.cpp.o
+[ 69%] Building CXX object CMakeFiles/lwf_tests.dir/tests/test_router.cpp.o
+[ 70%] Building CXX object CMakeFiles/lwf_tests.dir/tests/test_spoken.cpp.o
+[ 71%] Building CXX object CMakeFiles/lwf_tests.dir/tests/test_streaming.cpp.o
+[ 71%] Building CXX object CMakeFiles/lwf_tests.dir/tests/test_settings.cpp.o
+[ 72%] Building CXX object CMakeFiles/lwf_tests.dir/tests/test_snippets.cpp.o
+[ 72%] Building CXX object CMakeFiles/lwf_tests.dir/tests/test_tones.cpp.o
+[ 73%] Building CXX object CMakeFiles/lwf_tests.dir/tests/test_transform.cpp.o
+[ 74%] Building CXX object CMakeFiles/lwf_tests.dir/tests/test_uibus.cpp.o
+[ 74%] Building CXX object CMakeFiles/lwf_tests.dir/tests/fsm_test.cpp.o
+[ 75%] Building CXX object CMakeFiles/lwf_tests.dir/tests/preroll_test.cpp.o
+[ 75%] Building CXX object CMakeFiles/lwf_tests.dir/tests/router_test.cpp.o
+[ 76%] Building CXX object CMakeFiles/lwf_tests.dir/tests/test_atomicfile.cpp.o
+[ 76%] Building CXX object CMakeFiles/lwf_tests.dir/tests/test_history_page.cpp.o
+[ 77%] Building CXX object CMakeFiles/lwf_tests.dir/tests/test_insights.cpp.o
+[ 78%] Building CXX object CMakeFiles/lwf_tests.dir/tests/test_textdiff.cpp.o
+[ 78%] Building CXX object CMakeFiles/lwf_tests.dir/tests/test_transformstore.cpp.o
+[ 79%] Building CXX object CMakeFiles/lwf_tests.dir/tests/test_versioncheck.cpp.o
+[ 79%] Building CXX object CMakeFiles/lwf_tests.dir/tests/utf8_test.cpp.o
+[ 80%] Building CXX object CMakeFiles/lwf_tests.dir/tests/whisperfilter_test.cpp.o
+[ 81%] Building CXX object CMakeFiles/lwf_tests.dir/src/cli/Autostart.cpp.o
+[ 81%] Building CXX object CMakeFiles/lwf_tests.dir/src/cli/Doctor.cpp.o
+[ 82%] Building CXX object CMakeFiles/lwf_tests.dir/src/cli/ModelCommand.cpp.o
+[ 82%] Building CXX object CMakeFiles/lwf_tests.dir/src/cli/SetupFlow.cpp.o
+[ 83%] Building CXX object CMakeFiles/lwf_tests.dir/src/cli/StatusCommand.cpp.o
+[ 84%] Building CXX object CMakeFiles/lwf_tests.dir/src/cli/TriggerSocket.cpp.o
+[ 84%] Building CXX object CMakeFiles/lwf_tests.dir/tests/test_message_catalog.cpp.o
+[ 85%] Building CXX object CMakeFiles/lwf_tests.dir/tests/test_doctor.cpp.o
+[ 85%] Building CXX object CMakeFiles/lwf_tests.dir/tests/test_statsstore.cpp.o
+[ 86%] Building CXX object CMakeFiles/lwf_tests.dir/tests/test_status_report.cpp.o
+[ 87%] Building CXX object CMakeFiles/lwf_tests.dir/tests/test_cli_autostart.cpp.o
+[ 87%] Building CXX object CMakeFiles/lwf_tests.dir/tests/test_model_command.cpp.o
+[ 88%] Building CXX object CMakeFiles/lwf_tests.dir/tests/test_setup_flow.cpp.o
+[ 88%] Building CXX object CMakeFiles/lwf_tests.dir/tests/test_trigger_socket.cpp.o
+[ 89%] Building CXX object CMakeFiles/lwf_tests.dir/src/os/LinuxKeysym.cpp.o
+[ 90%] Building CXX object CMakeFiles/lwf_tests.dir/src/os/LinuxProcess.cpp.o
+[ 90%] Building CXX object CMakeFiles/lwf_tests.dir/src/os/LinuxNotifier.cpp.o
+[ 91%] Building CXX object CMakeFiles/lwf_tests.dir/src/os/LinuxHotkeyEvdev.cpp.o
+[ 91%] Building CXX object CMakeFiles/lwf_tests.dir/src/os/LinuxTextInjector.cpp.o
+[ 92%] Building CXX object CMakeFiles/lwf_tests.dir/src/os/SingleInstance.cpp.o
+[ 93%] Building CXX object CMakeFiles/lwf_tests.dir/src/ui/tui/SettingsMenuModel.cpp.o
+[ 93%] Building CXX object CMakeFiles/lwf_tests.dir/tests/test_linux_keysym.cpp.o
+[ 94%] Building CXX object CMakeFiles/lwf_tests.dir/tests/test_linux_process.cpp.o
+[ 94%] Building CXX object CMakeFiles/lwf_tests.dir/tests/test_linux_evdev.cpp.o
+[ 95%] Building CXX object CMakeFiles/lwf_tests.dir/tests/test_linux_hotkey_x11.cpp.o
+[ 96%] Building CXX object CMakeFiles/lwf_tests.dir/tests/test_linux_injector.cpp.o
+[ 96%] Building CXX object CMakeFiles/lwf_tests.dir/tests/test_linux_notifier.cpp.o
+[ 97%] Building CXX object CMakeFiles/lwf_tests.dir/tests/test_datadir_permissions.cpp.o
+[ 97%] Building CXX object CMakeFiles/lwf_tests.dir/tests/test_singleinstance.cpp.o
+[ 98%] Building CXX object CMakeFiles/lwf_tests.dir/tests/test_tui_model.cpp.o
+[100%] Linking CXX executable lwf_tests
+[100%] Built target lwf_tests
+=== suite under TSan ===
+100% tests passed out of 1
+
+Total Test time (real) =  17.34 sec
+=== daemon headless smoke under TSan (with trigger round-trips) ===
+ok: toggle queued
+ok: cancel queued
+ok: paste-last queued
+daemon exit: 0
+=== TSan report count (must be 0) ===
+TSan race reports total: 0
+=== Lane LE TSan acceptance: PASS ===

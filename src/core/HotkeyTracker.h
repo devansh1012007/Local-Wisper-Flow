@@ -17,6 +17,15 @@ struct RawKeyEvent {
 struct TrackerResult {
     std::vector<EngineEvent> events;
     bool swallow = false;
+    // REV-2 (P1-1 follow-up): true whenever this call reset a chord's state
+    // (the fully-matched release of a chord for ANY role, an in-progress
+    // chord draining to empty on release, or the stuck-key guard) - not only
+    // when a PttRelease event was emitted. X11 adapters key their
+    // chord-synthesis reset off this bit: the tracker forgot the chord's
+    // keys, so the synthesis must forget its previous-state mask too, or a
+    // non-PTT multi-key chord never matches again (the releases of the
+    // modifiers are never delivered to re-drive the delta).
+    bool chord_reset = false;
 };
 
 class HotkeyTracker {

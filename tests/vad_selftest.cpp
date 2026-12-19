@@ -4,6 +4,7 @@
 #include <cmath>
 #include <cstddef>
 #include <cstdint>
+#include <filesystem>
 #include <fstream>
 #include <iomanip>
 #include <iostream>
@@ -95,6 +96,19 @@ int CountSpeech(SileroVadProvider& vad, bool sine) {
 int main(int argc, char** argv) {
     const std::string model_path = argc > 1 ? argv[1] : "models/silero_vad.onnx";
     const std::string speech_path = argc > 2 ? argv[2] : "models/jfk.wav";
+
+    // UP-N8 (ctest registration): the model and the speech sample are
+    // runtime downloads (install_ubuntu_deps.sh), not build products. When
+    // either file is absent this tool exits 77, which ctest maps to "Not
+    // Run" via SKIP_RETURN_CODE on the vad-selftest test entry - an
+    // environment without the data files skips instead of failing.
+    for (const std::string* path : {&model_path, &speech_path}) {
+        std::error_code ec;
+        if (!std::filesystem::exists(*path, ec)) {
+            std::cout << "[selftest] SKIP (77): required file missing: " << *path << '\n';
+            return 77;
+        }
+    }
 
     float threshold = 0.6f;
     try {

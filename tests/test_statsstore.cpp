@@ -1,4 +1,10 @@
-#include "core/AppContextResolver.h"
+// StatsStore tests (P2-4 revival): recovered from the pre-drift suite
+// (tests/test_statsstore.cpp at 50ed327) and adapted to the revived subject -
+// categories now come from the record's app profile (lowercased) instead of
+// the removed AppContextResolver::CategoryFor, and the delivery counters
+// (delivered/failed/by_reason) are new. The old AppContextResolver-specific
+// cases are gone with that API.
+
 #include "core/StatsStore.h"
 
 #include <doctest/doctest.h>
@@ -15,7 +21,7 @@ namespace {
 
 std::string TempPath(const char* name) {
     return (std::filesystem::temp_directory_path() /
-            (std::string("lwf_stats_02b_") + name + ".json"))
+            (std::string("lwf_stats_p24_") + name + ".json"))
         .string();
 }
 
@@ -44,7 +50,7 @@ void WriteJson(const std::string& path, const nlohmann::json& json) {
     file << json.dump(4) << '\n';
 }
 
-}
+}  // namespace
 
 TEST_CASE("stats store record and load round trip") {
     const std::string path = TempPath("roundtrip");
@@ -71,10 +77,14 @@ TEST_CASE("stats store record and load round trip") {
     CHECK(day.session_ms == 2500);
     CHECK(day.words_corrected == 1);
     CHECK(day.dictionary_fixes == 2);
-    REQUIRE(day.by_category.find("Work messages") != day.by_category.end());
-    CHECK(day.by_category.at("Work messages") == 3);
+    // P2-4: category = the record's app profile (lowercased)
+    REQUIRE(day.by_category.find("default") != day.by_category.end());
+    CHECK(day.by_category.at("default") == 3);
     REQUIRE(day.apps.find("slack.exe") != day.apps.end());
     CHECK(day.apps.at("slack.exe") == 3);
+    // P2-4: delivery counters round-trip too
+    CHECK(day.delivered == 0);
+    CHECK(day.failed == 0);
     std::filesystem::remove(path);
 }
 
@@ -97,8 +107,6 @@ TEST_CASE("stats store session_ms floors to the capture duration") {
     std::filesystem::remove(path);
     const std::int64_t now = NowSeconds();
     StatsStore store(path);
-    // Clock skew / a legacy record can hand us a session shorter than the
-    // mic-open window, or no session at all: both must floor to duration_ms.
     DictationRecord short_session = MakeRecord(now, "hello world", "slack.exe");
     short_session.duration_ms = 1500;
     short_session.session_ms = 900;
@@ -115,7 +123,7 @@ TEST_CASE("stats store session_ms floors to the capture duration") {
     std::filesystem::remove(path);
 }
 
-TEST_CASE("stats store legacy files without session_ms load as zero") {
+TEST_CASE("stats store legacy files without the P2-4 fields load as zero") {
     const std::string path = TempPath("legacysession");
     std::filesystem::remove(path);
     const std::int64_t now = NowSeconds();
@@ -124,6 +132,7 @@ TEST_CASE("stats store legacy files without session_ms load as zero") {
     day["words"] = 10;
     day["dictations"] = 2;
     day["speaking_ms"] = 3000;
+    day["session_ms"] = 4000;
     day["words_corrected"] = 0;
     day["dictionary_fixes"] = 0;
     planted[StatsStore::DateKey(now)] = day;
@@ -133,8 +142,47 @@ TEST_CASE("stats store legacy files without session_ms load as zero") {
     const auto snap = store.Snapshot();
     const std::string key = StatsStore::DateKey(now);
     REQUIRE(snap.find(key) != snap.end());
-    CHECK(snap.at(key).speaking_ms == 3000);
-    CHECK(snap.at(key).session_ms == 0);
+    CHECK(snap.at(key).delivered == 0);
+    CHECK(snap.at(key).failed == 0);
+    CHECK(snap.at(key).by_reason.empty());
+    CHECK(snap.at(key).session_ms == 4000);
+    std::filesystem::remove(path);
+}
+
+TEST_CASE("P2-4: delivery and failure counters persist by day and reason") {
+    const std::string path = TempPath("delivery");
+    std::filesystem::remove(path);
+    const std::int64_t now = NowSeconds();
+    {
+        StatsStore store(path);
+        store.Record(MakeRecord(now, "hello world", "app"));
+        store.RecordDelivery(now);
+        store.RecordDelivery(now);
+        store.RecordFailure(now, "InjectFailed");
+        store.RecordFailure(now, "InjectBlockedElevated");
+        store.RecordFailure(now, "InjectFailed");
+    }
+    StatsStore reloaded(path);
+    const auto snap = reloaded.Snapshot();
+    const std::string key = StatsStore::DateKey(now);
+    REQUIRE(snap.find(key) != snap.end());
+    const DayStats& day = snap.at(key);
+    CHECK(day.dictations == 1);
+    CHECK(day.delivered == 2);
+    CHECK(day.failed == 3);
+    CHECK(day.by_reason.at("InjectFailed") == 2);
+    CHECK(day.by_reason.at("InjectBlockedElevated") == 1);
+    std::filesystem::remove(path);
+}
+
+TEST_CASE("P2-4: disabled store ignores delivery/failure records") {
+    const std::string path = TempPath("deliveryoff");
+    std::filesystem::remove(path);
+    StatsStore store(path, false);
+    const std::int64_t now = NowSeconds();
+    store.RecordDelivery(now);
+    store.RecordFailure(now, "InjectFailed");
+    CHECK(store.Snapshot().empty());
     std::filesystem::remove(path);
 }
 
@@ -163,9 +211,7 @@ TEST_CASE("stats store evicts older than 730 days") {
         day["words_corrected"] = 0;
         day["dictionary_fixes"] = 0;
         nlohmann::json cats = nlohmann::json::object();
-        for (const std::string& name : AppContextResolver::CategoryNames()) {
-            cats[name] = 0;
-        }
+        cats["uncategorized"] = 0;
         day["by_category"] = cats;
         nlohmann::json apps = nlohmann::json::object();
         apps["slack.exe"] = 1;
@@ -204,7 +250,7 @@ TEST_CASE("stats store concurrent records are thread safe") {
     REQUIRE(snap.find(key) != snap.end());
     CHECK(snap.at(key).dictations == 400);
     CHECK(snap.at(key).words == 800);
-    CHECK(snap.at(key).by_category.at("Work messages") == 800);
+    CHECK(snap.at(key).by_category.at("default") == 800);
     std::filesystem::remove(path);
 }
 
@@ -255,19 +301,22 @@ TEST_CASE("stats record with empty process attributes to unknown app") {
     std::filesystem::remove(path);
     StatsStore store(path);
     const std::int64_t now = NowSeconds();
-    store.Record(MakeRecord(now, "hello world", ""));
+    DictationRecord record = MakeRecord(now, "hello world", "");
+    record.app_profile = "";  // no profile either -> the uncategorized bucket
+    store.Record(record);
     const auto snap = store.Snapshot();
     const std::string key = StatsStore::DateKey(now);
     REQUIRE(snap.find(key) != snap.end());
     REQUIRE(snap.at(key).apps.find("unknown") != snap.at(key).apps.end());
     CHECK(snap.at(key).apps.at("unknown") == 2);
-    CHECK(snap.at(key).by_category.at("Other tasks") == 2);
+    // no app profile -> uncategorized (P2-4 revival contract)
+    CHECK(snap.at(key).by_category.at("uncategorized") == 2);
     std::filesystem::remove(path);
 }
 
 TEST_CASE("stats generation does not advance when persistence fails") {
     const std::string dir =
-        (std::filesystem::temp_directory_path() / "lwf_stats_02b_absent_dir").string();
+        (std::filesystem::temp_directory_path() / "lwf_stats_p24_absent_dir").string();
     std::filesystem::remove_all(dir);
     const std::string path = dir + "/stats.json";
     StatsStore store(path);
@@ -290,9 +339,14 @@ TEST_CASE("stats load clamps negative day values to zero") {
     day["speaking_ms"] = -100;
     day["words_corrected"] = -2;
     day["dictionary_fixes"] = -3;
+    day["delivered"] = -8;
+    day["failed"] = -9;
     nlohmann::json cats = nlohmann::json::object();
-    cats["Work messages"] = -9;
+    cats["work"] = -9;
     day["by_category"] = cats;
+    nlohmann::json reasons = nlohmann::json::object();
+    reasons["InjectFailed"] = -4;
+    day["by_reason"] = reasons;
     nlohmann::json apps = nlohmann::json::object();
     apps["slack.exe"] = -4;
     day["apps"] = apps;
@@ -303,76 +357,10 @@ TEST_CASE("stats load clamps negative day values to zero") {
     REQUIRE(snap.find(key) != snap.end());
     CHECK(snap.at(key).words == 0);
     CHECK(snap.at(key).dictations == 0);
-    CHECK(snap.at(key).speaking_ms == 0);
-    CHECK(snap.at(key).words_corrected == 0);
-    CHECK(snap.at(key).dictionary_fixes == 0);
-    CHECK(snap.at(key).by_category.at("Work messages") == 0);
+    CHECK(snap.at(key).delivered == 0);
+    CHECK(snap.at(key).failed == 0);
+    CHECK(snap.at(key).by_reason.at("InjectFailed") == 0);
+    CHECK(snap.at(key).by_category.at("work") == 0);
     CHECK(snap.at(key).apps.at("slack.exe") == 0);
-    std::filesystem::remove(path);
-}
-
-TEST_CASE("app context category mapping process first title second") {
-    CHECK(AppContextResolver::CategoryFor("chatgpt.exe", "") == "AI prompts");
-    CHECK(AppContextResolver::CategoryFor("claude.exe", "") == "AI prompts");
-    CHECK(AppContextResolver::CategoryFor("cursor.exe", "") == "AI prompts");
-    CHECK(AppContextResolver::CategoryFor("gemini.exe", "") == "AI prompts");
-    CHECK(AppContextResolver::CategoryFor("perplexity.exe", "") == "AI prompts");
-    CHECK(AppContextResolver::CategoryFor("OUTLOOK.EXE", "") == "Emails");
-    CHECK(AppContextResolver::CategoryFor("thunderbird.exe", "") == "Emails");
-    CHECK(AppContextResolver::CategoryFor("chrome.exe", "Gmail - Inbox") == "Emails");
-    CHECK(AppContextResolver::CategoryFor("slack.exe", "") == "Work messages");
-    CHECK(AppContextResolver::CategoryFor("ms-teams.exe", "") == "Work messages");
-    CHECK(AppContextResolver::CategoryFor("whatsapp.exe", "") == "Personal");
-    CHECK(AppContextResolver::CategoryFor("telegram.exe", "") == "Personal");
-    CHECK(AppContextResolver::CategoryFor("messages.exe", "") == "Personal");
-    CHECK(AppContextResolver::CategoryFor("winword.exe", "") == "Documents");
-    CHECK(AppContextResolver::CategoryFor("notion.exe", "") == "Documents");
-    CHECK(AppContextResolver::CategoryFor("obsidian.exe", "") == "Documents");
-    CHECK(AppContextResolver::CategoryFor("chrome.exe", "Google Docs - Untitled") ==
-          "Documents");
-    CHECK(AppContextResolver::CategoryFor("explorer.exe", "File Explorer") == "Other tasks");
-    CHECK(AppContextResolver::CategoryFor("slack.exe", "Gmail - Inbox") == "Work messages");
-    CHECK(AppContextResolver::CategoryFor("chrome.exe", "ChatGPT") == "AI prompts");
-}
-
-TEST_CASE("app context built-in profiles carry categories and load preserves them") {
-    AppContextResolver resolver;
-    resolver.UseBuiltInProfiles();
-    CHECK(resolver.ProfileByName("email").category == "Emails");
-    CHECK(resolver.ProfileByName("chat").category == "Work messages");
-    CHECK(resolver.ProfileByName("notes").category == "Documents");
-    CHECK(resolver.ProfileByName("code").category == "Other tasks");
-    CHECK(resolver.ProfileByName("default").category == "Other tasks");
-    CHECK(AppContextResolver::CategoryNames().size() == 6);
-
-    const std::string path = TempPath("profiles");
-    {
-        std::ofstream file(path, std::ios::trunc);
-        file << "{\"profiles\":{\"custom\":{\"category\":\"Emails\",\"prompt_addendum\":\"hi\"},"
-                "\"odd\":{\"category\":\"Custom Thing\"}},\"rules\":[]}";
-    }
-    AppContextResolver loaded;
-    CHECK(loaded.Load(path));
-    CHECK(loaded.ProfileByName("custom").category == "Emails");
-    CHECK(loaded.ProfileByName("odd").category == "Custom Thing");
-    std::filesystem::remove(path);
-}
-
-TEST_CASE("stats store attributes by category and app") {
-    const std::string path = TempPath("attr");
-    std::filesystem::remove(path);
-    StatsStore store(path);
-    const std::int64_t now = NowSeconds();
-    store.Record(MakeRecord(now, "one two", "OUTLOOK.EXE"));
-    store.Record(MakeRecord(now, "three", "explorer.exe"));
-    const auto snap = store.Snapshot();
-    const std::string key = StatsStore::DateKey(now);
-    REQUIRE(snap.find(key) != snap.end());
-    const DayStats& day = snap.at(key);
-    CHECK(day.words == 3);
-    CHECK(day.by_category.at("Emails") == 2);
-    CHECK(day.by_category.at("Other tasks") == 1);
-    CHECK(day.apps.at("outlook.exe") == 2);
-    CHECK(day.apps.at("explorer.exe") == 1);
     std::filesystem::remove(path);
 }

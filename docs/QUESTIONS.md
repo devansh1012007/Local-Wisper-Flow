@@ -50,3 +50,78 @@ evidence gathered so far.
    main never compiled SileroVadProvider into the app). The Windows main in
    this snapshot also never calls engine.Start() (the Linux daemon does);
    verify against the operator's newer main before merging.
+
+8. P1-14 ci.yml push blocked (re-tested 2026-12-19, still blocked): the
+   session PAT authenticates fine for normal pushes but lacks the `workflow`
+   scope, and GitHub refuses pushes that touch `.github/workflows/` without it
+   ("refusing to allow a Personal Access Token to create or update
+   workflow"). Re-tests: 2026-12-02 (session token, chore/wf-scope-probe
+   branch) and 2026-12-19 (fresh PAT, lane branch with the combined
+   P1-14+P0-1+UP-B4+TSan patch applied to ci.yml) - both refused with the
+   same error, so the blocker is confirmed current across sessions/tokens.
+   Consequence: the remote ci.yml keeps the old daemon smoke (fixed sleeps +
+   grep "daemon ready"), which false-fails CI on light builds ever since
+   P0-1 made the daemon log the honest "daemon degraded" state line; local
+   gates stay the proof of record until this lands. The complete workflow fix
+   is committed as a patch at docs/agent-ops/20261201-ubuntu-prod-l0/
+   ci-yml-p1-14-p0-1-upb4.patch and validated as YAML + against the real
+   headless binary locally. It bundles: P1-14 (pipefail via `shell: bash`,
+   `test -s build.log` before the G1 grep, poll-with-deadline daemon
+   smoke), the P0-1 follow-up (the smoke accepts the honest state line -
+   "daemon ready" OR "daemon degraded" per FR-12), and UP-B4 (the full
+   leg becomes two-phase like the Windows release pipeline: phase 1
+   tolerates only the expected ggml-closure link failure, phase 2
+   re-configures + builds + ctests). Needed from Devansh (pick one):
+   (a) provide a PAT with the `workflow` scope so the patch can be pushed,
+   (b) apply the patch on GitHub (edit ci.yml on the
+   linux/ubuntu-24.04-prod branch per the patch), or (c) approve leaving
+   it as a patch until merge time. The same constraint applies to the
+   planned ThreadSanitizer CI leg (P1-5) and the ONNX/VAD full-leg
+   additions (P1-15/UP-N8), which ship as patches with local evidence
+   until unblocked (see docs/agent-ops/20261202-ubuntu-prod-ld/
+   ci-yml-tsan-job.patch). The two-phase llama full-build shape itself is
+   now LOCAL evidence (docs/agent-ops/20261219-ubuntu-prod-le/full-build.txt).
+
+9. UP-B2 Windows release chain restore (decision recorded): the branch's C01
+   CMake rewrite was based on a pre-branding main snapshot and silently
+   dropped the whole Windows release chain from CMakeLists.txt, not just the
+   two target properties the plan named: OUTPUT_NAME EchoFlow,
+   WIN32_EXECUTABLE TRUE (LWF_CONSOLE option), the EchoFlow.rc generation
+   (assets/app.rc.in -> build/EchoFlow.rc + enable_language(RC) + target
+   sources), the MinGW static-link block (-static -static-libgcc
+   -static-libstdc++), NOMINMAX, and ten WIN32 target sources (FileDialogs +
+   pages/* + widgets/*) that main's MainWindow build requires. Decision:
+   restore all of it verbatim from origin/main (= the merge-base version;
+   main has not touched CMakeLists.txt since), rather than adapting
+   release.yml/package_windows.ps1/lwf.iss to a renamed console binary.
+   windows-2022 CI leg: DEFERRED to merge time - ci.yml edits are push-blocked
+   for this session anyway (QUESTIONS #8), and the honest G-W state stays
+   "pending: no Windows box in this environment" per AGENTS.md. Evidence:
+   docs/agent-ops/20261201-ubuntu-prod-l0/upb2-gates.txt (light build
+   green after the restore, EchoFlow.rc generated) and
+   upb2-cmakelists-diff-vs-main.patch (remaining diffs = deliberate Linux-port
+   restructures + the known UP-N7/D-9 orphan-test gap only).
+
+10. P1-7 ONNX Runtime pin needed from Devansh: the installer now verifies a
+   pinned SHA-256 before extracting the ONNX Runtime tarball and refuses an
+   unpinned download, but the pin variable is empty because
+   microsoft/onnxruntime publishes no checksum for v1.20.1 (no release entry
+   in the releases API, searched 2026-12-01) and this project's build sandbox
+   cannot reach github.com/microsoft/* at all (network-level 404 for the repo
+   itself, authenticated and unauthenticated, verified 2026-12-01), so the
+   hash cannot be computed there. Needed: on any machine that can reach the
+   URL, run
+       curl -fSL "https://github.com/microsoft/onnxruntime/releases/download/v1.20.1/onnxruntime-linux-x64-1.20.1.tgz" | sha256sum
+   and paste the value into ONNXRUNTIME_SHA256 in scripts/install_ubuntu_deps.sh
+   (plus the date + source in docs/UBUNTU_DEPS.md). The silero_vad.onnx pin is
+   already set (tag v6.3 URL, sha256 computed from the official repo on
+   2026-12-01; confirmation welcome, not required).
+
+11. D-8 default PTT binding (RESOLVED 2026-12-02, lane LB with P1-1): with modifier
+   synthesis landed, chords like Ctrl+Win actually work on X11, so the CODE
+   default stays "Ctrl+Win" (HotkeyBinding.cpp unchanged) per the plan's
+   preferred option. The shipped repo config.json already overrides it with
+   hotkey_code:165 (= Right Alt), which matches the spec 3.3 first-run
+   recommendation, so both surfaces are now honest: code default = functional
+   chord, shipped config = recommended single key. config.json handling was
+   deliberately not touched (packaging hygiene is another lane's file set).

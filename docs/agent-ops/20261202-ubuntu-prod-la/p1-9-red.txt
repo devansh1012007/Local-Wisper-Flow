@@ -1,0 +1,31 @@
+[doctest] doctest version is "2.4.12"
+[doctest] run with "--help" for options
+===============================================================================
+/home/z/my-project/wt-la/tests/test_datadir_permissions.cpp:56:
+TEST CASE:  data dir and daemon files are created private (P1-9, audit M5)
+
+/home/z/my-project/wt-la/tests/test_datadir_permissions.cpp:99: ERROR: CHECK( ModeOf(data_dir) == 0700 ) is NOT correct!
+  values: CHECK( 509 == 448 )
+
+/home/z/my-project/wt-la/tests/test_datadir_permissions.cpp:100: ERROR: CHECK( ModeOf(data_dir + "/logs") == 0700 ) is NOT correct!
+  values: CHECK( 509 == 448 )
+
+/home/z/my-project/wt-la/tests/test_datadir_permissions.cpp:101: ERROR: CHECK( ModeOf(data_dir + "/logs/lwf.log") == 0600 ) is NOT correct!
+  values: CHECK( 436 == 384 )
+
+/home/z/my-project/wt-la/tests/test_datadir_permissions.cpp:102: ERROR: CHECK( ModeOf(data_dir + "/history.jsonl") == 0600 ) is NOT correct!
+  values: CHECK( 436 == 384 )
+
+/home/z/my-project/wt-la/tests/test_datadir_permissions.cpp:103: ERROR: CHECK( ModeOf(data_dir + "/config.json") == 0600 ) is NOT correct!
+  values: CHECK( 436 == 384 )
+
+/home/z/my-project/wt-la/tests/test_datadir_permissions.cpp:104: ERROR: CHECK( ModeOf(data_dir + "/config.json.bak") == 0600 ) is NOT correct!
+  values: CHECK( 436 == 384 )
+
+/home/z/my-project/wt-la/tests/test_datadir_permissions.cpp:106: ERROR: CHECK( ModeOf(crash_path) == 0600 ) is NOT correct!
+  values: CHECK( 436 == 384 )
+
+===============================================================================
+[doctest] test cases:  1 | 0 passed | 1 failed | 273 skipped
+[doctest] assertions: 16 | 9 passed | 7 failed |
+[doctest] Status: FAILURE!

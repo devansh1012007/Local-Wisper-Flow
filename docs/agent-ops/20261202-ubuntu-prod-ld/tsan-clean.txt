@@ -1,0 +1,153 @@
+TSan-clean suite evidence (P1-5 acceptance) - LD follow-up card W1-LD3.
+Lane LD, branch lane/ld-tests-p1 @ c633715 + this commit, 2026-12-02.
+Sandbox: Debian trixie stand-in, 2 cores, g++ 14.2, cmake 4.5.1, kernel
+5.10, sysroot XTest/XInput/ncurses, headless. Predecessor baseline (same
+box, same build dir): docs/agent-ops/20261202-ubuntu-prod-ld/tsan-local.txt
+(3 unique races, all in LD-owned test fixtures, plus one TSan-only red
+case). LA lane's independent run confirming the two Fakes.h races:
+docs/agent-ops/20261202-ubuntu-prod-la/p1-5-tsan.txt.
+
+BUILD (build-tsan/, the predecessor's configured dir REUSED, no reconfigure)
+  cmake --build build-tsan -j2 --target lwf_tests local-wisper-flow
+  rc=0, zero warnings; rebuild covered all 10 test TUs that include Fakes.h
+  (test_appcontext/test_cleanup/test_engine/test_errors/test_linux_injector/
+  test_privacy/test_resilience/test_spoken/test_streaming/test_worker) plus
+  the link. Flags unchanged from the baseline (CMakeCache verified):
+  RelWithDebInfo, -fsanitize=thread -fPIE -g -O1 / -pie linker.
+  All runs: LD_LIBRARY_PATH=/home/z/my-project/.work/sysroot/
+  usr/lib/x86_64-linux-gnu, TSAN_OPTIONS="halt_on_error=0 exitcode=0
+  log_path=<abs prefix>" (log_path because ctest swallows passing tests'
+  stderr - see tsan-local.txt finding 2; exitcode, not exit_code - finding 1).
+
+WHAT WAS FIXED (test fixtures only - src/ untouched)
+1. tests/Fakes.h FakeClock: now_ms_ is now std::atomic<int64_t> (relaxed
+   load/fetch_add). Engine-thread NowMs() reads vs test-thread Advance()
+   writes are now synchronized; no call site changed shape.
+2. tests/Fakes.h FakeAudioCapture: buffer_ is private and guarded by a
+   mutex taken by Append()/GetRecordedAudio()/Start(); start_count/
+   stop_count/capturing are now atomics (same relaxed pattern; all existing
+   direct reads compile unchanged); new locked snapshot helpers
+   RecordedAudio()/RecordedSampleCount() for test-thread readout (the one
+   direct buffer.size() call site, test_engine.cpp:187, moved to the helper).
+   Fixes test-thread Append vs engine-thread GetRecordedAudio
+   (MaybeCommitStreamingSegment/TakeTail) and Start()'s clear.
+3. tests/test_linux_injector.cpp: new NotifierRecorder seam (mutex-guarded
+   std::vector<Command> + runner() lambda + calls() snapshot) replaces the
+   raw by-reference vector in both wayland-restore cases. The P1-6 restore
+   thread (LinuxTextInjector::RestoreClipboardLater -> LinuxNotifier::Notify
+   -> the injected runner) now appends under the lock while the test thread
+   reads a snapshot; no sleep-poll added, no assertion changed.
+4. tests/test_resilience.cpp LostCapture::lost is now std::atomic<bool>
+   (same shape as the FakeClock race: test-thread write "capture.lost =
+   true" vs engine-worker Tick()->DeviceLost() read in the one remaining
+   Start()ed case). Defensive: not in the reported baseline, but identical
+   race shape and a one-line fixture change.
+
+TSan-ONLY RED CASE tests/test_streaming.cpp:287 "segment failure falls back
+to one-shot transcription of the full buffer" - ROOT CAUSE and FIX
+  Root cause: with engine.Start() + the manual ProcessOne(0) drive loop,
+  Tick() runs on two threads at once. DictationEngine::
+  MaybeCommitStreamingSegment() (src/core/DictationEngine.cpp, LA-owned) is
+  a check-then-act over the atomics silence_start_samples_/
+  committed_samples_: a worker Tick that loaded silence_start before the
+  test thread's own Tick committed the same pause still passes the guards
+  with stale values and CommitSegment()s the SAME pause a second time, so
+  3 segments commit where the test (and the single-threaded semantics)
+  expect 2 - StreamedSegments()==3, stt.calls==4, fail_at never aligns with
+  the intended segment, nothing injected. Deterministic under TSan's
+  slowdown (baseline: 3/3 runs), green in the light build only by luck of
+  timing.
+  Fix (test-side only, per card): the case is now driven entirely through
+  ProcessOne() on the test thread (no engine.Start()), which makes the
+  commit sequence exactly deterministic: 2 qualifying pauses -> 2 commits,
+  commit 2 fails (fail_at=1) -> Finish() fails -> the engine falls back to
+  the one-shot full-buffer transcription -> "one-shot full text" injected.
+  ALL assertions kept verbatim (StreamedSegments()==2, stt.calls==3,
+  injected non-empty + exact text, FSM IDLE). No sleeps, no polling, no
+  weakened checks. A drive-loop note at the top of tests/test_streaming.cpp
+  documents the reasoning once.
+  Same treatment applied to the other exact-count streaming cases in
+  tests/test_streaming.cpp ("long utterance with a pause", "short utterance
+  never streams", "pause shorter than the configured threshold", "streaming
+  disabled keeps the one-shot path", "cancel during streaming") and to
+  test_resilience.cpp "one thousand dictations": those cases assert exact
+  counts / exact end-of-iteration IDLE state while a started worker can
+  steal posted events out of the queue (PopFor(20) races ProcessOne(0)) -
+  the "one thousand dictations" soak actually FAILED 2 of 3 mid-card TSan
+  runs this way ("fsm stuck in state 4 at iteration 119": the worker was
+  still mid-HandleEvent when the iteration checked; a stolen PttRelease can
+  also be consumed as a no-op while the worker is mid-HandlePress, wedging
+  the FSM in ARMED). All assertions unchanged; only the concurrent second
+  Tick/event driver was removed. The started-worker Run() loop KEEPS
+  coverage in test_resilience "mic lost during capturing" (Start() kept) and
+  tests/test_privacy.cpp (Start() kept - no order-sensitive assertions),
+  and every DictationEngine case still exercises the StreamingDictator's
+  own worker thread (spawned in the engine ctor).
+
+SUITE UNDER TSAN - 3 consecutive ctest runs + 1 direct run (all post-fix)
+  ctest --test-dir build-tsan  (TSAN_OPTIONS log_path per run, own prefix)
+    run 1: 100% tests passed, 12.53s
+    run 2: 100% tests passed, 12.58s
+    run 3: 100% tests passed, 12.68s
+  direct run (log_path=.../direct):
+    [doctest] test cases:   330 |   330 passed | 0 failed | 0 skipped
+    [doctest] assertions: 11143 | 11143 passed | 0 failed |
+    [doctest] Status: SUCCESS!
+
+  TSan race reports: ZERO. TSan creates log_path report files lazily and
+  only when a process actually has a report (verified in the baseline with a
+  clean program); after all 4 suite runs the report directories are EMPTY
+  (0 files, 0 "WARNING: ThreadSanitizer" lines) - count: 0 races, versus the
+  baseline's 8/8/7 reports (3 unique races). The baseline's red case now
+  passes under TSan with its original assertions.
+
+DAEMON HEADLESS SMOKE UNDER TSAN - 3 runs (poll-with-deadline, 200ms steps)
+  LWF_HOME=/home/z/my-project/.work/ld-tsan-clean-home (rm -rf before each
+  run), ./build-tsan/local-wisper-flow --daemon &, LD_LIBRARY_PATH set;
+  poll <home>/logs/lwf.log for "daemon (ready|degraded)"; kill -HUP, poll
+  "config reloaded"; kill -TERM, wait.
+    run 1: state line after 208ms, config reloaded after 207ms, exit 0
+    run 2: state line after 204ms, config reloaded after 204ms, exit 0
+    run 3: state line after 204ms, config reloaded after 204ms, exit 0
+  TSan reports from the daemon: 0 files, 0 warnings in all three runs.
+  3/3 OK, no flakes; both phases <= ~400ms wall under TSan.
+
+  Representative lwf.log (run 1):
+    [INFO] Local Wisper Flow daemon 0.1.0 starting, data dir /home/z/my-project/.work/ld-tsan-clean-home, session headless
+    [INFO] capabilities: x11_hotkey=0 evdev_hotkey=0 xtest_inject=1 tui=1 toasts=0
+    [WARN] built with LWF_BUILD_FULL=OFF: dictation needs a full build (see docs/UBUNTU_DEPS.md)
+    [WARN] notify-send not found; desktop toasts disabled (install libnotify-bin)
+    [ERROR] daemon degraded: no speech engine in this build (E-01); dictation unavailable - install the full package or rebuild with LWF_BUILD_FULL=ON (see docs/UBUNTU_DEPS.md)
+    [INFO] config reloaded
+    [INFO] shutdown complete
+
+  Same honest limit as the baseline: the light headless daemon never runs a
+  dictation cycle, so this smoke is a lifecycle sanity (start / SIGHUP
+  reload / clean SIGTERM exit under TSan), NOT proof of the P1-5 reload
+  races. For P1-5 acceptance to be TSan-proven the leg still needs
+  dictation traffic (full build with models, or a scripted active-engine
+  scenario) - LA/integrator note.
+
+FOR THE INTEGRATOR / LA LANE (src-side observation, NOT fixed here - src/ is
+out of this card's scope by instruction)
+  1. DictationEngine::MaybeCommitStreamingSegment() check-then-act over
+     silence_start_samples_/committed_samples_ can double-commit (or commit
+     from stale loads) when Tick() runs on two threads - i.e. whenever the
+     engine is Start()ed AND another thread calls ProcessOne()/Tick().
+     Today the engine is either Run()-driven (daemon) OR ProcessOne()-driven
+     (tests), so production is single-driver; but nothing in src/ enforces
+     that. Suggested LA follow-up: make the commit step effectively atomic
+     (e.g. compare-exchange on committed_samples_ / a tick mutex).
+  2. Same class for HandleEvent/HandlePress/HandleRelease: a started
+     worker can steal an event the driver thread is about to process and
+     the interleaved handler can observe a mid-transition FSM state
+     (observed as "fsm stuck" in the soak). Not reachable in the current
+     daemon (single Run() consumer), test-fixture-only exposure.
+  3. The TSan CI leg patch (c633715, ci-yml-tsan-job.patch) can now be
+     expected green on the suite axis: this tree is 0-race under TSan and
+     the previously-deterministic red case passes. The findings step greps
+     the log_path files; with zero reports it prints "TSan findings: none"
+     and exits 0 (validated against the real report dir shapes in the
+     baseline).
+
+POST-FIX GATES (light build): see tsan-fix-gates.txt in this directory.

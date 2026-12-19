@@ -1,6 +1,9 @@
 #pragma once
 
 #include "core/EngineTypes.h"
+#include "core/HotkeyBinding.h"
+
+#include <vector>
 
 class IHotkeyListener {
 public:
@@ -10,4 +13,11 @@ public:
     virtual void Stop() = 0;
     virtual bool PollEvent(EngineEvent& out) = 0;
     virtual void SetCancelArmed(bool armed) = 0;
+
+    // P1-8 (FR-16, UP-N10): swap the active bindings on a live listener.
+    // The Linux SIGHUP reload and the Windows ApplySettings path both call
+    // this (the X11 backend re-grabs on its next loop pass, evdev swaps
+    // its tracker bindings under its own lock). Default no-op so headless
+    // and test implementations stay valid.
+    virtual void UpdateBindings(std::vector<Binding> bindings) { (void)bindings; }
 };

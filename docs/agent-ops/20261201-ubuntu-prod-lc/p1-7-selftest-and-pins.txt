@@ -1,0 +1,23 @@
+Date: Tue Dec  1 21:28:10 UTC 2026
+Task: P1-7 installer trust (audit H11 + UP-N9)
+
+=== BEFORE (red, quoted from HEAD~ state of scripts/install_ubuntu_deps.sh) ===
+Line 32: ONNXRUNTIME_TARBALL="/tmp/onnxruntime-linux-x64-${ONNXRUNTIME_VERSION}.tgz"
+Lines 38-41: predictable /tmp path reused across runs; curl without any checksum;
+             tar -xzf straight into third_party - no verification of any kind.
+Line 50: SILERO_URL=.../raw/master/src/silero_vad/data/silero_vad.onnx (mutable ref).
+
+=== AFTER: self-test run ===
+self-test: OK
+SELFTEST_EXIT=0
+
+=== pin provenance ===
+silero_vad.onnx: tag-pinned URL https://github.com/snakers4/silero-vad/raw/v6.3/src/silero_vad/data/silero_vad.onnx
+  git blob f3aa68d990e039c19832edc9c04f79e473bf71b3 (identical to master, verified via API 2026-12-01)
+  sha256 f6f4407b41e05e277e7f5cfd9b9ae957b1dfe763c6076a934734c0b448e09b31 (computed from the
+  tag-pinned official repo URL on 2026-12-01; 2,204,103 bytes, matches the git blob size)
+ONNX Runtime 1.20.1 tarball: PIN PENDING OWNER ACTION.
+  microsoft/onnxruntime publishes no checksum (no release entry in the API for v1.20.1,
+  searched 2026-12-01); the build sandbox cannot reach github.com/microsoft/* at all
+  (network-level 404 for the repo itself, authenticated and not, 2026-12-01).
+  The installer REFUSES the download until ONNXRUNTIME_SHA256 is filled (QUESTIONS #10).

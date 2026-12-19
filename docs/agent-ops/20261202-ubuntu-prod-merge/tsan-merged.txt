@@ -1,0 +1,52 @@
+Wave 1.5 integration evidence: merged-tree (LA + LB + LD lanes + REV-2 repairs)
+ThreadSanitizer acceptance for P1-5/P1-8, run 2026-12-02 on the merged
+linux/ubuntu-24.04-prod tip (after REV-2 repair round 1, commit 997b4fb,
+suite 358/358 cases, 11394/11394 assertions on the light build).
+
+Environment: Debian trixie stand-in, g++ 14.2, -j2, sysroot headers for
+XTest/XInput/ncurses, Xvfb :96 for a live X11 hotkey backend. Build:
+cmake -DCMAKE_BUILD_TYPE=RelWithDebInfo
+      -DCMAKE_CXX_FLAGS="-fsanitize=thread -fPIE -g -O1"
+      -DCMAKE_EXE_LINKER_FLAGS="-fsanitize=thread -pie"
+Build completed with exactly 2 pre-existing -Wtsan notes in UiBus.cpp
+(std::atomic_thread_fence is not instrumented by TSan; no action).
+
+=== Suite under TSan (direct run, TSAN_OPTIONS=halt_on_error=0 exitcode=0 log_path=...) ===
+[doctest] test cases:   358 |   358 passed |  0 failed | 0 skipped
+[doctest] assertions: 11394 | 11394 passed |  0 failed |
+[doctest] Status: SUCCESS!
+TSan report files: 0. Files containing "WARNING: ThreadSanitizer": 0.
+
+=== Daemon headless smoke under TSan (Xvfb :96 live X11 backend) ===
+- state line after 204 ms:
+  [ERROR] daemon degraded: no speech engine in this build (E-01);
+  dictation unavailable - install the full package or rebuild with
+  LWF_BUILD_FULL=ON (see docs/UBUNTU_DEPS.md)
+  (honest readiness per FR-12/P0-1; the hotkey backend IS live on :96)
+- SIGHUP after the state line; reload observed after 204 ms:
+  [INFO] hotkey bindings reloaded (2 active)
+  [INFO] config reloaded (live: hotkey bindings, daemon_toasts,
+  inject_delay_ms, spoken_commands_aggressive, snippet_mode,
+  cleanup_enabled, dictation_enabled); restart-only keys NOT applied:
+  engine settings (min_hold_ms, max_recording_ms, hands_free_silence_ms,
+  streaming_*), sound_*, history_*, cleanup_min_words, cleanup_timeout_ms,
+  vad_threshold, model/stt paths
+  (FR-16 honest reload labeling; UpdateBindings re-grab on the live backend)
+- SIGTERM: exit code 0.
+- TSan report files from the daemon process: 0. Race warnings: 0.
+
+Verdict: zero data races on the suite AND on the daemon reload path with a
+live X11 hotkey backend, on the merged tree. The TSan CI leg patch
+(docs/agent-ops/20261202-ubuntu-prod-ld/ci-yml-tsan-job.patch) can be
+expected green on this tree; it stays a patch because workflow-file pushes
+are blocked for this session's PAT (QUESTIONS #8).
+
+=== Two-daemon single-instance check (merged tree, headless, 2026-12-02) ===
+- Daemon A: lock acquired, state line logged, stays up.
+- Daemon B (second start while A holds the lock): stdout
+  "Local Wisper Flow daemon is already running." +
+  lwf.log line "single-instance: another daemon holds the lock; exiting",
+  exit code 0 (real conflict; P1-10 tri-state).
+- Daemon A SIGTERM: exit 0.
+T04's single-instance half (matrix); the X11-grab-conflict half of T04
+stays pending (needs a real desktop grabber).

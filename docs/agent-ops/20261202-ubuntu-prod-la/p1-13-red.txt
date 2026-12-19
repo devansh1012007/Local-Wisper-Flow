@@ -1,0 +1,7 @@
+/home/z/my-project/wt-la/tests/test_linux_notifier.cpp:117:22: error: ‘class LinuxNotifier’ has no member named ‘WaitUntilIdleFor’
+/home/z/my-project/wt-la/tests/test_linux_notifier.cpp:134:22: error: ‘class LinuxNotifier’ has no member named ‘WaitUntilIdleFor’
+/home/z/my-project/wt-la/tests/test_linux_notifier.cpp:148:20: error: ‘class LinuxNotifier’ has no member named ‘NotifyStartCue’
+/home/z/my-project/wt-la/tests/test_linux_notifier.cpp:149:20: error: ‘class LinuxNotifier’ has no member named ‘NotifyStartCue’
+/home/z/my-project/wt-la/tests/test_linux_notifier.cpp:150:20: error: ‘class LinuxNotifier’ has no member named ‘NotifyStartCue’
+/home/z/my-project/wt-la/tests/test_linux_notifier.cpp:151:22: error: ‘class LinuxNotifier’ has no member named ‘WaitUntilIdleFor’
+--- red (compile, seam absent at HEAD):

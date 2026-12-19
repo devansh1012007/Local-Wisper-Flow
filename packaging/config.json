@@ -1,0 +1,10 @@
+{
+    "//": "Packaged default config (seeds the per-user data dir on first run via the exe-dir import in ConfigPath). Keys are the SettingsStore schema defaults unless overridden here. hotkey_code 165 = VK_RMENU (Windows Right Alt); hotkey_keysym 65514 = 0xffea = XK_Alt_R (Linux Right Alt) - the spec 3.3 first-run recommendation. Additive-only: keys unknown to the schema are preserved on save.",
+    "hotkey_code": 165,
+    "hotkey_keysym": 65514,
+    "whisper_model_path": "ggml-base.en.bin",
+    "vad_threshold": 0.6,
+    "llm_model_path": "",
+    "use_remote": false,
+    "remote_endpoint": "localhost:50051"
+}

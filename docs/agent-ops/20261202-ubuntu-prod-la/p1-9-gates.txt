@@ -1,0 +1,12 @@
+P1-9 gates (commit follows)
+- G1 incremental build -j2 after touch of all touched TUs: 0 warnings (p1-9 rebuild log; rc=0)
+- G2 ctest green; lwf_tests: test cases: 274 | 274 passed | 0 failed | 0 skipped
+  (one run had 1 failed assertion = documented known timing flake, did not
+  reproduce in the next two full runs; focused P1-9 case: 16/16 assertions)
+- G4 hygiene OK (rc=0); privacy check_no_network.sh OK (rc=0)
+- G3 zig pending (no zig on this box); G5 in suite (config v0 fixture)
+- red->green: red run at HEAD (p1-9-red.txt) failed all 7 mode assertions
+  (data dir 0775, files 0664); after the fix: 0700/0600 all asserted
+- test does NOT rely on the daemon umask(077) (harness umask stays 002):
+  the explicit chmods at each writer do the work, so the test also covers
+  the "pre-existing loose file from an earlier run" tightening case

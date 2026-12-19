@@ -1,0 +1,20 @@
+Date: Tue Dec  1 20:44:26 UTC 2026
+HEAD: (working tree: P0-4 + UP-B2 follow-up)
+
+=== G1 BUILD (-j2) ===
+0
+[ 97%] Built target lwf-bench
+[100%] Built target lwf-cloud-bench
+=== G2 CTEST ===
+100% tests passed out of 1
+
+Total Test time (real) =   1.23 sec
+=== G4 HYGIENE ===
+hygiene: OK
+=== PRIVACY ===
+no-network: OK
+=== SMOKE ===
+Local Wisper Flow core build: hotkey=165 model=ggml-base.en.bin stt_provider=local stt_consent=false
+SMOKE_EXIT=0
+ls: cannot access 'build/EchoFlow': No such file or directory
+build/local-wisper-flow

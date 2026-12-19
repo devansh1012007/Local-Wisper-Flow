@@ -9,6 +9,11 @@
 #include <fstream>
 #include <sstream>
 
+#ifndef _WIN32
+// P1-9 (audit M5): history.jsonl carries transcripts - it is user-private.
+#include <sys/stat.h>
+#endif
+
 HistoryStore::HistoryStore(std::string path, bool enabled, bool keep_raw, int max_entries,
                            int max_age_days)
     : path_(std::move(path)),
@@ -84,6 +89,9 @@ void HistoryStore::CompactLocked(std::int64_t now_seconds) {
         if (!tmp.is_open()) {
             return;
         }
+#ifndef _WIN32
+        ::chmod(tmp_path.c_str(), 0600);  // P1-9: survives the rename
+#endif
         for (const HistoryEntry& entry : entries_) {
             nlohmann::json json;
             json["ts"] = entry.timestamp;
@@ -124,6 +132,9 @@ void HistoryStore::Append(const HistoryEntry& entry) {
     if (!file.is_open()) {
         return;
     }
+#ifndef _WIN32
+    ::chmod(path_.c_str(), 0600);  // P1-9: enforced per append
+#endif
     nlohmann::json json;
     json["ts"] = entry.timestamp;
     json["text"] = entry.text;

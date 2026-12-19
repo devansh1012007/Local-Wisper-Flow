@@ -25,7 +25,7 @@ public:
     explicit SettingsStore(std::string path);
 
     void Load();
-    void Save();
+    bool Save();
 
     int GetInt(const std::string& key) const;
     double GetDouble(const std::string& key) const;

@@ -1,0 +1,14 @@
+      1 /home/z/my-project/wt-la/tests/test_singleinstance.cpp:94:33: error: ‘SingleInstanceResult’ has not been declared
+      1 /home/z/my-project/wt-la/tests/test_singleinstance.cpp:94:21: error: ‘class SingleInstance’ has no member named ‘Result’
+      1 /home/z/my-project/wt-la/tests/test_singleinstance.cpp:93:60: error: no matching function for call to ‘SingleInstance::SingleInstance(const std::string&, std::string)’
+      1 /home/z/my-project/wt-la/tests/test_singleinstance.cpp:83:33: error: ‘SingleInstanceResult’ has not been declared
+      1 /home/z/my-project/wt-la/tests/test_singleinstance.cpp:83:21: error: ‘class SingleInstance’ has no member named ‘Result’
+
+(first 6 distinct errors below; full log /tmp build rc=2)
+
+/home/z/my-project/wt-la/tests/test_singleinstance.cpp:68:58: error: no matching function for call to ‘SingleInstance::SingleInstance(const std::string&, std::string)’
+/home/z/my-project/wt-la/tests/test_singleinstance.cpp:69:21: error: ‘class SingleInstance’ has no member named ‘Result’
+/home/z/my-project/wt-la/tests/test_singleinstance.cpp:69:33: error: ‘SingleInstanceResult’ has not been declared
+/home/z/my-project/wt-la/tests/test_singleinstance.cpp:82:58: error: no matching function for call to ‘SingleInstance::SingleInstance(const std::string&, std::string)’
+/home/z/my-project/wt-la/tests/test_singleinstance.cpp:83:21: error: ‘class SingleInstance’ has no member named ‘Result’
+/home/z/my-project/wt-la/tests/test_singleinstance.cpp:83:33: error: ‘SingleInstanceResult’ has not been declared

@@ -8,6 +8,26 @@
 
 namespace {
 
+// P2-9 (FR-16): the keys the Linux daemon's SIGHUP reload applies live
+// (main.cpp reload block + UpdateBindings since P1-8). Mirrored here so the
+// TUI's [applies now]/[restart] labels stay honest without schema changes
+// (the schema's hot_apply describes the Windows apply path).
+const char* kLinuxLiveKeys[] = {
+    "hotkey_ptt",        "hotkey_handsfree", "hotkey_cancel",
+    "hotkey_command",   "hotkey_paste_last", "hotkey_keysym",
+    "daemon_toasts",    "inject_delay_ms",   "spoken_commands_aggressive",
+    "snippet_mode",     "cleanup_enabled",  "dictation_enabled",
+};
+
+bool IsLinuxLiveKey(const std::string& key) {
+    for (const char* live : kLinuxLiveKeys) {
+        if (key == live) {
+            return true;
+        }
+    }
+    return false;
+}
+
 // Curated grouping of the schema (plan C07: "TUI lists/persists every
 // editable config key"). Keys not listed anywhere land in "Advanced", and a
 // unit test proves group coverage == full schema coverage.
@@ -125,6 +145,7 @@ void SettingsMenuModel::RefreshItemRows() {
                 row.label = HumanizeKey(entry.key);
                 row.type = entry.type;
                 row.hot_apply = entry.hot_apply;
+                row.linux_applies_now = LinuxKeyAppliesOnReload(entry.key);
                 row.value = FormatValue(store_, entry);
                 item_rows_.push_back(std::move(row));
                 break;
@@ -165,6 +186,7 @@ bool SettingsMenuModel::ToggleBool(const ItemRow& row) {
     const bool value = !store_.GetBool(row.key);
     store_.SetBool(row.key, value);
     dirty_ = true;
+    MarkKeyDirty(row.key);
     status_ = row.label + ": " + (value ? "on" : "off");
     RefreshItemRows();
     return true;
@@ -186,6 +208,25 @@ void SettingsMenuModel::BeginEdit() {
 
 void SettingsMenuModel::SetEditorText(const std::string& text) {
     editor_draft_ = text;
+}
+
+void SettingsMenuModel::EditorInsertByte(char byte) {
+    editor_draft_ += byte;
+}
+
+bool SettingsMenuModel::EditorBackspaceChar() {
+    if (editor_draft_.empty()) {
+        return false;
+    }
+    // Remove one UTF-8 character: back up over continuation bytes (10xxxxxx)
+    // to the lead byte, then erase from there (audit L1: byte-wise pop_back
+    // used to shred multibyte characters).
+    std::size_t pos = editor_draft_.size() - 1;
+    while (pos > 0 && (static_cast<unsigned char>(editor_draft_[pos]) & 0xC0) == 0x80) {
+        --pos;
+    }
+    editor_draft_.erase(pos);
+    return true;
 }
 
 std::optional<std::string> SettingsMenuModel::CommitEditor() {
@@ -232,9 +273,12 @@ std::optional<std::string> SettingsMenuModel::CommitEditor() {
                 return std::string("bool keys toggle with Enter");
         }
     } catch (const std::exception&) {
+        // Invalid text for the type - the caller shows the returned error and
+        // the draft stays untouched.
         return std::string("invalid value for " + std::string(entry->key));
     }
     dirty_ = true;
+    MarkKeyDirty(entry->key);
     RefreshItemRows();
     page_ = Page::Items;
     return std::nullopt;
@@ -278,19 +322,70 @@ std::string SettingsMenuModel::Apply(Action action) {
         case Action::ReloadFromDisk:
             return "reload";
         case Action::Quit:
+            // P2-9 (FR-17): quitting with unsaved changes asks first. The
+            // first Quit arms the confirmation (any other action disarms
+            // it); the second Quit goes through.
+            if (dirty_ && !quit_armed_) {
+                quit_armed_ = true;
+                return "confirm-quit";
+            }
             return "quit";
     }
+    // Any navigation disarms a pending quit confirmation.
+    quit_armed_ = false;
     return status_;
 }
 
-void SettingsMenuModel::MarkSaved(bool persisted) {
-    if (persisted) {
-        dirty_ = false;
-        status_ = "saved; daemon reloaded";
-    } else {
-        status_ = "saved (no daemon running)";
-        dirty_ = false;
+std::string SettingsMenuModel::MarkSaved(bool saved, bool daemon_reloaded) {
+    if (!saved) {
+        // UP-N12: a failed save keeps the unsaved flag and says so.
+        status_ = "save failed; changes still unsaved";
+        return status_;
     }
+    const std::vector<std::string> restart_keys = ChangedRestartOnlyKeys();
+    dirty_keys_.clear();
+    dirty_ = false;
+    if (!daemon_reloaded) {
+        status_ = "saved (no daemon running; changes apply at next start)";
+        return status_;
+    }
+    if (restart_keys.empty()) {
+        status_ = "saved; daemon reloaded (all changed keys apply now)";
+        return status_;
+    }
+    // FR-16/E-15: name the keys that need the restart instead of the old
+    // blanket "daemon reloaded".
+    std::string joined;
+    for (std::size_t i = 0; i < restart_keys.size() && i < 4; ++i) {
+        if (i > 0) {
+            joined += ", ";
+        }
+        joined += restart_keys[i];
+    }
+    if (restart_keys.size() > 4) {
+        joined += " +" + std::to_string(restart_keys.size() - 4) + " more";
+    }
+    status_ = "saved; live keys reloaded; restart required for: " + joined + " (E-15)";
+    return status_;
+}
+
+std::vector<std::string> SettingsMenuModel::ChangedRestartOnlyKeys() const {
+    std::vector<std::string> keys;
+    for (const std::string& key : dirty_keys_) {
+        if (!LinuxKeyAppliesOnReload(key)) {
+            keys.push_back(key);
+        }
+    }
+    return keys;
+}
+
+bool SettingsMenuModel::LinuxKeyAppliesOnReload(const std::string& key) {
+    return IsLinuxLiveKey(key);
+}
+
+void SettingsMenuModel::MarkKeyDirty(const std::string& key) {
+    dirty_keys_.insert(key);
+    quit_armed_ = false;
 }
 
 std::string SettingsMenuModel::KeysymHint() const {

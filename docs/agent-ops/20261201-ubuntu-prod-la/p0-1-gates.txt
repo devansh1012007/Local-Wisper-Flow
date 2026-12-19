@@ -1,0 +1,31 @@
+Date: Tue Dec  1 21:30:13 UTC 2026
+Task: P0-1 + UP-N5 honest readiness (audit L3)
+
+=== RED (quoted from HEAD~ behavior, evidenced in docs/agent-ops/20261201-ubuntu-prod-l0/daemon-smoke-local.txt) ===
+At HEAD~ (light build, headless, no speech engine, no hotkey backend) the daemon logged:
+  [INFO] daemon ready: hold the hotkey and speak
+i.e. a build that can never transcribe claimed readiness (audit L3 / UP-N5 lie).
+
+=== G1 BUILD (-j2) ===
+0
+=== G2 CTEST ===
+100% tests passed out of 1
+
+Total Test time (real) =   6.52 sec
+=== G4 HYGIENE ===
+hygiene: OK
+=== PRIVACY ===
+no-network: OK
+
+=== GREEN: light headless daemon log after the fix ===
+TERM exit=0
+--- log ---
+2026-12-01 21:30:19 [INFO] Local Wisper Flow daemon 0.1.0 starting, data dir /tmp/tmp.ho7hEUkXLv, session headless
+2026-12-01 21:30:19 [INFO] capabilities: x11_hotkey=0 evdev_hotkey=0 xtest_inject=1 tui=1 toasts=0
+2026-12-01 21:30:19 [WARN] built with LWF_BUILD_FULL=OFF: dictation needs a full build (see docs/UBUNTU_DEPS.md)
+2026-12-01 21:30:19 [WARN] notify-send not found; desktop toasts disabled (install libnotify-bin)
+2026-12-01 21:30:19 [ERROR] daemon degraded: no speech engine in this build (E-01); dictation unavailable - install the full package or rebuild with LWF_BUILD_FULL=ON (see docs/UBUNTU_DEPS.md)
+2026-12-01 21:30:20 [INFO] shutdown complete
+--- assertions ---
+PASS: degraded line present
+PASS: no false ready claim

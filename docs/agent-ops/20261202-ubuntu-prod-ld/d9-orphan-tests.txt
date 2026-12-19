@@ -1,0 +1,144 @@
+D-9 orphan test disposition (UP-N7) — branch lane/ld-tests-p1, base 7e90695
+Date: 2026-12-02. Method: ls tests/*.cpp (74 files) vs the CMakeLists lwf_tests
+source list (39 test files + main.cpp compiled; vad_selftest.cpp is the
+standalone vad-selftest target) => 33 orphans. Each orphan was syntax-checked
+against HEAD (g++ -fsyntax-only, doctest/json include paths), trivially-fixable
+ones were fixed and link/run-checked against lwf_core (subject sources compiled
+into a scratch binary), and every candidate that compiled was executed.
+
+Totals: 11 WIRED (+64 cases: suite 266 -> 330, all green), 19 DELETED,
+3 LEFT UN-WIRED (recorded below; integrator decides).
+
+== WIRED (11 files; one CMakeLists line each + 7 subject sources) ==========
+tests/fsm_test.cpp              subject DictationFSM (lwf_core); 110 assertions pass
+tests/preroll_test.cpp          subject audio/PreRollBuffer.h (header-only); 17 pass
+tests/router_test.cpp           subject ProviderRouter (lwf_core); 6 pass
+tests/test_atomicfile.cpp       + subject src/core/AtomicFile.cpp; 19 pass
+tests/test_history_page.cpp     subjects HistoryStore (lwf_core) + header-inline
+                                ui/pages/HistoryPage.h helpers + source-text scan;
+                                22 pass (runs from source root per add_test)
+tests/test_insights.cpp         + subject src/core/InsightsModel.cpp; 29 pass
+tests/test_textdiff.cpp         + subject src/core/TextDiff.cpp; 80 pass
+tests/test_transformstore.cpp   + subject src/core/TransformStore.cpp; 186 pass
+tests/test_versioncheck.cpp    + subject src/core/VersionCheck.cpp; 46 pass
+tests/utf8_test.cpp             + subject src/core/Utf8.cpp; 23 pass
+tests/whisperfilter_test.cpp   + subject src/core/WhisperText.cpp; 16 pass
+Subject sources are compiled directly into lwf_tests (same pattern the target
+already uses for src/os/*.cpp), not into lwf_core — app link closure unchanged.
+
+== LEFT UN-WIRED (3 files, kept in place; wiring blocked on other lanes) ===
+tests/apppaths_test.cpp — compiles and 4/6 cases pass, but two cases fail
+  deterministically in the suite environment (WORKING_DIRECTORY = source root):
+  (1) "exe dir points at the running binary" expects the binary name
+      "lwf-tests"; the target is lwf_tests (renamed) — trivially fixable;
+  (2) "resolve config prefers LWF_HOME then data dir" fails AND CORRUPTS THE
+      TRACKED ROOT config.json: with LWF_HOME empty of a config,
+      ResolveConfigPath falls back to the CWD config.json (exe-dir seeding,
+      intentional per UP-N11), which exists in the source root, so the case
+      resolves "config.json" relative and then WRITES "{}" over the tracked
+      fixture. Wiring must wait for LE's UP-N11 untrack of the root
+      config.json (or an assertion re-encode decision).
+tests/test_chunked.cpp — compiles after a one-line doctest drift fix
+  (CHECK(a != b || c == d) needs outer parens; doctest forbids chained ||),
+  4/5 cases pass; "no word is cut in half across chunks" carries a from-birth
+  malformed assertion (part.front() != 'a' || part == "alpha ") that the
+  unchanged chunker (unchanged since 8e4945a, where the test was committed
+  orphaned) never satisfied: chunk 1 is "alpha beta ", word-aligned. The
+  case's intent holds (no word is cut in half); the encoding needs an author
+  decision (e.g. part == "alpha beta "), which would be a test change, not
+  drift — left un-wired for the integrator.
+tests/test_tone_volume_live.cpp — needs DictationEngine::SetSettings, which
+  does not exist at HEAD (UP-N10; LA's P1-5+P1-8 card adds the setter or
+  documents the restart set). 4 mechanical lwf_test:: qualification errors
+  are trivially fixable once the setter lands; assertions left intact.
+
+== DELETED (19 files, with reasons) ========================================
+tests/cleanup_test.cpp     superseded by tests/test_cleanup.cpp; after the
+                           Fakes.h include-case fix still 48 errors:
+                           DictationCleanup API drift (CleanupSettings,
+                           AcceptOutput removed).
+tests/config_test.cpp      superseded by tests/test_settings.cpp +
+                           tests/test_config_compat.cpp; ConfigManager API
+                           drift (CleanupEnabled/CleanupMinWords/MinHoldMs/
+                           HandsFreeSilenceMs moved to SettingsStore/
+                           EngineSettings).
+tests/dictionary_test.cpp  superseded by tests/test_dictionary.cpp;
+                           PersonalDictionary API drift (RemoveWord/
+                           PromptFragment/kPromptCharCap removed, entry
+                           format changed).
+tests/engine_test.cpp      superseded by tests/test_engine.cpp +
+                           EngineHarness.h; redefines the old local EngineEvent
+                           enum (now core/EngineEvent.h) and pre-namespace
+                           Fakes API.
+tests/test_apikeystore.cpp the ResolveApiKey(provider, store) free function
+                           was removed from the codebase (key resolution is
+                           inlined in main.cpp via ConsentGate::ApiKeyEnvFor);
+                           ~5 cases assert the removed API. The pure ApiKeyStore
+                           CRUD cases are recoverable from git history if LE
+                           wants them with the P2 CLI.
+tests/test_command.cpp     after the mechanical lwf:: namespace strip, 2 cases
+                           still require CommandModeController move-assignment,
+                           deleted by the current reference-member design;
+                           fixing = restructuring the harness (rewrite).
+tests/test_dictionarystore.cpp PersonalDictionary API drift (3-arg Enforce
+                           overload with fix-count out-param removed, Reload
+                           -> Load); repairing requires dropping the fix-count
+                           assertions (weakening). DictionaryStore itself is
+                           left with no test (dead on Linux; LE's P2-4/P2-9
+                           can resurrect coverage).
+tests/test_dictionary_page.cpp Windows-only UI subject (ui/pages/
+                           DictionaryPage) — header does not compile on Linux.
+tests/test_insights_page.cpp constructs a live StatsStore; subject
+                           StatsStore.cpp does not compile at HEAD (below) —
+                           cannot link. Revisit with LE's P2-4 revival.
+tests/test_main.cpp        leftover duplicate doctest main; collides with
+                           tests/main.cpp at link time.
+tests/test_openrouter.cpp  subject src/llm/OpenRouterModels.cpp calls the
+                           removed IHttpTransport::Get — the subject itself is
+                           broken/dead at HEAD (only the cloud STT transport
+                           Post remains); provider half compiles but the
+                           models-fetch case cannot link.
+tests/test_profiles_page.cpp Windows-only UI subject; header references the
+                           removed AppContextResolver::CategoryNames.
+tests/test_snippets_page.cpp Windows-only UI subject; header does not compile
+                           on Linux.
+tests/test_snippetstore_v2.cpp SnippetStore API drift (Entry::id, Validate
+                           removed); superseded by tests/test_snippets.cpp.
+tests/test_statsstore.cpp  subject src/core/StatsStore.cpp does not compile at
+                           HEAD: it calls the removed
+                           AppContextResolver::CategoryNames/CategoryFor
+                           ("dead but complete" per plan 1.5 — in fact dead
+                           AND drifted). P2-4 (LE) must revive subject+test
+                           together; both stay recoverable in git history.
+tests/test_transform_runflow.cpp 175 errors: pre-namespace EngineHarness +
+                           depends on the broken StatsStore/TransformStore
+                           combination; flows are covered by test_transform.cpp
+                           and the engine suite.
+tests/test_transforms_page.cpp Windows-only UI subject.
+tests/transform_test.cpp   superseded by tests/test_transform.cpp;
+                           TransformManager API drift (HasTransform/Post
+                           removed, ctor signature changed).
+tests/vadgate_test.cpp     subject core/VadGate.h is dead and does NOT compile
+                           at HEAD (calls removed IVadProvider::Reset;
+                           nothing in src/ includes VadGate.h — VAD gating
+                           lives in DictationEngine). Plan D-9 named "VAD
+                           gate" as a wire-in example; at HEAD the subject is
+                           broken, so this is recorded for the integrator
+                           instead.
+
+== Notes for the integrator =================================================
+1. apppaths_test and test_tone_volume_live are the two "wire when the other
+   lane lands" files (LE UP-N11 untrack; LA UP-N10 SetSettings setter). Both
+   keep their assertions intact.
+2. StatsStore.cpp + ProfilesPage.h (Windows-only build) share the same broken
+   dependency on removed AppContextResolver::CategoryNames — G-W will stay red
+   until that is reconciled (ProfilesPage is compiled only under WIN32, so
+   nothing on Linux notices).
+3. Gates at this commit: G1 rebuild 0 new warnings (only the doctest FetchContent
+   CMake deprecation notice from _deps), G2 ctest green (330 cases / 11143
+   assertions), G4 hygiene OK, privacy (check_no_network) OK, G5 in-suite
+   (config v0 compat green), G3 zig pending (no zig in sandbox). Suite runtime
+   ~6.4s (was ~8s at 266 cases; -j2 box).
+4. Known fixture wart re-confirmed while running the suite: the tracked root
+   config.json / transforms_test_tmp.json get touched by test runs from the
+   source root (restored before committing) — UP-N11 (LE) untracks them.

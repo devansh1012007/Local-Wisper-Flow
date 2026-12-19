@@ -1,0 +1,14 @@
+LWF_HOME=/tmp/tmp.sSVlvErLnj
+PID=3512
+ready after 200ms
+reloaded after 400ms
+daemon exit code: 0
+daemon headless smoke: OK
+=== LOG CONTENT ===
+2026-12-01 19:56:11 [INFO] Local Wisper Flow daemon 0.1.0 starting, data dir /tmp/tmp.sSVlvErLnj, session headless
+2026-12-01 19:56:11 [INFO] capabilities: x11_hotkey=0 evdev_hotkey=0 xtest_inject=1 tui=1 toasts=0
+2026-12-01 19:56:11 [WARN] built with LWF_BUILD_FULL=OFF: dictation needs a full build (see docs/UBUNTU_DEPS.md)
+2026-12-01 19:56:11 [WARN] notify-send not found; desktop toasts disabled (install libnotify-bin)
+2026-12-01 19:56:11 [INFO] daemon ready: hold the hotkey and speak
+2026-12-01 19:56:11 [INFO] config reloaded
+2026-12-01 19:56:12 [INFO] shutdown complete

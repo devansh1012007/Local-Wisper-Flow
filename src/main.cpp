@@ -115,6 +115,11 @@ public:
 
     void RecordHistory(const HistoryEntry& entry) { history_.Append(entry); }
 
+    // P0-5 (audit H4): same hook as the Linux bridge - the engine reports
+    // every completed dictation before injection; history is the no-silent-
+    // loss safety net (FR-10). Appends are gated by the store itself.
+    void OnDictationResult(const HistoryEntry& entry) override { history_.Append(entry); }
+
 private:
     AttentionBox& attention_;
     WindowsTray& tray_;
@@ -702,6 +707,13 @@ int main() {
 #include "os/LinuxPlatform.h"
 #include "os/LinuxTextInjector.h"
 #include "os/SingleInstance.h"
+#include "cli/Autostart.h"
+#include "cli/Doctor.h"
+#include "cli/ModelCommand.h"
+#include "cli/SetupFlow.h"
+#include "cli/StatusCommand.h"
+#include "cli/TriggerSocket.h"
+#include "core/StatsStore.h"
 #ifdef LWF_HAVE_CURSES
 #include "ui/tui/TuiApp.h"
 #endif
@@ -721,6 +733,7 @@ int main() {
 #include <optional>
 #include <stdexcept>
 #include <string>
+#include <sys/stat.h>
 #include <thread>
 #include <vector>
 
@@ -749,8 +762,12 @@ void InstallSignalHandlers() {
     ::sigaction(SIGINT, &action, nullptr);
     ::sigaction(SIGTERM, &action, nullptr);
     ::sigaction(SIGHUP, &action, nullptr);
-    // A dead wl-copy/xclip child must not take the daemon down.
-    ::signal(SIGCHLD, SIG_IGN);
+    // P0-2 (audit C1): do NOT set SIGCHLD to SIG_IGN here. Children
+    // (notify-send, wl-copy/xclip) are spawned via LinuxProcess::Run, which
+    // reaps in every path and additionally holds a reaping disposition over
+    // its fork+wait window; a global SIG_IGN used to make Run's waitpid fail
+    // with ECHILD so every child - every toast, every Wayland clipboard
+    // write - reported failure.
 }
 
 // Light builds (LWF_BUILD_FULL=OFF) still run the daemon loop, but capture
@@ -789,9 +806,8 @@ private:
 // transitions, keep history.
 class DaemonBridge final : public IEngineSink {
 public:
-    DaemonBridge(LinuxNotifier& notifier, HistoryStore& history,
-                 const SettingsStore& settings)
-        : notifier_(notifier), history_(history), settings_(settings) {}
+    DaemonBridge(LinuxNotifier& notifier, HistoryStore& history, StatsStore& stats)
+        : notifier_(notifier), history_(history), stats_(stats) {}
 
     void OnStatus(const std::string& message) override {
         lwf::Log::Info("engine: " + message);
@@ -800,18 +816,47 @@ public:
     void OnError(ErrorCode code, const std::string& detail) override {
         lwf::Log::Error(std::string(ToString(code)) + ": " + detail);
         notifier_.NotifyError(code, detail);
+        // P2-4 (FR-14): an injection failure right after a reported result
+        // counts as a failed delivery, with the reason. OnDictationResult
+        // runs on this same engine thread, so the pending flag is sound.
+        if (result_pending_ && (code == ErrorCode::InjectFailed ||
+                                code == ErrorCode::InjectBlockedElevated ||
+                                code == ErrorCode::ClipboardBusy)) {
+            stats_.RecordFailure(0, ToString(code));
+            result_pending_ = false;
+        }
     }
 
-    void RecordHistory(const HistoryEntry& entry) {
-        if (settings_.GetBool("history_enabled")) {
-            history_.Append(entry);
-        }
+    // P0-5 (audit H4): the engine calls this before injection, so the
+    // transcript survives an injection failure. HistoryStore::Append is
+    // the single authority for the history_enabled gate (the daemon passes
+    // the setting into the store at construction); the double gate that
+    // used to live here is collapsed.
+    void OnDictationResult(const HistoryEntry& entry) override {
+        history_.Append(entry);
+        stats_.Record([&] {
+            DictationRecord record;
+            record.timestamp_local = entry.timestamp / 1000;
+            record.duration_ms = entry.duration_ms;
+            record.session_ms = entry.duration_ms;
+            record.final_text = entry.text;
+            record.raw_text = entry.raw;
+            return record;
+        }());
+        result_pending_ = true;
+    }
+
+    // P2-4 (FR-14): the structured delivery signal - see DictationEngine.
+    void OnDictationInjected() override {
+        stats_.RecordDelivery(0);
+        result_pending_ = false;
     }
 
 private:
     LinuxNotifier& notifier_;
     HistoryStore& history_;
-    const SettingsStore& settings_;
+    StatsStore& stats_;
+    bool result_pending_ = false;
 };
 
 void PrintBanner(ConfigManager& config) {
@@ -823,31 +868,39 @@ void PrintBanner(ConfigManager& config) {
 }
 
 std::string ConfigPath(const std::string& data_dir) {
-    // First run: import a config.json sitting next to the binary, mirroring
-    // the Windows bootstrap.
-    const std::string config_path = data_dir + "/config.json";
-    if (!std::filesystem::exists(config_path)) {
-        const std::string exe_side = GetExeDir() + "/config.json";
-        std::error_code import_ec;
-        if (std::filesystem::exists(exe_side)) {
-            std::filesystem::copy_file(exe_side, config_path,
-                                       std::filesystem::copy_options::overwrite_existing,
-                                       import_ec);
-        }
-    }
-    return config_path;
+    // P2: shared seeding (exe-dir defaults import) moved into
+    // os/DataDir.cpp so every CLI subcommand seeds identically.
+    return ConfigPathWithSeeding(data_dir);
 }
 
 int RunDaemon() {
-    SingleInstance instance("localwisperflow-daemon");
-    if (!instance.IsFirstInstance()) {
-        std::cout << "Local Wisper Flow daemon is already running." << std::endl;
-        return 0;
-    }
-
     const std::string data_dir = GetDataDir();
     const std::string logs_dir = data_dir + "/logs";
     lwf::Log::Init(logs_dir);
+
+    // P1-10 (audit M9): tri-state single-instance gate. A real conflict
+    // (another live daemon holds the flock) exits 0 like before; a lock
+    // that cannot be OPENED (missing dir, permissions, symlink at the lock
+    // path) is an error and exits 1 - it must not masquerade as "already
+    // running". The lock file lives under $XDG_RUNTIME_DIR or the
+    // per-user data dir, never /tmp. The log is initialized first so all
+    // three outcomes leave a distinct line in lwf.log.
+    SingleInstance instance("localwisperflow-daemon");
+    switch (instance.Result()) {
+        case SingleInstanceResult::Conflict:
+            lwf::Log::Info("single-instance: another daemon holds the lock; exiting");
+            std::cout << "Local Wisper Flow daemon is already running." << std::endl;
+            return 0;
+        case SingleInstanceResult::Error:
+            lwf::Log::Error("single-instance: daemon lock could not be opened; exiting");
+            std::cout << "Local Wisper Flow daemon lock could not be opened (see " << logs_dir
+                      << "/lwf.log)." << std::endl;
+            return 1;
+        case SingleInstanceResult::Ok:
+            lwf::Log::Info("single-instance: daemon lock acquired");
+            break;
+    }
+
     lwf::Log::Info(std::string("Local Wisper Flow daemon ") + lwf::AppVersion() +
                    " starting, data dir " + data_dir + ", session " +
                    lwf::linuxplatform::ToString(lwf::linuxplatform::DetectSession()));
@@ -970,7 +1023,10 @@ int RunDaemon() {
                          config.Store().GetBool("keep_raw_in_history"),
                          config.Store().GetInt("history_max_entries"),
                          config.Store().GetInt("history_max_age_days"));
-    DaemonBridge bridge(notifier, history, config.Store());
+    // P2-4 (FR-14): local-only usage counters (words and delivery outcomes,
+    // never transcripts - the file stays stats.json under the 0700 data dir).
+    StatsStore stats(data_dir + "/stats.json");
+    DaemonBridge bridge(notifier, history, stats);
 
     const std::string unseen_crash = lwf::CrashReporter::FindUnseenCrash(logs_dir);
     if (!unseen_crash.empty()) {
@@ -1014,22 +1070,83 @@ int RunDaemon() {
         lwf::linuxplatform::CreateHotkeyListener(config.Store());
     engine.Start();
 
-    notifier.Notify("Dictation daemon", "ready - press the hotkey and speak", 3000,
-                    LinuxNotifier::Urgency::Low);
-    lwf::Log::Info("daemon ready: hold the hotkey and speak");
+    // P2-7 (FR-05 fallback 3): the trigger socket lets a desktop shortcut
+    // drive the daemon (toggle/cancel/paste-last) on sessions where a
+    // global hotkey is unavailable (Wayland default). Best effort: the
+    // daemon stays up without it when the path is unusable.
+    lwf::cli::trigger::Server trigger_server;
+    trigger_server.Start();
+
+    // P0-1 (audit L3 + UP-N5, FR-12): honest readiness. The daemon may say
+    // "ready" only when a hotkey backend exists AND the speech engine is
+    // available; otherwise it reports the first missing piece and never
+    // claims readiness. The old unconditional "daemon ready" made a light
+    // build look healthy while it could never transcribe.
+    bool engine_available = false;
+#ifdef LWF_BUILD_FULL
+    engine_available = local_stt != nullptr;
+#endif
+    if (!engine_available) {
+        notifier.NotifyError(ErrorCode::EngineUnavailable, "");
+        lwf::Log::Error("daemon degraded: no speech engine in this build (E-01); "
+                        "dictation unavailable - install the full package or rebuild "
+                        "with LWF_BUILD_FULL=ON (see docs/UBUNTU_DEPS.md)");
+    } else if (hotkey == nullptr) {
+        notifier.Notify("Dictation daemon",
+                        "no global hotkey in this session - dictation unavailable",
+                        6000, LinuxNotifier::Urgency::Normal);
+        lwf::Log::Error("daemon degraded: no hotkey backend in this session (X11 "
+                        "grab unavailable and evdev opt-in off); dictation "
+                        "unavailable");
+    } else {
+        notifier.Notify("Dictation daemon", "ready - press the hotkey and speak", 3000,
+                        LinuxNotifier::Urgency::Low);
+        lwf::Log::Info("daemon ready: hold the hotkey and speak");
+    }
 
     State previous_state = State::IDLE;
     while (!g_quit_requested) {
         if (g_reload_requested) {
             g_reload_requested = 0;
             config.Reload();
+            // P1-5 (audit M2): this block runs on the main thread while the
+            // engine thread reads the same knobs inside TextPipeline /
+            // LinuxTextInjector. Every setter below is now race-safe:
+            // notifier enabled_ went atomic with P1-13, spoken aggressive_,
+            // cleanup enabled_ and injector inject_delay_ms_ are atomic
+            // scalars, and the snippet mode swaps a copy-on-write
+            // shared_ptr under a small mutex (std::string move-assign was a
+            // torn-read hazard).
             notifier.SetEnabled(config.Store().GetBool("daemon_toasts"));
             injector->SetInjectDelayMs(config.Store().GetInt("inject_delay_ms"));
             spoken.SetAggressive(config.Store().GetBool("spoken_commands_aggressive"));
             snippets.SetMode(config.Store().GetString("snippet_mode"));
             cleanup.SetEnabled(cleanup_llm_available &&
                                config.Store().GetBool("cleanup_enabled"));
-            lwf::Log::Info("config reloaded");
+            // P1-8 (FR-16, UP-N10): apply the hotkey binding immediately -
+            // the X11 backend re-grabs on its next loop pass and the evdev
+            // backend swaps its tracker bindings under its own lock, so a
+            // changed hotkey takes effect without a restart.
+            if (hotkey != nullptr) {
+                const std::vector<Binding> reloaded =
+                    lwf::linuxplatform::LoadBindingsLinux(config.Store());
+                hotkey->UpdateBindings(reloaded);
+                lwf::Log::Info("hotkey bindings reloaded (" +
+                               std::to_string(reloaded.size()) + " active)");
+            }
+            // Honest scope (FR-16): what a reload does NOT touch. These
+            // keys stay flagged hot_apply=true in the schema; flipping
+            // them is a TUI/label change deferred to LE (SettingsMenuModel
+            // owns the "daemon reloaded" claim) - the restart set is
+            // documented in docs/PROGRESS.md (P1-5 + P1-8 row).
+            lwf::Log::Info(
+                "config reloaded (live: hotkey bindings, daemon_toasts, "
+                "inject_delay_ms, spoken_commands_aggressive, snippet_mode, "
+                "cleanup_enabled, dictation_enabled); restart-only keys NOT "
+                "applied: engine settings (min_hold_ms, max_recording_ms, "
+                "hands_free_silence_ms, streaming_*), sound_*, history_*, "
+                "cleanup_min_words, cleanup_timeout_ms, vad_threshold, "
+                "model/stt paths");
         }
 
         EngineEvent event;
@@ -1041,13 +1158,41 @@ int RunDaemon() {
             }
         }
 
+        // P2-7: socket commands join the same engine event stream the
+        // hotkey feeds - posted from THIS thread, so the engine sees them
+        // in order and nothing new needs to be thread-safe.
+        lwf::cli::trigger::Command trigger_command;
+        if (trigger_server.PollCommand(trigger_command)) {
+            const State state = fsm.GetCurrentState();
+            switch (trigger_command) {
+                case lwf::cli::trigger::Command::Toggle:
+                    if (state == State::CAPTURING || state == State::ARMED) {
+                        engine.PostEvent(EngineEventType::PttRelease);
+                        lwf::Log::Info("trigger: toggle -> stop and transcribe");
+                    } else {
+                        engine.PostEvent(EngineEventType::PttPress);
+                        lwf::Log::Info("trigger: toggle -> start hands-free capture");
+                    }
+                    break;
+                case lwf::cli::trigger::Command::Cancel:
+                    engine.PostEvent(EngineEventType::Cancel);
+                    lwf::Log::Info("trigger: cancel");
+                    break;
+                case lwf::cli::trigger::Command::PasteLast:
+                    engine.PostEvent(EngineEventType::PasteLast);
+                    lwf::Log::Info("trigger: paste-last");
+                    break;
+            }
+        }
+
         const State state = fsm.GetCurrentState();
         if (hotkey != nullptr) {
             hotkey->SetCancelArmed(state == State::CAPTURING || state == State::TRANSCRIBING);
         }
         if (state == State::CAPTURING && previous_state != State::CAPTURING) {
-            notifier.Notify("Listening...", "release the hotkey to transcribe", 2000,
-                            LinuxNotifier::Urgency::Low);
+            // Start cue: at most one per 2 s (P1-13, spec 3.6).
+            notifier.NotifyStartCue("Listening...", "release the hotkey to transcribe", 2000,
+                                    LinuxNotifier::Urgency::Low);
         }
         if (state == State::IDLE && previous_state == State::EMITTING) {
             notifier.Notify("Done", "text was pasted", 2000, LinuxNotifier::Urgency::Low);
@@ -1061,6 +1206,7 @@ int RunDaemon() {
     if (hotkey != nullptr) {
         hotkey->Stop();
     }
+    trigger_server.Stop();
     lwf::Log::Info("shutdown complete");
     return 0;
 }
@@ -1090,7 +1236,80 @@ int RunInteractive() {
 }  // namespace
 
 int main(int argc, char** argv) {
+    // P1-9 (audit M5): everything the daemon creates under the user's data
+    // dir - history with transcripts, logs, config, crash reports - is
+    // private. umask(077) makes every created file 0600 and dir 0700 no
+    // matter what umask the launcher (autostart, systemd --user, a shell)
+    // brought; the writers additionally chmod explicitly so pre-existing
+    // files from a more permissive run are tightened too. First statement:
+    // before any data-dir or file creation in any mode.
+    ::umask(077);
     try {
+        // P2 command surface (spec 3.2): subcommands first; the legacy
+        // flags (--daemon/--smoke/--version/--help/--trigger) follow.
+        if (argc >= 2) {
+            const std::string first = argv[1];
+            if (first == "doctor") {
+                return lwf::cli::DoctorMain();
+            }
+            if (first == "status") {
+                return lwf::cli::StatusMain();
+            }
+            if (first == "report") {
+                std::string out_path;
+                for (int i = 2; i + 1 < argc; ++i) {
+                    if (std::string(argv[i]) == "--out") {
+                        out_path = argv[i + 1];
+                    }
+                }
+                return lwf::cli::ReportMain(out_path);
+            }
+            if (first == "setup") {
+                return lwf::cli::setup::SetupMain();
+            }
+            if (first == "model" && argc >= 3) {
+                const std::string action = argv[2];
+                if (action == "list") {
+                    return lwf::cli::model::ListMain();
+                }
+                if (action == "install" && argc >= 4) {
+                    bool assume_yes = false;
+                    for (int i = 4; i < argc; ++i) {
+                        if (std::string(argv[i]) == "--yes") {
+                            assume_yes = true;
+                        }
+                    }
+                    return lwf::cli::model::InstallMain(argv[3], assume_yes);
+                }
+                if (action == "remove" && argc >= 4) {
+                    return lwf::cli::model::RemoveMain(argv[3]);
+                }
+                std::cerr << "usage: local-wisper-flow model install|list|remove [name]"
+                          << std::endl;
+                return 2;
+            }
+            if (first == "autostart") {
+                const std::string action = argc >= 3 ? argv[2] : "status";
+                if (action == "enable") {
+                    const lwf::cli::autostart::Result r = lwf::cli::autostart::Enable("");
+                    std::cout << r.detail << std::endl;
+                    return r.kind == lwf::cli::autostart::Kind::Error ? 1 : 0;
+                }
+                if (action == "disable") {
+                    const lwf::cli::autostart::Result r = lwf::cli::autostart::Disable();
+                    std::cout << r.detail << std::endl;
+                    return r.kind == lwf::cli::autostart::Kind::Error ? 1 : 0;
+                }
+                if (action == "status") {
+                    const lwf::cli::autostart::Result r = lwf::cli::autostart::Status();
+                    std::cout << r.detail << std::endl;
+                    return r.kind == lwf::cli::autostart::Kind::Error ? 1 : 0;
+                }
+                std::cerr << "usage: local-wisper-flow autostart enable|disable|status"
+                          << std::endl;
+                return 2;
+            }
+        }
         bool daemon = false;
         bool smoke = false;
         for (int i = 1; i < argc; ++i) {
@@ -1099,13 +1318,39 @@ int main(int argc, char** argv) {
                 daemon = true;
             } else if (flag == "--smoke") {
                 smoke = true;
+            } else if (flag == "--trigger" && i + 1 < argc) {
+                // P2-7 (FR-05 fallback 3): send a command to the running
+                // daemon over its $XDG_RUNTIME_DIR socket.
+                const auto command = lwf::cli::trigger::ParseCommand(argv[i + 1]);
+                ++i;
+                if (!command.has_value()) {
+                    std::cerr << "usage: local-wisper-flow --trigger toggle|cancel|paste-last"
+                              << std::endl;
+                    return 2;
+                }
+                const lwf::cli::trigger::ClientResult result =
+                    lwf::cli::trigger::Send(*command, 5000);
+                std::cout << result.response << std::endl;
+                return result.ok ? 0 : 1;
             } else if (flag == "--help" || flag == "-h") {
                 std::cout
                     << "Local Wisper Flow (Linux)\n"
                     << "  (no flags)   interactive settings TUI (ncurses)\n"
                     << "  --daemon     background service: hotkey -> dictate -> inject\n"
                     << "  --smoke      print the build banner and exit 0\n"
-                    << "  --version    print the version\n";
+                    << "  --version    print the version\n"
+                    << "  --trigger toggle|cancel|paste-last\n"
+                    << "               send a command to the running daemon (FR-05 fallback)\n"
+                    << "  setup        guided first run (session, key, model, mic, autostart)\n"
+                    << "  doctor       check the setup and print exact fix commands\n"
+                    << "  status       one-screen summary: daemon, backend, today's counters\n"
+                    << "  report [--out FILE]\n"
+                    << "               redacted local report for a maintainer\n"
+                    << "  model install|list|remove [NAME]\n"
+                    << "               speech model management (pinned URLs, sha256-verified)\n"
+                    << "  autostart enable|disable|status\n"
+                    << "               systemd --user unit for the daemon";
+                std::cout << std::endl;
                 return 0;
             } else if (flag == "--version") {
                 std::cout << lwf::AppVersion() << std::endl;

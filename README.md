@@ -1,12 +1,13 @@
 # Local Wisper Flow
 
-Local-first voice dictation for Windows. Hold a hotkey, speak, and the text
-lands in whatever app you are typing in. Whisper speech-to-text and an
-optional local LLM run on this machine; a cloud STT provider is available
-behind an explicit consent gate (see "Cloud speech-to-text" below).
+Local-first voice dictation. Hold a hotkey, speak, and the text lands in
+whatever app you are typing in. Whisper speech-to-text and an optional local
+LLM run on this machine; a cloud STT provider is available behind an
+explicit consent gate on Windows (see "Cloud speech-to-text" below).
 
 - **Press-to-talk dictation** with VAD-gated capture, a mini overlay badge and
-  a full settings window (Dear ImGui).
+  a full settings window (Dear ImGui) on Windows; a background daemon with
+  ncurses settings TUI and a CLI on Linux (Ubuntu 24.04).
 - **Text pipeline**: spoken commands, personal dictionary, snippets, optional
   LLM cleanup, paste-chord handling per app.
 - **Streaming mode**: long dictations commit in segments at pauses with a
@@ -33,6 +34,51 @@ cmake -S . -B build -DCMAKE_BUILD_TYPE=Release
 cmake --build build -j4
 ctest --test-dir build
 ```
+
+## Linux (Ubuntu 24.04): daemon, TUI and CLI
+
+On Ubuntu 24.04 the product is a background daemon (hotkey -> capture ->
+local whisper -> inject into the focused app) plus a settings TUI and a CLI.
+Install the platform dependencies (see docs/UBUNTU_DEPS.md for the full
+recipe):
+
+```sh
+sudo apt install libx11-dev libxtst-dev libxi-dev libncurses-dev \
+                 libnotify-bin libcurl4-openssl-dev
+```
+
+Build the full engine (the deb ships this - a light build is honest about
+it and refuses to transcribe, E-01):
+
+```sh
+cmake -S . -B build-full -DCMAKE_BUILD_TYPE=Release -DLWF_BUILD_FULL=ON
+cmake --build build-full -j4   # phase 1 ends with the expected llama closure
+                               # link failure - re-configure and build again
+cmake -S . -B build-full -DCMAKE_BUILD_TYPE=Release -DLWF_BUILD_FULL=ON
+cmake --build build-full -j4
+```
+
+First run: `local-wisper-flow setup` walks through the session check, the
+dictation key (Right Alt recommended), the speech model (pinned URL,
+sha256-verified), a microphone test and autostart. The command surface:
+
+| Command | What it does |
+|---|---|
+| `local-wisper-flow setup` | guided first run (FR-02) |
+| `local-wisper-flow doctor` | checks the setup, prints exact fix commands |
+| `local-wisper-flow status` | one-screen summary + today's counters |
+| `local-wisper-flow report [--out FILE]` | redacted local report for a maintainer |
+| `local-wisper-flow model install\|list\|remove` | model management (consent + hash check) |
+| `local-wisper-flow autostart enable\|disable\|status` | systemd --user unit |
+| `local-wisper-flow --daemon` | run the daemon in the foreground |
+| `local-wisper-flow --trigger toggle\|cancel\|paste-last` | drive the running daemon (Wayland fallback) |
+| `local-wisper-flow` | the settings TUI (F2 saves + SIGHUPs the daemon) |
+
+Every setting shows `[applies now]` (live on daemon reload) or `[restart]`.
+Known limits: Ubuntu 24.04 amd64 only; on Wayland the default path is the
+`--trigger` toggle (bind a desktop shortcut to it) - hold-to-talk needs the
+opt-in evdev backend (input group); single-language dictation English-first
+(see docs/UBUNTU_PROD_SPEC.md section 9).
 
 Windows full app (two-phase configure: the first configure builds llama.cpp
 via ExternalProject; re-run configure afterwards so the installed llama/ggml
@@ -157,7 +203,10 @@ No telemetry. No network calls except explicit model downloads and, if and
 only if you enable a cloud provider, that provider's transcription requests
 (consent + API key required). Transcripts stay on disk only if history is
 enabled; `debug_log_transcripts` writes text to the log and the UI warns when
-it is on.
+it is on. On Linux, `strace` evidence shows zero network syscalls for every
+command except `model install`/`setup`, which contact exactly the pinned
+model host (huggingface.co) - see docs/agent-ops/ (FR-03); `report` redacts
+transcript text from the log tail before writing anything (FR-14).
 
 ## Model license notes
 

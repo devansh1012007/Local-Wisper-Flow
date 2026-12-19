@@ -15,6 +15,7 @@ enum class ErrorCode {
     ConfigCorrupt,
     DownloadFailed,
     ChecksumMismatch,
+    EngineUnavailable,
     Unknown,
 };
 

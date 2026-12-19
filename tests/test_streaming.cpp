@@ -13,6 +13,19 @@ namespace {
 
 using namespace lwf_test;
 
+// Drive-loop note (P1-5, TSan): every case here that asserts exact
+// commit/transcription counts drives the engine entirely through
+// ProcessOne() on the test thread - no Start()ed worker thread. With a
+// started worker, Tick() runs on two threads at once and
+// MaybeCommitStreamingSegment()'s check-then-act on
+// committed_samples_/silence_start_samples_ can commit the same pause
+// twice (or from stale loads), so exact counts are not deterministic
+// under TSan's slowdown. That is an engine-side sequencing observation
+// reported to the LA lane, not a test-assertion problem; the streaming
+// logic under test here is thread-agnostic. The started-worker Run()
+// loop keeps coverage in test_resilience ("mic lost") and test_privacy
+// (no order-sensitive assertions).
+
 class ScriptedSegmentStt final : public IInferenceProvider {
 public:
     std::vector<std::string> replies;
@@ -164,7 +177,6 @@ TEST_CASE("long utterance with a pause commits a segment and joins with the tail
     h.settings.streaming_min_segment_ms = 3000;
     h.settings.streaming_pause_ms = 700;
     auto engine = MakeEngine(h);
-    engine->Start();
 
     engine->PostEvent(EngineEventType::PttPress);
     engine->ProcessOne(0);
@@ -200,19 +212,16 @@ TEST_CASE("long utterance with a pause commits a segment and joins with the tail
     CHECK(h.stt.prompts.size() == 2);
     CHECK(h.stt.prompts[0].empty());
     CHECK(h.stt.prompts[1] == "hello world");
-    engine->Stop();
 }
 
 TEST_CASE("short utterance never streams and runs a single one-shot transcription") {
     Harness h;
     h.settings.streaming_stt = true;
     auto engine = MakeEngine(h);
-    engine->Start();
     PressAndSpeak(h, *engine);
     CHECK(engine->StreamedSegments() == 0);
     CHECK(h.stt.transcribe_count == 1);
     REQUIRE_FALSE(h.injector.injected.empty());
-    engine->Stop();
 }
 
 TEST_CASE("pause shorter than the configured threshold does not commit a segment") {
@@ -221,7 +230,6 @@ TEST_CASE("pause shorter than the configured threshold does not commit a segment
     h.settings.streaming_min_segment_ms = 3000;
     h.settings.streaming_pause_ms = 700;
     auto engine = MakeEngine(h);
-    engine->Start();
 
     engine->PostEvent(EngineEventType::PttPress);
     engine->ProcessOne(0);
@@ -252,14 +260,12 @@ TEST_CASE("pause shorter than the configured threshold does not commit a segment
 
     CHECK(engine->StreamedSegments() == 0);
     CHECK(h.stt.transcribe_count == 1);
-    engine->Stop();
 }
 
 TEST_CASE("streaming disabled keeps the one-shot path") {
     Harness h;
     h.settings.streaming_stt = false;
     auto engine = MakeEngine(h);
-    engine->Start();
 
     engine->PostEvent(EngineEventType::PttPress);
     engine->ProcessOne(0);
@@ -281,7 +287,6 @@ TEST_CASE("streaming disabled keeps the one-shot path") {
     CHECK(engine->StreamedSegments() == 0);
     CHECK(h.stt.transcribe_count == 1);
     REQUIRE_FALSE(h.injector.injected.empty());
-    engine->Stop();
 }
 
 TEST_CASE("segment failure falls back to one-shot transcription of the full buffer") {
@@ -303,7 +308,11 @@ TEST_CASE("segment failure falls back to one-shot transcription of the full buff
     settings.streaming_pause_ms = 700;
 
     DictationEngine engine(capture, &vad, stt, pipeline, injector, fsm, clock, sink, settings);
-    engine.Start();
+    // Deterministic single-threaded drive (see the drive-loop note at the top
+    // of this file): this case asserts exact counts, so no Start()ed worker.
+    // The fallback it proves is fully exercised on this thread: commit 2
+    // fails, Finish() fails, the engine re-transcribes the full buffer
+    // one-shot and injects that text.
     engine.PostEvent(EngineEventType::PttPress);
     engine.ProcessOne(0);
     vad.SetSpeech(true);
@@ -346,7 +355,6 @@ TEST_CASE("segment failure falls back to one-shot transcription of the full buff
     REQUIRE_FALSE(injector.injected.empty());
     CHECK(injector.injected.back() == "one-shot full text");
     CHECK(fsm.GetCurrentState() == State::IDLE);
-    engine.Stop();
 }
 
 TEST_CASE("cancel during streaming discards partials and injects nothing") {
@@ -358,7 +366,6 @@ TEST_CASE("cancel during streaming discards partials and injects nothing") {
         std::this_thread::sleep_for(std::chrono::milliseconds(150));
     };
     auto engine = MakeEngine(h);
-    engine->Start();
 
     engine->PostEvent(EngineEventType::PttPress);
     engine->ProcessOne(0);
@@ -383,7 +390,6 @@ TEST_CASE("cancel during streaming discards partials and injects nothing") {
     CHECK(h.injector.injected.empty());
     CHECK(h.fsm.GetCurrentState() == State::IDLE);
     CHECK(HasStatus(h.sink.statuses, "cancelled"));
-    engine->Stop();
 }
 
 }

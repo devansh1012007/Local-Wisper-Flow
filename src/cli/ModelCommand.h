@@ -1,0 +1,52 @@
+#pragma once
+
+// `local-wisper-flow model install|list|remove` (P2-2, FR-03). The catalog
+// (models.json next to the binary) is the single source for URLs, pins and
+// sizes - nothing is invented here. Downloads run ONLY in this command (and
+// setup), name the host first, and verify the sha256 pin before the file is
+// accepted; unpinned entries are refused, not warned about.
+
+#include "core/Onboarding.h"
+
+#include <cstdint>
+#include <string>
+#include <vector>
+
+namespace lwf::cli::model {
+
+struct Row {
+    std::string name;
+    std::string display_name;
+    std::string language;
+    std::string license;
+    std::uint64_t size_bytes = 0;
+    std::string url;
+    std::string sha256;     // "" = unpinned -> install refuses
+    bool installed = false;
+    std::string installed_state;  // "installed, verified" / "installed (unverified)" / ""
+};
+
+// Merges the parsed catalog with on-disk state under models_dir (pure;
+    // tests pin installed/unverified logic).
+std::vector<Row> CatalogState(const Onboarding::ModelCatalog& catalog,
+                              const std::string& models_dir);
+
+// <data dir>/models
+std::string ModelsDir();
+
+// Human-readable list body (pure).
+std::vector<std::string> FormatList(const std::vector<Row>& rows);
+
+// The URL host that an install of `name` would contact (for the consent
+// prompt), read from the catalog at `catalog_path`. "" when the model is
+// not in the catalog.
+std::string HostFor(const std::string& catalog_path, const std::string& name);
+
+// CLI entry points. InstallMain(name, assume_yes): consent prompt names the
+// host and size, then downloads + verifies into <data>/models and points
+// config.whisper_model_path at it.
+int ListMain();
+int InstallMain(const std::string& name, bool assume_yes);
+int RemoveMain(const std::string& name);
+
+}  // namespace lwf::cli::model

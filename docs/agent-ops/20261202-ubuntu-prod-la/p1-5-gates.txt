@@ -1,0 +1,11 @@
+P1-5 + P1-8 gates (commit follows)
+- G1 incremental build -j2 (Release): 0 warnings; TSan build rc=0 (only
+  system-header -Wtsan notes, see p1-5-tsan.txt)
+- G2 ctest green; lwf_tests: 275 cases / 10655 assertions, 0 failed
+- G4 hygiene OK (rc=0); privacy check_no_network.sh OK (rc=0)
+- G3 zig pending (no box); G5 in suite
+- TSan acceptance: p1-5-tsan.txt (suite: 2 stable races, both in the TEST
+  FAKE tests/Fakes.h - LD's files, reported; daemon reload smoke: 0 races)
+- Release-build daemon smoke (Xvfb): HUP -> "hotkey bindings reloaded
+  (2 active)" + "config reloaded (live: ...)" honest restart-set line; TERM
+  -> rc 0
