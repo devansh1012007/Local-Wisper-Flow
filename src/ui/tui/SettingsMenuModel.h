@@ -38,11 +38,10 @@ public:
         std::string label;
         std::string value;
         SettingsStore::Type type = SettingsStore::Type::String;
-        bool hot_apply = false;  // the schema flag (Windows apply path)
-        // P2-9 (FR-16): what the LINUX daemon's SIGHUP reload actually
-        // applies - the honest label the TUI shows ("[applies now]" vs
-        // "[restart]"). Derived from the daemon reload block (P1-5/P1-8),
-        // not from the Windows-oriented schema flag.
+        bool hot_apply = false;  // schema flag = Linux reload truth (kink 3): true = the daemon's SIGHUP reload applies it live
+        // The honest label the TUI shows ("[applies now]" vs "[restart]")
+        // comes from the schema's hot_apply flag (single source of truth,
+        // matching the main.cpp reload block, P1-5/P1-8).
         bool linux_applies_now = false;
     };
 

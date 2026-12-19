@@ -17,9 +17,20 @@
 namespace {
 
 const std::vector<SettingsStore::SchemaEntry>& BuildSchema() {
+    // hot_apply semantics (kink 3 / P1-5 follow-up, 2026-12-19): true = the
+    // Linux daemon's SIGHUP reload applies the key live (the main.cpp reload
+    // block + UpdateBindings, P1-8); false = restart required. This is the
+    // single source of truth for the TUI's [applies now]/[restart] labels
+    // and MarkSaved's restart list (SettingsMenuModel reads the schema
+    // directly; the hand-mirrored kLinuxLiveKeys list is gone). ClassifyDiff
+    // (SettingsUiModel) uses the same flag; nothing on the Windows side
+    // consumed it, so the Linux truth is now the only truth. The 12 live
+    // keys: hotkey_keysym/ptt/handsfree/cancel/command/paste_last,
+    // cleanup_enabled, spoken_commands_aggressive, snippet_mode,
+    // inject_delay_ms, dictation_enabled, daemon_toasts.
     static const std::vector<SettingsStore::SchemaEntry> schema = {
         {"schema_version", SettingsStore::Type::Int, 1, "", 1, 1, false},
-        {"hotkey_code", SettingsStore::Type::Int, 165, "", 0, 255, true},
+        {"hotkey_code", SettingsStore::Type::Int, 165, "", 0, 255, false},
         // Linux-only companion to hotkey_code: an X11 keysym for a single-key
         // push-to-talk hotkey (0 = unmapped; the hotkey_ptt chord is primary).
         // hotkey_code keeps Windows VK semantics and is not honored on Linux.
@@ -29,52 +40,52 @@ const std::vector<SettingsStore::SchemaEntry>& BuildSchema() {
         {"hotkey_cancel", SettingsStore::Type::String, 0, "Escape", 0, 0, true},
         {"hotkey_command", SettingsStore::Type::String, 0, "", 0, 0, true},
         {"hotkey_paste_last", SettingsStore::Type::String, 0, "", 0, 0, true},
-        {"double_tap_handsfree", SettingsStore::Type::Bool, 0, "", 0, 0, true},
-        {"double_tap_window_ms", SettingsStore::Type::Int, 400, "", 100, 2000, true},
-        {"min_hold_ms", SettingsStore::Type::Int, 250, "", 50, 5000, true},
-        {"max_recording_ms", SettingsStore::Type::Int, 30000, "", 1000, 120000, true},
-        {"hands_free_silence_ms", SettingsStore::Type::Int, 1500, "", 0, 10000, true},
-        {"avoid_altgr_conflict", SettingsStore::Type::Bool, 1, "", 0, 0, true},
+        {"double_tap_handsfree", SettingsStore::Type::Bool, 0, "", 0, 0, false},
+        {"double_tap_window_ms", SettingsStore::Type::Int, 400, "", 100, 2000, false},
+        {"min_hold_ms", SettingsStore::Type::Int, 250, "", 50, 5000, false},
+        {"max_recording_ms", SettingsStore::Type::Int, 30000, "", 1000, 120000, false},
+        {"hands_free_silence_ms", SettingsStore::Type::Int, 1500, "", 0, 10000, false},
+        {"avoid_altgr_conflict", SettingsStore::Type::Bool, 1, "", 0, 0, false},
         {"whisper_model_path", SettingsStore::Type::String, 0, "ggml-base.en.bin", 0, 0, false},
-        {"whisper_language", SettingsStore::Type::String, 0, "auto", 0, 0, true},
-        {"vad_threshold", SettingsStore::Type::Double, 0.6, "", 0.0, 1.0, true},
+        {"whisper_language", SettingsStore::Type::String, 0, "auto", 0, 0, false},
+        {"vad_threshold", SettingsStore::Type::Double, 0.6, "", 0.0, 1.0, false},
         {"llm_model_path", SettingsStore::Type::String, 0, "", 0, 0, false},
         {"cleanup_enabled", SettingsStore::Type::Bool, 1, "", 0, 0, true},
-        {"cleanup_min_words", SettingsStore::Type::Int, 4, "", 1, 100, true},
-        {"cleanup_timeout_ms", SettingsStore::Type::Int, 2000, "", 200, 30000, true},
-        {"cleanup_language_policy", SettingsStore::Type::String, 0, "keep", 0, 0, true},
+        {"cleanup_min_words", SettingsStore::Type::Int, 4, "", 1, 100, false},
+        {"cleanup_timeout_ms", SettingsStore::Type::Int, 2000, "", 200, 30000, false},
+        {"cleanup_language_policy", SettingsStore::Type::String, 0, "keep", 0, 0, false},
         {"spoken_commands_aggressive", SettingsStore::Type::Bool, 0, "", 0, 0, true},
-        {"dictionary_fuzzy", SettingsStore::Type::Bool, 1, "", 0, 0, true},
+        {"dictionary_fuzzy", SettingsStore::Type::Bool, 1, "", 0, 0, false},
         {"snippet_mode", SettingsStore::Type::String, 0, "whole", 0, 0, true},
-        {"command_timeout_ms", SettingsStore::Type::Int, 8000, "", 500, 60000, true},
-        {"use_remote", SettingsStore::Type::Bool, 0, "", 0, 0, true},
-        {"remote_endpoint", SettingsStore::Type::String, 0, "localhost:50051", 0, 0, true},
+        {"command_timeout_ms", SettingsStore::Type::Int, 8000, "", 500, 60000, false},
+        {"use_remote", SettingsStore::Type::Bool, 0, "", 0, 0, false},
+        {"remote_endpoint", SettingsStore::Type::String, 0, "localhost:50051", 0, 0, false},
         {"inject_delay_ms", SettingsStore::Type::Int, 0, "", 0, 500, true},
-        {"streaming_stt", SettingsStore::Type::Bool, 1, "", 0, 0, true},
-        {"streaming_min_segment_ms", SettingsStore::Type::Int, 3000, "", 1000, 30000, true},
-        {"streaming_pause_ms", SettingsStore::Type::Int, 700, "", 300, 5000, true},
-        {"stt_provider", SettingsStore::Type::String, 0, "local", 0, 0, true},
-        {"stt_consent_accepted", SettingsStore::Type::Bool, 0, "", 0, 0, true},
-        {"stt_language", SettingsStore::Type::String, 0, "indic-auto", 0, 0, true},
-        {"stt_timeout_ms", SettingsStore::Type::Int, 15000, "", 1000, 60000, true},
-        {"stt_max_clips", SettingsStore::Type::Int, 40, "", 1, 200, true},
+        {"streaming_stt", SettingsStore::Type::Bool, 1, "", 0, 0, false},
+        {"streaming_min_segment_ms", SettingsStore::Type::Int, 3000, "", 1000, 30000, false},
+        {"streaming_pause_ms", SettingsStore::Type::Int, 700, "", 300, 5000, false},
+        {"stt_provider", SettingsStore::Type::String, 0, "local", 0, 0, false},
+        {"stt_consent_accepted", SettingsStore::Type::Bool, 0, "", 0, 0, false},
+        {"stt_language", SettingsStore::Type::String, 0, "indic-auto", 0, 0, false},
+        {"stt_timeout_ms", SettingsStore::Type::Int, 15000, "", 1000, 60000, false},
+        {"stt_max_clips", SettingsStore::Type::Int, 40, "", 1, 200, false},
         {"mic_device", SettingsStore::Type::String, 0, "", 0, 0, false},
-        {"sound_enabled", SettingsStore::Type::Bool, 1, "", 0, 0, true},
-        {"sound_volume", SettingsStore::Type::Double, 0.3, "", 0.0, 1.0, true},
-        {"reduce_motion", SettingsStore::Type::Bool, 0, "", 0, 0, true},
+        {"sound_enabled", SettingsStore::Type::Bool, 1, "", 0, 0, false},
+        {"sound_volume", SettingsStore::Type::Double, 0.3, "", 0.0, 1.0, false},
+        {"reduce_motion", SettingsStore::Type::Bool, 0, "", 0, 0, false},
         {"mini_x", SettingsStore::Type::Int, -1, "", -1000000, 1000000, false},
         {"mini_y", SettingsStore::Type::Int, -1, "", -1000000, 1000000, false},
-        {"history_enabled", SettingsStore::Type::Bool, 1, "", 0, 0, true},
-        {"keep_raw_in_history", SettingsStore::Type::Bool, 0, "", 0, 0, true},
-        {"history_max_entries", SettingsStore::Type::Int, 1000, "", 10, 100000, true},
-        {"history_max_age_days", SettingsStore::Type::Int, 90, "", 1, 3650, true},
-        {"debug_log_transcripts", SettingsStore::Type::Bool, 0, "", 0, 0, true},
+        {"history_enabled", SettingsStore::Type::Bool, 1, "", 0, 0, false},
+        {"keep_raw_in_history", SettingsStore::Type::Bool, 0, "", 0, 0, false},
+        {"history_max_entries", SettingsStore::Type::Int, 1000, "", 10, 100000, false},
+        {"history_max_age_days", SettingsStore::Type::Int, 90, "", 1, 3650, false},
+        {"debug_log_transcripts", SettingsStore::Type::Bool, 0, "", 0, 0, false},
         {"dictation_enabled", SettingsStore::Type::Bool, 1, "", 0, 0, true},
-        {"first_run", SettingsStore::Type::Bool, 1, "", 0, 0, true},
+        {"first_run", SettingsStore::Type::Bool, 1, "", 0, 0, false},
         // Linux daemon flags (plan 2026-11-21, change C09): evdev hotkey is an
         // explicit opt-in because reading /dev/input needs the input group;
         // toasts can be silenced for silent-background operation.
-        {"hotkey_evdev_enabled", SettingsStore::Type::Bool, 0, "", 0, 0, true},
+        {"hotkey_evdev_enabled", SettingsStore::Type::Bool, 0, "", 0, 0, false},
         {"daemon_toasts", SettingsStore::Type::Bool, 1, "", 0, 0, true},
     };
     return schema;

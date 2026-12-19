@@ -107,6 +107,9 @@ TEST_CASE("clamped mini position keeps the badge inside the work area") {
 }
 
 TEST_CASE("settings diff classifies hot apply versus restart required") {
+    // kink 3 (2026-12-19): hot_apply is the Linux reload truth, so engine
+    // knobs (min_hold_ms) and audio toggles (sound_enabled) are restart-only
+    // now; only whisper_model_path stays in the restart bucket as before.
     const std::string path = "/tmp/lwf_diff_settings.json";
     {
         std::ofstream file(path, std::ios::trunc);
@@ -117,13 +120,15 @@ TEST_CASE("settings diff classifies hot apply versus restart required") {
     after_store.SetInt("min_hold_ms", 400);
     after_store.SetString("whisper_model_path", "ggml-new.bin");
     after_store.SetBool("sound_enabled", false);
+    after_store.SetInt("inject_delay_ms", 120);
 
     const SettingsUiModel::SettingDiff diff = SettingsUiModel::ClassifyDiff(before, after_store);
-    REQUIRE(diff.hot_keys.size() == 2);
-    CHECK(diff.hot_keys[0] == "min_hold_ms");
-    CHECK(diff.hot_keys[1] == "sound_enabled");
-    REQUIRE(diff.restart_keys.size() == 1);
-    CHECK(diff.restart_keys[0] == "whisper_model_path");
+    REQUIRE(diff.hot_keys.size() == 1);
+    CHECK(diff.hot_keys[0] == "inject_delay_ms");
+    REQUIRE(diff.restart_keys.size() == 3);
+    CHECK(diff.restart_keys[0] == "min_hold_ms");
+    CHECK(diff.restart_keys[1] == "whisper_model_path");
+    CHECK(diff.restart_keys[2] == "sound_enabled");
 }
 
 TEST_CASE("validators reject out of range and unsupported values") {

@@ -8,25 +8,11 @@
 
 namespace {
 
-// P2-9 (FR-16): the keys the Linux daemon's SIGHUP reload applies live
-// (main.cpp reload block + UpdateBindings since P1-8). Mirrored here so the
-// TUI's [applies now]/[restart] labels stay honest without schema changes
-// (the schema's hot_apply describes the Windows apply path).
-const char* kLinuxLiveKeys[] = {
-    "hotkey_ptt",        "hotkey_handsfree", "hotkey_cancel",
-    "hotkey_command",   "hotkey_paste_last", "hotkey_keysym",
-    "daemon_toasts",    "inject_delay_ms",   "spoken_commands_aggressive",
-    "snippet_mode",     "cleanup_enabled",  "dictation_enabled",
-};
-
-bool IsLinuxLiveKey(const std::string& key) {
-    for (const char* live : kLinuxLiveKeys) {
-        if (key == live) {
-            return true;
-        }
-    }
-    return false;
-}
+// P2-9 (FR-16), superseded by kink 3 (2026-12-19): the TUI used to mirror the
+// daemon's live-reload key set in a hand-maintained kLinuxLiveKeys list - two
+// sources of truth that could drift. The schema's hot_apply flag now IS the
+// Linux reload truth (SettingsStore.cpp BuildSchema comment), so the TUI
+// reads the schema directly.
 
 // Curated grouping of the schema (plan C07: "TUI lists/persists every
 // editable config key"). Keys not listed anywhere land in "Advanced", and a
@@ -380,7 +366,13 @@ std::vector<std::string> SettingsMenuModel::ChangedRestartOnlyKeys() const {
 }
 
 bool SettingsMenuModel::LinuxKeyAppliesOnReload(const std::string& key) {
-    return IsLinuxLiveKey(key);
+    // Single source of truth: the schema's hot_apply flag (kink 3, 2026-12-19).
+    for (const SettingsStore::SchemaEntry& entry : SettingsStore::Schema()) {
+        if (key == entry.key) {
+            return entry.hot_apply;
+        }
+    }
+    return false;
 }
 
 void SettingsMenuModel::MarkKeyDirty(const std::string& key) {
