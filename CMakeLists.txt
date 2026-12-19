@@ -512,6 +512,12 @@ if(LWF_BUILD_FULL)
     )
     add_dependencies(local-wisper-flow llama_ext)
     target_link_libraries(local-wisper-flow PRIVATE miniaudio whisper llama lwf_proto)
+    # The engine wiring in src/main.cpp and src/cli/Mains.cpp is compiled
+    # behind `#ifdef LWF_BUILD_FULL` (local whisper/llama providers, real
+    # audio capture, doctor's build_has_engine). Without this definition a
+    # full link still produced a binary whose daemon honestly reported
+    # "no speech engine in this build (E-01)" - sources in, registration out.
+    target_compile_definitions(local-wisper-flow PRIVATE LWF_BUILD_FULL=1)
 
     if(WIN32)
         target_sources(local-wisper-flow PRIVATE
