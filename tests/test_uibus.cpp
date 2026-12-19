@@ -7,6 +7,11 @@
 #include <thread>
 #include <vector>
 
+// kink 9: file-scope constexpr - MSVC rejects the implicit capture of a
+// function-local constexpr inside the producer lambda below (C3493) while
+// GCC accepts it.
+constexpr int kPerProducer = 1000;
+
 TEST_CASE("commands are delivered fifo without loss") {
     UiBus bus;
     bus.PostCommand(UiCommandType::OpenSettings, "a");
@@ -24,7 +29,6 @@ TEST_CASE("commands are delivered fifo without loss") {
 TEST_CASE("concurrent producers never lose commands") {
     UiBus bus;
     constexpr int kProducers = 8;
-    constexpr int kPerProducer = 1000;
 
     std::atomic<int> consumed{0};
     std::atomic<bool> stop{false};

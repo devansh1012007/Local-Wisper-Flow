@@ -5,6 +5,7 @@
 // uid - that stays a manual VM row (T-matrix).
 
 #include "cli/TriggerSocket.h"
+#include "test_env.h"
 
 #include <doctest/doctest.h>
 
@@ -27,13 +28,13 @@ public:
                    .string();
         std::filesystem::create_directories(dir_);
         old_xdg_ = std::getenv("XDG_RUNTIME_DIR");
-        ::setenv("XDG_RUNTIME_DIR", dir_.c_str(), 1);
+        lwf_test::SetEnv("XDG_RUNTIME_DIR", dir_.c_str());
     }
     ~ScopedRuntime() {
         if (old_xdg_ == nullptr) {
-            ::unsetenv("XDG_RUNTIME_DIR");
+            lwf_test::UnsetEnv("XDG_RUNTIME_DIR");
         } else {
-            ::setenv("XDG_RUNTIME_DIR", old_xdg_, 1);
+            lwf_test::SetEnv("XDG_RUNTIME_DIR", old_xdg_);
         }
         std::error_code ec;
         std::filesystem::remove_all(dir_, ec);

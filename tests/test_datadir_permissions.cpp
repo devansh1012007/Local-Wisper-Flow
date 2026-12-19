@@ -1,4 +1,5 @@
 #include <doctest/doctest.h>
+#include "test_env.h"
 
 #include "core/CrashReporter.h"
 #include "core/HistoryStore.h"
@@ -26,13 +27,13 @@ public:
             previous_ = old;
             had_previous_ = true;
         }
-        ::setenv(name.c_str(), value.c_str(), 1);
+        lwf_test::SetEnv(name.c_str(), value.c_str());
     }
     ~EnvOverride() {
         if (had_previous_) {
-            ::setenv(name_.c_str(), previous_.c_str(), 1);
+            lwf_test::SetEnv(name_.c_str(), previous_.c_str());
         } else {
-            ::unsetenv(name_.c_str());
+            lwf_test::UnsetEnv(name_.c_str());
         }
     }
 
@@ -69,7 +70,7 @@ TEST_CASE("data dir and daemon files are created private (P1-9, audit M5)") {
     // (GetDataDir), logs dir + first line (Log::Init/Info), history append,
     // settings save, crash report.
     EnvOverride home("LWF_HOME", "");
-    ::unsetenv("LWF_HOME");
+    lwf_test::UnsetEnv("LWF_HOME");
     EnvOverride xdg("XDG_DATA_HOME", (base / "xdg").string());
 
     const std::string data_dir = GetDataDir();

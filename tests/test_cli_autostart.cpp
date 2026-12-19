@@ -4,6 +4,7 @@
 // systemctl on PATH - real systemd behavior stays a manual VM row.
 
 #include "cli/Autostart.h"
+#include "test_env.h"
 
 #include <doctest/doctest.h>
 
@@ -24,13 +25,13 @@ public:
                    .string();
         std::filesystem::create_directories(home_ + "/bin");
         old_xdg_ = std::getenv("XDG_CONFIG_HOME");
-        ::setenv("XDG_CONFIG_HOME", (home_ + "/.config").c_str(), 1);
+        lwf_test::SetEnv("XDG_CONFIG_HOME", (home_ + "/.config").c_str());
     }
     ~TempHome() {
         if (old_xdg_ == nullptr) {
-            ::unsetenv("XDG_CONFIG_HOME");
+            lwf_test::UnsetEnv("XDG_CONFIG_HOME");
         } else {
-            ::setenv("XDG_CONFIG_HOME", old_xdg_, 1);
+            lwf_test::SetEnv("XDG_CONFIG_HOME", old_xdg_);
         }
         std::error_code ec;
         std::filesystem::remove_all(home_, ec);
@@ -84,12 +85,12 @@ TEST_CASE("unit path resolves XDG_CONFIG_HOME, then HOME/.config") {
     CHECK(lwf::cli::autostart::UnitPath().rfind(home.home() + "/.config/systemd/user", 0) ==
           0);
     // XDG unset -> HOME/.config
-    ::unsetenv("XDG_CONFIG_HOME");
+    lwf_test::UnsetEnv("XDG_CONFIG_HOME");
     const std::string old_home_env = std::getenv("HOME") != nullptr ? std::getenv("HOME") : "";
-    ::setenv("HOME", home.home().c_str(), 1);
+    lwf_test::SetEnv("HOME", home.home().c_str());
     CHECK(lwf::cli::autostart::UnitPath().rfind(home.home() + "/.config/systemd/user", 0) == 0);
-    ::setenv("HOME", old_home_env.c_str(), 1);
-    ::setenv("XDG_CONFIG_HOME", (home.home() + "/.config").c_str(), 1);
+    lwf_test::SetEnv("HOME", old_home_env.c_str());
+    lwf_test::SetEnv("XDG_CONFIG_HOME", (home.home() + "/.config").c_str());
     // the unit file itself is the standard name
     CHECK(lwf::cli::autostart::UnitPath().find(lwf::cli::autostart::kUnitName) !=
           std::string::npos);
@@ -99,10 +100,10 @@ TEST_CASE("enable writes the unit and runs user systemctl enable --now") {
     TempHome home;
     WriteFakeSystemctl(home.home(), 0);
     const std::string old_path_env = std::getenv("PATH") != nullptr ? std::getenv("PATH") : "";
-    ::setenv("PATH", (home.home() + "/bin").c_str(), 1);
+    lwf_test::SetEnv("PATH", (home.home() + "/bin").c_str());
     const lwf::cli::autostart::Result result =
         lwf::cli::autostart::Enable("/usr/bin/local-wisper-flow");
-    ::setenv("PATH", old_path_env.c_str(), 1);
+    lwf_test::SetEnv("PATH", old_path_env.c_str());
 
     REQUIRE(result.kind == lwf::cli::autostart::Kind::Ok);
     CHECK(std::filesystem::is_regular_file(lwf::cli::autostart::UnitPath()));
@@ -120,10 +121,10 @@ TEST_CASE("enable without systemctl degrades to NotSupported with the unit writt
     TempHome home;
     // no fake systemctl installed: PATH still points at the temp dir
     const std::string old_path_env = std::getenv("PATH") != nullptr ? std::getenv("PATH") : "";
-    ::setenv("PATH", (home.home() + "/bin-missing").c_str(), 1);
+    lwf_test::SetEnv("PATH", (home.home() + "/bin-missing").c_str());
     const lwf::cli::autostart::Result result =
         lwf::cli::autostart::Enable("/usr/bin/local-wisper-flow");
-    ::setenv("PATH", old_path_env.c_str(), 1);
+    lwf_test::SetEnv("PATH", old_path_env.c_str());
 
     CHECK(result.kind == lwf::cli::autostart::Kind::NotSupported);
     CHECK(std::filesystem::is_regular_file(lwf::cli::autostart::UnitPath()));
@@ -134,10 +135,10 @@ TEST_CASE("disable removes the unit and stops it first when systemctl works") {
     TempHome home;
     WriteFakeSystemctl(home.home(), 0);
     const std::string old_path_env = std::getenv("PATH") != nullptr ? std::getenv("PATH") : "";
-    ::setenv("PATH", (home.home() + "/bin").c_str(), 1);
+    lwf_test::SetEnv("PATH", (home.home() + "/bin").c_str());
     (void)lwf::cli::autostart::Enable("/usr/bin/local-wisper-flow");
     const lwf::cli::autostart::Result result = lwf::cli::autostart::Disable();
-    ::setenv("PATH", old_path_env.c_str(), 1);
+    lwf_test::SetEnv("PATH", old_path_env.c_str());
 
     REQUIRE(result.kind == lwf::cli::autostart::Kind::Ok);
     CHECK_FALSE(std::filesystem::exists(lwf::cli::autostart::UnitPath()));
@@ -166,11 +167,11 @@ TEST_CASE("status distinguishes missing unit, enabled unit and manager state") {
     std::filesystem::create_directories(lwf::cli::autostart::UnitDir());
     std::ofstream(lwf::cli::autostart::UnitPath()) << "[Unit]\n";
     const std::string old_path_env = std::getenv("PATH") != nullptr ? std::getenv("PATH") : "";
-    ::setenv("PATH", (home.home() + "/bin").c_str(), 1);
+    lwf_test::SetEnv("PATH", (home.home() + "/bin").c_str());
     {
         const lwf::cli::autostart::Result result = lwf::cli::autostart::Status();
         CHECK(result.kind == lwf::cli::autostart::Kind::Ok);
         CHECK(result.detail.find("enabled") != std::string::npos);
     }
-    ::setenv("PATH", old_path_env.c_str(), 1);
+    lwf_test::SetEnv("PATH", old_path_env.c_str());
 }

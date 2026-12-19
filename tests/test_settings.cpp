@@ -1,4 +1,5 @@
 #include "core/ConfigManager.h"
+#include "test_env.h"
 #include "core/PathResolver.h"
 #include "os/DataDir.h"
 #include "V0ConfigFixture.h"
@@ -9,6 +10,7 @@
 #include <cstdlib>
 #include <filesystem>
 #include <fstream>
+#include <sstream>
 #include <string>
 #include <thread>
 #include <vector>
@@ -198,7 +200,7 @@ TEST_CASE("path resolver prefers data dir then exe dir then as-is") {
 
 TEST_CASE("data dir honors LWF_HOME override") {
     const std::string dir = TempDir("lwfhomedir");
-    setenv("LWF_HOME", dir.c_str(), 1);
+    lwf_test::SetEnv("LWF_HOME", dir.c_str());
     CHECK(GetDataDir() == dir);
-    unsetenv("LWF_HOME");
+    lwf_test::UnsetEnv("LWF_HOME");
 }

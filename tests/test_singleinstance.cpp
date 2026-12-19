@@ -1,4 +1,5 @@
 #include <doctest/doctest.h>
+#include "test_env.h"
 
 #include "os/DataDir.h"
 #include "os/SingleInstance.h"
@@ -27,13 +28,13 @@ public:
             previous_ = old;
             had_previous_ = true;
         }
-        ::setenv(name.c_str(), value.c_str(), 1);
+        lwf_test::SetEnv(name.c_str(), value.c_str());
     }
     ~EnvOverride() {
         if (had_previous_) {
-            ::setenv(name_.c_str(), previous_.c_str(), 1);
+            lwf_test::SetEnv(name_.c_str(), previous_.c_str());
         } else {
-            ::unsetenv(name_.c_str());
+            lwf_test::UnsetEnv(name_.c_str());
         }
     }
 

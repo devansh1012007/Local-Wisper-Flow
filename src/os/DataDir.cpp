@@ -9,9 +9,19 @@
 #ifdef _WIN32
 #include <windows.h>
 #include <shlobj.h>
+#include <io.h>  // _chmod (kink 9: the seed-import path is shared with MSVC builds)
 #else
 #include <sys/stat.h>
 #include <unistd.h>
+#endif
+
+// kink 9: seed-file privacy is enforced on both platforms (POSIX chmod /
+// MSVC _chmod; on Windows the ACL inherited from the profile directory
+// already makes it user-private, _chmod keeps the mode bits in sync).
+#ifdef _WIN32
+#define LWF_SEED_CHMOD(path, mode) _chmod((path), (mode))
+#else
+#define LWF_SEED_CHMOD(path, mode) ::chmod((path), (mode))
 #endif
 
 namespace {
@@ -105,7 +115,7 @@ std::string ConfigPathWithSeeding(const std::string& data_dir) {
                                        std::filesystem::copy_options::overwrite_existing,
                                        import_ec);
             // P1-9 discipline: the seed must be user-private.
-            ::chmod(config_path.c_str(), 0600);
+            LWF_SEED_CHMOD(config_path.c_str(), 0600);
         }
     }
     return config_path;

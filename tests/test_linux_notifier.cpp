@@ -1,4 +1,5 @@
 #include <doctest/doctest.h>
+#include "test_env.h"
 
 #include "core/ErrorCode.h"
 #include "os/LinuxNotifier.h"
@@ -32,12 +33,12 @@ public:
               ("lwf-fake-bin-notifier-" + std::to_string(::getpid()))) {
         std::filesystem::create_directories(dir_);
         old_path_ = std::getenv("PATH") != nullptr ? std::getenv("PATH") : "";
-        ::setenv("PATH", dir_.c_str(), 1);
+        lwf_test::SetEnv("PATH", dir_.c_str());
     }
     ~FakePath() {
         std::error_code ec;
         std::filesystem::remove_all(dir_, ec);
-        ::setenv("PATH", old_path_.c_str(), 1);
+        lwf_test::SetEnv("PATH", old_path_.c_str());
     }
 
     void Plant(const std::string& name) {

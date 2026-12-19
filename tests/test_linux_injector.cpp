@@ -1,4 +1,5 @@
 #include <doctest/doctest.h>
+#include "test_env.h"
 
 #include "core/InjectionException.h"
 #include "os/ActiveWindow.h"
@@ -29,13 +30,13 @@ public:
             previous_ = old;
             had_previous_ = true;
         }
-        ::setenv(name.c_str(), value.c_str(), 1);
+        lwf_test::SetEnv(name.c_str(), value.c_str());
     }
     ~EnvOverride() {
         if (had_previous_) {
-            ::setenv(name_.c_str(), previous_.c_str(), 1);
+            lwf_test::SetEnv(name_.c_str(), previous_.c_str());
         } else {
-            ::unsetenv(name_.c_str());
+            lwf_test::UnsetEnv(name_.c_str());
         }
     }
 
@@ -56,12 +57,12 @@ public:
               ("lwf-fake-bin-" + std::to_string(::getpid()))) {
         std::filesystem::create_directories(dir_);
         old_path_ = std::getenv("PATH") != nullptr ? std::getenv("PATH") : "";
-        ::setenv("PATH", dir_.c_str(), 1);
+        lwf_test::SetEnv("PATH", dir_.c_str());
     }
     ~FakePath() {
         std::error_code ec;
         std::filesystem::remove_all(dir_, ec);
-        ::setenv("PATH", old_path_.c_str(), 1);
+        lwf_test::SetEnv("PATH", old_path_.c_str());
     }
 
     void Plant(const std::string& name) {
@@ -87,7 +88,7 @@ TEST_CASE("session detection honors the override and the desktop variables") {
     {
         EnvOverride mode("LWF_INJECT_MODE", "x11");
         EnvOverride wayland("WAYLAND_DISPLAY", "");
-        ::unsetenv("WAYLAND_DISPLAY");
+        lwf_test::UnsetEnv("WAYLAND_DISPLAY");
         CHECK(LinuxTextInjector::DetectSession() == LinuxTextInjector::Session::X11);
     }
     {
@@ -102,19 +103,19 @@ TEST_CASE("session detection honors the override and the desktop variables") {
     }
     {
         EnvOverride mode("LWF_INJECT_MODE", "");
-        ::unsetenv("LWF_INJECT_MODE");
+        lwf_test::UnsetEnv("LWF_INJECT_MODE");
         EnvOverride wayland("WAYLAND_DISPLAY", "");
-        ::unsetenv("WAYLAND_DISPLAY");
+        lwf_test::UnsetEnv("WAYLAND_DISPLAY");
         EnvOverride x11("DISPLAY", ":0");
         CHECK(LinuxTextInjector::DetectSession() == LinuxTextInjector::Session::X11);
     }
     {
         EnvOverride mode("LWF_INJECT_MODE", "");
-        ::unsetenv("LWF_INJECT_MODE");
+        lwf_test::UnsetEnv("LWF_INJECT_MODE");
         EnvOverride wayland("WAYLAND_DISPLAY", "");
-        ::unsetenv("WAYLAND_DISPLAY");
+        lwf_test::UnsetEnv("WAYLAND_DISPLAY");
         EnvOverride x11("DISPLAY", "");
-        ::unsetenv("DISPLAY");
+        lwf_test::UnsetEnv("DISPLAY");
         CHECK(LinuxTextInjector::DetectSession() == LinuxTextInjector::Session::Headless);
     }
 }
@@ -178,11 +179,11 @@ TEST_CASE("inject throws on headless and falls back to clipboard on wayland") {
 
     {
         EnvOverride mode("LWF_INJECT_MODE", "");
-        ::unsetenv("LWF_INJECT_MODE");
+        lwf_test::UnsetEnv("LWF_INJECT_MODE");
         EnvOverride wayland("WAYLAND_DISPLAY", "");
-        ::unsetenv("WAYLAND_DISPLAY");
+        lwf_test::UnsetEnv("WAYLAND_DISPLAY");
         EnvOverride x11("DISPLAY", "");
-        ::unsetenv("DISPLAY");
+        lwf_test::UnsetEnv("DISPLAY");
         CHECK_THROWS_AS(injector.InjectText("hi"), InjectionException);
         CHECK(calls.empty());  // headless fails before any subprocess runs
     }

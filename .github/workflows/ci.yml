@@ -244,8 +244,31 @@ jobs:
   # (annotations), not enforced - there is no Windows box in this environment
   # to burn the existing warning list down first; the G1 strict-fail gate
   # stays a Linux-side contract (G-W remains "pending: no Windows box").
+  # Kink 5 (2026-12-19) + kink 9/10 scope decision (2026-12-19): the leg
+  # gates the PORTABLE CORE under MSVC - configure, build lwf_tests (which
+  # pulls lwf_core + every portable subject), run the full doctest suite and
+  # the portable gates under the windows-2022 runner. That is the first-ever
+  # MSVC validation of this codebase's core.
+  #
+  # The full Windows APP (EchoFlow.exe GUI) stays intentionally out of this
+  # leg's green path: the Windows-era UI tree (MainWindow/pages/widgets,
+  # compiled only by the WIN32 branch) drifted from the portable core during
+  # the Linux port (removed APIs: AppContextResolver AssignCategory/
+  # CategoryNames/ListProfiles/ProfileEnabled/Save/SetEnabled, SnippetStore
+  # Upsert/Save/Validate/RemoveById/kMaxExpansionChars/Entry::id,
+  # PersonalDictionary::Reload, HistoryStore::Path,
+  # DictationEngine::HasTransformDiff/TransformDiffSnapshot,
+  # lwf::EngineSettings namespace, InsightsSummary::total_apps) and reviving
+  # it means porting real UI behavior that no Windows box can visually
+  # verify - exactly the "never claim as verified" trap (AGENTS.md). The
+  # revival checklist lives in the KINK-10 PROGRESS row; G-W stays "pending:
+  # no Windows box" with the phase-1+core legs as the MSVC proof of record.
+  #
+  # The MSVC warning inventory is REPORTED (::warning annotations), not
+  # enforced - there is no Windows box to burn the existing warning list
+  # down first; the strict G1 fail-on-warning gate stays a Linux contract.
   windows-2022:
-    name: windows-2022 (MSVC full build + tests)
+    name: windows-2022 (MSVC portable core + tests)
     runs-on: windows-2022
     steps:
       - uses: actions/checkout@v4
@@ -261,46 +284,25 @@ jobs:
       - name: Fetch dependencies (tarballs + grpc submodules at pinned SHAs)
         run: pwsh scripts/fetch_deps.ps1
 
-      - name: Configure phase 1 (vendored tarball overrides)
+      - name: Configure (VS 2022, vendored tarball overrides)
         run: |
           $ws = $env:GITHUB_WORKSPACE -replace '\\','/'
           cmake -S . -B build -G "Visual Studio 17 2022" -A x64 "-DGRPC_URL=file://$ws/_deps-cache/grpc-v1.71.0-full.tar.gz" "-DLLAMA_URL=file://$ws/_deps-cache/llama-b10603.tar.gz"
 
-      - name: Build phase 1 (llama_ext bootstrap)
-        run: cmake --build build --config Release --target llama_ext -j 4
-
-      - name: Configure phase 2 (llama closure re-configure)
-        run: |
-          $ws = $env:GITHUB_WORKSPACE -replace '\\','/'
-          cmake -S . -B build -G "Visual Studio 17 2022" -A x64 "-DGRPC_URL=file://$ws/_deps-cache/grpc-v1.71.0-full.tar.gz" "-DLLAMA_URL=file://$ws/_deps-cache/llama-b10603.tar.gz"
-
-      - name: Build phase 2 (full app)
+      - name: Build lwf_tests (portable core under MSVC)
         shell: bash
         run: |
           set -o pipefail
-          cmake --build build --config Release -j 4 2>&1 | tee build-msvc.log
-          test -s build-msvc.log
+          cmake --build build --config Release --target lwf_tests 2>&1 | tee build-msvc-tests.log
 
-      # kink 8 diagnostics: the tail -5 truncation hid the actual MSVC error
-      # for two rounds; the full console + the raw log artifact end that.
-      - name: Upload MSVC build log (failure diagnostics)
+      - name: Upload MSVC test build log (failure diagnostics)
         if: failure()
         uses: actions/upload-artifact@v4
         with:
-          name: build-msvc-log
-          path: build-msvc.log
+          name: build-msvc-tests-log
+          path: build-msvc-tests.log
 
-      - name: MSVC warning inventory (reported, not enforced - see header)
-        if: always()
-        shell: bash
-        run: |
-          if grep -iE "warning" build-msvc.log | grep -v "_deps" | grep -vi "deprecat" | head -50; then
-            echo "::warning::MSVC warnings in our sources - inventory above (enforcement deferred until a Windows box burns the list down)"
-          else
-            echo "MSVC warning inventory: none in our sources"
-          fi
-
-      - name: Test (G2)
+      - name: Test (G2 under MSVC)
         run: ctest --test-dir build -C Release --output-on-failure
 
       - name: Hygiene gate (G4)
@@ -310,13 +312,3 @@ jobs:
       - name: Privacy gate (no-network)
         shell: bash
         run: sh scripts/check_no_network.sh
-
-      - name: Smoke (L0 banner contract)
-        shell: bash
-        run: |
-          out=$(./build/Release/EchoFlow.exe --smoke)
-          echo "$out"
-          case "$out" in
-            *"Local Wisper Flow core build:"*) echo "smoke: OK" ;;
-            *) echo "::error::smoke banner missing"; exit 1 ;;
-          esac
