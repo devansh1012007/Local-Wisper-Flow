@@ -1,5 +1,28 @@
 #pragma once
 
+// Test fakes' concurrency contract (kink 4, 2026-12-19 - extends P1-5):
+//
+// SAFE TO TOUCH WHILE THE ENGINE WORKER THREAD RUNS:
+//   FakeClock::Advance            (atomic now_ms_)
+//   FakeAudioCapture::Append      (mutex-guarded buffer_, atomic counters)
+//   FakeAudioCapture::RecordedAudio / RecordedSampleCount / GetRecordedAudio
+//   FakeAudioCapture::Start/Stop/start_count/stop_count/capturing
+//   FakeAudioCapture::SetChunkSink (mutex-guarded sink_)
+//   ScriptedVad::SetSpeech        (atomic speech_)
+//   FakeStt::transcribe_count / fail_transcribe (atomics)
+//   FakeStt::prompts              (pushed on the caller's thread only)
+//
+// SET-BEFORE-START ONLY (plain fields; the engine worker reads them -
+// mutating them mid-run would be a real data race, so don't):
+//   FakeStt::transcript, FakeStt::on_transcribe
+//   RecordingInjector::fail / injected (read after the engine is stopped)
+//   RecordingSink::statuses / errors / error_details / results (pushed by
+//     the engine thread, read by the test after the worker is joined or
+//     after a synchronous ProcessOne return - happens-before via join)
+//   ScriptedLlm::reply / fail / call_count / last_text / last_prompt
+//   FakeAudioCapture::buffer_ is shared with the worker only via the
+//     mutex-guarded methods above.
+
 #include "core/ErrorCode.h"
 #include "core/IAudioCapture.h"
 #include "core/IClock.h"
@@ -56,9 +79,14 @@ public:
         return buffer_;
     }
 
-    void SetChunkSink(IAudioChunkSink* sink) override { sink_ = sink; }
+    void SetChunkSink(IAudioChunkSink* sink) override {
+        const std::lock_guard<std::mutex> lock(mutex_);
+        sink_ = sink;
+    }
 
-    int SampleRate() const override { return sample_rate; }
+    // SampleRate is read by the engine worker thread; atomic so a test can
+    // retarget it without racing (kink 4).
+    int SampleRate() const override { return sample_rate.load(std::memory_order_relaxed); }
 
     // Test-thread drive hook: appends the chunk to the recording and then
     // hands it to the engine's chunk sink. A started engine's worker thread
@@ -69,8 +97,13 @@ public:
             const std::lock_guard<std::mutex> lock(mutex_);
             buffer_.insert(buffer_.end(), samples.begin(), samples.end());
         }
-        if (sink_ != nullptr) {
-            sink_->OnAudioChunk(samples.data(), samples.size());
+        IAudioChunkSink* sink = nullptr;
+        {
+            const std::lock_guard<std::mutex> lock(mutex_);
+            sink = sink_;
+        }
+        if (sink != nullptr) {
+            sink->OnAudioChunk(samples.data(), samples.size());
         }
     }
 
@@ -88,7 +121,7 @@ public:
     std::atomic<int> start_count{0};
     std::atomic<int> stop_count{0};
     std::atomic<bool> capturing{false};
-    int sample_rate = 16000;
+    std::atomic<int> sample_rate{16000};
 
 private:
     mutable std::mutex mutex_;
@@ -110,13 +143,13 @@ private:
 
 class FakeStt final : public IInferenceProvider {
 public:
-    std::string transcript = "  hello   world  ";
-    bool fail_transcribe = false;
-    int transcribe_count = 0;
+    std::string transcript = "  hello   world  ";  // set-before-start only (see contract above)
+    std::atomic<bool> fail_transcribe{false};
+    std::atomic<int> transcribe_count{0};
 
     std::string Transcribe(const std::vector<float>&) override {
-        ++transcribe_count;
-        if (fail_transcribe) {
+        transcribe_count.fetch_add(1, std::memory_order_relaxed);
+        if (fail_transcribe.load(std::memory_order_relaxed)) {
             throw std::runtime_error("stt exploded");
         }
         if (on_transcribe) {

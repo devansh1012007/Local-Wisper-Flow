@@ -332,11 +332,19 @@ TEST_CASE("UTF-8 editor: insert bytes, backspace removes one character (audit L1
 }
 
 TEST_CASE("apply-mode labels mirror the daemon's live reload set (FR-16)") {
+    // kink 3 (2026-12-19): the schema's hot_apply flag IS the live-reload
+    // truth; LinuxKeyAppliesOnReload reads the schema (no mirror list).
     CHECK(SettingsMenuModel::LinuxKeyAppliesOnReload("hotkey_keysym"));
+    CHECK(SettingsMenuModel::LinuxKeyAppliesOnReload("hotkey_ptt"));
     CHECK(SettingsMenuModel::LinuxKeyAppliesOnReload("daemon_toasts"));
     CHECK(SettingsMenuModel::LinuxKeyAppliesOnReload("inject_delay_ms"));
     CHECK(SettingsMenuModel::LinuxKeyAppliesOnReload("cleanup_enabled"));
     CHECK(SettingsMenuModel::LinuxKeyAppliesOnReload("dictation_enabled"));
+    CHECK(SettingsMenuModel::LinuxKeyAppliesOnReload("spoken_commands_aggressive"));
+    CHECK(SettingsMenuModel::LinuxKeyAppliesOnReload("snippet_mode"));
+    // hotkey_code is Windows-VK semantics - not honored on Linux at all
+    CHECK_FALSE(SettingsMenuModel::LinuxKeyAppliesOnReload("hotkey_code"));
+    CHECK_FALSE(SettingsMenuModel::LinuxKeyAppliesOnReload("reduce_motion"));
     // the daemon's own reload log names these as restart-only
     CHECK_FALSE(SettingsMenuModel::LinuxKeyAppliesOnReload("min_hold_ms"));
     CHECK_FALSE(SettingsMenuModel::LinuxKeyAppliesOnReload("max_recording_ms"));

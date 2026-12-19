@@ -33,12 +33,17 @@ succeeds and the daemon reports the reduced capability set at startup
   without silence gating. P1-7: the download goes to a private mktemp dir
   (no predictable cross-run `/tmp` cache) and is verified against a pinned
   SHA-256 before extraction; a wrong hash aborts and deletes the partial
-  download. The pin itself is **pending owner action** (QUESTIONS #10):
-  microsoft/onnxruntime publishes no checksum for v1.20.1 and the build
-  sandbox cannot reach `github.com/microsoft/*` at all (network-level 404,
-  verified 2026-12-01), so the script refuses the download until
-  `ONNXRUNTIME_SHA256` in `scripts/install_ubuntu_deps.sh` is filled on a
-  machine that can reach the URL (`curl -fSL <url> | sha256sum`).
+  download. **Pin resolved (2026-12-19, QUESTIONS #10 closed):**
+  `ONNXRUNTIME_SHA256` in `scripts/install_ubuntu_deps.sh` is now
+  `67db4dc1561f1e3fd42e619575c82c601ef89849afc7ea85a003abbac1a1a105` —
+  sha256 of `onnxruntime-linux-x64-1.20.1.tgz` downloaded from the official
+  microsoft/onnxruntime release URL and hashed in the project build sandbox
+  on 2026-12-19 (6,191,581 bytes; VERSION_NUMBER=1.20.1; GIT_COMMIT_ID
+  `5c1b7ccbff7e5141c1da7a9d963d660e5741c319`; `lib/libonnxruntime.so.1.20.1`
+  = 16,559,416 bytes, upstream mtime 2024-11-19). The releases API still has
+  no v1.20.1 entry (no upstream checksum exists), so the artifact hash itself
+  is the pin of record; re-verify with
+  `curl -fSL <release URL> | sha256sum`.
 - **silero_vad.onnx**: fetched into `<data dir>/models/` (`~/.local/share/
   LocalWisperFlow` unless `LWF_HOME` is set). Missing => same graceful
   degradation. P1-7/UP-N9: the fetch is now pinned to the silero-vad **tag

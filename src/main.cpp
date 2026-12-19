@@ -1134,11 +1134,12 @@ int RunDaemon() {
                 lwf::Log::Info("hotkey bindings reloaded (" +
                                std::to_string(reloaded.size()) + " active)");
             }
-            // Honest scope (FR-16): what a reload does NOT touch. These
-            // keys stay flagged hot_apply=true in the schema; flipping
-            // them is a TUI/label change deferred to LE (SettingsMenuModel
-            // owns the "daemon reloaded" claim) - the restart set is
-            // documented in docs/PROGRESS.md (P1-5 + P1-8 row).
+            // Honest scope (FR-16): what a reload does NOT touch. The schema's
+            // hot_apply flag now carries the Linux reload truth (kink 3,
+            // 2026-12-19): every restart-only key is hot_apply=false, and the
+            // TUI labels + MarkSaved's restart list read the schema directly
+            // (SettingsMenuModel; the hand-mirrored kLinuxLiveKeys list is
+            // gone). The restart set below matches SettingsStore::Schema().
             lwf::Log::Info(
                 "config reloaded (live: hotkey bindings, daemon_toasts, "
                 "inject_delay_ms, spoken_commands_aggressive, snippet_mode, "

@@ -1,0 +1,12 @@
+=== G3 zig type-check of Windows sources 2026-12-19T11:51:30Z ===
+zig: 0.13.0 at /tmp/zig/zig; target x86_64-windows-gnu (mingw-w64 headers)
+caveat: clang-frontend syntax/type check only - not an MSVC build; G-W stays pending
+
+G3-PASS: src/os/WindowsDownloader.cpp (tu errors=0, tu warnings=0, zig-libc-noise lines=0)
+G3-PASS: src/os/WindowsHotkeyListener.cpp (tu errors=0, tu warnings=0, zig-libc-noise lines=0)
+G3-PASS: src/os/WindowsTextInjector.cpp (tu errors=0, tu warnings=0, zig-libc-noise lines=0)
+G3-PASS: src/os/WindowsTray.cpp (tu errors=0, tu warnings=0, zig-libc-noise lines=0)
+G3-PASS: src/os/WindowsClipboardInjector.cpp (tu errors=0, tu warnings=0, zig-libc-noise lines=0)
+G3-PASS: src/stt/cloud/WindowsHttpClient.cpp (tu errors=0, tu warnings=0, zig-libc-noise lines=0)
+
+G3: ALL WINDOWS SOURCES TYPE-CHECK CLEAN

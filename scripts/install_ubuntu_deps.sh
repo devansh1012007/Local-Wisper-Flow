@@ -19,19 +19,17 @@
 set -eu
 
 # --- pins (P1-7): update together with the date + source ------------------
-# ONNXRUNTIME_SHA256 - OWNER ACTION REQUIRED. microsoft/onnxruntime
-# publishes no checksums for v1.20.1 (release API has no such release;
-# searched 2026-12-01), and this project's build sandbox cannot reach
-# github.com/microsoft/* at all (network-level 404 for the repo itself,
-# authenticated and not, 2026-12-01), so the pin cannot be computed there.
-# Fill it by running on any machine that CAN reach the URL:
-#     curl -fSL "<ONNXRUNTIME_URL below>" | sha256sum
-# then record the value + date + source in docs/UBUNTU_DEPS.md and close
-# docs/QUESTIONS.md #10. Until then this script REFUSES the download
-# (an unpinned tarball must never be trusted; the old script cached a
-# predictable /tmp path across runs with no check at all).
+# ONNXRUNTIME_SHA256 (RESOLVED 2026-12-19, QUESTIONS #10 closed): sha256 of
+# onnxruntime-linux-x64-1.20.1.tgz, downloaded from the microsoft/onnxruntime
+# GitHub release URL below and hashed in this project's build sandbox on
+# 2026-12-19 (6,191,581 bytes; VERSION_NUMBER=1.20.1,
+# GIT_COMMIT_ID=5c1b7ccbff7e5141c1da7a9d963d660e5741c319;
+# lib/libonnxruntime.so.1.20.1 = 16,559,416 bytes, upstream mtime 2024-11-19).
+# Note: the releases API still has no v1.20.1 entry (no published checksum),
+# so this artifact hash IS the pin of record. Recompute to re-verify:
+#     curl -fSL "${ONNXRUNTIME_URL}" | sha256sum
 ONNXRUNTIME_VERSION=1.20.1
-ONNXRUNTIME_SHA256=""
+ONNXRUNTIME_SHA256="67db4dc1561f1e3fd42e619575c82c601ef89849afc7ea85a003abbac1a1a105"
 ONNXRUNTIME_URL="https://github.com/microsoft/onnxruntime/releases/download/v${ONNXRUNTIME_VERSION}/onnxruntime-linux-x64-${ONNXRUNTIME_VERSION}.tgz"
 
 # silero_vad.onnx pinned to tag v6.3 - byte-identical to the mutable

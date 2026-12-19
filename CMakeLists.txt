@@ -233,6 +233,9 @@ add_executable(lwf_tests
     src/core/WhisperText.cpp
     tests/main.cpp
     tests/test_cleanup.cpp
+    # kink 6 (2026-12-19): command-mode coverage restored (D-9 REV-2 debt);
+    # subject lives in lwf_core (linked below), no source registration needed.
+    tests/test_command.cpp
     tests/test_appcontext.cpp
     tests/test_config_compat.cpp
     tests/consent_test.cpp
@@ -530,6 +533,11 @@ if(LWF_BUILD_FULL)
             src/os/WindowsTextInjector.cpp
             src/os/WindowStyles.cpp
             src/os/WindowsTray.cpp
+            # G3 (zig type-check, 2026-12-19): src/main.cpp includes and
+            # instantiates WindowsHttpClient under _WIN32 (cloud STT HTTP
+            # transport), but this file was never listed => the Windows
+            # build failed to link with undefined references. Wired here.
+            src/stt/cloud/WindowsHttpClient.cpp
             src/ui/MainWindow.cpp
             src/ui/Overlay.cpp
             src/ui/pages/DictionaryPage.cpp

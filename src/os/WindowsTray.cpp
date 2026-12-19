@@ -148,7 +148,7 @@ bool SetEnabled(bool enabled) {
     if (RegOpenKeyExW(HKEY_CURRENT_USER, kRunKey, 0, KEY_SET_VALUE, &key) != ERROR_SUCCESS) {
         return false;
     }
-    const LRESULT result = enabled
+    LRESULT result = enabled
                                ? RegSetValueExW(key, kRunValue, 0, REG_SZ,
                                                 reinterpret_cast<const BYTE*>(L"\""),
                                                 0)
@@ -194,8 +194,16 @@ void WindowsTray::Start() {
         data.uID = kIconId;
         data.uFlags = NIF_ICON | NIF_MESSAGE | NIF_TIP;
         data.uCallbackMessage = kWmTrayIcon;
-        LoadIconW(GetModuleHandleW(nullptr), MAKEINTRESOURCEW(1));
-        data.hIcon = LoadIconW(nullptr, IDI_APPLICATION);
+        // Load our exe icon (resource id 1, followups-6) for the tray; fall
+        // back to the stock application icon when the resource is absent.
+        // LoadIconW needs a WIDE MAKEINTRESOURCE: IDI_APPLICATION expands to
+        // MAKEINTRESOURCEA when UNICODE is not defined, which does not
+        // type-match LoadIconW (caught by the G3 zig type-check, 2026-12-19);
+        // MAKEINTRESOURCEW(32512) is IDI_APPLICATION's standard resource id.
+        data.hIcon = LoadIconW(GetModuleHandleW(nullptr), MAKEINTRESOURCEW(1));
+        if (data.hIcon == nullptr) {
+            data.hIcon = LoadIconW(nullptr, MAKEINTRESOURCEW(32512));
+        }
         wcscpy_s(data.szTip, L"Local Wisper Flow");
         Shell_NotifyIconW(NIM_ADD, &data);
 
