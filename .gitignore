@@ -6,10 +6,10 @@ CMakeCache.txt
 CMakeFiles/
 *.user
 .vsx/
-config.json
-transforms.json
+/config.json
+/transforms.json
 tests/data/
-transforms_test_tmp.json
+/transforms_test_tmp.json
 build-linux/
 build-full/
 build-tsan/
