@@ -231,3 +231,83 @@ jobs:
             exit 1
           fi
           echo "TSan findings: none"
+
+  # Kink 5 (2026-12-19): windows-2022 leg, UP-B2's deferred merge-time piece
+  # (QUESTIONS #9). Mirrors the PROVEN release.yml windows-release shape:
+  # fetch_deps.ps1 pins, VS 2022 generator, llama_ext phase-1 build (no
+  # expected-failure pattern needed - phase 1 builds ONLY the llama target),
+  # phase-2 re-configure + full-app build, then ctest.
+  #
+  # Gate scope honesty (AGENTS.md: Windows-only behavior is never claimed as
+  # verified without a box): G2 ctest, the smoke banner contract, G4 hygiene
+  # and the privacy gate FAIL the leg. The MSVC warning inventory is REPORTED
+  # (annotations), not enforced - there is no Windows box in this environment
+  # to burn the existing warning list down first; the G1 strict-fail gate
+  # stays a Linux-side contract (G-W remains "pending: no Windows box").
+  windows-2022:
+    name: windows-2022 (MSVC full build + tests)
+    runs-on: windows-2022
+    steps:
+      - uses: actions/checkout@v4
+
+      - name: Cache vendored deps
+        uses: actions/cache@v4
+        with:
+          path: |
+            build/_deps
+            _deps-cache
+          key: windows-deps-${{ runner.os }}-${{ hashFiles('CMakeLists.txt', 'scripts/fetch_deps.ps1') }}
+
+      - name: Fetch dependencies (tarballs + grpc submodules at pinned SHAs)
+        run: pwsh scripts/fetch_deps.ps1
+
+      - name: Configure phase 1 (vendored tarball overrides)
+        run: |
+          $ws = $env:GITHUB_WORKSPACE -replace '\\','/'
+          cmake -S . -B build -G "Visual Studio 17 2022" -A x64 "-DGRPC_URL=file://$ws/_deps-cache/grpc-v1.71.0-full.tar.gz" "-DLLAMA_URL=file://$ws/_deps-cache/llama-b10603.tar.gz"
+
+      - name: Build phase 1 (llama_ext bootstrap)
+        run: cmake --build build --config Release --target llama_ext -j 4
+
+      - name: Configure phase 2 (llama closure re-configure)
+        run: |
+          $ws = $env:GITHUB_WORKSPACE -replace '\\','/'
+          cmake -S . -B build -G "Visual Studio 17 2022" -A x64 "-DGRPC_URL=file://$ws/_deps-cache/grpc-v1.71.0-full.tar.gz" "-DLLAMA_URL=file://$ws/_deps-cache/llama-b10603.tar.gz"
+
+      - name: Build phase 2 (full app)
+        shell: bash
+        run: |
+          set -o pipefail
+          cmake --build build --config Release -j 4 2>&1 | tee build-msvc.log | tail -5
+          test -s build-msvc.log
+
+      - name: MSVC warning inventory (reported, not enforced - see header)
+        if: always()
+        shell: bash
+        run: |
+          if grep -iE "warning" build-msvc.log | grep -v "_deps" | grep -vi "deprecat" | head -50; then
+            echo "::warning::MSVC warnings in our sources - inventory above (enforcement deferred until a Windows box burns the list down)"
+          else
+            echo "MSVC warning inventory: none in our sources"
+          fi
+
+      - name: Test (G2)
+        run: ctest --test-dir build -C Release --output-on-failure
+
+      - name: Hygiene gate (G4)
+        shell: bash
+        run: sh scripts/check_hygiene.sh
+
+      - name: Privacy gate (no-network)
+        shell: bash
+        run: sh scripts/check_no_network.sh
+
+      - name: Smoke (L0 banner contract)
+        shell: bash
+        run: |
+          out=$(./build/Release/EchoFlow.exe --smoke)
+          echo "$out"
+          case "$out" in
+            *"Local Wisper Flow core build:"*) echo "smoke: OK" ;;
+            *) echo "::error::smoke banner missing"; exit 1 ;;
+          esac

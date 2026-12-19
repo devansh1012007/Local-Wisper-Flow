@@ -85,9 +85,13 @@ evidence gathered so far.
    restore all of it verbatim from origin/main (= the merge-base version;
    main has not touched CMakeLists.txt since), rather than adapting
    release.yml/package_windows.ps1/lwf.iss to a renamed console binary.
-   windows-2022 CI leg: DEFERRED to merge time - ci.yml edits are push-blocked
-   for this session anyway (QUESTIONS #8), and the honest G-W state stays
-   "pending: no Windows box in this environment" per AGENTS.md. Evidence:
+   windows-2022 CI leg: LANDED 2026-12-19 (kink 5) - ci.yml gains a
+   windows-2022 job mirroring the release.yml windows-release shape
+   (fetch_deps.ps1 pins, VS 2022, llama_ext phase-1, phase-2 re-configure +
+   full-app build, ctest -C Release) plus the portable gates (G4 hygiene,
+   privacy, smoke banner). The MSVC warning inventory is reported, not
+   enforced; G-W stays "pending: no Windows box in this environment" per
+   AGENTS.md. Evidence:
    docs/agent-ops/20261201-ubuntu-prod-l0/upb2-gates.txt (light build
    green after the restore, EchoFlow.rc generated) and
    upb2-cmakelists-diff-vs-main.patch (remaining diffs = deliberate Linux-port
