@@ -698,13 +698,6 @@ if(CMAKE_SYSTEM_NAME STREQUAL "Linux")
                   docs/UBUNTU_TEST_MATRIX.md
             DESTINATION share/doc/local-wisper-flow)
 
-    # P2-8 follow-up: cpack only works when CPackConfig.cmake is
-    # generated, which requires include(CPack) in the configure; the
-    # CPACK_* variables alone silently produce "CPack project name not
-    # specified" (found building the release .deb from the full tree,
-    # 2026-12-19). include BEFORE the set() calls so generator +
-    # variables land in the generated config.
-    include(CPack)
     set(CPACK_PACKAGE_NAME "local-wisper-flow")
     set(CPACK_PACKAGE_VERSION "${PROJECT_VERSION}")
     # Canonical Debian filename: local-wisper-flow_0.1.0_amd64.deb (CPack
