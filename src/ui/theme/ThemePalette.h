@@ -21,6 +21,7 @@
 
 #include <cstdint>
 #include <cmath>
+#include <string>
 
 namespace lwf::ui {
 
@@ -208,6 +209,68 @@ inline constexpr float gauge_stroke = 14.0f;
 inline constexpr float progress_height = 28.0f;
 
 }  // namespace studio_metrics
+
+// Free helpers restored from 4fe51db (kink 8 round 3: dropped by 9fd9e5b
+// together with the token namespaces; Display.cpp C3861 'Clamp01' /
+// 'HeatLevel' / 'HeatColor' and Buttons.cpp UpperSpaced were the next
+// MSVC errors after the token restore).
+inline float Clamp01(float value) {
+    return value < 0.0f ? 0.0f : (value > 1.0f ? 1.0f : value);
+}
+
+inline int HeatLevel(int value, int month_max) {
+    if (value <= 0 || month_max <= 0) {
+        return 0;
+    }
+    if (value >= month_max) {
+        return 4;
+    }
+    const std::int64_t quarter = static_cast<std::int64_t>(value) * 4 / month_max;
+    return static_cast<int>(quarter > 0 ? quarter : 1);
+}
+
+// Lime heat ramp over the Paper surface (Hairline DESIGN §10, re-derived
+// for T2). HeatLevel math is UNCHANGED; only the color stops changed
+// (brass ramp retired). State is never color-alone: every cell also carries
+// its numeric count and the legend strip, so levels 0-1 which sit near the
+// surface luminance are still readable as numbers/legend entries.
+//   L0 0xE2E2DF (empty)  L1 0xC9CCC4  L2 0xABB1A4  L3 0x839178  L4 0x3F6212
+// Re-derivation: uniform interpolation border 0xE2E2DF -> accent 0x3F6212
+// in linear-light RGB at t=0, 0.25, 0.5, 0.75, 1.0 (half-up rounding).
+// sRGB-linear at t=0.75 would give 0x688245 (vs text 4.04, FAIL 4.5);
+// linear-light gives L3 0x839178 (vs text 5.22, vs surface 3.34, both
+// pass) and keeps L0==border, L4==accent, L3/L4 >=3.0 vs surface.
+// NOTE: HeatColor owns these literals so a future palette edit cannot
+// silently shift the heat stops.
+inline std::uint32_t HeatColor(int level) {
+    switch (level) {
+        case 4:
+            return 0x3F6212u;
+        case 3:
+            return 0x839178u;
+        case 2:
+            return 0xABB1A4u;
+        case 1:
+            return 0xC9CCC4u;
+        default:
+            return 0xE2E2DFu;
+    }
+}
+
+inline std::string UpperSpaced(const std::string& text) {
+    std::string out;
+    out.reserve(text.size() + text.size());
+    bool first = true;
+    for (const char c : text) {
+        const char upper = (c >= 'a' && c <= 'z') ? static_cast<char>(c - 'a' + 'A') : c;
+        if (!first) {
+            out.push_back(' ');
+        }
+        out.push_back(upper);
+        first = false;
+    }
+    return out;
+}
 
 // WCAG relative luminance and contrast ratio, kept next to the tokens so the
 // unit tests enforce the exact policy the mockup documents. The two
