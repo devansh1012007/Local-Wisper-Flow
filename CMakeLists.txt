@@ -380,6 +380,19 @@ if(LWF_BUILD_FULL)
         find_package(ggml REQUIRED PATHS "${LLAMA_INSTALL}" NO_DEFAULT_PATH)
         find_package(llama REQUIRED PATHS "${LLAMA_INSTALL}" NO_DEFAULT_PATH)
         set(LLAMA_READY TRUE)
+        # UP-B4 phase-2 fix: whisper.cpp v1.9.3 guards its ggml wiring with
+        # `if (NOT TARGET ggml)` (plain name) and links `whisper PUBLIC ggml`.
+        # ggml's installed config only defines the namespaced ggml::ggml, so
+        # without a plain-name target here whisper.cpp.o compiled with no ggml
+        # include path at all (fatal error: ggml.h) and the alias created by
+        # patches/whisper-v1.9.3-ggml-alias.patch skipped itself because
+        # ggml::ggml already existed. Define the plain-name alias in this
+        # parent scope so whisper takes its documented "assume ggml is added
+        # by a parent CMakeLists.txt" branch and inherits ggml::ggml's
+        # include dirs and link closure (ggml-base + backends).
+        if(NOT TARGET ggml)
+            add_library(ggml ALIAS ggml::ggml)
+        endif()
     else()
         file(MAKE_DIRECTORY "${LLAMA_INSTALL}/include")
         add_library(llama STATIC IMPORTED GLOBAL)
