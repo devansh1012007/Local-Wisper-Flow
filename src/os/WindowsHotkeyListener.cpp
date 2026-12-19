@@ -81,6 +81,11 @@ struct WindowsHotkeyListener::Impl {
     static LRESULT CALLBACK HookProc(int code, WPARAM wParam, LPARAM lParam);
     static LRESULT CALLBACK WindowProc(HWND window, UINT message, WPARAM wParam,
                                        LPARAM lParam);
+    // Single-instance accessor for the static callbacks (hook proc / window
+    // proc have no this pointer). Declared here: HookProc/WindowProc call it,
+    // and an undeclared call inside a static member function is a hard error
+    // (caught by the G3 zig type-check, 2026-12-19).
+    static Impl* instance();
     void PumpMessages();
     bool HandleLearnMode(const KBDLLHOOKSTRUCT* info, bool is_down);
     LRESULT DispatchKey(bool is_down, const KBDLLHOOKSTRUCT* info);

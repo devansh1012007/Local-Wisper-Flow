@@ -28,3 +28,6 @@ build-tsan/
 # P1-7/Q10: onnxruntime install dir materialized by scripts/install_ubuntu_deps.sh
 # (vendored binary download cache - never commit)
 /third_party/
+
+# zig -c runs in the repo root leave MSVC-format objects behind (G3 runs)
+*.obj

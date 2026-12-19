@@ -530,6 +530,11 @@ if(LWF_BUILD_FULL)
             src/os/WindowsTextInjector.cpp
             src/os/WindowStyles.cpp
             src/os/WindowsTray.cpp
+            # G3 (zig type-check, 2026-12-19): src/main.cpp includes and
+            # instantiates WindowsHttpClient under _WIN32 (cloud STT HTTP
+            # transport), but this file was never listed => the Windows
+            # build failed to link with undefined references. Wired here.
+            src/stt/cloud/WindowsHttpClient.cpp
             src/ui/MainWindow.cpp
             src/ui/Overlay.cpp
             src/ui/pages/DictionaryPage.cpp
