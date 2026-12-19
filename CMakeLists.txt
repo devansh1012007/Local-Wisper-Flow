@@ -233,6 +233,9 @@ add_executable(lwf_tests
     src/core/WhisperText.cpp
     tests/main.cpp
     tests/test_cleanup.cpp
+    # kink 6 (2026-12-19): command-mode coverage restored (D-9 REV-2 debt);
+    # subject lives in lwf_core (linked below), no source registration needed.
+    tests/test_command.cpp
     tests/test_appcontext.cpp
     tests/test_config_compat.cpp
     tests/consent_test.cpp
