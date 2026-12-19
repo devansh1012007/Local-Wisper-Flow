@@ -24,3 +24,7 @@ build-tsan/
 
 # P1-5 acceptance: local ThreadSanitizer build dir
 build-tsan/
+
+# P1-7/Q10: onnxruntime install dir materialized by scripts/install_ubuntu_deps.sh
+# (vendored binary download cache - never commit)
+/third_party/

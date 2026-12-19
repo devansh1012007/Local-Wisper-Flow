@@ -93,20 +93,21 @@ evidence gathered so far.
    upb2-cmakelists-diff-vs-main.patch (remaining diffs = deliberate Linux-port
    restructures + the known UP-N7/D-9 orphan-test gap only).
 
-10. P1-7 ONNX Runtime pin needed from Devansh: the installer now verifies a
+10. P1-7 ONNX Runtime pin (RESOLVED 2026-12-19): the installer verifies a
    pinned SHA-256 before extracting the ONNX Runtime tarball and refuses an
-   unpinned download, but the pin variable is empty because
-   microsoft/onnxruntime publishes no checksum for v1.20.1 (no release entry
-   in the releases API, searched 2026-12-01) and this project's build sandbox
-   cannot reach github.com/microsoft/* at all (network-level 404 for the repo
-   itself, authenticated and unauthenticated, verified 2026-12-01), so the
-   hash cannot be computed there. Needed: on any machine that can reach the
-   URL, run
-       curl -fSL "https://github.com/microsoft/onnxruntime/releases/download/v1.20.1/onnxruntime-linux-x64-1.20.1.tgz" | sha256sum
-   and paste the value into ONNXRUNTIME_SHA256 in scripts/install_ubuntu_deps.sh
-   (plus the date + source in docs/UBUNTU_DEPS.md). The silero_vad.onnx pin is
-   already set (tag v6.3 URL, sha256 computed from the official repo on
-   2026-12-01; confirmation welcome, not required).
+   unpinned download. The pin was empty because microsoft/onnxruntime
+   publishes no checksum for v1.20.1 (no release entry in the releases API,
+   searched 2026-12-01) and the old build sandbox could not reach
+   github.com/microsoft/* at all (network-level 404, verified 2026-12-01).
+   Closed by downloading
+   https://github.com/microsoft/onnxruntime/releases/download/v1.20.1/onnxruntime-linux-x64-1.20.1.tgz
+   in the (now unblocked) build sandbox on 2026-12-19 and hashing it:
+   `67db4dc1561f1e3fd42e619575c82c601ef89849afc7ea85a003abbac1a1a105`
+   (6,191,581 bytes; VERSION_NUMBER=1.20.1; GIT_COMMIT_ID
+   5c1b7ccbff7e5141c1da7a9d963d660e5741c319). Pasted into
+   ONNXRUNTIME_SHA256 in scripts/install_ubuntu_deps.sh; provenance recorded
+   in docs/UBUNTU_DEPS.md. The installer's download+verify+extract path now
+   runs green (evidence: docs/agent-ops/20261219-ubuntu-prod-m4/kink1-ort-pin.txt).
 
 11. D-8 default PTT binding (RESOLVED 2026-12-02, lane LB with P1-1): with modifier
    synthesis landed, chords like Ctrl+Win actually work on X11, so the CODE
