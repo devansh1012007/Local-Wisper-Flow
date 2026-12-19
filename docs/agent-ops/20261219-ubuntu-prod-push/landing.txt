@@ -1,0 +1,57 @@
+ci.yml workflow patch landing (P1-14 + P0-1 + UP-B4 + TSan leg)
+==================================================================
+2026-12-19, session: push-unblock.
+
+BLOCKER CLEARED
+  QUESTIONS #8 (PAT lacking `workflow` scope) is resolved: Devansh
+  provided a PAT with the workflow scope (gh auth status 2026-12-19:
+  token scopes include repo + workflow). The two prepared workflow
+  patches were applied to .github/workflows/ci.yml and pushed:
+
+    1. docs/agent-ops/20261201-ubuntu-prod-l0/ci-yml-p1-14-p0-1-upb4.patch
+       (P1-14 pipefail/empty-log/poll-smoke + P0-1 honest state grep +
+       UP-B4 two-phase full build) - applied with `patch`, context clean.
+    2. docs/agent-ops/20261202-ubuntu-prod-ld/ci-yml-tsan-job.patch
+       (tsan-ubuntu-24 job) - applied with `git apply` on top, clean.
+
+  Result: ci.yml 168 lines changed (161 insertions, 7 deletions),
+  python-yaml validated, jobs = [linux-ubuntu-24, tsan-ubuntu-24].
+
+WHAT THE PATCH FIXES REMOTELY
+  The remote daemon smoke was still the pre-P0-1 version (fixed sleeps +
+  `grep -q "daemon ready"`), so every CI run on a light build false-failed
+  at that step after P0-1 made the daemon log the honest
+  "daemon degraded: no speech engine in this build (E-01)" state line -
+  observed live on run 50452563488 (push of the M4 merge 9a14209,
+  2026-12-19 06:09 UTC): the step died at the first grep (~2 s), the
+  runner then drained the orphaned daemon's inherited stdout/stderr pipes
+  (~5 s) and reported "Process completed with exit code 1"; cleanup had to
+  Terminate orphan process pid 4246 (local-wisper-flow).
+
+ADDITIONAL LOCAL PROBE THIS SESSION (log_path dir behavior)
+  Question: does GCC's libtsan create the TSAN_OPTIONS log_path
+  directory on demand? If not, the CI findings step could silently
+  under-collect reports (0 files = 0 races) when tsan-reports/ is absent.
+  Probe (session-local script, not committed: a deliberate racy
+  two-thread program, log_path pointing at a MISSING directory):
+    - libtsan CREATED the directory on demand and wrote the report file
+      (missing_dir/suite.<pid>, 2424 bytes) with ZERO stderr complaints.
+  Conclusion: the CI TSan findings step cannot silently under-collect
+  due to a missing directory; the collection mechanism is sound.
+
+REMOTE CI EXPECTATIONS AFTER THE PUSH
+  - linux-ubuntu-24: daemon smoke now polls (20 s deadline) and accepts
+    either honest state line; full build runs the two-phase llama flow
+    (phase 1 must fail with exactly the expected ggml-closure link error,
+    phase 2 re-configures + builds + ctests) - the local M4 proof
+    (docs/agent-ops/20261219-ubuntu-prod-m4/full-build.txt) is the mirror.
+  - tsan-ubuntu-24: suite under TSan + daemon smoke under TSan + findings
+    gate (fail on any race report). Local proofs of record:
+    docs/agent-ops/20261202-ubuntu-prod-ld/tsan-clean.txt (suite 0-race,
+    daemon smoke 3/3) at lane LD head; LE-wave re-proof at the merged
+    head: docs/agent-ops/20261219-ubuntu-prod-le/tsan-le.txt (suite
+    418/418 + three --trigger round-trips, 0 race reports).
+
+REMOTE RUN LOG
+  (to be appended as runs complete - see PROGRESS.md P1-14/UP-B4/UP-TSAN/M4
+  rows for the ledger state after this landing)

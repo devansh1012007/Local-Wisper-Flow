@@ -51,36 +51,27 @@ evidence gathered so far.
    this snapshot also never calls engine.Start() (the Linux daemon does);
    verify against the operator's newer main before merging.
 
-8. P1-14 ci.yml push blocked (re-tested 2026-12-19, still blocked): the
-   session PAT authenticates fine for normal pushes but lacks the `workflow`
-   scope, and GitHub refuses pushes that touch `.github/workflows/` without it
-   ("refusing to allow a Personal Access Token to create or update
-   workflow"). Re-tests: 2026-12-02 (session token, chore/wf-scope-probe
-   branch) and 2026-12-19 (fresh PAT, lane branch with the combined
-   P1-14+P0-1+UP-B4+TSan patch applied to ci.yml) - both refused with the
-   same error, so the blocker is confirmed current across sessions/tokens.
-   Consequence: the remote ci.yml keeps the old daemon smoke (fixed sleeps +
-   grep "daemon ready"), which false-fails CI on light builds ever since
-   P0-1 made the daemon log the honest "daemon degraded" state line; local
-   gates stay the proof of record until this lands. The complete workflow fix
-   is committed as a patch at docs/agent-ops/20261201-ubuntu-prod-l0/
-   ci-yml-p1-14-p0-1-upb4.patch and validated as YAML + against the real
-   headless binary locally. It bundles: P1-14 (pipefail via `shell: bash`,
-   `test -s build.log` before the G1 grep, poll-with-deadline daemon
-   smoke), the P0-1 follow-up (the smoke accepts the honest state line -
-   "daemon ready" OR "daemon degraded" per FR-12), and UP-B4 (the full
-   leg becomes two-phase like the Windows release pipeline: phase 1
-   tolerates only the expected ggml-closure link failure, phase 2
-   re-configures + builds + ctests). Needed from Devansh (pick one):
-   (a) provide a PAT with the `workflow` scope so the patch can be pushed,
-   (b) apply the patch on GitHub (edit ci.yml on the
-   linux/ubuntu-24.04-prod branch per the patch), or (c) approve leaving
-   it as a patch until merge time. The same constraint applies to the
-   planned ThreadSanitizer CI leg (P1-5) and the ONNX/VAD full-leg
-   additions (P1-15/UP-N8), which ship as patches with local evidence
-   until unblocked (see docs/agent-ops/20261202-ubuntu-prod-ld/
-   ci-yml-tsan-job.patch). The two-phase llama full-build shape itself is
-   now LOCAL evidence (docs/agent-ops/20261219-ubuntu-prod-le/full-build.txt).
+8. P1-14 ci.yml push blocked (RESOLVED 2026-12-19): the blocker was the
+   session PAT lacking the `workflow` scope ("refusing to allow a Personal
+   Access Token to create or update workflow"), re-tested 2026-12-02 and
+   2026-12-19. Resolution: Devansh provided a PAT with the `workflow` scope
+   (2026-12-19); the combined workflow change - P1-14 (pipefail via
+   `shell: bash`, `test -s build.log` before the G1 grep, poll-with-deadline
+   daemon smoke), the P0-1 follow-up (the smoke accepts the honest state
+   line - "daemon ready" OR "daemon degraded" per FR-12), UP-B4 (the full
+   leg becomes two-phase like the Windows release pipeline: phase 1 tolerates
+   only the expected ggml-closure link failure, phase 2 re-configures +
+   builds + ctests), and the TSan CI leg (tsan-ubuntu-24 job) - was applied
+   to .github/workflows/ci.yml and pushed to linux/ubuntu-24.04(-prod) the
+   same day. Local validations that were the proof of record until then:
+   docs/agent-ops/20261201-ubuntu-prod-l0/ (poll-smoke vs the real binary),
+   docs/agent-ops/20261202-ubuntu-prod-ld/tsan-clean.txt (suite 0-race),
+   docs/agent-ops/20261219-ubuntu-prod-m4/full-build.txt (two-phase full
+   build). Remaining from this entry's original scope: nothing - the
+   ONNX/VAD full-leg additions (P1-15/UP-N8) landed as tree changes with the
+   vad-selftest entry self-skipping (exit 77) when models are absent, and
+   the windows-2022 CI leg stays deferred to merge time per UP-B2/QUESTIONS
+   #9.
 
 9. UP-B2 Windows release chain restore (decision recorded): the branch's C01
    CMake rewrite was based on a pre-branding main snapshot and silently
