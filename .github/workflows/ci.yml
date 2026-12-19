@@ -278,8 +278,17 @@ jobs:
         shell: bash
         run: |
           set -o pipefail
-          cmake --build build --config Release -j 4 2>&1 | tee build-msvc.log | tail -5
+          cmake --build build --config Release -j 4 2>&1 | tee build-msvc.log
           test -s build-msvc.log
+
+      # kink 8 diagnostics: the tail -5 truncation hid the actual MSVC error
+      # for two rounds; the full console + the raw log artifact end that.
+      - name: Upload MSVC build log (failure diagnostics)
+        if: failure()
+        uses: actions/upload-artifact@v4
+        with:
+          name: build-msvc-log
+          path: build-msvc.log
 
       - name: MSVC warning inventory (reported, not enforced - see header)
         if: always()
