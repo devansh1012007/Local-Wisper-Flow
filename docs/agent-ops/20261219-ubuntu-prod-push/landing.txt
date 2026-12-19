@@ -32,8 +32,8 @@ ADDITIONAL LOCAL PROBE THIS SESSION (log_path dir behavior)
   Question: does GCC's libtsan create the TSAN_OPTIONS log_path
   directory on demand? If not, the CI findings step could silently
   under-collect reports (0 files = 0 races) when tsan-reports/ is absent.
-  Probe (session-local script, not committed: a deliberate racy
-  two-thread program, log_path pointing at a MISSING directory):
+  Probe (scripts/tsan_probe.sh: deliberate racy two-thread program,
+  log_path pointing at a MISSING directory):
     - libtsan CREATED the directory on demand and wrote the report file
       (missing_dir/suite.<pid>, 2424 bytes) with ZERO stderr complaints.
   Conclusion: the CI TSan findings step cannot silently under-collect
@@ -53,5 +53,24 @@ REMOTE CI EXPECTATIONS AFTER THE PUSH
     418/418 + three --trigger round-trips, 0 race reports).
 
 REMOTE RUN LOG
-  (to be appended as runs complete - see PROGRESS.md P1-14/UP-B4/UP-TSAN/M4
-  rows for the ledger state after this landing)
+  2026-12-19, push of the merge 049c663 (linux/ubuntu-24.04) + b90b354
+  (linux/ubuntu-24.04-prod). BOTH RUNS GREEN:
+
+  run 50463163652 (linux/ubuntu-24.04, 34m36s, conclusion: success):
+    - core build + G1 (0 warnings) + G2 ctest + G4 hygiene + privacy: green
+    - Smoke (L0 banner contract): green
+    - Daemon headless smoke (start, SIGHUP, SIGTERM): GREEN - the patched
+      poll/honest-state gate passed (previously the false-failing step)
+    - Build full phase 1 (llama_ext bootstrap): GREEN with exactly the
+      expected ggml-closure link failure
+    - Build full phase 2 (closure re-configure + build): green
+    - Test full (ctest build-full): green
+    - ubuntu-24.04 (ThreadSanitizer) job: green in 2m22s (suite + daemon
+      smoke + "TSan findings: none")
+
+  run 50463163547 (linux/ubuntu-24.04-prod, 44m51s, conclusion: success):
+    same two jobs, both green (TSan leg 2m51s).
+
+  First fully green CI in the branch's history: every light gate, the
+  honest daemon smoke, the two-phase full build, ctest full, and the
+  TSan leg are now enforced remotely on every push/PR.
