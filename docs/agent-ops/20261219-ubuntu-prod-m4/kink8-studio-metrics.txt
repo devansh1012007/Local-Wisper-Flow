@@ -1,0 +1,44 @@
+=== kink 8: studio_metrics namespace deleted while 9 Windows-only UI files still use it (2026-12-19) ===
+
+DISCOVERY: the windows-2022 CI leg's FIRST MSVC build (run 50495596797,
+job 155807546294) failed in "Build phase 2 (full app)":
+
+  Overlays.cpp(171,30): error C2653: 'studio_metrics': is not a class or
+  namespace name
+  Overlays.cpp(171,46): error C2065: 'font_helper_px': undeclared identifier
+  Overlays.cpp(177,34): error C2653 ... (x4 total)
+
+Overlays.cpp (and all of pages/*, widgets/Buttons, widgets/Display) compile
+ONLY in the WIN32 block of CMakeLists.txt - no Linux gate ever compiled
+them, so the break was invisible locally until the new leg ran.
+
+ROOT CAUSE: git history - commit 1e5651a (2026-11-08) introduced
+`namespace studio_metrics` in src/ui/theme/ThemePalette.h ("delete the
+StudioPalette shim, keep studio_metrics+HeatColor in ThemePalette");
+commit 9fd9e5b (2026-11-21, "commiting ubuntu version of this app 1")
+rewrote ThemePalette.h with the new `metrics` namespace and silently
+dropped studio_metrics, while 9 Windows-only UI files + 2 headers kept
+consuming it:
+
+  grep -rhoE "studio_metrics::[a-z_0-9]+" src/ | sort -u  => 24 constants
+  activity_cell activity_corner activity_gap font_banner_px font_caps_px
+  font_card_title_px font_heading_px font_helper_px font_page_title_px gap
+  gap_block gap_compact gap_inline gap_section gauge_stroke hit_size
+  progress_height radius_button radius_card radius_chip radius_pill
+  radius_row row_height toast_dwell_s
+
+FIX: the full historical namespace block restored verbatim into
+ThemePalette.h inside namespace lwf::ui (values unchanged from 1e5651a,
+including the screenshot-derived rhythm comments), so every call site
+resolves exactly as the Windows-era screenshots were produced.
+
+VERIFICATION (local, header is ImGui-free):
+- all 24 used constants covered by the restored block (coverage script,
+  0 MISSING)
+- standalone TU with static_asserts on font_helper_px/toast_dwell_s/
+  radius_pill/gap_block compiles clean (g++ -std=c++17)
+- InsightsPage.cpp's `namespace studio_metrics = lwf::ui::studio_metrics;`
+  alias becomes valid again
+
+The authoritative proof is the next windows-2022 CI run (MSVC compiles
+what no local toolchain can).

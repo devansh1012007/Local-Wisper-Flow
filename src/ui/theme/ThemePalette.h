@@ -127,6 +127,73 @@ inline constexpr float saved_dwell = 1.6f;     // "Saved" indicator on pages
 
 }  // namespace metrics
 
+// Studio rhythm metrics (Wave 2 T-003), restored verbatim from 1e5651a:
+// commit 9fd9e5b (the Ubuntu-port C01 rewrite) dropped this namespace while
+// 9 Windows-only UI files (pages/*, widgets/*) and 2 headers still consume
+// it - the windows-2022 CI leg's first MSVC build caught the break
+// (C2653 'studio_metrics' is not a class or namespace name, Overlays.cpp).
+// Names kept so call sites and the `studio_metrics::` source pins stay
+// valid - header stays ImGui-free.
+namespace studio_metrics {
+
+inline constexpr float radius_banner = 16.0f;
+// radius_card is ONE value: 10 (metrics::radius_card). The old studio 12
+// (screenshot-derived) is collapsed - the mockup has no 12 card radius and
+// a shadow value next to the canonical 10 only drifted call sites.
+inline constexpr float radius_card = 10.0f;
+inline constexpr float radius_row = 10.0f;
+inline constexpr float radius_input = 10.0f;
+inline constexpr float radius_button = 8.0f;
+inline constexpr float radius_chip = 6.0f;
+inline constexpr float radius_pill = 999.0f;
+
+inline constexpr float page_padding = 32.0f;
+inline constexpr float gap = 24.0f;
+inline constexpr float row_height = 52.0f;
+inline constexpr float hit_size = 32.0f;
+
+// Wave 2 T-003 additions: screenshot-derived studio rhythm (NOT mockup
+// tokens; do not treat as D0 content in a future mockup regen). Gaps are
+// spelled by role, not scale letters, so a wrong-namespace swap stays
+// visible. gap_inline (8) equals metrics::space_s and gap_block (16)
+// equals metrics::space_m by grid coincidence; the studio names mark the
+// studio role. No studio twin exists for the 4px hairline gap, so the one
+// metrics::space_xs site on a studio page intentionally keeps borrowing
+// that grid value; do not edit either side expecting the other not to move.
+inline constexpr float gap_micro = 6.0f;    // legend cells, innermost spacing
+inline constexpr float gap_inline = 8.0f;   // control-to-control inline gap
+inline constexpr float gap_compact = 10.0f; // header-cluster glue, mini rows
+inline constexpr float gap_section = 12.0f; // section cadence after headers/tabs
+inline constexpr float gap_block = 16.0f;   // block-to-block gap (tabs to cards)
+
+inline constexpr float font_banner_px = 40.0f;
+inline constexpr float font_caps_px = 12.0f;
+inline constexpr float font_page_title_px = 28.0f;
+// font_helper_px stays 13: helper-text semantic, deliberately NOT the
+// bumped metrics::font_body_px=14.
+inline constexpr float font_helper_px = 13.0f;
+// Wave 2 T-003 additions (same note as the gaps above: screenshot-derived,
+// not mockup). font_card_title_px (15) is the studio twin of
+// metrics::font_card_title_px: same value by screenshot coincidence, not by
+// mockup derivation. font_heading_px (24) also serves the IconButton glyph
+// at the same optical size (32px hit box); split it into a separate glyph
+// token only if glyph sizing ever diverges from headings.
+inline constexpr float font_card_title_px = 15.0f;
+inline constexpr float font_heading_px = 24.0f;
+inline constexpr float font_subheading_px = 17.0f;
+inline constexpr float font_glyph_px = 10.0f;
+
+inline constexpr int toast_dwell_ms = 5000;
+inline constexpr float toast_dwell_s = toast_dwell_ms / 1000.0f;
+
+inline constexpr float activity_cell = 14.0f;
+inline constexpr float activity_gap = 4.0f;
+inline constexpr float activity_corner = 3.0f;
+inline constexpr float gauge_stroke = 14.0f;
+inline constexpr float progress_height = 28.0f;
+
+}  // namespace studio_metrics
+
 // WCAG relative luminance and contrast ratio, kept next to the tokens so the
 // unit tests enforce the exact policy the mockup documents. The two
 // decorative border pairs are the only allowed sub-3:1 combinations.
