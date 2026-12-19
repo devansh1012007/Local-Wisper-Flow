@@ -683,20 +683,33 @@ endif()
 # plain file (FR-01). Build the package from a FULL tree: cmake -DLWF_BUILD_
 # FULL=ON ... && cpack -G DEB (D-1: the package ships the speech engine).
 if(CMAKE_SYSTEM_NAME STREQUAL "Linux")
+    # All our install rules carry COMPONENT lwf and the CPack config below
+    # installs ONLY that component: the FetchContent'd grpc/protobuf/c-ares
+    # subprojects register their own install() rules (headers, cmake
+    # package configs, even their CLI tools) under the default
+    # "Unspecified" component, which a plain `cpack -G DEB` would happily
+    # sweep into the package (found building the release .deb from the
+    # full tree, 2026-12-19: 486 leaked files incl. /usr/bin/adig).
     install(TARGETS local-wisper-flow
-            RUNTIME DESTINATION lib/local-wisper-flow)
+            RUNTIME DESTINATION lib/local-wisper-flow
+            COMPONENT lwf)
     install(FILES packaging/config.json models.json transforms.json
-            DESTINATION lib/local-wisper-flow)
+            DESTINATION lib/local-wisper-flow
+            COMPONENT lwf)
     install(PROGRAMS packaging/local-wisper-flow.sh
             RENAME local-wisper-flow
-            DESTINATION bin)
+            DESTINATION bin
+            COMPONENT lwf)
     install(FILES packaging/localwisperflow.service
-            DESTINATION lib/systemd/user)
+            DESTINATION lib/systemd/user
+            COMPONENT lwf)
     install(FILES packaging/local-wisper-flow.desktop
-            DESTINATION share/applications)
+            DESTINATION share/applications
+            COMPONENT lwf)
     install(FILES README.md PRIVACY.md SECURITY.md LICENSE docs/UBUNTU_DEPS.md
                   docs/UBUNTU_TEST_MATRIX.md
-            DESTINATION share/doc/local-wisper-flow)
+            DESTINATION share/doc/local-wisper-flow
+            COMPONENT lwf)
 
     set(CPACK_PACKAGE_NAME "local-wisper-flow")
     set(CPACK_PACKAGE_VERSION "${PROJECT_VERSION}")
@@ -722,5 +735,8 @@ if(CMAKE_SYSTEM_NAME STREQUAL "Linux")
     set(CPACK_DEBIAN_PACKAGE_SHLIBDEPS OFF)
     set(CPACK_GENERATOR "DEB")
     set(CPACK_PACKAGING_INSTALL_PREFIX "/usr")
+    # Install ONLY our lwf component (see the COMPONENT note above): keeps
+    # the FetchContent subprojects' install rules out of the package.
+    set(CPACK_INSTALL_CMAKE_PROJECTS "${CMAKE_BINARY_DIR};${CMAKE_PROJECT_NAME};lwf;/")
     include(CPack)
 endif()
