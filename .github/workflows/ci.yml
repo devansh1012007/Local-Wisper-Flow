@@ -302,8 +302,11 @@ jobs:
           name: build-msvc-tests-log
           path: build-msvc-tests.log
 
+      # -R lwf-tests: the full config also registers the vendored grpc/re2
+      # self-tests, which this tests-only leg deliberately does not build
+      # (they showed up as "Not Run" = failures in the first round).
       - name: Test (G2 under MSVC)
-        run: ctest --test-dir build -C Release --output-on-failure
+        run: ctest --test-dir build -C Release -R lwf-tests --output-on-failure
 
       - name: Hygiene gate (G4)
         shell: bash

@@ -1,5 +1,6 @@
 #include <doctest/doctest.h>
 #include "test_env.h"
+#include "test_env.h"
 
 #include "os/DataDir.h"
 #include "os/SingleInstance.h"
@@ -138,7 +139,7 @@ TEST_CASE("single-instance lock is tri-state and per-user (P1-10, audit M9)") {
             SingleInstance g(name + "-home");
             CHECK(g.Result() == SingleInstanceResult::Ok);
             CHECK(std::filesystem::exists((base / "home" / (name + "-home.lock")).string()));
-            CHECK_FALSE(std::filesystem::exists("/tmp/" + name + "-home.lock"));
+            CHECK_FALSE(std::filesystem::exists((std::filesystem::temp_directory_path() / (name + "-home.lock")).string()));
         }
     }
 

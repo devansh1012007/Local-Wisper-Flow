@@ -18,7 +18,7 @@
 namespace {
 
 std::string TempDir(const char* name) {
-    const std::string dir = (std::filesystem::path("/tmp") / (std::string("lwf_test_") + name)).string();
+    const std::string dir = (std::filesystem::temp_directory_path() / (std::string("lwf_test_") + name)).string();
     std::filesystem::remove_all(dir);
     std::filesystem::create_directories(dir);
     return dir;
@@ -189,12 +189,17 @@ TEST_CASE("path resolver prefers data dir then exe dir then as-is") {
     WriteFile(in_data, "d");
     WriteFile(in_exe, "e");
 
-    CHECK(ResolveDataPath("/abs/model.bin", dir + "/data", dir + "/exe") == "/abs/model.bin");
-    CHECK(ResolveDataPath("models/m.bin", dir + "/data", dir + "/exe") == in_data);
+    // kink 9: pass the base dirs natively joined - on MSVC the resolver's
+    // fs::path join produces backslash separators, so a "dir + \"/data\""
+    // prefix would never equal the natively-built expectations.
+    const std::string data_dir = (std::filesystem::path(dir) / "data").string();
+    const std::string exe_dir = (std::filesystem::path(dir) / "exe").string();
+    CHECK(ResolveDataPath("/abs/model.bin", data_dir, exe_dir) == "/abs/model.bin");
+    CHECK(ResolveDataPath("models/m.bin", data_dir, exe_dir) == in_data);
     std::filesystem::remove(in_data);
-    CHECK(ResolveDataPath("models/m.bin", dir + "/data", dir + "/exe") == in_exe);
+    CHECK(ResolveDataPath("models/m.bin", data_dir, exe_dir) == in_exe);
     std::filesystem::remove(in_exe);
-    CHECK(ResolveDataPath("models/m.bin", dir + "/data", dir + "/exe") == "models/m.bin");
+    CHECK(ResolveDataPath("models/m.bin", data_dir, exe_dir) == "models/m.bin");
     CHECK(ResolveDataPath("", dir, dir).empty());
 }
 

@@ -1,4 +1,5 @@
 #include <doctest/doctest.h>
+#include "test_env.h"
 
 #include "core/SettingsStore.h"
 #include "ui/tui/SettingsMenuModel.h"
@@ -11,7 +12,7 @@
 namespace {
 
 std::string TempConfigPath(const char* tag) {
-    return std::string("/tmp/lwf-test-tui-") + tag + ".json";
+    return std::string(lwf_test::TempPath("lwf-test-tui-")) + tag + ".json";
 }
 
 }  // namespace

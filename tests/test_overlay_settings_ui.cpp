@@ -1,4 +1,5 @@
 #include "core/Languages.h"
+#include "test_env.h"
 #include "core/OverlayModel.h"
 #include "core/SettingsStore.h"
 #include "core/SettingsUiModel.h"
@@ -110,7 +111,7 @@ TEST_CASE("settings diff classifies hot apply versus restart required") {
     // kink 3 (2026-12-19): hot_apply is the Linux reload truth, so engine
     // knobs (min_hold_ms) and audio toggles (sound_enabled) are restart-only
     // now; only whisper_model_path stays in the restart bucket as before.
-    const std::string path = "/tmp/lwf_diff_settings.json";
+    const std::string path = lwf_test::TempPath("lwf_diff_settings.json");
     {
         std::ofstream file(path, std::ios::trunc);
         file << "{}";

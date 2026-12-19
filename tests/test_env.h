@@ -27,3 +27,20 @@ inline void UnsetEnv(const char* name) {
 }
 
 }
+
+// kink 9: no hardcoded "/tmp/..." in tests - MSVC runners have no such
+// directory (it resolves to a non-existent drive-root folder on Windows).
+// Everything derives from std::filesystem::temp_directory_path().
+#include <filesystem>
+
+namespace lwf_test {
+
+inline std::string TempPath(const std::string& file_name) {
+    return (std::filesystem::temp_directory_path() / file_name).string();
+}
+
+inline std::string TempDirRoot() {
+    return std::filesystem::temp_directory_path().string();
+}
+
+}

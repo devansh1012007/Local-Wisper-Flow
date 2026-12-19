@@ -1,4 +1,5 @@
 #include <doctest/doctest.h>
+#include "test_env.h"
 
 #include "core/HotkeyBinding.h"
 #include "core/SettingsStore.h"
@@ -171,7 +172,7 @@ SettingsStore StoreForFile(const std::string& path) {
 }  // namespace
 
 TEST_CASE("the additive hotkey_keysym key loads with its default") {
-    const std::string path = "/tmp/lwf-test-keysym-schema.json";
+    const std::string path = lwf_test::TempPath("lwf-test-keysym-schema.json");
     std::remove(path.c_str());
     SettingsStore store = StoreForFile(path);
     CHECK(store.HasKey("hotkey_keysym"));
