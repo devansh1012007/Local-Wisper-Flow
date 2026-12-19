@@ -27,10 +27,21 @@ consuming it:
   progress_height radius_button radius_card radius_chip radius_pill
   radius_row row_height toast_dwell_s
 
-FIX: the full historical namespace block restored verbatim into
-ThemePalette.h inside namespace lwf::ui (values unchanged from 1e5651a,
-including the screenshot-derived rhythm comments), so every call site
-resolves exactly as the Windows-era screenshots were produced.
+FIX (two rounds):
+1. bc6e980 restored the studio_metrics namespace from 1e5651a - the SECOND
+   windows-2022 run (50501595579) then failed one error further:
+   Display.cpp(244): error C2065: 'font_body_px' - the metrics FONT tokens
+   were dropped by the same 9fd9e5b rewrite.
+2. This commit restores the FULL pre-9fd9e5b token set from 4fe51db (the
+   last Windows-era state, 2026-11-12 - the Hairline reskin the current UI
+   code was written against): metrics gains font_wordmark/page_title/
+   card_title/body/mini_text (24/24/14/13/12) + topstrip_height=48 +
+   status_square=8; studio_metrics font values corrected to the Hairline
+   scale (banner 24, page_title 24, card_title 14, helper 12, subheading 14
+   - the first restore had used stale pre-Hairline 1e5651a values).
+
+Proactive sweep: every metrics:: and studio_metrics:: reference in src/
+now resolves (0 MISSING); standalone static_assert TU compiles.
 
 VERIFICATION (local, header is ImGui-free):
 - all 24 used constants covered by the restored block (coverage script,
