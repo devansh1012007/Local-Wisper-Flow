@@ -1,0 +1,14 @@
+[  0%] Building CXX object CMakeFiles/lwf_core.dir/src/core/AppContextResolver.cpp.o
+/home/z/my-project/lwf-wt-sa/src/core/AppContextResolver.cpp: In member function ‘bool AppContextResolver::Load(const std::string&)’:
+/home/z/my-project/lwf-wt-sa/src/core/AppContextResolver.cpp:120:54: warning: missing initializer for member ‘AppProfile::prompt_addendum’ [-Wmissing-field-initializers]
+  120 |         profiles_["default"] = AppProfile{("default")};
+      |                                                      ^
+/home/z/my-project/lwf-wt-sa/src/core/AppContextResolver.cpp: In member function ‘void AppContextResolver::UseBuiltInProfiles()’:
+/home/z/my-project/lwf-wt-sa/src/core/AppContextResolver.cpp:146:48: warning: missing initializer for member ‘AppProfile::prompt_addendum’ [-Wmissing-field-initializers]
+  146 |     profiles_["default"] = AppProfile{"default"};
+      |                                                ^
+g++: fatal error: Killed signal terminated program cc1plus
+compilation terminated.
+gmake[2]: *** [CMakeFiles/lwf_core.dir/build.make:76: CMakeFiles/lwf_core.dir/src/core/AppContextResolver.cpp.o] Error 1
+gmake[1]: *** [CMakeFiles/Makefile2:126: CMakeFiles/lwf_core.dir/all] Error 2
+gmake: *** [Makefile:166: all] Error 2

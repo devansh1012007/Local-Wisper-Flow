@@ -11,9 +11,11 @@ namespace {
 std::string HumanSize(std::uint64_t bytes) {
     char buffer[32];
     if (bytes >= 1024ull * 1024 * 1024) {
-        std::snprintf(buffer, sizeof(buffer), "%.1f GiB", bytes / (1024.0 * 1024 * 1024));
+        std::snprintf(buffer, sizeof(buffer), "%.1f GiB",
+                      static_cast<double>(bytes) / (1024.0 * 1024 * 1024));
     } else if (bytes >= 1024ull * 1024) {
-        std::snprintf(buffer, sizeof(buffer), "%.1f MiB", bytes / (1024.0 * 1024));
+        std::snprintf(buffer, sizeof(buffer), "%.1f MiB",
+                      static_cast<double>(bytes) / (1024.0 * 1024));
     } else {
         std::snprintf(buffer, sizeof(buffer), "%llu KiB",
                       static_cast<unsigned long long>(bytes / 1024));
