@@ -4,6 +4,10 @@ name: ci
 # this file in the operator's repository; when merging this branch, keep the
 # existing windows jobs and add the linux-ubuntu-24 job below to the same
 # workflow (do not replace them).
+#
+# Supply-chain rule: every `uses:` is pinned to a commit SHA - a moved tag
+# under `actions/*` must never silently change what CI runs. Bump = replace
+# the SHA and the version comment together, in BOTH workflows.
 
 on:
   push:
@@ -14,7 +18,7 @@ jobs:
     name: ubuntu-24.04 (core + linux port)
     runs-on: ubuntu-24.04
     steps:
-      - uses: actions/checkout@v4
+      - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
 
       - name: Install platform dependencies
         run: |
@@ -141,7 +145,7 @@ jobs:
     env:
       TSAN_OPTIONS: halt_on_error=0 exitcode=0 log_path=${{ github.workspace }}/tsan-reports/suite
     steps:
-      - uses: actions/checkout@v4
+      - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
 
       - name: Install platform dependencies
         run: |
@@ -271,10 +275,10 @@ jobs:
     name: windows-2022 (MSVC portable core + tests)
     runs-on: windows-2022
     steps:
-      - uses: actions/checkout@v4
+      - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
 
       - name: Cache vendored deps
-        uses: actions/cache@v4
+        uses: actions/cache@55cc8345863c7cc4c66a329aec7e433d2d1c52a9 # v6.1.0
         with:
           path: |
             build/_deps
@@ -297,7 +301,7 @@ jobs:
 
       - name: Upload MSVC test build log (failure diagnostics)
         if: failure()
-        uses: actions/upload-artifact@v4
+        uses: actions/upload-artifact@ea165f8d65b6e75b540449e92b4886f43607fa02 # v4.6.2
         with:
           name: build-msvc-tests-log
           path: build-msvc-tests.log

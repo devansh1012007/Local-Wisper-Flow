@@ -33,7 +33,8 @@ std::string TrimCopy(const std::string& text) {
 }
 
 bool IsWordChar(char c) {
-    return std::isalnum(static_cast<unsigned char>(c)) != 0 || c >= 0x80;
+    return std::isalnum(static_cast<unsigned char>(c)) != 0 ||
+           static_cast<unsigned char>(c) >= 0x80;
 }
 
 std::size_t WholeWordFind(const std::string& lowered_text, const std::string& lowered_trigger,

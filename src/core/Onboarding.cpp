@@ -27,12 +27,12 @@ ModelCatalog ParseModelsJson(const std::string& path) {
         return catalog;
     }
 
-    const auto read_section = [&catalog](const nlohmann::json& json, const char* key,
+    const auto read_section = [&catalog](const nlohmann::json& section, const char* key,
                                          std::vector<ModelDownload>& out) {
-        if (!json.contains(key) || !json[key].is_array()) {
+        if (!section.contains(key) || !section[key].is_array()) {
             return;
         }
-        for (const auto& element : json[key]) {
+        for (const auto& element : section[key]) {
             if (!element.is_object() || !element.contains("name") || !element.contains("url")) {
                 continue;
             }

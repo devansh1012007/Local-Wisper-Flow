@@ -26,10 +26,6 @@ std::string ToLowerUtf8Safe(const std::string& text) {
     return out;
 }
 
-bool IsWordChar(char c) {
-    return std::isalnum(static_cast<unsigned char>(c)) != 0 || c == '_' || c >= 0;
-}
-
 struct Token {
     std::size_t begin;
     std::size_t end;

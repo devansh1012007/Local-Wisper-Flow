@@ -117,7 +117,8 @@ bool AppContextResolver::Load(const std::string& path) {
     rules_ = std::move(rules);
     profiles_ = std::move(profiles);
     if (profiles_.find("default") == profiles_.end()) {
-        profiles_["default"] = AppProfile{("default")};
+        profiles_["default"] = AppProfile{
+            "default", "", false, true, true, "ctrl+v"};
     }
     loaded_ = true;
     return true;
@@ -143,7 +144,8 @@ void AppContextResolver::UseBuiltInProfiles() {
         false, false, true, "ctrl+shift+v"};
     profiles_["notes"] = AppProfile{
         "notes", "This is a personal note. Keep it concise.", false, true, true, "ctrl+v"};
-    profiles_["default"] = AppProfile{"default"};
+    profiles_["default"] = AppProfile{
+        "default", "", false, true, true, "ctrl+v"};
 
     const auto add_rule = [this](const std::string& process, const std::string& title,
                                  const std::string& profile) {
