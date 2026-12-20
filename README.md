@@ -1,9 +1,16 @@
 # Local WisperFlow
 
+[![License: MIT](https://img.shields.io/badge/License-MIT-yellow.svg)](LICENSE)
+[![CI](https://github.com/devansh1012007/Local-Wisper-Flow/actions/workflows/ci.yml/badge.svg)](https://github.com/devansh1012007/Local-Wisper-Flow/actions/workflows/ci.yml)
+[![Release](https://github.com/devansh1012007/Local-Wisper-Flow/actions/workflows/release.yml/badge.svg)](https://github.com/devansh1012007/Local-Wisper-Flow/actions/workflows/release.yml)
+
 Local-first voice dictation. Hold a hotkey, speak, and the text lands in
 whatever app you are typing in. Whisper speech-to-text and an optional local
 LLM run on this machine; a cloud STT provider is available behind an
 explicit consent gate on Windows (see "Cloud speech-to-text" below).
+
+The repository keeps its historical name, `Local-Wisper-Flow`; the
+user-facing application is branded **Local WisperFlow**.
 
 - **Press-to-talk dictation** with VAD-gated capture, a mini overlay badge and
   a full settings window (Dear ImGui) on Windows; a background daemon with
@@ -213,3 +220,30 @@ transcript text from the log tail before writing anything (FR-14).
 whisper.cpp models are distributed under their own licenses (check the model
 page before bundling); Qwen2.5 GGUF follows the Qwen license; silero_vad.onnx
 is MIT. The installer bundles no model weights.
+
+## Documentation
+
+The `docs/` directory contains architecture notes, speech-provider details,
+build notes, and operational guidance. See [`NOTICE.md`](NOTICE.md) for
+third-party component and model notices.
+
+## Project governance
+
+- [Contributing guidelines](CONTRIBUTING.md)
+- [Security policy and private vulnerability reporting](SECURITY.md)
+
+## License
+
+This project is licensed under the **MIT License**. You may use, modify,
+distribute, and sublicense the project in accordance with the terms in
+[`LICENSE`](LICENSE). Third-party dependencies, model weights, datasets, and
+other bundled assets may be governed by separate licenses; see their
+respective notices and terms.
+
+## Repository metadata, releases, and deployment
+
+- [GitHub About description and topic tags](.github/REPOSITORY_METADATA.md)
+- [Release process](RELEASE.md) · [Changelog](CHANGELOG.md)
+- [Deployment guide](DEPLOYMENT.md)
+- [CI workflow](.github/workflows/) · [Release workflow](.github/workflows/release.yml)
+- [Dependency update automation](.github/dependabot.yml)

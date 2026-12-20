@@ -1,0 +1,81 @@
+name: Capture Local WisperFlow desktop README screenshot
+
+on:
+  push:
+    paths:
+      - ".github/workflows/readme-screenshot.yml"
+  workflow_dispatch:
+
+permissions:
+  contents: write
+
+concurrency:
+  group: lwf-readme-screenshot
+  cancel-in-progress: false
+
+jobs:
+  capture:
+    runs-on: windows-2022
+    timeout-minutes: 180
+    steps:
+      - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
+        with:
+          fetch-depth: 0
+      - name: Cache native dependencies
+        uses: actions/cache@55cc8345863c7cc4c66a329aec7e433d2d1c52a9 # v6.1.0
+        with:
+          path: |
+            build/_deps
+            build/llama-ext
+            build/llama-install
+            build/downloads
+            _deps-cache
+          key: lwf-screenshot-deps-${{ runner.os }}-${{ hashFiles('CMakeLists.txt', 'scripts/fetch_deps.ps1') }}
+      - name: Fetch pinned dependencies
+        run: pwsh scripts/fetch_deps.ps1
+      - name: Configure phase 1
+        shell: pwsh
+        run: |
+          $ws = $env:GITHUB_WORKSPACE -replace '\\','/'
+          cmake -S . -B build -G "Visual Studio 17 2022" -A x64 "-DGRPC_URL=file://$ws/_deps-cache/grpc-v1.71.0-full.tar.gz" "-DLLAMA_URL=file://$ws/_deps-cache/llama-b10603.tar.gz"
+      - name: Build llama dependency
+        run: cmake --build build --config Release --target llama_ext -j 4
+      - name: Configure phase 2
+        shell: pwsh
+        run: |
+          $ws = $env:GITHUB_WORKSPACE -replace '\\','/'
+          cmake -S . -B build -G "Visual Studio 17 2022" -A x64 "-DGRPC_URL=file://$ws/_deps-cache/grpc-v1.71.0-full.tar.gz" "-DLLAMA_URL=file://$ws/_deps-cache/llama-b10603.tar.gz"
+      - name: Build Local WisperFlow desktop application
+        run: cmake --build build --config Release -j 4
+      - name: Launch and capture the actual Windows application window
+        shell: pwsh
+        run: pwsh scripts/capture_window.ps1
+      - name: Embed screenshot in README
+        shell: pwsh
+        run: |
+          $path = "README.md"
+          $content = Get-Content $path -Raw
+          $block = @"
+          ## Desktop application preview
+
+          This image is captured from the actual Local WisperFlow Windows desktop application built by this workflow. It shows the initial app window; voice capture and model-backed transcription require the user's microphone and model setup.
+
+          ![Local WisperFlow Windows desktop application](docs/screenshots/lwf-desktop.png)
+
+          "@
+          if (-not $content.Contains("docs/screenshots/lwf-desktop.png")) {
+            $marker = "## Documentation"
+            if (-not $content.Contains($marker)) { throw "README insertion point missing" }
+            $content = $content.Replace($marker, $block + $marker)
+            [IO.File]::WriteAllText((Join-Path (Get-Location) $path), $content, [Text.UTF8Encoding]::new($false))
+          }
+      - name: Commit screenshot and README
+        shell: pwsh
+        run: |
+          git config user.name "github-actions[bot]"
+          git config user.email "41898282+github-actions[bot]@users.noreply.github.com"
+          git add docs/screenshots/lwf-desktop.png README.md
+          git diff --cached --quiet
+          if ($LASTEXITCODE -eq 0) { exit 0 }
+          git commit -m "docs: add Local WisperFlow desktop screenshot"
+          git push
