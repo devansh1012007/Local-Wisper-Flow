@@ -1,9 +1,16 @@
 name: Capture Local WisperFlow desktop README screenshot
 
+# PARKED (KINK-10 deferral, see docs/QUESTIONS.md #12): this workflow builds
+# the full WIN32 GUI app, and the GUI tree cannot compile at HEAD - the
+# Ubuntu port reworked the core APIs the ImGui pages consume (full API
+# inventory: docs/PROGRESS.md KINK-10 row +
+# docs/agent-ops/20261219-ubuntu-prod-m4/kink9-msvc-drift-inventory.log).
+# It is manual-dispatch-only until the Windows GUI revival lands (defined
+# done: g3-zig-check.sh green + windows-2022 leg green + this build links).
+# The windows-2022 CI leg keeps validating the portable core in the
+# meantime; nothing Linux-side is blocked on the revival.
+
 on:
-  push:
-    paths:
-      - ".github/workflows/readme-screenshot.yml"
   workflow_dispatch:
 
 permissions:
