@@ -44,7 +44,7 @@ are blocked for this session's PAT (QUESTIONS #8).
 === Two-daemon single-instance check (merged tree, headless, 2026-12-02) ===
 - Daemon A: lock acquired, state line logged, stays up.
 - Daemon B (second start while A holds the lock): stdout
-  "Local Wisper Flow daemon is already running." +
+  "Local WisperFlow daemon is already running." +
   lwf.log line "single-instance: another daemon holds the lock; exiting",
   exit code 0 (real conflict; P1-10 tri-state).
 - Daemon A SIGTERM: exit 0.

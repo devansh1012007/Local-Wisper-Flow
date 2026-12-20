@@ -1,4 +1,4 @@
-# Package Echo flow for sharing (followups-4: "share the exe, must work
+# Package Local WisperFlow for sharing (followups-4: "share the exe, must work
 # on other PCs").
 #
 # What it does:
@@ -11,7 +11,7 @@
 #      "works here, not there" failure the report is about.
 #   3. Stages a portable folder: the exe, the models.json download catalog
 #      (read from the exe dir at startup) and a short README.
-#   4. Zips it as EchoFlow-<version>-win64.zip under dist/.
+#   4. Zips it as LocalWisperFlow-<version>-win64.zip under dist/.
 #
 # usage (MSYS2 MinGW shell or PowerShell, from the repo root):
 #   powershell -ExecutionPolicy Bypass -File scripts/package_windows.ps1
@@ -39,9 +39,9 @@ if ($LASTEXITCODE -ne 0) {
     throw "build failed (exit $LASTEXITCODE). Run scripts/build_retry.ps1 first if the two-phase llama configure is not done yet."
 }
 
-$Exe = Join-Path $Build "EchoFlow.exe"
+$Exe = Join-Path $Build "LocalWisperFlow.exe"
 if (-not (Test-Path $Exe)) {
-    throw "built exe not found at $Exe (the CMake target is still local-wisper-flow; its OUTPUT_NAME is EchoFlow)"
+    throw "built exe not found at $Exe (the CMake target is still local-wisper-flow; its OUTPUT_NAME is LocalWisperFlow)"
 }
 
 # ---------- version ----------
@@ -62,7 +62,7 @@ if ($null -eq $Objdump) {
     throw "objdump not found - run from the MSYS2 MinGW shell where the toolchain lives"
 }
 
-Write-Host "[package] auditing import table of EchoFlow.exe ..."
+Write-Host "[package] auditing import table of LocalWisperFlow.exe ..."
 $dump = & $Objdump.Source -p $Exe
 $dlls = @($dump | Select-String 'DLL Name:' | ForEach-Object {
     if ($_.Line -match 'DLL Name:\s*(\S+)') { $Matches[1] } })
@@ -90,12 +90,12 @@ if ($foreign.Count -gt 0) {
 }
 
 # ---------- stage ----------
-$Stage = Join-Path $Out "EchoFlow"
+$Stage = Join-Path $Out "LocalWisperFlow"
 if (Test-Path $Stage) { Remove-Item -Recurse -Force $Stage }
 New-Item -ItemType Directory -Force -Path $Stage | Out-Null
 
-Copy-Item $Exe (Join-Path $Stage "EchoFlow.exe")
-Write-Host "[package] staged EchoFlow.exe"
+Copy-Item $Exe (Join-Path $Stage "LocalWisperFlow.exe")
+Write-Host "[package] staged LocalWisperFlow.exe"
 
 # models.json: the first-run model download catalog, read from the EXE dir
 # (Onboarding::ParseModelsJson(GetExeDir() + "\models.json")). Without it the
@@ -110,14 +110,14 @@ if (Test-Path $ModelsJson) {
 
 # README for the recipient.
 $Readme = @"
-Echo flow $Version - local dictation for Windows
+Local WisperFlow $Version - local dictation for Windows
 
-Run EchoFlow.exe. On first start it opens a short welcome page and can
+Run LocalWisperFlow.exe. On first start it opens a short welcome page and can
 download the speech model (about 150 MB) - an internet connection is
 needed once. After that everything runs offline on this machine.
 
 What is stored, and where:
-  %APPDATA%\EchoFlow\
+  %APPDATA%\LocalWisperFlow\
       config.json     settings
       logs\           log files
       history.jsonl   dictation history (if enabled)
@@ -134,7 +134,7 @@ $Readme | Out-File -FilePath (Join-Path $Stage "README.txt") -Encoding utf8
 Write-Host "[package] staged README.txt"
 
 # ---------- zip ----------
-$Zip = Join-Path $Out ("EchoFlow-" + $Version + "-win64.zip")
+$Zip = Join-Path $Out ("LocalWisperFlow-" + $Version + "-win64.zip")
 if (Test-Path $Zip) { Remove-Item -Force $Zip }
 Compress-Archive -Path $Stage -DestinationPath $Zip
 $Size = "{0:N1}" -f ((Get-Item $Zip).Length / 1MB)

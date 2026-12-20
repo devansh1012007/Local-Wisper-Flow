@@ -116,7 +116,7 @@ bool MainWindow::Init() {
 
     glfwWindowHint(GLFW_VISIBLE, GLFW_FALSE);
     window_ = glfwCreateWindow(std::min(want_w, area_w), std::min(want_h, area_h),
-                               "Local Wisper Flow", nullptr, nullptr);
+                               "Local WisperFlow", nullptr, nullptr);
     if (window_ == nullptr) {
         return false;
     }
@@ -343,7 +343,7 @@ void MainWindow::DrawRail(float scale) {
 
         // Wordmark at display size until real fonts land.
         ImGui::SetWindowFontScale(18.0f / kBaseFontPx);
-        ImGui::TextUnformatted("Local Wisper Flow");
+        ImGui::TextUnformatted("Local WisperFlow");
         ImGui::SetWindowFontScale(1.0f);
         ImGui::Dummy(ImVec2(0.0f, metrics::space_m * scale));
 
@@ -840,7 +840,7 @@ void MainWindow::DrawAboutPage(float scale) {
 
     BeginCard("##card_about", width, scale);
     {
-        ImGui::Text("Local Wisper Flow %s", lwf::AppVersion());
+        ImGui::Text("Local WisperFlow %s", lwf::AppVersion());
         ImGui::Separator();
         ImGui::TextWrapped("%s",
                            "Local-first voice dictation. Whisper STT, optional local LLM cleanup, "

@@ -89,7 +89,7 @@ src/core/DictionaryStore.cpp:465:        std::ofstream tmp(tmp_path, std::ios::t
 src/core/DictionaryStore.cpp:717:        std::ofstream file(tmp_path, std::ios::trunc);
 PRIVACY_EXIT=1
 === SMOKE ===
-Local Wisper Flow core build: hotkey=165 model=ggml-base.en.bin stt_provider=local stt_consent=false
+Local WisperFlow core build: hotkey=165 model=ggml-base.en.bin stt_provider=local stt_consent=false
 SMOKE_EXIT=0
 0.1.0
 VERSION_EXIT=0

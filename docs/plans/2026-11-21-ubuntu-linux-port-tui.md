@@ -9,10 +9,10 @@
 - Plan path: docs/plans/2026-11-21-ubuntu-linux-port-tui.md
 
 ## A. Problem, goal, success criteria
-- Problem: on Ubuntu the app is a stub (src/main.cpp:926-941 [FACT]) that prints `Echo flow core build: ...` and exits 0. No hotkey, audio capture, STT engine, or text injection exists on Linux. Windows sources/CI untouched [FACT ci.yml windows job].
+- Problem: on Ubuntu the app is a stub (src/main.cpp:926-941 [FACT]) that prints `Local WisperFlow core build: ...` and exits 0. No hotkey, audio capture, STT engine, or text injection exists on Linux. Windows sources/CI untouched [FACT ci.yml windows job].
 - Goal: background daemon: global hotkey → record audio → transcribe via local whisper (cloud opt-in behind consent gate) → text lands in focused app; interactive TUI exposing/editing every setting and feature toggle that exists on Windows.
 - Success criteria (observable, each with a test ID in H):
-  1. `./EchoFlow --daemon` runs in background; hotkey press starts/stops a session (notify-send toast + log line).
+  1. `./LocalWisperFlow --daemon` runs in background; hotkey press starts/stops a session (notify-send toast + log line).
   2. Session → local whisper transcript → text appears in focused app: XTest direct type on X11; clipboard copy + "press Ctrl+V" toast on Wayland [Q1 c].
   3. TUI lists/persists every editable config key and feature toggle from config.json; daemon reloads without restart [Q4 c, Q5 c].
   4. CI `ctest --test-dir build` green on the Ubuntu job; build has zero new warnings [G1/G2/G4].
@@ -32,21 +32,21 @@ None needed — terms are from existing code (hotkey, STT, VAD, inject, daemon, 
 - Entry points and execution flow today, with `[FACT file:symbol]`:
   - Windows: hotkey hook → EngineEvent ring → HandlePress → BeginCapture → MiniaudioCapture::DataCallback src/audio/MiniaudioCapture.cpp:253 → LocalWhisperProvider::RunWhisper src/stt/LocalWhisperProvider.cpp:74-118 → InjectText → history/logs.
   - Linux today: stub prints banner, exits 0.
-- Data model and persistence touched: config.json read by SettingsStore::BuildSchema [FACT]; history.jsonl via HistoryStore; logs at `~/.local/share/EchoFlow/logs/lwf.log` analog [FACT DataDir.cpp:84-104].
+- Data model and persistence touched: config.json read by SettingsStore::BuildSchema [FACT]; history.jsonl via HistoryStore; logs at `~/.local/share/LocalWisperFlow/logs/lwf.log` analog [FACT DataDir.cpp:84-104].
 - Properties and invariants: engine/core unchanged verbatim between Windows and Linux paths; SpscRing<EngineEvent> shared by hotkey thread and engine thread (as Windows); schema keys additive-only [FACT AGENTS.md].
 - Conventions to follow (with example file): additive-only schema keys (SettingsStore.cpp); secrets redacted/masked (Lwf::RedactSecret) [FACT AGENTS.md]; no GUI windows per spec; docs/UI_AUDIT context-sharing rule N/A (no GLFW/ImGui on Linux).
 
 ## D. Proposed design
 - Summary (what, in 5 lines):
   - Keep `lwf_core` verbatim; Ubuntu CI builds with `LWF_BUILD_FULL=ON` (whisper + miniaudio + llama).
-  - Single binary `EchoFlow`: `--daemon` runs the background session supervisor (hotkey + capture + engine + injector + notifier, event loop, does not exit); default runs the interactive ncurses TUI editing config.json.
+  - Single binary `LocalWisperFlow`: `--daemon` runs the background session supervisor (hotkey + capture + engine + injector + notifier, event loop, does not exit); default runs the interactive ncurses TUI editing config.json.
   - Hotkey: X11 `XGrabKey` on root window primary; Wayland via evdev opt-in (/dev/input, input-group privilege).
   - Injection: XTest `XSendKey` direct type into focused window on X11; Wayland: clipboard copy (`wl-copy`) + notify-send "press Ctrl+V" toast.
   - Daemon owns config.json via atomic replace [B3 fix]; TUI reloads live via SIGHUP/inotify through ConfigManager [OPINION coupling choice — verify SettingsStore atomic write at spike].
 - Before flow / After flow:
   1. Before: stub prints banner exits 0 [FACT src/main.cpp:930-936].
-  2. After (daemon): `./EchoFlow --daemon` grabs hotkey via X11 `XGrabKey` root window (primary); Wayland evdev opt-in needs /dev/input + input group [FACT UBUNTU_DECISIONS.md:46-52, R1]; feeds SpscRing<EngineEvent> like WindowsHotkeyListener.cpp:136 [FACT]; press → HandlePress → BeginCapture DictationEngine.cpp:458-531; release → StopAndTranscribe DictationEngine.cpp:533-714 → LocalWhisperProvider::Transcribe (local; cloud opt-in via gRPC only with consent+key SttRouter.cpp:29-54) → LinuxTextInjector: XTest `XSendKey` direct type X11 [FACT libxtst dev installed UBUNTU_DEPS.md:37], clipboard copy + notify-send "press Ctrl+V" toast Wayland.
-  3. After (interactive): `./EchoFlow` → TUI lists/edits hotkey_code/hotkey_keysym, whisper_model_path, vad_threshold, stt_provider/consent (keys masked via api_keys.json/env [FACT AGENTS.md]), VAD ONNX toggle, log viewer tail, status line idle/listening/transcribing; edits persist to config.json atomically; daemon reloads without restart.
+  2. After (daemon): `./LocalWisperFlow --daemon` grabs hotkey via X11 `XGrabKey` root window (primary); Wayland evdev opt-in needs /dev/input + input group [FACT UBUNTU_DECISIONS.md:46-52, R1]; feeds SpscRing<EngineEvent> like WindowsHotkeyListener.cpp:136 [FACT]; press → HandlePress → BeginCapture DictationEngine.cpp:458-531; release → StopAndTranscribe DictationEngine.cpp:533-714 → LocalWhisperProvider::Transcribe (local; cloud opt-in via gRPC only with consent+key SttRouter.cpp:29-54) → LinuxTextInjector: XTest `XSendKey` direct type X11 [FACT libxtst dev installed UBUNTU_DEPS.md:37], clipboard copy + notify-send "press Ctrl+V" toast Wayland.
+  3. After (interactive): `./LocalWisperFlow` → TUI lists/edits hotkey_code/hotkey_keysym, whisper_model_path, vad_threshold, stt_provider/consent (keys masked via api_keys.json/env [FACT AGENTS.md]), VAD ONNX toggle, log viewer tail, status line idle/listening/transcribing; edits persist to config.json atomically; daemon reloads without restart.
 
 ## E. Change list (atomic, ordered)
 | ID | File and symbol | WHAT changes | HOW | WHY this and not the alternative | Depends on | Verified by (test ID) | Risk | Revert |
@@ -99,7 +99,7 @@ D# agreed with operator via Q1-Q7 answers (Round 1: Q1 c, Q2 b, Q3 c, Q4 c, Q5 c
   - T02 manual: TUI changes a key → daemon applies without restart; expected signal = log line "config reloaded". Proves C07+C09+B3.
   - T03 manual: Wayland → clipboard copy + "press Ctrl+V" toast appears; expected signal = toast + clipboard content. Proves C05.
 - Baseline: lwf-tests passes (G2 green); build zero new warnings (G1 G4 hygiene); Windows CI untouched.
-- Non-test validation and pass criteria: `./EchoFlow --daemon` runs background, silent except logs; `--smoke` prints banner + exits 0 under xvfb [B5]; config.json unchanged for untouched keys.
+- Non-test validation and pass criteria: `./LocalWisperFlow --daemon` runs background, silent except logs; `--smoke` prints banner + exits 0 under xvfb [B5]; config.json unchanged for untouched keys.
 
 ## I. Edge cases and failure modes (only the important ones, derived from this code)
 | Case | Where it bites | Expected behavior | Handled by (change/test) |
@@ -123,7 +123,7 @@ D# agreed with operator via Q1-Q7 answers (Round 1: Q1 c, Q2 b, Q3 c, Q4 c, Q5 c
 ## K. Rollout, rollback, observability (mandatory for L)
 - Rollout order and flags: land on linux/ubuntu-24.04; CI job linux-ubuntu-24 runs full build + ctest; manual test on real Ubuntu before merging to main.
 - Rollback procedure and point of no return: remove new files C03-C07 (`src/os/Linux*.{cpp,h}`, `src/ui/tui/*`), revert C01/C02 (`CMakeLists.txt`, `src/main.cpp`) and C08-C10 (deps scripts/docs, ci.yml); `main` and Windows unaffected. Point of no return: none before merge.
-- How we will know it works or is failing: logs at `~/.local/share/EchoFlow/logs/lwf.log` analog [FACT DataDir.cpp:84-104]; notify-send toasts; TUI status/log viewer.
+- How we will know it works or is failing: logs at `~/.local/share/LocalWisperFlow/logs/lwf.log` analog [FACT DataDir.cpp:84-104]; notify-send toasts; TUI status/log viewer.
 
 ## L. Risks, assumptions, open questions
 | ID | Type | Description | Likelihood x impact | Mitigation or how to verify | Owner | Status |

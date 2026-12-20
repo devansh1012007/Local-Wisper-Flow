@@ -53,7 +53,7 @@ constexpr std::array<Entry, 15> kEntries {{
      "Hold the key longer"},
     {"E-12",
      "Previous crash",
-     "Local Wisper Flow stopped unexpectedly last time. The report is at PATH.",
+     "Local WisperFlow stopped unexpectedly last time. The report is at PATH.",
      "report to share with a maintainer"},
     {"E-13",
      "X server lost",

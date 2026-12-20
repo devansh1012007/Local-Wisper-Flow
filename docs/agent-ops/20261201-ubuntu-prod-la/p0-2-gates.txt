@@ -28,7 +28,7 @@ HYGIENE_EXIT=0
 no-network: OK
 PRIVACY_EXIT=0
 === SMOKE ===
-Local Wisper Flow core build: hotkey=165 model=ggml-base.en.bin stt_provider=local stt_consent=false
+Local WisperFlow core build: hotkey=165 model=ggml-base.en.bin stt_provider=local stt_consent=false
 SMOKE_EXIT=0
 === G3 zig / G-W ===
 G3 pending (no zig); G-W: no Windows sources touched (Linux-only files main.cpp Linux block + LinuxProcess.cpp)

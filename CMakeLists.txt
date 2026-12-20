@@ -14,14 +14,14 @@ endif()
 set(CMAKE_POLICY_VERSION_MINIMUM 3.5 CACHE STRING
     "Compat shim: vendored deps declare pre-3.5 minimums which CMake >= 4 rejects")
 
-# Echo flow Windows resources (exe icon + VERSIONINFO). Generated from
+# Local WisperFlow Windows resources (exe icon + VERSIONINFO). Generated from
 # assets/app.rc.in so FileVersion/ProductVersion come from project(VERSION)
 # - the single version source (docs/RELEASE.md). The .rc references the
 # icon by absolute path (RC quoted paths resolve relative to the .rc file,
 # and the generated file lives in the build dir).
 set(LWF_ASSETS_DIR "${CMAKE_CURRENT_SOURCE_DIR}/assets")
 configure_file("${LWF_ASSETS_DIR}/app.rc.in"
-               "${CMAKE_CURRENT_BINARY_DIR}/EchoFlow.rc" @ONLY)
+               "${CMAKE_CURRENT_BINARY_DIR}/LocalWisperFlow.rc" @ONLY)
 
 set(CMAKE_CXX_STANDARD 17)
 set(CMAKE_CXX_STANDARD_REQUIRED ON)
@@ -122,14 +122,14 @@ target_link_libraries(lwf_core PUBLIC nlohmann_json::nlohmann_json Threads::Thre
 
 add_executable(local-wisper-flow src/main.cpp src/os/ActiveWindow.cpp src/os/CrashHandler.cpp src/os/DataDir.cpp src/os/WindowStyles.cpp)
 target_link_libraries(local-wisper-flow PRIVATE lwf_core)
-# Branding (followups-6): ship as EchoFlow.exe on Windows - the release chain
-# (release.yml, package_windows.ps1, lwf.iss) expects build/Release/EchoFlow.exe.
+# Branding (followups-6): ship as LocalWisperFlow.exe on Windows - the release chain
+# (release.yml, package_windows.ps1, lwf.iss) expects build/Release/LocalWisperFlow.exe.
 # The CMake target keeps the historical local-wisper-flow name - scripts, CI
 # and docs build the target name; only the produced Windows binary is renamed.
 # Linux keeps the local-wisper-flow binary name: ci.yml smoke steps,
 # docs/UBUNTU_*.md and the test matrix all reference it (UP-B2 follow-up).
 if(WIN32)
-    set_target_properties(local-wisper-flow PROPERTIES OUTPUT_NAME EchoFlow)
+    set_target_properties(local-wisper-flow PROPERTIES OUTPUT_NAME LocalWisperFlow)
 endif()
 
 # --- Linux platform layer (plan 2026-11-21, change C01) ---------------------
@@ -558,7 +558,7 @@ if(LWF_BUILD_FULL)
         # resource for the exe tile; the tray and the window/taskbar (via
         # WindowStyles::ApplyAppIcon -> WM_SETICON) load resource id 1.
         enable_language(RC)
-        target_sources(local-wisper-flow PRIVATE "${CMAKE_CURRENT_BINARY_DIR}/EchoFlow.rc")
+        target_sources(local-wisper-flow PRIVATE "${CMAKE_CURRENT_BINARY_DIR}/LocalWisperFlow.rc")
         # Followups-4: GUI subsystem (no console window on double-click).
         # CMake maps WIN32_EXECUTABLE to -mwindows on MinGW, and the mingw-w64
         # runtime provides the WinMain stub that forwards to main(), so the
@@ -729,9 +729,9 @@ if(CMAKE_SYSTEM_NAME STREQUAL "Linux")
         "Local-first voice dictation for Ubuntu 24.04 - hold a key, speak, release")
     set(CPACK_PACKAGE_DESCRIPTION
         "Offline-by-default dictation daemon: press-to-talk capture, local whisper transcription, text injection into the focused app, a settings TUI and doctor/status/report CLI. Speech models download only on explicit consent with sha256 verification.")
-    set(CPACK_PACKAGE_CONTACT "Local Wisper Flow project")
+    set(CPACK_PACKAGE_CONTACT "Local WisperFlow project")
     set(CPACK_PACKAGE_HOMEPAGE_URL "https://github.com/devansh1012007/Local-Wisper-Flow")
-    set(CPACK_DEBIAN_PACKAGE_MAINTAINER "Local Wisper Flow project")
+    set(CPACK_DEBIAN_PACKAGE_MAINTAINER "Local WisperFlow project")
     set(CPACK_DEBIAN_PACKAGE_SECTION "sound")
     set(CPACK_DEBIAN_PACKAGE_PRIORITY "optional")
     set(CPACK_DEBIAN_PACKAGE_ARCHITECTURE "amd64")

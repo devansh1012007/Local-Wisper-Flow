@@ -37,7 +37,7 @@ drwxrwxr-x root/root         0 2026-12-18 19:03 ./usr/share/doc/local-wisper-flo
  Description: Local-first voice dictation for Ubuntu 24.04 - hold a key, speak, release
   Offline-by-default dictation daemon: press-to-talk capture, local whisper transcription, text injection into the focused app, a settings TUI and doctor/status/report CLI. Speech models download only on explicit consent with sha256 verification.
  Homepage: https://github.com/devansh1012007/Local-Wisper-Flow
- Maintainer: Local Wisper Flow project
+ Maintainer: Local WisperFlow project
  Package: local-wisper-flow
  Priority: optional
  Section: sound

@@ -14,7 +14,7 @@ hygiene: OK
 === PRIVACY ===
 no-network: OK
 === SMOKE ===
-Local Wisper Flow core build: hotkey=165 model=ggml-base.en.bin stt_provider=local stt_consent=false
+Local WisperFlow core build: hotkey=165 model=ggml-base.en.bin stt_provider=local stt_consent=false
 SMOKE_EXIT=0
-ls: cannot access 'build/EchoFlow': No such file or directory
+ls: cannot access 'build/LocalWisperFlow': No such file or directory
 build/local-wisper-flow

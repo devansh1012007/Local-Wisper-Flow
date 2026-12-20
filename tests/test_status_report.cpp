@@ -37,7 +37,7 @@ lwf::cli::StatusSnapshot BaseSnapshot() {
 TEST_CASE("status renders every contract line") {
     const auto lines = lwf::cli::FormatStatus(BaseSnapshot());
     REQUIRE(lines.size() >= 9);
-    CHECK(lines[0] == "Local Wisper Flow 0.1.0");
+    CHECK(lines[0] == "Local WisperFlow 0.1.0");
     bool saw_daemon = false, saw_session = false, saw_engine = false, saw_model = false,
          saw_today = false, saw_reason = false, saw_config = false, saw_data = false;
     for (const std::string& line : lines) {
@@ -110,7 +110,7 @@ TEST_CASE("RenderReport never contains the planted transcript (FR-14)") {
     model.redaction_phrases = {"the quick brown fox jumps again"};
 
     const std::string body = lwf::cli::RenderReport(model);
-    CHECK(body.find("Local Wisper Flow report") != std::string::npos);
+    CHECK(body.find("Local WisperFlow report") != std::string::npos);
     CHECK(body.find("2026-12-19: 2 dictations, 1 delivered, 1 failed, 20 words") !=
           std::string::npos);
     CHECK(body.find("InjectFailed x1") != std::string::npos);

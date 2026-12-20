@@ -5,7 +5,7 @@
              message(FATAL_ERROR "System-installed GGML library not found.")
          endif()
 -        add_library(ggml ALIAS ggml::ggml)
-+        # Local Wisper Flow: guard the alias so llama's installed package can
++        # Local WisperFlow: guard the alias so llama's installed package can
 +        # define the ggml::ggml namespace target first (see AGENTS.md).
 +        if (NOT TARGET ggml::ggml)
 +            add_library(ggml ALIAS ggml::ggml)

@@ -259,7 +259,7 @@ $ LWF_HOME=/tmp/lwf-smoke-home /home/z/my-project/lwf-build-audit/local-wisper-f
 
 $ LWF_HOME=/tmp/lwf-smoke-home /home/z/my-project/lwf-build-audit/local-wisper-flow --smoke
 --- --smoke (exit=0) ---
-Local Wisper Flow core build: hotkey=165 model=ggml-base.en.bin stt_provider=local stt_consent=false
+Local WisperFlow core build: hotkey=165 model=ggml-base.en.bin stt_provider=local stt_consent=false
 
 === PART 2.6b: doctest suite detail (ran lwf_tests -s from repo root, hermetic; git tree stayed clean before/after) ===
 [doctest] test cases:   245 |   245 passed | 0 failed | 0 skipped
@@ -288,7 +288,7 @@ Binaries produced (Release, gcc 14.2.0):
   script's allowlist (AtomicFile.cpp:12, TransformStore.cpp:496, StatsStore.cpp:312, DictionaryStore.cpp:430/465/717,
   ApiKeyStore.cpp:128; allowlist covers only CrashReporter/HistoryStore/Log/SettingsStore). Recorded as-is,
   NOT fixed (baseline task). NOTE: this contradicts docs/PROGRESS.md's S9 note "check_no_network.sh OK".
-- smoke: PASS - --version -> "0.1.0" (exit 0); --smoke -> "Local Wisper Flow core build: hotkey=165
+- smoke: PASS - --version -> "0.1.0" (exit 0); --smoke -> "Local WisperFlow core build: hotkey=165
   model=ggml-base.en.bin stt_provider=local stt_consent=false" (exit 0); no files created under
   LWF_HOME=/tmp/lwf-smoke-home. --daemon NOT run (task rule: needs a display; CI's headless daemon
   smoke with SIGHUP/SIGTERM is therefore unverified here).
@@ -377,7 +377,7 @@ scripts/ (14 files):
     6. ctest --test-dir build --output-on-failure (G2)
     7. sh scripts/check_hygiene.sh (G4)
     8. sh scripts/check_no_network.sh (privacy)
-    9. --smoke banner contract: output must contain "Local Wisper Flow core build:"
+    9. --smoke banner contract: output must contain "Local WisperFlow core build:"
     10. daemon headless smoke: LWF_HOME=/tmp/lwf-ci-home; --daemon &, kill -0, grep "daemon ready"
         in $LWF_HOME/logs/lwf.log, kill -HUP -> grep "config reloaded", kill -TERM, wait
     11. full build: cmake -S . -B build-full -DLWF_BUILD_FULL=ON, build -j4, ctest

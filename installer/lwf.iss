@@ -1,4 +1,4 @@
-; Inno Setup script for Echo flow
+; Inno Setup script for Local WisperFlow
 ; Per-user install, no admin required.
 ;
 ; Two variants:
@@ -25,33 +25,38 @@
 ; Users click "More info" -> "Run anyway". Code signing (see docs/RELEASE.md
 ; and the release workflow's conditional signtool step) removes the warning.
 ;
-; Rename history (followups-6): the app was previously installed as
-; "Local Wisper Flow" with a different AppId and install directory. That
-; install keeps its own uninstaller; this script installs beside it under
-; the EchoFlow directory and the app migrates %APPDATA%\LocalWisperFlow to
-; %APPDATA%\EchoFlow on first start (src/os/DataDir.cpp). The legacy
-; autostart Run value is carried over by the app and removed on install
-; (CurStepChanged below).
+; Rename history: the app shipped as "Echo flow" before the 2026-12-20
+; rename back to "Local WisperFlow". Same AppId, so an upgrade over an
+; "Echo flow" install runs in place (Inno keeps the previous install
+; directory on upgrade; fresh installs default to the LocalWisperFlow
+; directory below). Data dir: the app reads %APPDATA%\LocalWisperFlow
+; (src/os/DataDir.cpp) - the same path the oldest "Local Wisper Flow"
+; builds used, so their data is picked up transparently. "Echo flow"-era
+; data in %APPDATA%\EchoFlow is NOT migrated by DataDir.cpp (recorded in
+; the KINK-10 GUI-revival checklist, docs/PROGRESS.md). The legacy
+; "EchoFlow" autostart Run value is removed on install (CurStepChanged
+; below); the app writes the "LocalWisperFlow" value itself
+; (src/os/WindowsTray.cpp kRunValue).
 
 #ifndef AppVersion
 #define AppVersion "0.1.0"
 #endif
 
-#define AppName "Echo flow"
-#define AppExe "EchoFlow.exe"
+#define AppName "Local WisperFlow"
+#define AppExe "LocalWisperFlow.exe"
 
 [Setup]
 AppId={{D47CF84B-737B-43E1-B3DC-F3278C5B429A}
 AppName={#AppName}
 AppVersion={#AppVersion}
-AppPublisher=Echo flow contributors
-DefaultDirName={localappdata}\Programs\EchoFlow
+AppPublisher=Local WisperFlow contributors
+DefaultDirName={localappdata}\Programs\LocalWisperFlow
 PrivilegesRequired=lowest
 DisableProgramGroupPage=yes
 #ifdef FullBundle
-OutputBaseFilename=EchoFlowSetup-{#AppVersion}-full
+OutputBaseFilename=LocalWisperFlowSetup-{#AppVersion}-full
 #else
-OutputBaseFilename=EchoFlowSetup-{#AppVersion}
+OutputBaseFilename=LocalWisperFlowSetup-{#AppVersion}
 #endif
 Compression=lzma2
 SolidCompression=yes
@@ -84,7 +89,7 @@ Source: "..\models.json"; DestDir: "{app}"; Flags: ignoreversion
 Source: "..\transforms.json"; DestDir: "{app}"; Flags: ignoreversion
 #ifdef FullBundle
 ; Model weights install straight into the app's data dir so the existing
-; ResolveModelPath probing (%APPDATA%\EchoFlow\models/<name>) finds them
+; ResolveModelPath probing (%APPDATA%\LocalWisperFlow\models/<name>) finds them
 ; without a config change. They land next to wizard-downloaded models.
 ; uninsneveruninstall: the uninstaller's own keep/remove prompts decide
 ; their fate - Inno must not silently delete them.
@@ -98,7 +103,7 @@ Name: "{autodesktop}\{#AppName}"; Filename: "{app}\{#AppExe}"; Tasks: desktopico
 
 [Registry]
 Root: HKCU; Subkey: "Software\Microsoft\Windows\CurrentVersion\Run"; ValueType: string; \
-    ValueName: "EchoFlow"; ValueData: """{app}\{#AppExe}"""; Flags: uninsdeletevalue; \
+    ValueName: "LocalWisperFlow"; ValueData: """{app}\{#AppExe}"""; Flags: uninsdeletevalue; \
     Tasks: autostart
 
 [Run]
@@ -109,17 +114,13 @@ Filename: "{cmd}"; Parameters: "/C taskkill /IM {#AppExe} /F"; Flags: runhidden;
 
 [Code]
 // Full bundle only. The app resolves "models/<name>" against
-// %APPDATA%\<data-dir-name>, so the weights must land in the CURRENT data
-// dir: EchoFlow when it exists (or will be created by the app), the legacy
-// LocalWisperFlow when the rename migration will pick it up on the next
-// start (src/os/DataDir.cpp), EchoFlow otherwise.
+// %APPDATA%\LocalWisperFlow (src/os/DataDir.cpp - no migration logic
+// exists), so the weights are seeded straight into that directory; the
+// app creates it on first start if it does not exist yet.
 #ifdef FullBundle
 function GetSeedDataDir: string;
 begin
-  Result := ExpandConstant('{userappdata}') + '\EchoFlow';
-  if not DirExists(Result) and
-     DirExists(ExpandConstant('{userappdata}') + '\LocalWisperFlow') then
-    Result := ExpandConstant('{userappdata}') + '\LocalWisperFlow';
+  Result := ExpandConstant('{userappdata}') + '\LocalWisperFlow';
 end;
 
 function GetModelsDir(Param: string): string;
@@ -160,10 +161,10 @@ begin
 end;
 #endif
 
-// The legacy install autostarted via the LocalWisperFlow Run value. Remove
-// it on install (the app migrates the path to the EchoFlow value on first
-// start; deleting both here avoids two autostart entries running side by
-// side until that happens).
+// The "Echo flow"-branded install autostarted via the "EchoFlow" Run
+// value. Remove it on install so two autostart entries do not run side
+// by side; the app itself writes the "LocalWisperFlow" value
+// (src/os/WindowsTray.cpp kRunValue) when autostart is enabled there.
 procedure CurStepChanged(CurStep: TSetupStep);
 var
   RunKey: string;
@@ -171,8 +172,8 @@ begin
   if CurStep = ssInstall then
   begin
     RunKey := 'Software\Microsoft\Windows\CurrentVersion\Run';
-    if RegValueExists(HKEY_CURRENT_USER, RunKey, 'LocalWisperFlow') then
-      RegDeleteValue(HKEY_CURRENT_USER, RunKey, 'LocalWisperFlow');
+    if RegValueExists(HKEY_CURRENT_USER, RunKey, 'EchoFlow') then
+      RegDeleteValue(HKEY_CURRENT_USER, RunKey, 'EchoFlow');
   end;
 #ifdef FullBundle
   if CurStep = ssPostInstall then
@@ -186,7 +187,7 @@ var
 begin
   Answer := MsgBox(
     'Do you also want to remove your data (settings, dictionary, history)?' + #13#10 +
-    'Choose No to keep %APPDATA%\EchoFlow for a future reinstall.',
+    'Choose No to keep %APPDATA%\LocalWisperFlow for a future reinstall.',
     mbConfirmation, MB_YESNO) = IDYES;
   Result := Answer;
 end;
@@ -236,7 +237,7 @@ var
 begin
   if CurUninstallStep = usPostUninstall then
   begin
-    DataDir := ExpandConstant('{userappdata}') + '\EchoFlow';
+    DataDir := ExpandConstant('{userappdata}') + '\LocalWisperFlow';
     if DirExists(DataDir) and ShouldRemoveData then
     begin
       if ShouldRemoveModels then
@@ -246,9 +247,8 @@ begin
         // subdirectory (config, logs, history, ...).
         RemoveDirExceptModels(DataDir);
     end;
-    // Legacy data dir from a pre-rename install (unmigrated or abandoned).
-    if DirExists(ExpandConstant('{userappdata}') + '\LocalWisperFlow') and
-       ShouldRemoveData then
-      DelTree(ExpandConstant('{userappdata}') + '\LocalWisperFlow', True, True, True);
+    // "Echo flow"-era data in %APPDATA%\EchoFlow belongs to that
+    // install's own uninstaller (same AppId lineage, upgraded in place);
+    // it is deliberately not touched here.
   end;
 end;

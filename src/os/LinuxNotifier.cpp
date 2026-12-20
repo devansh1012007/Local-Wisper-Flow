@@ -152,7 +152,7 @@ void LinuxNotifier::Deliver(std::unique_lock<std::mutex>& lock, const Item& item
     lwf::process::Command command;
     command.executable = "notify-send";
     command.args = {
-        "--app-name", "Local Wisper Flow",
+        "--app-name", "Local WisperFlow",
         "--icon", kIconName,
         "--urgency", UrgencyFlag(item.urgency),
         "--expire-time", std::to_string(item.timeout_ms > 0 ? item.timeout_ms : 4000),

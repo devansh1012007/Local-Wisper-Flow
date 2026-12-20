@@ -1,6 +1,6 @@
-# AGENTS.md — rules for agents working on Local Wisper Flow
+# AGENTS.md — rules for agents working on Local WisperFlow
 
-Local Wisper Flow is local-first voice dictation for Windows (press-to-talk,
+Local WisperFlow is local-first voice dictation for Windows (press-to-talk,
 VAD gating, whisper STT, optional local LLM cleanup, text injection) with an
 opt-in cloud STT path behind a consent gate. Reconstructed rule sheet: the
 original was lost with the dev-environment reset; the paragraphs below are

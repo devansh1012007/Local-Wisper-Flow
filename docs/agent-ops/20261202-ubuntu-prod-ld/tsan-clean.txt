@@ -113,7 +113,7 @@ DAEMON HEADLESS SMOKE UNDER TSAN - 3 runs (poll-with-deadline, 200ms steps)
   3/3 OK, no flakes; both phases <= ~400ms wall under TSan.
 
   Representative lwf.log (run 1):
-    [INFO] Local Wisper Flow daemon 0.1.0 starting, data dir /home/z/my-project/.work/ld-tsan-clean-home, session headless
+    [INFO] Local WisperFlow daemon 0.1.0 starting, data dir /home/z/my-project/.work/ld-tsan-clean-home, session headless
     [INFO] capabilities: x11_hotkey=0 evdev_hotkey=0 xtest_inject=1 tui=1 toasts=0
     [WARN] built with LWF_BUILD_FULL=OFF: dictation needs a full build (see docs/UBUNTU_DEPS.md)
     [WARN] notify-send not found; desktop toasts disabled (install libnotify-bin)

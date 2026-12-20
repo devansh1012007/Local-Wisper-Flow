@@ -197,7 +197,7 @@ int DoctorMain() {
     in.sound_cards_present = SoundCardsPresent();
 
     const std::vector<CheckResult> results = Diagnose(in);
-    std::cout << "Local Wisper Flow doctor\n";
+    std::cout << "Local WisperFlow doctor\n";
     for (const std::string& line : FormatChecks(results)) {
         std::cout << line << "\n";
     }
@@ -453,7 +453,7 @@ int setup::SetupMain() {
     const std::string config_path = ConfigPathWithSeeding(data_dir);
     ConfigManager config(config_path);
 
-    std::cout << "Local Wisper Flow setup\n";
+    std::cout << "Local WisperFlow setup\n";
     std::cout << "=======================\n";
 
     // --- Step 1: session + hotkey backend ---------------------------------
@@ -582,7 +582,7 @@ int setup::SetupMain() {
 #endif
 
     // --- Step 5: autostart ----------------------------------------------------
-    std::cout << "\n(5 of 5) Start Local Wisper Flow when you log in? [Y/n]: ";
+    std::cout << "\n(5 of 5) Start Local WisperFlow when you log in? [Y/n]: ";
     {
         const std::string answer = ReadLine();
         const bool enable = answer.empty() || answer == "y" || answer == "Y" || answer == "yes" ||

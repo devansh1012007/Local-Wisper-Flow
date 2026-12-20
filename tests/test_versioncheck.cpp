@@ -40,13 +40,13 @@ TEST_CASE("VersionCompare orders semver numerically") {
 
 TEST_CASE("EvaluateLatestJson evaluates the release catalog") {
     const lwf::UpdateCheckResult newer = lwf::EvaluateLatestJson(
-        R"({"version": "0.2.0", "installer_url": "https://github.com/a/b/releases/download/v0.2.0/EchoFlowSetup-0.2.0.exe"})",
+        R"({"version": "0.2.0", "installer_url": "https://github.com/a/b/releases/download/v0.2.0/LocalWisperFlowSetup-0.2.0.exe"})",
         "0.1.0");
     CHECK(newer.ok);
     CHECK(newer.update_available);
     CHECK(newer.latest_version == "0.2.0");
     CHECK(newer.download_url ==
-          "https://github.com/a/b/releases/download/v0.2.0/EchoFlowSetup-0.2.0.exe");
+          "https://github.com/a/b/releases/download/v0.2.0/LocalWisperFlowSetup-0.2.0.exe");
 
     const lwf::UpdateCheckResult same = lwf::EvaluateLatestJson(
         R"({"version": "v0.1.0", "portable_url": "https://github.com/a/b/x.zip"})", "0.1.0");

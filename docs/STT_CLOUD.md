@@ -1,6 +1,6 @@
 # Cloud STT providers (Gnani Prisma, ElevenLabs Scribe, Meta Muse Voice)
 
-Local Wisper Flow keeps Whisper fully on-device by default. This feature adds
+Local WisperFlow keeps Whisper fully on-device by default. This feature adds
 an **opt-in** cloud path through three providers - Gnani Prisma
 (`api.vachana.ai`, STT v3), ElevenLabs Scribe (`api.elevenlabs.io`), and Meta
 Muse Voice Transcribe (`api.meta.ai`) - with a strict consent gate and a

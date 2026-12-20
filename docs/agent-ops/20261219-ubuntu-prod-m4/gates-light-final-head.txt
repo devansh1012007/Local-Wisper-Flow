@@ -50,7 +50,7 @@ hygiene: OK
 --- privacy ---
 no-network: OK
 --- smoke ---
-Local Wisper Flow core build: hotkey=165 model=ggml-base.en.bin stt_provider=local stt_consent=false
+Local WisperFlow core build: hotkey=165 model=ggml-base.en.bin stt_provider=local stt_consent=false
 smoke: OK
 --- headless daemon smoke ---
 2026-12-19 12:19:53 [ERROR] daemon degraded: no speech engine in this build (E-01); dictation unavailable - install the full package or rebuild with LWF_BUILD_FULL=ON (see docs/UBUNTU_DEPS.md)

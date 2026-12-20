@@ -103,7 +103,7 @@ index 641d95b..ac17815 100644
  target_link_libraries(local-wisper-flow PRIVATE lwf_core)
 @@ -152,18 +121,68 @@ target_link_libraries(local-wisper-flow PRIVATE lwf_core)
  # name; only the produced binary is renamed.
- set_target_properties(local-wisper-flow PROPERTIES OUTPUT_NAME EchoFlow)
+ set_target_properties(local-wisper-flow PROPERTIES OUTPUT_NAME LocalWisperFlow)
  
 +# --- Linux platform layer (plan 2026-11-21, change C01) ---------------------
 +# The daemon/TUI sources build on every Linux system; X11 (hotkey), Xtst

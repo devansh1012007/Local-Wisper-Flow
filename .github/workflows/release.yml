@@ -1,4 +1,4 @@
-# Echo flow release workflow (docs/RELEASE.md steps 4-9).
+# Local WisperFlow release workflow (docs/RELEASE.md steps 4-9).
 #
 # Tag-triggered (v*): builds the full Windows app, runs the test suite on
 # the same build, produces the portable zip + the online installer + the
@@ -101,9 +101,9 @@ jobs:
           $pfx = Join-Path $env:RUNNER_TEMP "release.pfx"
           [IO.File]::WriteAllBytes($pfx, [Convert]::FromBase64String($env:SIGNING_CERT_B64))
           $targets = @(
-            "build/Release/EchoFlow.exe",
-            (Get-ChildItem dist -Filter "EchoFlowSetup-*-full.exe" | Select-Object -First 1).FullName,
-            (Get-ChildItem dist -Filter "EchoFlowSetup-*.exe" | Where-Object { $_.Name -notlike "*-full*" } | Select-Object -First 1).FullName
+            "build/Release/LocalWisperFlow.exe",
+            (Get-ChildItem dist -Filter "LocalWisperFlowSetup-*-full.exe" | Select-Object -First 1).FullName,
+            (Get-ChildItem dist -Filter "LocalWisperFlowSetup-*.exe" | Where-Object { $_.Name -notlike "*-full*" } | Select-Object -First 1).FullName
           ) | Where-Object { $_ -and (Test-Path $_) }
           foreach ($target in $targets) {
             & $signtool.FullName sign /fd SHA256 /tr http://timestamp.digicert.com /td SHA256 `
@@ -123,9 +123,9 @@ jobs:
         run: |
           $ErrorActionPreference = "Stop"
           $version = $env:TAG -replace '^v', ''
-          $zip = Get-ChildItem dist -Filter "EchoFlow-$version-win64.zip" | Select-Object -First 1
-          $setupOnline = Get-ChildItem dist -Filter "EchoFlowSetup-$version.exe" | Select-Object -First 1
-          $setupFull = Get-ChildItem dist -Filter "EchoFlowSetup-$version-full.exe" | Select-Object -First 1
+          $zip = Get-ChildItem dist -Filter "LocalWisperFlow-$version-win64.zip" | Select-Object -First 1
+          $setupOnline = Get-ChildItem dist -Filter "LocalWisperFlowSetup-$version.exe" | Select-Object -First 1
+          $setupFull = Get-ChildItem dist -Filter "LocalWisperFlowSetup-$version-full.exe" | Select-Object -First 1
           $base = "https://github.com/$($env:REPO)/releases/download/$($env:TAG)"
           $lines = @()
           foreach ($f in @($zip, $setupOnline, $setupFull)) {
@@ -155,9 +155,9 @@ jobs:
           TAG: ${{ github.ref_name }}
         run: |
           $assets = @()
-          $assets += Get-ChildItem dist -Filter "EchoFlow-*.zip" | ForEach-Object { $_.FullName }
-          $assets += Get-ChildItem dist -Filter "EchoFlowSetup-*.exe" | ForEach-Object { $_.FullName }
+          $assets += Get-ChildItem dist -Filter "LocalWisperFlow-*.zip" | ForEach-Object { $_.FullName }
+          $assets += Get-ChildItem dist -Filter "LocalWisperFlowSetup-*.exe" | ForEach-Object { $_.FullName }
           $assets += "dist/SHA256SUMS.txt", "dist/latest.json"
-          gh release create $env:TAG $assets --title "Echo flow $($env:TAG)" `
+          gh release create $env:TAG $assets --title "Local WisperFlow $($env:TAG)" `
             --generate-notes --verify-tag
         shell: pwsh

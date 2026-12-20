@@ -24,7 +24,7 @@ PRIVACY_EXIT=0
 ===============================================================================
 [doctest] unskipped test cases passing the current filters: 0
 === SMOKE ===
-Local Wisper Flow core build: hotkey=165 model=ggml-base.en.bin stt_provider=local stt_consent=false
+Local WisperFlow core build: hotkey=165 model=ggml-base.en.bin stt_provider=local stt_consent=false
 SMOKE_EXIT=0
 === G3 zig ===
 G3 pending: no zig on this box (docs/QUESTIONS.md #1)

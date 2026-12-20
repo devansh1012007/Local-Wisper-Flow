@@ -272,7 +272,7 @@ int main() {
 
         const std::string data_dir = GetDataDir();
         lwf::Log::Init(data_dir + "\\logs");
-        lwf::Log::Info(std::string("Local Wisper Flow ") + lwf::AppVersion() +
+        lwf::Log::Info(std::string("Local WisperFlow ") + lwf::AppVersion() +
                        " starting, data dir " + data_dir);
 
         static std::atomic<int> g_fsm_diag{0};
@@ -860,7 +860,7 @@ private:
 };
 
 void PrintBanner(ConfigManager& config) {
-    std::cout << "Local Wisper Flow core build: hotkey=" << config.HotkeyCode()
+    std::cout << "Local WisperFlow core build: hotkey=" << config.HotkeyCode()
               << " model=" << config.WhisperModelPath()
               << " stt_provider=" << config.SttProvider()
               << " stt_consent=" << (config.SttConsentAccepted() ? "true" : "false")
@@ -889,11 +889,11 @@ int RunDaemon() {
     switch (instance.Result()) {
         case SingleInstanceResult::Conflict:
             lwf::Log::Info("single-instance: another daemon holds the lock; exiting");
-            std::cout << "Local Wisper Flow daemon is already running." << std::endl;
+            std::cout << "Local WisperFlow daemon is already running." << std::endl;
             return 0;
         case SingleInstanceResult::Error:
             lwf::Log::Error("single-instance: daemon lock could not be opened; exiting");
-            std::cout << "Local Wisper Flow daemon lock could not be opened (see " << logs_dir
+            std::cout << "Local WisperFlow daemon lock could not be opened (see " << logs_dir
                       << "/lwf.log)." << std::endl;
             return 1;
         case SingleInstanceResult::Ok:
@@ -901,7 +901,7 @@ int RunDaemon() {
             break;
     }
 
-    lwf::Log::Info(std::string("Local Wisper Flow daemon ") + lwf::AppVersion() +
+    lwf::Log::Info(std::string("Local WisperFlow daemon ") + lwf::AppVersion() +
                    " starting, data dir " + data_dir + ", session " +
                    lwf::linuxplatform::ToString(lwf::linuxplatform::DetectSession()));
 
@@ -1335,7 +1335,7 @@ int main(int argc, char** argv) {
                 return result.ok ? 0 : 1;
             } else if (flag == "--help" || flag == "-h") {
                 std::cout
-                    << "Local Wisper Flow (Linux)\n"
+                    << "Local WisperFlow (Linux)\n"
                     << "  (no flags)   interactive settings TUI (ncurses)\n"
                     << "  --daemon     background service: hotkey -> dictate -> inject\n"
                     << "  --smoke      print the build banner and exit 0\n"

@@ -87,7 +87,7 @@ Required fix (the pattern D1 adopts):
 
 ### 2.1 `MainWindow.{h,cpp}` — debug dashboard that is accidentally the app's heartbeat
 
-What it is: a decorated 480×200 GLFW window ("Local Wisper Flow",
+What it is: a decorated 480×200 GLFW window ("Local WisperFlow",
 `MainWindow.cpp:33`) rendering three lines: the FSM state string, an audio-level
 progress bar, and an FPS counter (`MainWindow.cpp:79-87`). It creates the app's
 only ImGui context and owns the `RunOnce`/`ShouldClose` cadence the main loop

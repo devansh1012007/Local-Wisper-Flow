@@ -13,7 +13,7 @@ daemon pid: 32001
 ok: toggle queued (rc=0)
 
 --- status while running ---
-Local Wisper Flow 0.1.0
+Local WisperFlow 0.1.0
 daemon:   running (pid 32001)
 session:  headless
 engine:   full build (whisper.ggml-base.en.bin, ggml-base.en.bin)

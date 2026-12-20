@@ -1,5 +1,5 @@
 [Unit]
-Description=Local Wisper Flow dictation daemon (installed unit)
+Description=Local WisperFlow dictation daemon (installed unit)
 Documentation=https://github.com/devansh1012007/Local-Wisper-Flow
 
 [Service]

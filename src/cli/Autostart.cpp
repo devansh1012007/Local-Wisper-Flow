@@ -57,7 +57,7 @@ lwf::process::RunResult RunUserCtl(const std::string& systemctl,
 std::string UnitContent(const std::string& abs_exe_path) {
     std::string unit;
     unit += "[Unit]\n";
-    unit += "Description=Local Wisper Flow dictation daemon\n";
+    unit += "Description=Local WisperFlow dictation daemon\n";
     unit += "Documentation=https://github.com/devansh1012007/Local-Wisper-Flow\n";
     unit += "\n";
     unit += "[Service]\n";

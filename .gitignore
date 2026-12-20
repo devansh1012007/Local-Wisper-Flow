@@ -32,3 +32,6 @@ build-tsan/
 # zig -c runs in the repo root leave MSVC-format objects behind (G3 runs)
 *.obj
 /build-light/
+
+# light-gates.sh local build log (scripts/light-gates.sh)
+/light-gates-build.log

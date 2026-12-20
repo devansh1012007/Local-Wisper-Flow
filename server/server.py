@@ -1,4 +1,4 @@
-"""InferenceService gRPC server for Local Wisper Flow.
+"""InferenceService gRPC server for Local WisperFlow.
 
 Implements the two RPCs from inference.proto:
   - Transcribe: decodes float32 PCM bytes and runs speech-to-text.

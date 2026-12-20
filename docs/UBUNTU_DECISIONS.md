@@ -18,5 +18,5 @@ transport on Linux (post-MVP; the router runs the local chain and a cloud
 `stt_provider` degrades to local with a logged reason), tray/StatusNotifierItem.
 
 Naming note: this repository builds `local-wisper-flow` and stores data under
-`~/.local/share/LocalWisperFlow` (`LWF_HOME` overrides); the plan's "EchoFlow"
+`~/.local/share/LocalWisperFlow` (`LWF_HOME` overrides); the plan's "LocalWisperFlow"
 name maps onto the same binary.

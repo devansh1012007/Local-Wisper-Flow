@@ -11,7 +11,7 @@ daemon exit=139
 === crash marker ===
 crash-1796157865480.txt
 lwf.log
-app: Local Wisper Flow
+app: Local WisperFlow
 exception: signal 11
 fsm_state: 0
 address: 4299262273547

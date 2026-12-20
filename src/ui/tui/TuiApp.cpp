@@ -292,7 +292,7 @@ void TuiApp::DrawGroupsItems() {
     const int main_height = height - kKeyBarHeight - kStatusHeight;
 
     attron(A_BOLD);
-    mvprintw(0, 1, "Local Wisper Flow - Settings%s", model_.dirty() ? " *" : "");
+    mvprintw(0, 1, "Local WisperFlow - Settings%s", model_.dirty() ? " *" : "");
     attroff(A_BOLD);
 
     const auto& groups = model_.group_names();

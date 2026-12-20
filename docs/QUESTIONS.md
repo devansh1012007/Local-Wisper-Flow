@@ -76,9 +76,9 @@ evidence gathered so far.
 9. UP-B2 Windows release chain restore (decision recorded): the branch's C01
    CMake rewrite was based on a pre-branding main snapshot and silently
    dropped the whole Windows release chain from CMakeLists.txt, not just the
-   two target properties the plan named: OUTPUT_NAME EchoFlow,
-   WIN32_EXECUTABLE TRUE (LWF_CONSOLE option), the EchoFlow.rc generation
-   (assets/app.rc.in -> build/EchoFlow.rc + enable_language(RC) + target
+   two target properties the plan named: OUTPUT_NAME LocalWisperFlow,
+   WIN32_EXECUTABLE TRUE (LWF_CONSOLE option), the LocalWisperFlow.rc generation
+   (assets/app.rc.in -> build/LocalWisperFlow.rc + enable_language(RC) + target
    sources), the MinGW static-link block (-static -static-libgcc
    -static-libstdc++), NOMINMAX, and ten WIN32 target sources (FileDialogs +
    pages/* + widgets/*) that main's MainWindow build requires. Decision:
@@ -93,7 +93,7 @@ evidence gathered so far.
    enforced; G-W stays "pending: no Windows box in this environment" per
    AGENTS.md. Evidence:
    docs/agent-ops/20261201-ubuntu-prod-l0/upb2-gates.txt (light build
-   green after the restore, EchoFlow.rc generated) and
+   green after the restore, LocalWisperFlow.rc generated) and
    upb2-cmakelists-diff-vs-main.patch (remaining diffs = deliberate Linux-port
    restructures + the known UP-N7/D-9 orphan-test gap only).
 

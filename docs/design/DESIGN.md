@@ -1,4 +1,4 @@
-# Hairline — Local Wisper Flow design specification
+# Hairline — Local WisperFlow design specification
 
 Status: **SIGNED OFF — accent A lime/signal (2026-11-09)**  
 Branch: `ops/ui-redesign-v2`  
@@ -193,7 +193,7 @@ No card/filled-panel primitive remains. Every surface is a ruled ledger over `bg
 
 **Scratchpad removal as-built (2026-11-12, remove/scratchpad-page).** The Scratchpad feature is removed outright: the strip has eight destinations (no Scratchpad), the ScratchpadPage and the floating ScratchpadWindow are gone, the Mini badge never shows a note icon (always 38×48 at 1.0 scale), the `scratchpad_flow_bar` key is retired from the schema, and dictation always targets the active window with stats/history always recorded. Items (o)/(h)/(j) below are superseded where they describe the note icon or the Scratchpad page. A stale persisted `last_page: "Scratchpad"` falls back to Home.
 
-**Followups-2 as-built (2026-11-12, fix/ui-followups-2).** (m) The wordmark reads "Echo flow" (user-visible surfaces only — window title, wordmark, tray, About, crash/log headers; internal identifiers keep the LocalWisperFlow spelling so data dirs and the registry value survive upgrades). (n) The Volume row in Settings > General commits while dragging (IsItemEdited) and posts a throttled PreviewTone sample at the dragged amplitude (0.25 s dwell, final sample on release, gated on sound_enabled). (o) [Superseded by the Scratchpad removal above.] The Mini badge's note icon was removable in place: right-click posted the removal (scratchpad_flow_bar -> false -> ApplySettings drain -> re-hug); the Scratchpad page's flow-bar toggle remained the add path and surfaced the gesture. (p) The shipped Polish / Prompt Engineer transforms are retired: TransformStore seeds ten empty slots (nothing is built_in), Load drops legacy built_in-flagged entries, v1 arrays convert from slot 1, all slots accept Create New / Delete, and the card subtitle always shows the real prompt. The reset modal copy states every slot ends up empty.
+**Followups-2 as-built (2026-11-12, fix/ui-followups-2).** (m) The wordmark reads "Local WisperFlow" (user-visible surfaces only — window title, wordmark, tray, About, crash/log headers; internal identifiers keep the LocalWisperFlow spelling so data dirs and the registry value survive upgrades). *(Historical note: at the time this as-built was written the wordmark was "Echo flow"; the 2026-12-20 rename swept every surface back to "Local WisperFlow" — see the addendum below.)* (n) The Volume row in Settings > General commits while dragging (IsItemEdited) and posts a throttled PreviewTone sample at the dragged amplitude (0.25 s dwell, final sample on release, gated on sound_enabled). (o) [Superseded by the Scratchpad removal above.] The Mini badge's note icon was removable in place: right-click posted the removal (scratchpad_flow_bar -> false -> ApplySettings drain -> re-hug); the Scratchpad page's flow-bar toggle remained the add path and surfaced the gesture. (p) The shipped Polish / Prompt Engineer transforms are retired: TransformStore seeds ten empty slots (nothing is built_in), Load drops legacy built_in-flagged entries, v1 arrays convert from slot 1, all slots accept Create New / Delete, and the card subtitle always shows the real prompt. The reset modal copy states every slot ends up empty.
 
 **Followups-1 as-built (2026-11-12, ops/ui-followups-1).** (g) The `ToggleSwitch` track is a filled gray (`palette.border` token — 0x2A2D31 Graphite / 0xE2E2DF Paper) plus the 1 px hairline; the square knob stays the state carrier, so amendment (b)'s "hairline track" is superseded. (h) The Mini badge window hugs the icons (`mini_ring_pad` 8 + dot 22 + status strip 18 = 38×48 at 1.0 scale — the optional note 16 was later removed with the Scratchpad feature); the Attention state expands the window to the 250 px message reserve and shrinks back on leaving Attention. (i) The Transforms and Snippets page-top banners (and the Transforms opted-out notice strip) are retired; the header Opt-in toggle and the How-it-works modal remain. (j) [Superseded by the Scratchpad removal above.] The Scratchpad hero banner is retired; "Start new note" lives in the Recents toolbar. (k) The Welcome 4-step wizard is retired (intro + push-to-talk chord + model pick + Get started). (l) The full window's page gutter is 48 px left/right (strip aligned); vertical padding stays 32.
 
@@ -348,3 +348,17 @@ Computed outputs (2 dp, verified by running this script):
 - Candidate A dark #B8E356 12.66/11.88 on #101214; light #3F6212 6.60/7.08 on #F7F7F5/#FFFFFF
 - Candidate B dark #E8735A 6.29/5.90; light #9B2C1E 7.06/7.57
 - Candidate C dark #7AB3E8 8.44/7.92; light #2F5D9E 6.16/6.60
+
+**Rename as-built (2026-12-20, linux/ubuntu-24.04).** The product name is
+"Local WisperFlow" on every surface, by owner decision, ending the "Echo
+flow" wordmark era: the display name "Local Wisper Flow" (three words)
+became "Local WisperFlow", the Windows exe/installer chain renamed
+(EchoFlow.exe -> LocalWisperFlow.exe, EchoFlowSetup-* ->
+LocalWisperFlowSetup-*, %APPDATA% install/data references follow
+src/os/DataDir.cpp's LocalWisperFlow), and the historical agent-ops/plans
+evidence strings were swept to the new spelling for grep-cleanliness (the
+pre-rename evidence lives in git history). The "Echo flow"-era
+followups-6 branding note above is superseded. The Linux binary name
+`local-wisper-flow` and the CMake target are unchanged - they derive from
+the repository name (Local-Wisper-Flow), as do all github.com URLs.
+Internal identifiers were already LocalWisperFlow and are untouched.

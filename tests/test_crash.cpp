@@ -42,7 +42,7 @@ TEST_CASE("crash report contains version exception code fsm state and log tail")
                                                                   "access violation while injecting");
     REQUIRE_FALSE(path.empty());
     const std::string content = ReadFile(path);
-    CHECK(content.find("Local Wisper Flow 0.1.0") != std::string::npos);
+    CHECK(content.find("Local WisperFlow 0.1.0") != std::string::npos);
     CHECK(content.find("0xC0000005") != std::string::npos);
     CHECK(content.find("fsm_state: 3") != std::string::npos);
     CHECK(content.find("access violation while injecting") != std::string::npos);
@@ -120,7 +120,7 @@ TEST_CASE("linux crash handler writes a complete marker on a fatal signal (P0-4,
     }
     REQUIRE(found);
     CHECK_FALSE(marker_content.empty());
-    CHECK(marker_content.find("app: Local Wisper Flow") != std::string::npos);
+    CHECK(marker_content.find("app: Local WisperFlow") != std::string::npos);
     CHECK(marker_content.find("exception: signal 11") != std::string::npos);
     CHECK(marker_content.find("fsm_state: -1") != std::string::npos);
     std::filesystem::remove_all(base);

@@ -4,7 +4,7 @@ namespace lwf::cli {
 
 std::vector<std::string> FormatStatus(const StatusSnapshot& s) {
     std::vector<std::string> lines;
-    lines.push_back("Local Wisper Flow " + s.version);
+    lines.push_back("Local WisperFlow " + s.version);
     lines.push_back("daemon:   " +
                     (s.daemon_pid > 0 ? "running (pid " + std::to_string(s.daemon_pid) + ")"
                                      : std::string("not running")));
@@ -52,7 +52,7 @@ std::string RedactLine(std::string line, const std::vector<std::string>& phrases
 
 std::string RenderReport(const ReportModel& model) {
     std::string out;
-    out += "Local Wisper Flow report\n";
+    out += "Local WisperFlow report\n";
     out += "generated: " + model.generated_utc + "\n";
     out += "version:   " + model.version + "\n";
     out += "session:   " + model.session + "\n\n";

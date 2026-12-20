@@ -1,4 +1,4 @@
-# Local Wisper Flow
+# Local WisperFlow
 
 Local-first voice dictation. Hold a hotkey, speak, and the text lands in
 whatever app you are typing in. Whisper speech-to-text and an optional local

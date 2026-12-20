@@ -5,7 +5,7 @@ tree: prod @ 5a91ae6
 0.1.0
 ggml-base.en.bin (141.1 MiB, whisper) - not installed
 ggml-small.bin (465.0 MiB, whisper) - not installed
-Local Wisper Flow 0.1.0
+Local WisperFlow 0.1.0
 daemon:   not running
 seeded config (first command imports the packaged defaults):
 {

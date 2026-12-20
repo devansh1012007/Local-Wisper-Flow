@@ -54,7 +54,7 @@ jobs:
           out=$(./build/local-wisper-flow --smoke)
           echo "$out"
           case "$out" in
-            *"Local Wisper Flow core build:"*) echo "smoke: OK" ;;
+            *"Local WisperFlow core build:"*) echo "smoke: OK" ;;
             *) echo "::error::smoke banner missing"; exit 1 ;;
           esac
 
@@ -250,7 +250,7 @@ jobs:
   # the portable gates under the windows-2022 runner. That is the first-ever
   # MSVC validation of this codebase's core.
   #
-  # The full Windows APP (EchoFlow.exe GUI) stays intentionally out of this
+  # The full Windows APP (LocalWisperFlow.exe GUI) stays intentionally out of this
   # leg's green path: the Windows-era UI tree (MainWindow/pages/widgets,
   # compiled only by the WIN32 branch) drifted from the portable core during
   # the Linux port (removed APIs: AppContextResolver AssignCategory/

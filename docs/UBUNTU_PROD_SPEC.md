@@ -1,4 +1,4 @@
-# Local Wisper Flow: Ubuntu 24.04 Production and Polish Spec
+# Local WisperFlow: Ubuntu 24.04 Production and Polish Spec
 
 | Field | Value |
 |---|---|
@@ -278,7 +278,7 @@ The app has no windows on Linux (D1). Users interact through five surfaces:
 Example transcript (copy to be finalized in review):
 
 ```
-Local Wisper Flow setup (1 of 5)
+Local WisperFlow setup (1 of 5)
 Checking your desktop session...
   Session: X11 (GNOME)                       OK
   Hotkey backend: X11 key grab               OK
@@ -300,7 +300,7 @@ Microphone test (3 of 5)
   Say something for 3 seconds... heard you (level OK)
 
 Autostart (4 of 5)
-  Start Local Wisper Flow when you log in? [Y/n]:
+  Start Local WisperFlow when you log in? [Y/n]:
 
 Done (5 of 5). Try it: hold Right Alt, say "hello", release.
 Run `local-wisper-flow doctor` any time to check the setup.
@@ -329,7 +329,7 @@ Each message follows the pattern: condition, message, next step. IDs are stable 
 | E-09 | No clipboard tool | Install wl-clipboard (Wayland) or xclip (X11). | Command shown |
 | E-10 | Microphone unavailable | No microphone found. | Check input device in system settings; `doctor` lists devices |
 | E-11 | Recording too short | Recording was under 1 second and was ignored. | Hold the key longer |
-| E-12 | Previous crash | Local Wisper Flow stopped unexpectedly last time. The report is at PATH. | `report` to share with a maintainer |
+| E-12 | Previous crash | Local WisperFlow stopped unexpectedly last time. The report is at PATH. | `report` to share with a maintainer |
 | E-13 | X server lost | Lost the connection to the display. Reconnecting. | Automatic; if it fails 5 times, `doctor` |
 | E-14 | Config invalid on reload | config.json is invalid. Using the last working settings. | Fix file or open TUI |
 | E-15 | Restart-only setting changed | Saved. This change applies after a restart. | `autostart` restart or `--daemon` restart |

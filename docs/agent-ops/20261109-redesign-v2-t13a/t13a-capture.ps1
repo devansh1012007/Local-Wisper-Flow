@@ -5,7 +5,7 @@ Start-Sleep -Seconds 10
 $tray = Wait-ForTopWindow -Title 'LwfTrayWindow' -TimeoutSeconds 30
 if ($null -ne $tray) { OpenSettingsViaTray -Hwnd $tray.Hwnd }
 Start-Sleep -Seconds 4
-$w = Wait-ForTopWindow -Title 'Local Wisper Flow' -TimeoutSeconds 30
+$w = Wait-ForTopWindow -Title 'Local WisperFlow' -TimeoutSeconds 30
 if ($null -eq $w) { throw 'full window never appeared' }
 Set-WindowClientSize -Hwnd $w.Hwnd -ClientWidth 960 -ClientHeight 640
 Start-Sleep -Seconds 2

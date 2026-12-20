@@ -1,6 +1,6 @@
 === start daemon (headless) ===
 daemon pid: 13627
-Local Wisper Flow 0.1.0
+Local WisperFlow 0.1.0
 daemon:   running (pid 13627)
 session:  headless
 === trigger toggle ===

@@ -126,7 +126,7 @@ extern "C" void FatalSignalHandler(int signal_number, siginfo_t* info, void*) {
 
     char body[512];
     std::size_t body_length = 0;
-    AppendText(body, body_length, sizeof(body) - 1, "app: Local Wisper Flow\nexception: signal ");
+    AppendText(body, body_length, sizeof(body) - 1, "app: Local WisperFlow\nexception: signal ");
     AppendDigits(body, body_length, sizeof(body) - 1, signal_number);
     AppendText(body, body_length, sizeof(body) - 1, "\nfsm_state: ");
     AppendDigits(body, body_length, sizeof(body) - 1,
