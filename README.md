@@ -1,109 +1,231 @@
-# EchoFlow — Local-First Voice Dictation
+# Local WisperFlow
 
 [![License: MIT](https://img.shields.io/badge/License-MIT-yellow.svg)](LICENSE)
-
 [![CI](https://github.com/devansh1012007/Local-Wisper-Flow/actions/workflows/ci.yml/badge.svg)](https://github.com/devansh1012007/Local-Wisper-Flow/actions/workflows/ci.yml)
-[![Release workflow](https://github.com/devansh1012007/Local-Wisper-Flow/actions/workflows/.github/workflows/release.yml/badge.svg)](https://github.com/devansh1012007/Local-Wisper-Flow/actions/workflows/.github/workflows/release.yml)
+[![Release](https://github.com/devansh1012007/Local-Wisper-Flow/actions/workflows/release.yml/badge.svg)](https://github.com/devansh1012007/Local-Wisper-Flow/actions/workflows/release.yml)
 
-EchoFlow is a Windows desktop dictation application: hold a hotkey, speak, and the recognized text is inserted into the active application. Speech recognition and optional text cleanup can run locally, with cloud speech-to-text available only through an explicit opt-in flow.
+Local-first voice dictation. Hold a hotkey, speak, and the text lands in
+whatever app you are typing in. Whisper speech-to-text and an optional local
+LLM run on this machine; a cloud STT provider is available behind an
+explicit consent gate on Windows (see "Cloud speech-to-text" below).
 
-The repository keeps its historical name, `Local-Wisper-Flow`; the user-facing application is branded **EchoFlow**.
+The repository keeps its historical name, `Local-Wisper-Flow`; the
+user-facing application is branded **Local WisperFlow**.
 
-## Product overview
+- **Press-to-talk dictation** with VAD-gated capture, a mini overlay badge and
+  a full settings window (Dear ImGui) on Windows; a background daemon with
+  ncurses settings TUI and a CLI on Linux (Ubuntu 24.04).
+- **Text pipeline**: spoken commands, personal dictionary, snippets, optional
+  LLM cleanup, paste-chord handling per app.
+- **Streaming mode**: long dictations commit in segments at pauses with a
+  rolling context prompt (E1).
+- **Resilience and privacy**: model-loss fallbacks, crash reporting, no
+  telemetry, offline by default (E2/E3/E4).
 
-- **Press-to-talk capture:** hotkey-driven recording with voice activity detection and a compact overlay.
-- **Local speech recognition:** Whisper.cpp processes audio on-device by default.
-- **Optional local cleanup:** a local LLM can clean up dictated text without sending it to a hosted model.
-- **Dictation workflow:** spoken commands, personal dictionary, snippets, app-specific paste behavior, and transcript history.
-- **Streaming transcription:** long dictations can be committed in segments at pauses.
-- **Privacy controls:** no telemetry; cloud speech recognition remains disabled until the user explicitly opts in.
-- **Fallback behavior:** model or provider failures can fall back to local recognition rather than silently switching a local session to cloud processing.
+## Requirements
 
-## Processing flow
+- Windows 10/11 (the GUI app) or any Linux for the core build and tests.
+- CMake >= 3.16, a C++17 toolchain (MSVC 2022 on Windows), network access on
+  the first configure for FetchContent deps (nlohmann/json, doctest, and -
+  with `LWF_BUILD_FULL=ON` - llama.cpp, whisper.cpp, miniaudio, gRPC, GLFW,
+  Dear ImGui).
+- Full build extras: whisper `ggml` model, optional Qwen GGUF for cleanup,
+  optional ONNX Runtime for the Silero VAD gate.
 
-```mermaid
-flowchart LR
-    MIC["Microphone"] --> VAD["Voice activity detection"]
-    VAD --> STT["Local Whisper STT"]
-    STT --> CMD["Commands, dictionary and snippets"]
-    CMD --> CLEAN["Optional local LLM cleanup"]
-    CLEAN --> PASTE["Paste into active application"]
-    STT -. explicit opt-in .-> CLOUD["Cloud STT provider"]
-    CLOUD --> PASTE
-```
+## Build
 
-## Technology
+Linux core (engine, pipeline, tests, bench - no GUI):
 
-| Area | Technology |
-|---|---|
-| Desktop application | C++17, Dear ImGui |
-| Build | CMake |
-| Speech-to-text | whisper.cpp |
-| Voice activity detection | Silero VAD (ONNX Runtime) |
-| Optional text cleanup | Local GGUF LLM runtime |
-| Streaming / service integration | gRPC |
-| Tests | CTest and project-specific core test suites |
-
-## Build and test
-
-### Linux core build
-
-This builds the engine, pipeline, tests, and benchmarks without the Windows GUI:
-
-```bash
+```sh
 cmake -S . -B build -DCMAKE_BUILD_TYPE=Release
 cmake --build build -j4
-ctest --test-dir build --output-on-failure
+ctest --test-dir build
 ```
 
-### Windows desktop build
+## Linux (Ubuntu 24.04): daemon, TUI and CLI
 
-Use a C++17 toolchain and CMake. The full build can fetch or build external dependencies, including llama.cpp, whisper.cpp, miniaudio, gRPC, GLFW, and Dear ImGui.
+On Ubuntu 24.04 the product is a background daemon (hotkey -> capture ->
+local whisper -> inject into the focused app) plus a settings TUI and a CLI.
+Install the platform dependencies (see docs/UBUNTU_DEPS.md for the full
+recipe):
 
-The development workflow uses a two-phase configure so the locally built llama/ggml package can be discovered on the second configure. When a local, complete gRPC source archive is required, point `GRPC_URL` at its location:
-
-```powershell
-cmake -S . -B build -G "MinGW Makefiles" -DCMAKE_BUILD_TYPE=Release -DGRPC_URL=file:///C:/path/to/grpc-full.tar.gz
-cmake --build build -j4
-
-# Reconfigure after the external llama/ggml project has installed its package.
-cmake -S . -B build -G "MinGW Makefiles" -DCMAKE_BUILD_TYPE=Release -DGRPC_URL=file:///C:/path/to/grpc-full.tar.gz
-cmake --build build -j4
+```sh
+sudo apt install libx11-dev libxtst-dev libxi-dev libncurses-dev \
+                 libnotify-bin libcurl4-openssl-dev
 ```
 
-Replace the example archive path with the path on your machine. Do not reuse a build directory configured with a different CMake generator; create a clean build directory when switching toolchains.
+Build the full engine (the deb ships this - a light build is honest about
+it and refuses to transcribe, E-01):
 
-To produce the portable Windows package:
-
-```powershell
-powershell -ExecutionPolicy Bypass -File scripts/package_windows.ps1
+```sh
+cmake -S . -B build-full -DCMAKE_BUILD_TYPE=Release -DLWF_BUILD_FULL=ON
+cmake --build build-full -j4   # phase 1 ends with the expected llama closure
+                               # link failure - re-configure and build again
+cmake -S . -B build-full -DCMAKE_BUILD_TYPE=Release -DLWF_BUILD_FULL=ON
+cmake --build build-full -j4
 ```
 
-The packaging script creates a versioned ZIP and audits the executable's import table for unexpected runtime DLL dependencies.
+First run: `local-wisper-flow setup` walks through the session check, the
+dictation key (Right Alt recommended), the speech model (pinned URL,
+sha256-verified), a microphone test and autostart. The command surface:
 
-## Models and first run
-
-The onboarding flow helps configure the Whisper model and optional cleanup model. Model weights are not bundled with the installer; they are downloaded separately and checked against a SHA-256 digest when a known digest is available.
-
-| Model | Purpose |
+| Command | What it does |
 |---|---|
-| Whisper `ggml` model | Speech recognition |
-| Qwen2.5 Instruct GGUF | Optional local text cleanup |
-| `silero_vad.onnx` | Voice activity detection |
+| `local-wisper-flow setup` | guided first run (FR-02) |
+| `local-wisper-flow doctor` | checks the setup, prints exact fix commands |
+| `local-wisper-flow status` | one-screen summary + today's counters |
+| `local-wisper-flow report [--out FILE]` | redacted local report for a maintainer |
+| `local-wisper-flow model install\|list\|remove` | model management (consent + hash check) |
+| `local-wisper-flow autostart enable\|disable\|status` | systemd --user unit |
+| `local-wisper-flow --daemon` | run the daemon in the foreground |
+| `local-wisper-flow --trigger toggle\|cancel\|paste-last` | drive the running daemon (Wayland fallback) |
+| `local-wisper-flow` | the settings TUI (F2 saves + SIGHUPs the daemon) |
 
-## Privacy and data handling
+Every setting shows `[applies now]` (live on daemon reload) or `[restart]`.
+Known limits: Ubuntu 24.04 amd64 only; on Wayland the default path is the
+`--trigger` toggle (bind a desktop shortcut to it) - hold-to-talk needs the
+opt-in evdev backend (input group); single-language dictation English-first
+(see docs/UBUNTU_PROD_SPEC.md section 9).
 
-- Dictation is local by default.
-- Cloud STT requires explicit consent and provider credentials.
-- Audio is held in memory for cloud requests; provider calls are not made unless a cloud provider is enabled.
-- Transcript history is stored locally when enabled.
-- `debug_log_transcripts` can write recognized text to logs; keep it disabled when transcript content is sensitive.
+Windows full app (two-phase configure: the first configure builds llama.cpp
+via ExternalProject; re-run configure afterwards so the installed llama/ggml
+package is picked up):
 
-See [`PRIVACY.md`](PRIVACY.md), [`SECURITY.md`](SECURITY.md), and [`docs/STT_CLOUD.md`](docs/STT_CLOUD.md) before enabling remote providers.
+```sh
+cmake -S . -B build -G "Visual Studio 17 2022" -A x64 -DCMAKE_BUILD_TYPE=Release
+cmake --build build --config Release
+cmake -S . -B build -G "Visual Studio 17 2022" -A x64 -DCMAKE_BUILD_TYPE=Release
+cmake --build build --config Release
+```
+
+## Models
+
+| Model | Used for | Where configured |
+|---|---|---|
+| Whisper `ggml` (e.g. ggml-base.en.bin) | speech-to-text | `whisper_model_path` |
+| Qwen2.5 1.5B Instruct GGUF | cleanup LLM | `llm_model_path` |
+| silero_vad.onnx | silence gating | data dir `models/` |
+
+Model files are never shipped by the installer; the onboarding wizard
+downloads them on first run with a SHA-256 check when the entry carries a
+known hash (unverified entries warn in the UI).
+
+## First run
+
+The wizard walks through the hotkey, the whisper model and the cleanup LLM.
+Everything can be changed later in Settings (rail: Home, Speech, Cloud,
+Cleanup, Privacy, About). Dictation starts immediately with local Whisper;
+cloud STT stays off until you opt in.
+
+## Hotkeys (config keys)
+
+| Key | Default | Purpose |
+|---|---|---|
+| `hotkey_ptt` | (wizard-set) | press-to-talk |
+| `hotkey_handsfree` | (empty) | toggle hands-free mode |
+| `hotkey_cancel` | `Escape` | cancel the running dictation |
+| `hotkey_command` | (empty) | command mode on selected text |
+| `hotkey_paste_last` | (empty) | paste the last transcript |
+
+## Settings reference
+
+The full schema with defaults lives in `SettingsStore::BuildSchema()`
+(src/core/SettingsStore.cpp); keys are additive-only across releases and
+unknown keys are preserved on save. The important rows:
+
+| Key | Default | Meaning |
+|---|---|---|
+| `hotkey_code` | 165 | default hotkey virtual key |
+| `double_tap_window_ms` | 400 | double-tap detection window |
+| `min_hold_ms` | 250 | shortest hold treated as dictation |
+| `max_recording_ms` | 30000 | hard recording cap |
+| `hands_free_silence_ms` | 1500 | silence that ends a hands-free utterance |
+| `avoid_altgr_conflict` | true | keep shortcuts off AltGr chords |
+| `whisper_model_path` | `ggml-base.en.bin` | local STT model |
+| `whisper_language` | `auto` | local whisper language |
+| `vad_threshold` | 0.6 | Silero VAD speech threshold |
+| `llm_model_path` | (empty) | cleanup LLM model; empty disables cleanup |
+| `cleanup_enabled` | true | LLM cleanup of dictated text |
+| `cleanup_min_words` | 4 | skip cleanup below this word count |
+| `cleanup_timeout_ms` | 2000 | give up on cleanup after this long |
+| `spoken_commands_aggressive` | false | rewrite commands inside sentences |
+| `snippet_mode` | `whole` | snippet expansion mode |
+| `command_timeout_ms` | 8000 | budget for command-mode LLM edits |
+| `use_remote` | false | route STT/cleanup to the gRPC endpoint instead of local |
+| `remote_endpoint` | `localhost:50051` | gRPC target when `use_remote=true` |
+| `stt_provider` | `local` | `local` keeps Whisper on-device; `gnani`, `elevenlabs`, or `muse` route through cloud STT |
+| `stt_consent_accepted` | false | consent gate for cloud STT; cloud stays off until accepted (Settings > Cloud) |
+| `stt_language` | `indic-auto` | provider-neutral language hint: ISO code or comma list; per-provider mapping in docs/STT_CLOUD.md |
+| `stt_timeout_ms` | 15000 | per-request cloud timeout (failures fall back to local) |
+| `stt_max_clips` | 40 | cloud request budget per dictation (30 s clips, Gnani/ElevenLabs; Muse uses one request up to 10 min) |
+| `inject_delay_ms` | 0 | extra delay before paste for slow apps |
+| `streaming_stt` | true | commit long dictations in segments at pauses |
+| `streaming_min_segment_ms` | 3000 | minimum audio before a segment may commit |
+| `streaming_pause_ms` | 700 | pause length that commits a segment |
+| `sound_enabled` | true | tone feedback |
+| `sound_volume` | 0.3 | tone volume |
+| `history_enabled` | true | keep a local history of transcripts |
+| `debug_log_transcripts` | false | WARNING: write dictated text to the local log |
+
+App-specific behavior (paste chord, tone profile) lives in `app_profiles.json` in
+the data dir; dictionary and snippets in `dictionary.json` / `snippets.json`; history in
+`history.jsonl`.
+
+## Cloud speech-to-text (opt-in)
+
+Dictation stays on-device by default. Three opt-in cloud providers are available behind
+Settings > Cloud, each gated by an explicit consent flag plus an API key that only ever
+comes from the environment - never from config.json, and never written to logs:
+
+| Provider | `stt_provider` | Key environment variable | Contract |
+|---|---|---|---|
+| Gnani Prisma | `gnani` | `GNANI_API_KEY` | `api.vachana.ai` STT v3 |
+| ElevenLabs Scribe | `elevenlabs` | `ELEVENLABS_API_KEY` | `api.elevenlabs.io/v1/speech-to-text` |
+| Meta Muse Voice | `muse` | `META_MODEL_API_KEY` | `api.meta.ai/v1/asr/transcribe` |
+
+When a cloud request fails - auth, rate limit, timeout, network, malformed response -
+that utterance falls back to local Whisper; local is never upgraded to cloud mid-utterance.
+Audio is encoded in memory and never touches disk; logs carry provider, request id,
+status, error category, byte counts and latency only. Before trusting a cloud path, run
+the S0 smoke check on a machine with a real key (docs/STT_CLOUD.md) - the request shapes
+are vendor-verified from documentation but not yet exercised against the live endpoints.
+
+## Troubleshooting
+
+- **Microphone blocked**: if the level meter stays empty, the app may lack mic
+  permission, or the device is exclusive-mode capture. Pick another input in
+  Settings > Speech and restart.
+- **Admin (elevated) apps ignore injection**: UIPI blocks synthetic input into
+  higher-integrity windows. Run the app elevated to dictate into elevated apps.
+- **Slow STT**: pick a smaller whisper model; keep `cleanup` off on weak
+  machines; check `debug_log_transcripts` stays off.
+- **AltGr characters**: enable `avoid_altgr_conflict` so the dictation hotkey
+  never swallows AltGr chords.
+- **Paste chords**: some apps need a custom paste chord - set it per app in
+  `app_profiles.json`.
+
+## Privacy
+
+No telemetry. No network calls except explicit model downloads and, if and
+only if you enable a cloud provider, that provider's transcription requests
+(consent + API key required). Transcripts stay on disk only if history is
+enabled; `debug_log_transcripts` writes text to the log and the UI warns when
+it is on. On Linux, `strace` evidence shows zero network syscalls for every
+command except `model install`/`setup`, which contact exactly the pinned
+model host (huggingface.co) - see docs/agent-ops/ (FR-03); `report` redacts
+transcript text from the log tail before writing anything (FR-14).
+
+## Model license notes
+
+whisper.cpp models are distributed under their own licenses (check the model
+page before bundling); Qwen2.5 GGUF follows the Qwen license; silero_vad.onnx
+is MIT. The installer bundles no model weights.
 
 ## Documentation
 
-The `docs/` directory contains architecture notes, speech-provider details, build notes, and operational guidance. See [`NOTICE.md`](NOTICE.md) for third-party component and model notices.
+The `docs/` directory contains architecture notes, speech-provider details,
+build notes, and operational guidance. See [`NOTICE.md`](NOTICE.md) for
+third-party component and model notices.
 
 ## Project governance
 
@@ -112,14 +234,16 @@ The `docs/` directory contains architecture notes, speech-provider details, buil
 
 ## License
 
-This project is licensed under the **MIT License**. You may use, modify, distribute, and sublicense the project in accordance with the terms in [`LICENSE`](LICENSE).
-
-Third-party dependencies, model weights, datasets, and other bundled assets may be governed by separate licenses. See their respective notices and terms.
+This project is licensed under the **MIT License**. You may use, modify,
+distribute, and sublicense the project in accordance with the terms in
+[`LICENSE`](LICENSE). Third-party dependencies, model weights, datasets, and
+other bundled assets may be governed by separate licenses; see their
+respective notices and terms.
 
 ## Repository metadata, releases, and deployment
 
 - [GitHub About description and topic tags](.github/REPOSITORY_METADATA.md)
 - [Release process](RELEASE.md) · [Changelog](CHANGELOG.md)
 - [Deployment guide](DEPLOYMENT.md)
-- [CI workflow](.github/workflows/)
+- [CI workflow](.github/workflows/) · [Release workflow](.github/workflows/release.yml)
 - [Dependency update automation](.github/dependabot.yml)

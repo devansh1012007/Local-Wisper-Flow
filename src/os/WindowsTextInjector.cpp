@@ -9,7 +9,6 @@
 #include <optional>
 
 #include <chrono>
-#include <cstring>
 #include <string>
 #include <thread>
 #include <vector>
@@ -24,6 +23,10 @@ struct SavedClipboardFormat {
 };
 
 bool IsDelayedRenderOrHandleFormat(UINT format) {
+    // DSP (delayed-render) formats per winuser.h: TEXT/BITMAP/METAFILEPICT/
+    // ENHMETAFILE. There is no CF_DSPPALETTE (the previous list guessed one,
+    // which no toolchain's headers define - caught by the G3 zig type-check,
+    // 2026-12-19).
     if (format == CF_BITMAP || format == CF_PALETTE || format == CF_METAFILEPICT ||
         format == CF_ENHMETAFILE || format == CF_DSPBITMAP ||
         format == CF_DSPMETAFILEPICT || format == CF_DSPENHMETAFILE) {

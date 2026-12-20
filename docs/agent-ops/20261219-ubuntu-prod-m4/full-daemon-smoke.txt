@@ -1,0 +1,68 @@
+=== FULL-build daemon smoke (headless sandbox) - head cce6496, 2026-12-19T06:01Z ===
+Sandbox: Debian trixie, gcc 14.2, 2 cores, -j2 (same class as the UP-0 baseline note).
+Model: ggml-base.en.bin 147,964,211 bytes, sha256 a03779c86df3323075f5e796cb2ce5029f00ec8869eee3fdfb897afe36c6d002
+== models.json pin ==  (downloaded from the byte-identical ModelScope mirror
+iceCream2025/whisper.cpp of the pinned upstream file - huggingface.co's
+xet CDN (us.aws.cdn.hf.co) is network-blocked from this sandbox; local
+sha256sum -c against the models.json pin passed)
+
+--- start ---
+daemon pid: 32001
+
+--- --trigger toggle (queued to the engine) ---
+ok: toggle queued (rc=0)
+
+--- status while running ---
+Local WisperFlow 0.1.0
+daemon:   running (pid 32001)
+session:  headless
+engine:   full build (whisper.ggml-base.en.bin, ggml-base.en.bin)
+model:    ggml-base.en.bin - present, sha256 verified
+hotkey:   none
+
+--- SIGHUP reload ---
+config reloaded (live: hotkey bindings, daemon_toasts, inject_delay_ms,
+spoken_commands_aggressive, snippet_mode, cleanup_enabled, dictation_enabled);
+restart-only keys NOT applied: engine settings (min_hold_ms, max_recording_ms,
+hands_free_silence_ms, streaming_*), sound_*, history_*, cleanup_min_words,
+cleanup_timeout_ms, vad_threshold, model/stt paths
+
+--- shutdown (SIGTERM) ---
+daemon exit: 0
+
+--- lwf.log lines ---
+[INFO] single-instance: daemon lock acquired
+[INFO] capabilities: x11_hotkey=0 evdev_hotkey=0 xtest_inject=0 tui=0 toasts=0
+[INFO] trigger socket listening at /tmp/.../localwisperflow.sock (mode 0600)
+[ERROR] daemon degraded: no hotkey backend in this session (X11 grab unavailable
+        and evdev opt-in off); dictation unavailable
+[INFO] trigger: toggle -> start hands-free capture
+[INFO] config reloaded (...)
+
+--- console: whisper model load proof ---
+whisper_model_load: n_vocab       = 51864
+whisper_model_load: n_audio_ctx   = 1500
+whisper_model_load: n_audio_state = 512
+whisper_model_load: n_audio_head  = 8
+whisper_model_load: n_audio_layer = 6
+whisper_model_load: n_text_ctx    = 448
+whisper_model_load: n_text_state  = 512
+whisper_model_load: n_text_head   = 8
+whisper_model_load: n_text_layer  = 6
+whisper_model_load: n_mels        = 80
+whisper_model_load: ftype         = 1
+whisper_model_load: qntvr         = 0
+whisper_model_load: type          = 2 (base)
+whisper_model_load: adding 1607 extra tokens
+whisper_model_load: n_langs       = 99
+whisper_model_load: CPU total size   = 147.37 MB
+whisper_model_load: model size      = 147.37 MB
+
+Verdict: the two-phase full build now produces a binary that loads the REAL
+whisper base.en model through llama-install's ggml (single ggml version),
+takes a --trigger toggle into the engine, survives SIGHUP with the honest
+live-vs-restart key split, and exits 0 on SIGTERM. The remaining degraded
+line is the honest no-hotkey headless state (P0-1 three-way gate), not an
+engine failure. Before the LWF_BUILD_FULL define fix the same smoke logged
+"engine: core build (no STT - E-01)" with zero whisper console lines - that
+was the red side of this proof.

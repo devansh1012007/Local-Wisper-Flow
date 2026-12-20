@@ -33,6 +33,14 @@ struct DayStats {
     std::int64_t session_ms = 0;
     std::int64_t words_corrected = 0;
     std::int64_t dictionary_fixes = 0;
+    // P2-4 (FR-14, additive): delivery counters for `status`/`report`.
+    // `delivered` counts injections that landed in the target app;
+    // `failed` counts injections that did not, with the reason (the
+    // ErrorCode name) in `by_reason`. Absent in pre-P2-4 stats.json files;
+    // readers treat absent as 0.
+    std::int64_t delivered = 0;
+    std::int64_t failed = 0;
+    std::map<std::string, std::int64_t> by_reason;
     std::map<std::string, std::int64_t> by_category;
     std::map<std::string, std::int64_t> apps;
 };
@@ -44,6 +52,10 @@ public:
 
     explicit StatsStore(std::string path, bool enabled = true);
     void Record(const DictationRecord& record);
+    // P2-4 (FR-14): the daemon reports the delivery outcome of the last
+    // completed dictation. `reason` is the ErrorCode name ("InjectFailed", ...).
+    void RecordDelivery(std::int64_t timestamp_local);
+    void RecordFailure(std::int64_t timestamp_local, const std::string& reason);
     void Clear();
     void SetUsageStatsEnabled(bool enabled);
     bool UsageStatsEnabled() const;

@@ -1,11 +1,11 @@
-# EchoFlow release process
+# Local WisperFlow release process
 
 The detailed release checklist is maintained in [`docs/RELEASE.md`](docs/RELEASE.md). It covers the single CMake version source, pre-tag validation, Windows build, portable ZIP, online/full installers, optional Authenticode signing, checksums, and `latest.json`.
 
 To publish a release:
 
 ```bash
-git tag -a vX.Y.Z -m "Echo flow vX.Y.Z"
+git tag -a vX.Y.Z -m "Local WisperFlow vX.Y.Z"
 git push origin vX.Y.Z
 ```
 

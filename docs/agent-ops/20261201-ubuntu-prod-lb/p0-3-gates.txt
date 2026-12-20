@@ -1,0 +1,62 @@
+Date: Tue Dec  1 21:09:16 UTC 2026
+HEAD: c0f86cf + P0-3 fix (working tree)
+
+=== G1 BUILD (-j2, warning count must be 0) ===
+[ 55%] Built target local-wisper-flow
+[ 56%] Built target lwf-bench
+[ 58%] Built target lwf-cloud-bench
+[100%] Built target lwf_tests
+warning count: 0
+
+=== G2 CTEST ===
+
+100% tests passed out of 1
+
+Total Test time (real) =   1.25 sec
+
+=== new test cases (targeted run) ===
+===============================================================================
+[doctest] test cases:  4 |  4 passed | 0 failed | 247 skipped
+[doctest] assertions: 12 | 12 passed | 0 failed |
+[doctest] Status: SUCCESS!
+
+=== G4 HYGIENE ===
+hygiene: OK
+
+=== PRIVACY ===
+no-network: OK
+
+=== Xvfb probe (spec Q-3 + daemon hold wiring) ===
+Compile: gcc probe/xtest_hold_probe.c -o /tmp/xtest_hold_probe \
+  -I<sysroot>/usr/include -L<sysroot>/usr/lib/x86_64-linux-gnu -lX11 -lXtst
+Run (fresh Xvfb :98 per invocation; sandbox kills background processes
+between calls, so each probe ran Xvfb + probe in one shell):
+
+1. Q-3 (does Xvfb auto-repeat XTest-held keys?): NO in this sandbox.
+   - default auto-repeat, hold 2500 ms: presses=1 releases=1
+   - default auto-repeat, hold 6000 ms: presses=1 releases=1
+   No synthetic release/press pairs ever arrive: the auto-repeat storm that
+   constitutes the C2 bug is NOT reproducible through XTest on Xvfb, so a
+   broken-vs-fixed comparison needs a real X session (xdotool would use the
+   same XTest path and would not change this). T-matrix row (T01/T04 real
+   hold) stays pending; spec Q-3 answered for this harness.
+2. Fixed mode negotiation + daemon hold wiring: verified.
+   - daemon (LWF_HOME=$(mktemp -d), DISPLAY=:98, light build, default
+     config = RightAlt PTT):
+       [INFO] x11 hotkey: detectable auto-repeat enabled (held keys emit no
+              synthetic releases)
+       [INFO] x11 hotkey: 8 grabs installed
+       [INFO] daemon ready: hold the hotkey and speak
+   - XTest hold of RightAlt for 2500 ms (daemon owns the grab):
+     exactly ONE dictation cycle for the one hold:
+       [INFO] engine: dictation discarded: no speech detected
+     (one press -> one release -> one engine line; the probe itself saw
+     0 events because the daemon's grab consumed them)
+   - daemon alive after the hold; exits cleanly on SIGTERM.
+
+Honest scope: the 50 ms filter alone cannot stop the FIRST fake release
+(it trails the initial repeat delay, typically ~660 ms, not the 50 ms
+window) - that is why XkbSetDetectableAutoRepeat is the primary fix and the
+filter is defense in depth, exactly as the card scoped it. The filter also
+stays inactive when the server accepted detectable auto-repeat so real
+sub-50 ms taps are never eaten.

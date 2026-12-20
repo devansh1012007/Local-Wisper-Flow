@@ -1,0 +1,34 @@
+Date: Tue Dec 01 21:02:38 UTC 2026
+HEAD: c0f86cf (branch lane/lc-injector-p1) + red test, seam-only (setter stores the probe, guard NOT yet written; ParseRealUidFromProcStatus is a -1 stub; ResolveFocusedWindowOwner not yet defined)
+
+=== RED RUN: new P1-3 test cases against the seam-only tree ===
+[doctest] doctest version is "2.4.12"
+[doctest] run with "--help" for options
+===============================================================================
+/home/z/my-project/.work/lane-lc/tests/test_linux_injector.cpp:253:
+TEST CASE:  focus guard refuses focused windows owned by another uid (P1-3)
+
+/home/z/my-project/.work/lane-lc/tests/test_linux_injector.cpp:280: ERROR: CHECK( refused ) is NOT correct!
+  values: CHECK( false )
+
+/home/z/my-project/.work/lane-lc/tests/test_linux_injector.cpp:281: ERROR: CHECK( runner_calls == 0 ) is NOT correct!
+  values: CHECK( 1 == 0 )
+
+/home/z/my-project/.work/lane-lc/tests/test_linux_injector.cpp:286: ERROR: CHECK( runner_calls == 1 ) is NOT correct!
+  values: CHECK( 2 == 1 )
+
+===============================================================================
+/home/z/my-project/.work/lane-lc/tests/test_linux_injector.cpp:303:
+TEST CASE:  proc status uid parsing takes the real uid (P1-3)
+
+/home/z/my-project/.work/lane-lc/tests/test_linux_injector.cpp:313: ERROR: CHECK( ParseRealUidFromProcStatus(root_status) == 0 ) is NOT correct!
+  values: CHECK( -1 == 0 )
+
+/home/z/my-project/.work/lane-lc/tests/test_linux_injector.cpp:320: ERROR: CHECK( ParseRealUidFromProcStatus(user_status) == 1000 ) is NOT correct!
+  values: CHECK( -1 == 1000 )
+
+===============================================================================
+[doctest] test cases: 2 | 0 passed | 2 failed | 247 skipped
+[doctest] assertions: 8 | 3 passed | 5 failed |
+[doctest] Status: FAILURE!
+exit=1

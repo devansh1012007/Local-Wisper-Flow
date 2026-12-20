@@ -11,7 +11,7 @@ version source:
 
 - `src/core/AppVersion.h` gets it via the `LWF_APP_VERSION` compile
   definition (About page, crash reports, update check).
-- `build/EchoFlow.rc` (VERSIONINFO) is configured from it at build time.
+- `build/LocalWisperFlow.rc` (VERSIONINFO) is configured from it at build time.
 - The Inno Setup installer accepts it via `iscc /DAppVersion=x.y.z`.
 - `scripts/package_windows.ps1` extracts it from CMakeLists.txt for the zip
   name.
@@ -40,7 +40,7 @@ lint step fails on any moving `resolve/main` URL.
 ## 3. Tag and push
 
 ```sh
-git tag -a vX.Y.Z -m "Echo flow vX.Y.Z"
+git tag -a vX.Y.Z -m "Local WisperFlow vX.Y.Z"
 git push origin vX.Y.Z
 ```
 
@@ -49,10 +49,10 @@ git push origin vX.Y.Z
 1. Restore the dependency caches (`fetch_deps.ps1` tarballs).
 2. Two-phase configure + build (llama_ext first, then everything).
 3. `ctest -C Release` on the Windows build.
-4. `scripts/package_windows.ps1` -> `dist/EchoFlow-x.y.z-win64.zip` (with the
+4. `scripts/package_windows.ps1` -> `dist/LocalWisperFlow-x.y.z-win64.zip` (with the
    import-table audit: the package fails if the exe needs a non-system DLL).
 5. `iscc /DAppVersion=x.y.z installer/lwf.iss` ->
-   `dist/EchoFlowSetup-x.y.z.exe` (the online installer; models download on
+   `dist/LocalWisperFlowSetup-x.y.z.exe` (the online installer; models download on
    first run). The full/offline variant compiles the same script with
    `/DFullBundle` after the model weights are placed in the staging dirs.
 6. Signing (conditional): if the `SIGNING_CERT_B64` + `SIGNING_CERT_PASSWORD`

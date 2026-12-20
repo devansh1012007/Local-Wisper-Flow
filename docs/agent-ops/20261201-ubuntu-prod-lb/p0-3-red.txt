@@ -1,0 +1,27 @@
+Date: Tue Dec  1 21:04:46 UTC 2026
+HEAD: c0f86cf + P0-3 red test only (tests/test_hotkey.cpp extended; no fix yet)
+
+=== RED: build of lwf_tests with the new X11AutoRepeatFilter cases ===
+/home/z/my-project/.work/lane-lb/tests/test_hotkey.cpp:289:5: error: ‘X11AutoRepeatFilter’ was not declared in this scope
+/home/z/my-project/.work/lane-lb/tests/test_hotkey.cpp:292:17: error: ‘filter’ was not declared in this scope
+/home/z/my-project/.work/lane-lb/tests/test_hotkey.cpp:293:11: error: ‘filter’ was not declared in this scope
+/home/z/my-project/.work/lane-lb/tests/test_hotkey.cpp:295:17: error: ‘filter’ was not declared in this scope
+/home/z/my-project/.work/lane-lb/tests/test_hotkey.cpp:296:11: error: ‘filter’ was not declared in this scope
+/home/z/my-project/.work/lane-lb/tests/test_hotkey.cpp:300:5: error: ‘X11AutoRepeatFilter’ was not declared in this scope
+/home/z/my-project/.work/lane-lb/tests/test_hotkey.cpp:301:17: error: ‘filter’ was not declared in this scope
+/home/z/my-project/.work/lane-lb/tests/test_hotkey.cpp:304:17: error: ‘filter’ was not declared in this scope
+/home/z/my-project/.work/lane-lb/tests/test_hotkey.cpp:306:17: error: ‘filter’ was not declared in this scope
+/home/z/my-project/.work/lane-lb/tests/test_hotkey.cpp:310:5: error: ‘X11AutoRepeatFilter’ was not declared in this scope
+/home/z/my-project/.work/lane-lb/tests/test_hotkey.cpp:311:17: error: ‘filter’ was not declared in this scope
+/home/z/my-project/.work/lane-lb/tests/test_hotkey.cpp:313:17: error: ‘filter’ was not declared in this scope
+/home/z/my-project/.work/lane-lb/tests/test_hotkey.cpp:314:11: error: ‘filter’ was not declared in this scope
+/home/z/my-project/.work/lane-lb/tests/test_hotkey.cpp:318:5: error: ‘X11AutoRepeatFilter’ was not declared in this scope
+/home/z/my-project/.work/lane-lb/tests/test_hotkey.cpp:319:17: error: ‘filter’ was not declared in this scope
+/home/z/my-project/.work/lane-lb/tests/test_hotkey.cpp:320:17: error: ‘filter’ was not declared in this scope
+gmake[2]: *** [CMakeFiles/lwf_tests.dir/build.make:373: CMakeFiles/lwf_tests.dir/tests/test_hotkey.cpp.o] Error 1
+gmake[1]: *** [CMakeFiles/Makefile2:208: CMakeFiles/lwf_tests.dir/all] Error 2
+gmake: *** [Makefile:146: all] Error 2
+
+error count: 16
+
+The new cases (x11 auto-repeat filter drops releases inside the 50ms window / passes releases at or after 50ms / keys the decision by keycode / never drops a release without a press) cannot compile at HEAD: the release-filter seam does not exist yet (audit C2 - LinuxHotkeyListener.cpp had no repeat filtering and no XkbSetDetectableAutoRepeat).

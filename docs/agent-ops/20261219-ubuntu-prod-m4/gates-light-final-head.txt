@@ -1,0 +1,58 @@
+=== light gates start 2026-12-19T12:16:36Z ===
+--- configure ---
+-- The C compiler identification is GNU 14.2.0
+-- The CXX compiler identification is GNU 14.2.0
+-- Detecting C compiler ABI info
+-- Detecting C compiler ABI info - done
+-- Check for working C compiler: /usr/bin/cc - skipped
+-- Detecting C compile features
+-- Detecting C compile features - done
+-- Detecting CXX compiler ABI info
+-- Detecting CXX compiler ABI info - done
+-- Check for working CXX compiler: /usr/bin/c++ - skipped
+-- Detecting CXX compile features
+-- Detecting CXX compile features - done
+-- Performing Test CMAKE_HAVE_LIBC_PTHREAD
+-- Performing Test CMAKE_HAVE_LIBC_PTHREAD - Success
+-- Found Threads: TRUE
+-- Using the multi-header code from /home/z/my-project/lwf-full/build-light/_deps/json-src/include/
+CMake Deprecation Warning at build-light/_deps/doctest-src/CMakeLists.txt:1 (cmake_minimum_required):
+  Compatibility with CMake < 3.10 will be removed from a future version of
+  CMake.
+
+  Update the VERSION argument <min> value.  Or, use the <min>...<max> syntax
+  to tell CMake that the project requires at least <min> but has been updated
+  to work with policies introduced by <max> or earlier.
+
+
+-- libcurl found: model install downloads enabled
+-- ncurses not found: the interactive TUI is disabled (banner mode only)
+-- Configuring done (20.6s)
+-- Generating done (0.0s)
+-- Build files have been written to: /home/z/my-project/lwf-full/build-light
+--- build -j1 ---
+[ 98%] Building CXX object CMakeFiles/lwf-cloud-bench.dir/bench/lwf_cloud_bench.cpp.o
+[100%] Linking CXX executable lwf-cloud-bench
+[100%] Built target lwf-cloud-bench
+--- G1 warnings ---
+G1: green
+--- G2 ctest ---
+Internal ctest changing into directory: /home/z/my-project/lwf-full/build-light
+Test project /home/z/my-project/lwf-full/build-light
+    Start 1: lwf-tests
+1/1 Test #1: lwf-tests ........................   Passed   10.02 sec
+
+100% tests passed, 0 tests failed out of 1
+
+Total Test time (real) =  10.02 sec
+--- G4 hygiene ---
+hygiene: OK
+--- privacy ---
+no-network: OK
+--- smoke ---
+Local WisperFlow core build: hotkey=165 model=ggml-base.en.bin stt_provider=local stt_consent=false
+smoke: OK
+--- headless daemon smoke ---
+2026-12-19 12:19:53 [ERROR] daemon degraded: no speech engine in this build (E-01); dictation unavailable - install the full package or rebuild with LWF_BUILD_FULL=ON (see docs/UBUNTU_DEPS.md)
+daemon exit: 0
+=== light gates ALL GREEN 2026-12-19T12:19:53Z ===

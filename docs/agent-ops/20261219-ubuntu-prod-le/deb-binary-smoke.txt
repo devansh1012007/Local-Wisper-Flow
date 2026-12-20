@@ -1,0 +1,20 @@
+=== .deb build evidence (P2-8, light-tree validation) 2026-12-18T19:04:02Z ===
+tree: prod @ 5a91ae6
+
+--- packaged-binary smoke (extraction, exe-dir defaults; LD_LIBRARY_PATH points at the dev sysroot because this sandbox has no system libXtst - irrelevant on a real Ubuntu box) ---
+0.1.0
+ggml-base.en.bin (141.1 MiB, whisper) - not installed
+ggml-small.bin (465.0 MiB, whisper) - not installed
+Local WisperFlow 0.1.0
+daemon:   not running
+seeded config (first command imports the packaged defaults):
+{
+    "//": "Packaged default config (seeds the per-user data dir on first run via the exe-dir import in ConfigPath). Keys are the SettingsStore schema defaults unless overridden here. hotkey_code 165 = VK_RMENU (Windows Right Alt); hotkey_keysym 65514 = 0xffea = XK_Alt_R (Linux Right Alt) - the spec 3.3 first-run recommendation. Additive-only: keys unknown to the schema are preserved on save.",
+    "hotkey_code": 165,
+    "hotkey_keysym": 65514,
+    "whisper_model_path": "ggml-base.en.bin",
+    "vad_threshold": 0.6,
+    "llm_model_path": "",
+    "use_remote": false,
+    "remote_endpoint": "localhost:50051"
+}

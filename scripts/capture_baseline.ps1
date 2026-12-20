@@ -17,7 +17,7 @@
 
 .EXAMPLE
   . .\scripts\capture_baseline.ps1
-  $w = Wait-ForTopWindow -Title "Local Wisper Flow" -TimeoutSeconds 60
+  $w = Wait-ForTopWindow -Title "Local WisperFlow" -TimeoutSeconds 60
   Set-WindowClientSize -Hwnd $w.Hwnd -ClientWidth 960 -ClientHeight 640
   Capture-WindowToFile -Hwnd $w.Hwnd -Path "shot.png" -Method Auto
 
@@ -26,7 +26,7 @@
 #>
 [CmdletBinding()]
 param(
-    [string]$Title = "Local Wisper Flow",
+    [string]$Title = "Local WisperFlow",
     [string]$OutputPath = "",
     [int]$ClientWidth = 0,
     [int]$ClientHeight = 0,
@@ -355,7 +355,7 @@ function Get-SystemDpi {
 # ---------------------------------------------------------------------------
 if ($MyInvocation.InvocationName -ne '.') {
     if ($ListWindows) {
-        foreach ($t in @("Local Wisper Flow", "lwf-mini")) {
+        foreach ($t in @("Local WisperFlow", "lwf-mini")) {
             Get-TopWindowByTitle -Title $t | Format-Table -AutoSize | Out-String | Write-Output
         }
         exit 0

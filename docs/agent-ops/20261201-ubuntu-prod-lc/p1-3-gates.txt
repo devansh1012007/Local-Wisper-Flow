@@ -1,0 +1,31 @@
+Date: Tue Dec 01 21:11:37 UTC 2026
+Task: P1-3 focus guard (audit H5) - green gates
+HEAD: working tree (P1-3 fix on c0f86cf, lane/lc-injector-p1)
+
+=== G1 CLEAN REBUILD (-j2) ===
+BUILD_EXIT=0; warning lines in build log: 0
+[100%] Linking CXX executable lwf_tests
+[100%] Built target lwf_tests
+
+=== G2 CTEST ===
+
+100% tests passed out of 1
+
+Total Test time (real) =   1.47 sec
+
+=== NEW CASES (P1-3) ===
+===============================================================================
+[doctest] test cases: 2 | 2 passed | 0 failed | 247 skipped
+[doctest] assertions: 8 | 8 passed | 0 failed |
+[doctest] Status: SUCCESS!
+
+=== G4 HYGIENE ===
+hygiene: OK
+HYG_EXIT=0
+
+=== PRIVACY (no-network) ===
+no-network: OK
+PRIV_EXIT=0
+
+=== G-W note ===
+no zig in this sandbox; Windows sources not type-checked (AGENTS.md). POSIX-only change: the _WIN32 branch of ActiveWindow.cpp is untouched.

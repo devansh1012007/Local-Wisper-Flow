@@ -1,0 +1,23 @@
+Date: Tue Dec  1 21:11:44 UTC 2026
+HEAD: ed9f05c (P0-3) + P0-6 red test only (tests/test_linux_evdev.cpp new + CMakeLists registration; no fix yet)
+
+=== RED: build of lwf_tests with the new evdev poll-step cases ===
+/home/z/my-project/.work/lane-lb/tests/test_linux_evdev.cpp:71:5: error: ‘EvdevDevicePoller’ was not declared in this scope
+/home/z/my-project/.work/lane-lb/tests/test_linux_evdev.cpp:72:78: error: expected primary-expression before ‘)’ token
+/home/z/my-project/.work/lane-lb/tests/test_linux_evdev.cpp:75:11: error: ‘EvdevDevicePoller’ does not name a type
+/home/z/my-project/.work/lane-lb/tests/test_linux_evdev.cpp:76:11: error: ‘first’ was not declared in this scope
+/home/z/my-project/.work/lane-lb/tests/test_linux_evdev.cpp:77:11: error: ‘first’ was not declared in this scope
+/home/z/my-project/.work/lane-lb/tests/test_linux_evdev.cpp:89:15: error: ‘poller’ was not declared in this scope
+/home/z/my-project/.work/lane-lb/tests/test_linux_evdev.cpp:101:11: error: ‘poller’ was not declared in this scope
+/home/z/my-project/.work/lane-lb/tests/test_linux_evdev.cpp:113:5: error: ‘EvdevDevicePoller’ was not declared in this scope
+/home/z/my-project/.work/lane-lb/tests/test_linux_evdev.cpp:113:40: error: expected primary-expression before ‘,’ token
+/home/z/my-project/.work/lane-lb/tests/test_linux_evdev.cpp:114:11: error: ‘EvdevDevicePoller’ does not name a type
+/home/z/my-project/.work/lane-lb/tests/test_linux_evdev.cpp:115:11: error: ‘result’ was not declared in this scope
+/home/z/my-project/.work/lane-lb/tests/test_linux_evdev.cpp:116:11: error: ‘result’ was not declared in this scope
+gmake[2]: *** [CMakeFiles/lwf_tests.dir/build.make:723: CMakeFiles/lwf_tests.dir/tests/test_linux_evdev.cpp.o] Error 1
+gmake[1]: *** [CMakeFiles/Makefile2:208: CMakeFiles/lwf_tests.dir/all] Error 2
+gmake: *** [Makefile:146: all] Error 2
+
+error count: 27
+
+The new cases (evdev poll step drops a hung-up fd and does not spin / drops an invalid fd / rescans devices after the set emptied / reports readable fds without dropping them) cannot compile at HEAD: the fd-set poll seam does not exist yet (audit H8 - LinuxHotkeyEvdev.cpp:193-196 checked only POLLIN, no POLLERR/POLLHUP/POLLNVAL handling, dead fd = 100% CPU spin).

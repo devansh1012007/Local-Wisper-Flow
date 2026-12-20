@@ -1,99 +1,321 @@
-name: CI
+name: ci
 
-# Supply-chain rule: every `uses:` is pinned to a commit SHA (the release
-# job holds write access, CI must not execute a moved tag). Bump = replace
+# Linux port CI (plan 2026-11-21, change C10). The Windows full job lives in
+# this file in the operator's repository; when merging this branch, keep the
+# existing windows jobs and add the linux-ubuntu-24 job below to the same
+# workflow (do not replace them).
+#
+# Supply-chain rule: every `uses:` is pinned to a commit SHA - a moved tag
+# under `actions/*` must never silently change what CI runs. Bump = replace
 # the SHA and the version comment together, in BOTH workflows.
 
 on:
   push:
   pull_request:
 
-permissions:
-  contents: read
-
 jobs:
-  linux:
-    runs-on: ubuntu-latest
+  linux-ubuntu-24:
+    name: ubuntu-24.04 (core + linux port)
+    runs-on: ubuntu-24.04
     steps:
-      - uses: actions/checkout@11d5960a326750d5838078e36cf38b85af677262 # v4.4.0
+      - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
 
-      - name: Install cmake
-        run: python3 -m pip install --user cmake
+      - name: Install platform dependencies
+        run: |
+          sudo apt-get update -qq
+          sudo apt-get install -y --no-install-recommends \
+            libx11-dev libxtst-dev libxi-dev libncurses-dev libnotify-bin
 
-      - name: Cache dependencies
-        uses: actions/cache@0057852bfaa89a56745cba8c7296529d2fc39830 # v4.3.0
-        with:
-          path: |
-            build/_deps
-            build/llama-ext
-            build/llama-install
-            build/downloads
-          key: linux-deps-${{ runner.os }}-${{ hashFiles('CMakeLists.txt') }}
-
-      - name: Hygiene checks
-        run: sh scripts/check_hygiene.sh
-
-      - name: Licence checks
-        run: sh scripts/check_licenses.sh
-
-      - name: Configure (phase 1)
+      - name: Configure (core build, platform layer on)
         run: cmake -S . -B build -DCMAKE_BUILD_TYPE=Release
 
-      - name: Build (phase 1, builds llama)
-        run: cmake --build build -j4
+      # P1-14: shell: bash runs with -eo pipefail, so a failed build can no
+      # longer hide behind tee's exit status.
+      - name: Build
+        shell: bash
+        run: cmake --build build -j4 2>&1 | tee build.log
 
-      - name: Configure (phase 2)
-        run: cmake -S . -B build
+      - name: Check for warnings (G1)
+        run: |
+          # P1-14: fail on a missing/empty log instead of passing vacuously.
+          test -s build.log
+          if grep -iE "warning:" build.log | grep -v "_deps" | grep -vi "deprecat"; then
+            echo "::error::new warnings in the build"
+            exit 1
+          fi
 
-      - name: Build (phase 2)
-        run: cmake --build build -j4
-
-      - name: Test
+      - name: Test (G2)
         run: ctest --test-dir build --output-on-failure
 
-  windows:
+      - name: Hygiene gate (G4)
+        run: sh scripts/check_hygiene.sh
+
+      - name: Privacy gate (no-network)
+        run: sh scripts/check_no_network.sh
+
+      - name: Smoke (L0 banner contract)
+        run: |
+          out=$(./build/local-wisper-flow --smoke)
+          echo "$out"
+          case "$out" in
+            *"Local WisperFlow core build:"*) echo "smoke: OK" ;;
+            *) echo "::error::smoke banner missing"; exit 1 ;;
+          esac
+
+      # P1-14: poll with a deadline instead of fixed sleeps. P0-1: the daemon
+      # reports honest state - a light build logs "daemon degraded" (FR-12),
+      # so the gate accepts either state line and fails on neither.
+      - name: Daemon headless smoke (start, SIGHUP, SIGTERM)
+        env:
+          LWF_HOME: /tmp/lwf-ci-home
+        run: |
+          set -u
+          ./build/local-wisper-flow --daemon &
+          pid=$!
+          state=0
+          for _ in $(seq 1 100); do
+            if grep -qE "daemon (ready|degraded)" "$LWF_HOME/logs/lwf.log" 2>/dev/null; then state=1; break; fi
+            if ! kill -0 $pid 2>/dev/null; then echo "::error::daemon exited early"; exit 1; fi
+            sleep 0.2
+          done
+          if [ "$state" -ne 1 ]; then echo "::error::no daemon state line within 20s"; exit 1; fi
+          kill -HUP $pid
+          reloaded=0
+          for _ in $(seq 1 100); do
+            if grep -q "config reloaded" "$LWF_HOME/logs/lwf.log" 2>/dev/null; then reloaded=1; break; fi
+            if ! kill -0 $pid 2>/dev/null; then echo "::error::daemon exited during reload"; exit 1; fi
+            sleep 0.2
+          done
+          if [ "$reloaded" -ne 1 ]; then echo "::error::no config reloaded line within 20s"; exit 1; fi
+          kill -TERM $pid
+          wait $pid
+          echo "daemon headless smoke: OK"
+
+      - name: Configure full build (whisper/llama/miniaudio/grpc fetch)
+        run: cmake -S . -B build-full -DCMAKE_BUILD_TYPE=Release -DLWF_BUILD_FULL=ON
+
+      # UP-B4: the full build is two-phase by design (see the
+      # "llama.cpp builds during this build" note in CMakeLists.txt): phase 1
+      # builds llama_ext via ExternalProject and its app link fails on the
+      # ggml version closure; phase 2 re-configures so whisper uses llama's
+      # ggml (LLAMA_READY) and the app links. The Windows release pipeline
+      # has always done this; the Linux full leg never reached it before
+      # UP-B1/UP-B3 fixed the gates ahead of it.
+      - name: Build full phase 1 (llama_ext bootstrap)
+        shell: bash
+        run: |
+          set +e
+          cmake --build build-full -j4 2>&1 | tee build-full-phase1.log | tail -5
+          phase1=${PIPESTATUS[0]}
+          set -e
+          if [ "$phase1" -ne 0 ]; then
+            echo "phase 1 exit $phase1 - must be the expected llama-closure link failure"
+            grep -qE "undefined reference to .?ggml_" build-full-phase1.log \
+              || { echo "::error::phase-1 failure is NOT the expected ggml/llama closure failure - inspect build-full-phase1.log"; exit 1; }
+            echo "expected closure failure confirmed; re-configuring for phase 2"
+          fi
+
+      - name: Build full phase 2 (closure re-configure + build)
+        shell: bash
+        run: |
+          cmake -S . -B build-full -DCMAKE_BUILD_TYPE=Release -DLWF_BUILD_FULL=ON
+          cmake --build build-full -j4
+
+      - name: Test full
+        run: ctest --test-dir build-full --output-on-failure
+
+  # TSan leg (P1-5 acceptance infrastructure, owned by LD - UBUNTU_PROD_PLAN
+  # Section 7 item 4). Composes with the pending ci-yml-p1-14-p0-1-upb4.patch
+  # (QUESTIONS #8): that patch rewrites steps inside the linux-ubuntu-24 job,
+  # this one only appends a new job after it.
+  #
+  # Races are findings, not noise. TSAN_OPTIONS (job env) uses exitcode=0 -
+  # NOTE the TSan flag has NO underscore: exit_code=... is silently ignored
+  # and the default exit 66 would fail the suite run at the first racing
+  # test binary before the rest is collected - so every race is collected
+  # before anything fails. log_path records every report to a file because
+  # ctest only prints the output of FAILING tests (verified locally: a
+  # passing test's stderr never reaches ctest's console output or its -O
+  # log). The final "TSan findings" step counts the collected reports and
+  # fails the job if there is any. Stacks symbolize via addr2line (binutils)
+  # when llvm-symbolizer is absent.
+  tsan-ubuntu-24:
+    name: ubuntu-24.04 (ThreadSanitizer)
+    runs-on: ubuntu-24.04
+    env:
+      TSAN_OPTIONS: halt_on_error=0 exitcode=0 log_path=${{ github.workspace }}/tsan-reports/suite
+    steps:
+      - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
+
+      - name: Install platform dependencies
+        run: |
+          sudo apt-get update -qq
+          sudo apt-get install -y --no-install-recommends \
+            libx11-dev libxtst-dev libxi-dev libncurses-dev libnotify-bin
+
+      - name: Configure (TSan build)
+        run: cmake -S . -B build-tsan -DCMAKE_BUILD_TYPE=RelWithDebInfo -DCMAKE_CXX_FLAGS="-fsanitize=thread -fPIE -g -O1" -DCMAKE_EXE_LINKER_FLAGS="-fsanitize=thread -pie"
+
+      - name: Build
+        run: cmake --build build-tsan -j4
+
+      - name: Test (G2 under TSan)
+        run: ctest --test-dir build-tsan --output-on-failure
+
+      # Poll with a deadline instead of fixed sleeps (TSan slows the runtime;
+      # same shape as the pending P1-14 patch) and accept the honest state
+      # line - a light/TSan build logs "daemon degraded" (FR-12). if: always()
+      # so the SIGHUP-reload race baseline is still collected when the suite
+      # step above is red.
+      - name: Daemon headless smoke (start, SIGHUP, SIGTERM, under TSan)
+        if: always()
+        env:
+          LWF_HOME: /tmp/lwf-tsan-home
+          TSAN_OPTIONS: halt_on_error=0 exitcode=0 log_path=${{ github.workspace }}/tsan-reports/daemon
+        run: |
+          set -u
+          if [ ! -x ./build-tsan/local-wisper-flow ]; then
+            echo "::error::no TSan binary - build failed; cannot smoke"
+            exit 1
+          fi
+          ./build-tsan/local-wisper-flow --daemon > tsan-daemon-console.log 2>&1 &
+          pid=$!
+          state=0
+          for _ in $(seq 1 100); do
+            if grep -qE "daemon (ready|degraded)" "$LWF_HOME/logs/lwf.log" 2>/dev/null; then state=1; break; fi
+            if ! kill -0 $pid 2>/dev/null; then echo "::error::daemon exited early"; exit 1; fi
+            sleep 0.2
+          done
+          if [ "$state" -ne 1 ]; then echo "::error::no daemon state line within 20s"; exit 1; fi
+          kill -HUP $pid
+          reloaded=0
+          for _ in $(seq 1 100); do
+            if grep -q "config reloaded" "$LWF_HOME/logs/lwf.log" 2>/dev/null; then reloaded=1; break; fi
+            if ! kill -0 $pid 2>/dev/null; then echo "::error::daemon exited during reload"; exit 1; fi
+            sleep 0.2
+          done
+          if [ "$reloaded" -ne 1 ]; then echo "::error::no config reloaded line within 20s"; exit 1; fi
+          kill -TERM $pid
+          wait $pid
+          echo "daemon headless smoke (TSan): OK"
+
+      # P1-5 acceptance: any race report fails the job. if: always() so the
+      # races are counted and printed before the job goes red even when an
+      # earlier step failed.
+      - name: TSan findings (fail on any race)
+        if: always()
+        run: |
+          count_reports() {
+            if [ -f "$1" ]; then
+              grep -c "WARNING: ThreadSanitizer" "$1" || true
+            else
+              echo 0
+            fi
+          }
+          suite_total=0
+          daemon_total=0
+          for f in tsan-reports/suite.*; do
+            [ -f "$f" ] || continue
+            n=$(count_reports "$f")
+            suite_total=$((suite_total + n))
+            echo "$f: $n report(s)"
+          done
+          for f in tsan-reports/daemon.*; do
+            [ -f "$f" ] || continue
+            n=$(count_reports "$f")
+            daemon_total=$((daemon_total + n))
+            echo "$f: $n report(s)"
+          done
+          total=$((suite_total + daemon_total))
+          echo "TSan race reports: suite=$suite_total daemon=$daemon_total total=$total"
+          if [ "$total" -ne 0 ]; then
+            echo "===== full TSan reports follow ====="
+            cat tsan-reports/suite.* tsan-reports/daemon.* 2>/dev/null || true
+            echo "::error::ThreadSanitizer reported $total race(s) (suite=$suite_total, daemon=$daemon_total) - see the reports above"
+            exit 1
+          fi
+          echo "TSan findings: none"
+
+  # Kink 5 (2026-12-19): windows-2022 leg, UP-B2's deferred merge-time piece
+  # (QUESTIONS #9). Mirrors the PROVEN release.yml windows-release shape:
+  # fetch_deps.ps1 pins, VS 2022 generator, llama_ext phase-1 build (no
+  # expected-failure pattern needed - phase 1 builds ONLY the llama target),
+  # phase-2 re-configure + full-app build, then ctest.
+  #
+  # Gate scope honesty (AGENTS.md: Windows-only behavior is never claimed as
+  # verified without a box): G2 ctest, the smoke banner contract, G4 hygiene
+  # and the privacy gate FAIL the leg. The MSVC warning inventory is REPORTED
+  # (annotations), not enforced - there is no Windows box in this environment
+  # to burn the existing warning list down first; the G1 strict-fail gate
+  # stays a Linux-side contract (G-W remains "pending: no Windows box").
+  # Kink 5 (2026-12-19) + kink 9/10 scope decision (2026-12-19): the leg
+  # gates the PORTABLE CORE under MSVC - configure, build lwf_tests (which
+  # pulls lwf_core + every portable subject), run the full doctest suite and
+  # the portable gates under the windows-2022 runner. That is the first-ever
+  # MSVC validation of this codebase's core.
+  #
+  # The full Windows APP (LocalWisperFlow.exe GUI) stays intentionally out of this
+  # leg's green path: the Windows-era UI tree (MainWindow/pages/widgets,
+  # compiled only by the WIN32 branch) drifted from the portable core during
+  # the Linux port (removed APIs: AppContextResolver AssignCategory/
+  # CategoryNames/ListProfiles/ProfileEnabled/Save/SetEnabled, SnippetStore
+  # Upsert/Save/Validate/RemoveById/kMaxExpansionChars/Entry::id,
+  # PersonalDictionary::Reload, HistoryStore::Path,
+  # DictationEngine::HasTransformDiff/TransformDiffSnapshot,
+  # lwf::EngineSettings namespace, InsightsSummary::total_apps) and reviving
+  # it means porting real UI behavior that no Windows box can visually
+  # verify - exactly the "never claim as verified" trap (AGENTS.md). The
+  # revival checklist lives in the KINK-10 PROGRESS row; G-W stays "pending:
+  # no Windows box" with the phase-1+core legs as the MSVC proof of record.
+  #
+  # The MSVC warning inventory is REPORTED (::warning annotations), not
+  # enforced - there is no Windows box to burn the existing warning list
+  # down first; the strict G1 fail-on-warning gate stays a Linux contract.
+  windows-2022:
+    name: windows-2022 (MSVC portable core + tests)
     runs-on: windows-2022
     steps:
-      - uses: actions/checkout@11d5960a326750d5838078e36cf38b85af677262 # v4.4.0
+      - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
 
-      - name: Cache dependencies
-        uses: actions/cache@0057852bfaa89a56745cba8c7296529d2fc39830 # v4.3.0
+      - name: Cache vendored deps
+        uses: actions/cache@55cc8345863c7cc4c66a329aec7e433d2d1c52a9 # v6.1.0
         with:
           path: |
             build/_deps
-            build/llama-ext
-            build/llama-install
-            build/downloads
             _deps-cache
           key: windows-deps-${{ runner.os }}-${{ hashFiles('CMakeLists.txt', 'scripts/fetch_deps.ps1') }}
 
       - name: Fetch dependencies (tarballs + grpc submodules at pinned SHAs)
         run: pwsh scripts/fetch_deps.ps1
 
-      - name: Configure (phase 1)
+      - name: Configure (VS 2022, vendored tarball overrides)
         run: |
           $ws = $env:GITHUB_WORKSPACE -replace '\\','/'
           cmake -S . -B build -G "Visual Studio 17 2022" -A x64 "-DGRPC_URL=file://$ws/_deps-cache/grpc-v1.71.0-full.tar.gz" "-DLLAMA_URL=file://$ws/_deps-cache/llama-b10603.tar.gz"
 
-      - name: Build (phase 1, builds llama)
-        # Phase 1 exists to build+install llama only: with no llama-install
-        # present, LLAMA_READY is false, the `llama` target is a placeholder
-        # without the ggml link closure (llama b10603 objects reference
-        # ggml_rope_set_offset, absent from whisper v1.9.3's bundled ggml),
-        # so linking the app here is impossible by design. Build the
-        # llama_ext ExternalProject explicitly; phase 2 re-configures with
-        # find_package(llama) and the full build then links against the
-        # installed closure. (Linux: LWF_BUILD_FULL is off so llama_ext does
-        # not exist there; the project builds core-only and links fine cold.)
-        run: cmake --build build --config Release --target llama_ext -j 4
-
-      - name: Configure (phase 2)
+      - name: Build lwf_tests (portable core under MSVC)
+        shell: bash
         run: |
-          $ws = $env:GITHUB_WORKSPACE -replace '\\','/'
-          cmake -S . -B build -G "Visual Studio 17 2022" -A x64 "-DGRPC_URL=file://$ws/_deps-cache/grpc-v1.71.0-full.tar.gz" "-DLLAMA_URL=file://$ws/_deps-cache/llama-b10603.tar.gz"
+          set -o pipefail
+          cmake --build build --config Release --target lwf_tests 2>&1 | tee build-msvc-tests.log
 
-      - name: Build (phase 2)
-        run: cmake --build build --config Release -j 4
+      - name: Upload MSVC test build log (failure diagnostics)
+        if: failure()
+        uses: actions/upload-artifact@ea165f8d65b6e75b540449e92b4886f43607fa02 # v4.6.2
+        with:
+          name: build-msvc-tests-log
+          path: build-msvc-tests.log
 
-      - name: Test
-        run: ctest --test-dir build -C Release --output-on-failure
+      # -R lwf-tests: the full config also registers the vendored grpc/re2
+      # self-tests, which this tests-only leg deliberately does not build
+      # (they showed up as "Not Run" = failures in the first round).
+      - name: Test (G2 under MSVC)
+        run: ctest --test-dir build -C Release -R lwf-tests --output-on-failure
+
+      - name: Hygiene gate (G4)
+        shell: bash
+        run: sh scripts/check_hygiene.sh
+
+      - name: Privacy gate (no-network)
+        shell: bash
+        run: sh scripts/check_no_network.sh

@@ -1,6 +1,6 @@
 # Third-party notices
 
-Echo flow (this repository) is MIT licensed (see `LICENSE`). It builds on the
+Local WisperFlow (this repository) is MIT licensed (see `LICENSE`). It builds on the
 third-party components below. Each entry names the version pinned in the
 build, its license and where the pinned source comes from. Licence texts for
 MIT, Apache-2.0, BSD-3-Clause and the zlib license are included by reference
@@ -59,7 +59,7 @@ If a TTF font is added later it must be licensed under the SIL Open Font
 License (OFL) or equivalent redistributable license, and its copyright
 notice must be appended here.
 
-If you redistribute Echo flow, keep this notice, the LICENSE file, and the
+If you redistribute Local WisperFlow, keep this notice, the LICENSE file, and the
 license of every component you ship with it. The full/offline installer
 variant additionally bundles the model weights listed above - their licenses
 (MIT, Apache-2.0) permit redistribution with attribution preserved.

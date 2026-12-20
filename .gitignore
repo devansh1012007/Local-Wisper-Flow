@@ -1,22 +1,37 @@
 build/
 _deps-cache/
-_deps-src/
 Testing/
 compile_commands.json
 CMakeCache.txt
 CMakeFiles/
 *.user
 .vsx/
-config.json
-transforms.json
+/config.json
+/transforms.json
 tests/data/
-transforms_test_tmp.json
-ggml-base.en.bin
-imgui.ini
-local-wisper-flow.exe
+/transforms_test_tmp.json
+build-linux/
+build-full/
+build-tsan/
 
-# CMake scratch junk from `cmake --system-information` (accidentally committed once as ec1b7e9; dropped before PR)
-__cmake_systeminformation/
+# Build artifacts, releases, and cached dependencies
+/dist/
+/_deps-cache/
+/_deps-src/
+*.exe
+*.gguf
+*.bin
 
-# Followups-4 packaging output (scripts/package_windows.ps1)
-dist/
+# P1-5 acceptance: local ThreadSanitizer build dir
+build-tsan/
+
+# P1-7/Q10: onnxruntime install dir materialized by scripts/install_ubuntu_deps.sh
+# (vendored binary download cache - never commit)
+/third_party/
+
+# zig -c runs in the repo root leave MSVC-format objects behind (G3 runs)
+*.obj
+/build-light/
+
+# light-gates.sh local build log (scripts/light-gates.sh)
+/light-gates-build.log

@@ -1,4 +1,5 @@
 #include <doctest/doctest.h>
+#include "test_env.h"
 
 #include "os/AppPaths.h"
 
@@ -24,13 +25,13 @@ public:
 #ifdef _WIN32
             _putenv_s(name_.c_str(), value_.c_str());
 #else
-            setenv(name_.c_str(), value_.c_str(), 1);
+            lwf_test::SetEnv(name_.c_str(), value_.c_str());
 #endif
         } else {
 #ifdef _WIN32
             _putenv_s(name_.c_str(), "");
 #else
-            unsetenv(name_.c_str());
+            lwf_test::UnsetEnv(name_.c_str());
 #endif
         }
     }
@@ -39,7 +40,7 @@ public:
 #ifdef _WIN32
         _putenv_s(name_.c_str(), value.c_str());
 #else
-        setenv(name_.c_str(), value.c_str(), 1);
+        lwf_test::SetEnv(name_.c_str(), value.c_str());
 #endif
     }
 
@@ -47,7 +48,7 @@ public:
 #ifdef _WIN32
         _putenv_s(name_.c_str(), "");
 #else
-        unsetenv(name_.c_str());
+        lwf_test::UnsetEnv(name_.c_str());
 #endif
     }
 

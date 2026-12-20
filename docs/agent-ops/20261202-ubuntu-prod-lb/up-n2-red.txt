@@ -1,0 +1,16 @@
+Wed Dec  2 05:49:50 UTC 2026
+HEAD: f9da703 + UP-N2 red test (working tree)
+
+=== RED evidence: learn-exit seam absent at HEAD, the new case fails to compile ===
+/home/z/my-project/wt-lb/tests/test_linux_hotkey_x11.cpp:360:43: error: ‘kLearnModeTimeoutMs’ was not declared in this scope
+/home/z/my-project/wt-lb/tests/test_linux_hotkey_x11.cpp:368:11: error: ‘EvaluateLearnEvent’ was not declared in this scope
+/home/z/my-project/wt-lb/tests/test_linux_hotkey_x11.cpp:368:75: error: ‘LearnExit’ has not been declared
+/home/z/my-project/wt-lb/tests/test_linux_hotkey_x11.cpp:369:11: error: ‘EvaluateLearnEvent’ was not declared in this scope
+... (all errors are the missing UP-N2 seam: LearnExit, EvaluateLearnEvent, kLearnModeTimeoutMs)
+
+HEAD behavior (verified by inspection, LinuxHotkeyListener.cpp at HEAD): the learn
+session starts with XGrabKeyboard(root) at :441-451 and HandleLearnEvent at
+:560-591 returns early on every event except a NON-MODIFIER KeyPress
+(:564-566) - the only exit. Escape is captured as the new binding; no
+timeout, no cancel path, and a hesitant user pressing only modifiers has
+every keystroke swallowed system-wide indefinitely.

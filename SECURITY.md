@@ -9,7 +9,7 @@ get a response within a few days; fixes ship in the next tagged release.
 
 ## Threat model (what this app is, and is not)
 
-Echo flow is a local-first dictation app:
+Local WisperFlow is a local-first dictation app:
 
 - Audio is captured, transcribed (whisper) and - optionally - cleaned up
   (local LLM) entirely on this machine. Nothing is sent anywhere unless you
@@ -19,7 +19,7 @@ Echo flow is a local-first dictation app:
 - No telemetry, no crash uploads, no analytics. Crash reports are written to
   the local logs directory and never leave the machine.
 - API keys live in `api_keys.json` next to `config.json` under
-  `%APPDATA%\EchoFlow` (or in the environment), never in `config.json`,
+  `%APPDATA%\LocalWisperFlow` (or in the environment), never in `config.json`,
   redacted in the GUI and in every log line.
 - A privacy gate in CI (`scripts/check_no_network.sh`) fails the build when
   network APIs appear outside the three allowlisted seams (model downloader,
@@ -40,7 +40,7 @@ When releases are code-signed (see `docs/RELEASE.md`), also verify the
 Authenticode signature:
 
 ```powershell
-Get-AuthenticodeSignature .\EchoFlowSetup-<version>.exe
+Get-AuthenticodeSignature .\LocalWisperFlowSetup-<version>.exe
 ```
 
 Only run installers downloaded from this repository's GitHub Releases page.

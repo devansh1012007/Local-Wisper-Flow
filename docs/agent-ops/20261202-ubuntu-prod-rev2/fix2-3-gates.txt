@@ -1,0 +1,42 @@
+Date: Wed Dec  2 07:26 UTC 2026 (REV-2 repair round, fixes 2 + 3)
+HEAD: 268adb0 + FIX 2 + FIX 3 (working tree)
+
+FIX 2 (MINOR): tests/test_linux_notifier.cpp and tests/test_linux_injector.cpp
+planted their fake binaries in fixed /tmp/lwf-fake-bin{,-notifier} dirs, so
+two concurrent lwf_tests runs (e.g. CI + a TSan job) raced each other's
+teardown. Both FakePath fixture dirs are now pid-scoped exactly like the
+sibling pattern in tests/test_datadir_permissions.cpp /
+tests/test_singleinstance.cpp ("lwf-fake-bin{-notifier}-" + getpid());
+everything else identical.
+
+FIX 3 (MINOR): src/os/SingleInstance.cpp discarded the ::write return of
+the pid text, so a short/failed write (ENOSPC on a full runtime tmpfs)
+left the lock file empty while Result() still reported Ok and the TUI's
+SIGHUP targeting read pid 0. The write now loops on EINTR and requires
+the full length; on failure it logs an error line via lwf::Log and leaves
+the result semantics as-is (the flock remains the single-instance
+authority). No red test: SingleInstance has no injectable write seam and
+planting a full tmpfs is not cheap (noted in the report); existing
+single-instance tests cover the happy write path (pid text asserted in
+tests/test_singleinstance.cpp).
+
+=== G1 BUILD (-j2, zero new warnings) ===
+build_exit=0, warning count: 0
+[100%] Built target lwf_tests
+
+=== G2 CTEST ===
+100% tests passed out of 1
+
+=== full doctest suite ===
+[doctest] test cases:   358 |   358 passed | 0 failed | 0 skipped
+[doctest] assertions: 11394 | 11394 passed | 0 failed |
+[doctest] Status: SUCCESS!
+
+=== G4 HYGIENE ===
+hygiene: OK
+
+=== PRIVACY ===
+no-network: OK
+
+=== G3 zig ===
+pending (no zig on this box)

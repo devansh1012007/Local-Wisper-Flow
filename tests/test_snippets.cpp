@@ -1,4 +1,5 @@
 #include "core/SnippetStore.h"
+#include "test_env.h"
 
 #include <doctest/doctest.h>
 #include <filesystem>
@@ -33,8 +34,7 @@ TEST_CASE("contains mode replaces inline whole words") {
 }
 
 TEST_CASE("duplicate triggers last wins with a warning") {
-    const std::string path =
-        (std::filesystem::temp_directory_path() / "lwf_snippets_dup.json").string();
+    const std::string path = lwf_test::TempPath("lwf_snippets_dup.json");
     WriteFile(path,
               R"([{"trigger": "sig", "expansion": "first"},
                   {"trigger": "sig", "expansion": "second"}])");
@@ -46,8 +46,7 @@ TEST_CASE("duplicate triggers last wins with a warning") {
 }
 
 TEST_CASE("overlong expansion is rejected") {
-    const std::string path =
-        (std::filesystem::temp_directory_path() / "lwf_snippets_long.json").string();
+    const std::string path = lwf_test::TempPath("lwf_snippets_long.json");
     WriteFile(path, R"json([{"trigger": "big", "expansion": "x)json" +
                         std::string(4100, 'y') + R"json("}])json");
     SnippetStore snippets;
@@ -60,12 +59,8 @@ TEST_CASE("overlong expansion is rejected") {
 
 TEST_CASE("missing or broken file leaves store unloaded") {
     SnippetStore snippets;
-    const std::string missing =
-        (std::filesystem::temp_directory_path() / "lwf_snippets_missing.json").string();
-    CHECK_FALSE(snippets.Load(missing));
-    const std::string bad =
-        (std::filesystem::temp_directory_path() / "lwf_snippets_bad.json").string();
-    WriteFile(bad, "not json");
-    CHECK_FALSE(snippets.Load(bad));
+    CHECK_FALSE(snippets.Load(lwf_test::TempPath("lwf_snippets_missing.json")));
+    WriteFile(lwf_test::TempPath("lwf_snippets_bad.json"), "not json");
+    CHECK_FALSE(snippets.Load(lwf_test::TempPath("lwf_snippets_bad.json")));
     CHECK(snippets.Expand("anything") == "anything");
 }

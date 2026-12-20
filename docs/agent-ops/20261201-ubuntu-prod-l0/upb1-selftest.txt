@@ -1,0 +1,21 @@
+=== 1. CLEAN RUN (expect OK) ===
+no-network: OK
+CLEAN_EXIT=0
+=== 2. PLANTED WRITE OFFENDER in src/core/SnippetStore.cpp (expect FAIL) ===
+FAIL: file-write APIs outside the text stores and log
+src/core/SnippetStore.cpp:187:        std::ofstream planted(tmp_path, std::ios::trunc);
+PLANTED_WRITE_EXIT=1
+=== 3. PLANTED NETWORK OFFENDER in src/core/Log.cpp (expect FAIL) ===
+FAIL: network APIs outside the allowlist (GrpcInferenceProvider, WindowsDownloader, WindowsHttpClient)
+src/core/Log.cpp:175:        CURL* h = curl_easy_init();
+PLANTED_NET_EXIT=1
+=== 4. PLANTED WRITE OFFENDER in src/audio (expect FAIL) ===
+FAIL: file-write APIs in audio/vad/llm (audio must never touch disk)
+src/audio/MiniaudioCapture.cpp:131:        std::ofstream planted("leak.wav");
+PLANTED_AUDIO_EXIT=1
+=== 5. CLEAN AGAIN (expect OK) ===
+no-network: OK
+FINAL_EXIT=0
+=== GIT STATUS (expect clean) ===
+ M scripts/check_no_network.sh
+ M transforms_test_tmp.json

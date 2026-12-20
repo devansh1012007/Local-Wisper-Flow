@@ -11,22 +11,18 @@ std::string ResolveDataPath(const std::string& path, const std::string& data_dir
     if (candidate.is_absolute()) {
         return path;
     }
-    if (!data_dir.empty() && std::filesystem::exists(std::filesystem::path(data_dir) / candidate)) {
-        return (std::filesystem::path(data_dir) / candidate).string();
+    // lexically_normal: fs::path::operator/ keeps the appended component's
+    // own separators, so on Windows a "models/m.bin" candidate produced
+    // mixed "...\exe\models/m.bin" strings (kink 9 round 2 evidence). The
+    // normal form uses the platform's preferred separators, which keeps the
+    // returned path consistent for display and for callers that compare.
+    if (!data_dir.empty() &&
+        std::filesystem::exists(std::filesystem::path(data_dir) / candidate)) {
+        return (std::filesystem::path(data_dir) / candidate).lexically_normal().string();
     }
-    if (!exe_dir.empty() && std::filesystem::exists(std::filesystem::path(exe_dir) / candidate)) {
-        return (std::filesystem::path(exe_dir) / candidate).string();
-    }
-    // Also check the exe directory's parent (repo root when the exe lives in build/).
-    if (!exe_dir.empty()) {
-        std::filesystem::path parent = std::filesystem::path(exe_dir).parent_path();
-        if (!parent.empty() && std::filesystem::exists(parent / candidate)) {
-            return (parent / candidate).string();
-        }
-    }
-    // Fall back to current working directory (e.g. repo root when run from there).
-    if (std::filesystem::exists(candidate)) {
-        return candidate.string();
+    if (!exe_dir.empty() &&
+        std::filesystem::exists(std::filesystem::path(exe_dir) / candidate)) {
+        return (std::filesystem::path(exe_dir) / candidate).lexically_normal().string();
     }
     return path;
 }

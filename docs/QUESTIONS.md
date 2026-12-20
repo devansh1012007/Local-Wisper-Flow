@@ -8,16 +8,6 @@ evidence gathered so far.
    `src/ui/*.cpp` or the `_WIN32` branch of `main.cpp` records G3 as pending.
    Options: install zig here, or run `zig c++ -fsyntax-only -target
    x86_64-windows-gnu -Isrc <file>` on a machine that has it.
-   Redesign note (2026-11-08, `ops/ui-full-redesign` Ph2-ShimDel + Ph7 docs):
-   G3 remains pending here — no zig on the dev box; Ph7 changes are docs
-   only (no build needed). T13a (2026-11-09, `ops/ui-redesign-v2`):
-   G3 again pending — no zig; touches `src/ui/MainWindow.{h,cpp}` +
-   `src/core/Onboarding.{h,cpp}` with `os/WindowsDownloader.h` from the
-   UI TU (`zig c++ -fsyntax-only -target x86_64-windows-gnu -Isrc
-   src/ui/MainWindow.cpp` owed).
-   T16/T17 (2026-11-10, `ops/ui-redesign-v2`): docs-only sweep + external
-   skill rewrite — no Windows sources touched, so nothing new for zig; the
-   T13a owed syntax-only run above still stands.
 
 2. D8 model hashes: model URLs and SHA-256 values in `models.json` must be copied
    from the real model pages, never invented. Unverified entries ship with
@@ -52,13 +42,98 @@ evidence gathered so far.
    docs/BENCHMARKS.md, supply the current per-hour prices from the vendor
    pages.
 
-7. Streaming double-commit race: FIXED 2026-11-06/07 on `fix/gui-typography-dpi`.
-   `DictationEngine::MaybeCommitStreamingSegment` now holds `commit_mutex_` for
-   the whole check-slice-advance-commit sequence, so two concurrent `Tick`
-   callers cannot commit the same segment twice (commit 8223834). Verified by a
-   deterministic 8-thread barrier regression test (fail-before verified: 4/4 runs
-   produced 8 duplicate commits; pass-after 5/5). The `Tick` header comment was
-   narrowed to the actual guarantee (serialized commit only; concurrent
-   `StopAndTranscribe` double-run still possible and now documented, b0cfe38).
-   Remaining follow-up: a Tick-serialization task if the engine ever calls Tick
-   from more than one thread.
+7. G3 zig type-check of the Windows sources stays pending on this box (no
+   zig, no Windows): the Linux-port commits touch no Windows sources except
+   the shared SettingsStore schema (additive) and the ONNX block in CMake
+   (adds SileroVadProvider.cpp + onnxruntime link to the app target on both
+   platforms — worth a Windows build check when merging, since the snapshot
+   main never compiled SileroVadProvider into the app). The Windows main in
+   this snapshot also never calls engine.Start() (the Linux daemon does);
+   verify against the operator's newer main before merging.
+
+8. P1-14 ci.yml push blocked (RESOLVED 2026-12-19): the blocker was the
+   session PAT lacking the `workflow` scope ("refusing to allow a Personal
+   Access Token to create or update workflow"), re-tested 2026-12-02 and
+   2026-12-19. Resolution: Devansh provided a PAT with the `workflow` scope
+   (2026-12-19); the combined workflow change - P1-14 (pipefail via
+   `shell: bash`, `test -s build.log` before the G1 grep, poll-with-deadline
+   daemon smoke), the P0-1 follow-up (the smoke accepts the honest state
+   line - "daemon ready" OR "daemon degraded" per FR-12), UP-B4 (the full
+   leg becomes two-phase like the Windows release pipeline: phase 1 tolerates
+   only the expected ggml-closure link failure, phase 2 re-configures +
+   builds + ctests), and the TSan CI leg (tsan-ubuntu-24 job) - was applied
+   to .github/workflows/ci.yml and pushed to linux/ubuntu-24.04(-prod) the
+   same day. Local validations that were the proof of record until then:
+   docs/agent-ops/20261201-ubuntu-prod-l0/ (poll-smoke vs the real binary),
+   docs/agent-ops/20261202-ubuntu-prod-ld/tsan-clean.txt (suite 0-race),
+   docs/agent-ops/20261219-ubuntu-prod-m4/full-build.txt (two-phase full
+   build). Remaining from this entry's original scope: nothing - the
+   ONNX/VAD full-leg additions (P1-15/UP-N8) landed as tree changes with the
+   vad-selftest entry self-skipping (exit 77) when models are absent, and
+   the windows-2022 CI leg stays deferred to merge time per UP-B2/QUESTIONS
+   #9.
+
+9. UP-B2 Windows release chain restore (decision recorded): the branch's C01
+   CMake rewrite was based on a pre-branding main snapshot and silently
+   dropped the whole Windows release chain from CMakeLists.txt, not just the
+   two target properties the plan named: OUTPUT_NAME LocalWisperFlow,
+   WIN32_EXECUTABLE TRUE (LWF_CONSOLE option), the LocalWisperFlow.rc generation
+   (assets/app.rc.in -> build/LocalWisperFlow.rc + enable_language(RC) + target
+   sources), the MinGW static-link block (-static -static-libgcc
+   -static-libstdc++), NOMINMAX, and ten WIN32 target sources (FileDialogs +
+   pages/* + widgets/*) that main's MainWindow build requires. Decision:
+   restore all of it verbatim from origin/main (= the merge-base version;
+   main has not touched CMakeLists.txt since), rather than adapting
+   release.yml/package_windows.ps1/lwf.iss to a renamed console binary.
+   windows-2022 CI leg: LANDED 2026-12-19 (kink 5) - ci.yml gains a
+   windows-2022 job mirroring the release.yml windows-release shape
+   (fetch_deps.ps1 pins, VS 2022, llama_ext phase-1, phase-2 re-configure +
+   full-app build, ctest -C Release) plus the portable gates (G4 hygiene,
+   privacy, smoke banner). The MSVC warning inventory is reported, not
+   enforced; G-W stays "pending: no Windows box in this environment" per
+   AGENTS.md. Evidence:
+   docs/agent-ops/20261201-ubuntu-prod-l0/upb2-gates.txt (light build
+   green after the restore, LocalWisperFlow.rc generated) and
+   upb2-cmakelists-diff-vs-main.patch (remaining diffs = deliberate Linux-port
+   restructures + the known UP-N7/D-9 orphan-test gap only).
+
+10. P1-7 ONNX Runtime pin (RESOLVED 2026-12-19): the installer verifies a
+   pinned SHA-256 before extracting the ONNX Runtime tarball and refuses an
+   unpinned download. The pin was empty because microsoft/onnxruntime
+   publishes no checksum for v1.20.1 (no release entry in the releases API,
+   searched 2026-12-01) and the old build sandbox could not reach
+   github.com/microsoft/* at all (network-level 404, verified 2026-12-01).
+   Closed by downloading
+   https://github.com/microsoft/onnxruntime/releases/download/v1.20.1/onnxruntime-linux-x64-1.20.1.tgz
+   in the (now unblocked) build sandbox on 2026-12-19 and hashing it:
+   `67db4dc1561f1e3fd42e619575c82c601ef89849afc7ea85a003abbac1a1a105`
+   (6,191,581 bytes; VERSION_NUMBER=1.20.1; GIT_COMMIT_ID
+   5c1b7ccbff7e5141c1da7a9d963d660e5741c319). Pasted into
+   ONNXRUNTIME_SHA256 in scripts/install_ubuntu_deps.sh; provenance recorded
+   in docs/UBUNTU_DEPS.md. The installer's download+verify+extract path now
+   runs green (evidence: docs/agent-ops/20261219-ubuntu-prod-m4/kink1-ort-pin.txt).
+
+11. D-8 default PTT binding (RESOLVED 2026-12-02, lane LB with P1-1): with modifier
+   synthesis landed, chords like Ctrl+Win actually work on X11, so the CODE
+   default stays "Ctrl+Win" (HotkeyBinding.cpp unchanged) per the plan's
+   preferred option. The shipped repo config.json already overrides it with
+   hotkey_code:165 (= Right Alt), which matches the spec 3.3 first-run
+   recommendation, so both surfaces are now honest: code default = functional
+   chord, shipped config = recommended single key. config.json handling was
+   deliberately not touched (packaging hygiene is another lane's file set).
+
+12. Windows studio-GUI revival (consolidated owner note, 2026-12-20): the
+   KINK-10 deferral recorded in docs/PROGRESS.md is the standing decision -
+   the WIN32 GUI tree (MainWindow, pages, widgets, theme) consumes core
+   APIs the Ubuntu port reworked away (full inventory: the KINK-10 row +
+   docs/agent-ops/20261219-ubuntu-prod-m4/kink9-msvc-drift-inventory.log),
+   so LocalWisperFlow.exe cannot compile at HEAD; reviving it is real
+   Windows product work that no Linux box can verify, and it was scoped out
+   (pre-approved). The windows-2022 CI leg therefore validates the PORTABLE
+   CORE (MSVC configure + lwf_tests + ctest + G4 + privacy - first-ever
+   MSVC validation, green run 50531122602). When a Windows box is
+   available: work the KINK-10 inventory, then scripts/g3-zig-check.sh
+   green + the windows-2022 leg green define "done" for the revival. G-W
+   stays "pending: no Windows box" until then. Nothing is blocked on this
+   for the Linux release: the .deb, daemon, TUI and CLI surfaces are fully
+   verified without it.

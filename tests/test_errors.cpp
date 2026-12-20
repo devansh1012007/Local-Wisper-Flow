@@ -17,6 +17,8 @@
 
 namespace {
 
+using namespace lwf_test;
+
 class UnavailableMic final : public IAudioCapture {
 public:
     void Start() override { throw std::runtime_error("no mic device"); }
@@ -36,14 +38,29 @@ TEST_CASE("each failure kind maps to exactly one error code and idle fsm") {
         CHECK(h.sink.errors[0] == ErrorCode::SttFailed);
         CHECK(h.fsm.GetCurrentState() == State::IDLE);
     }
-    SUBCASE("inject failure") {
+    SUBCASE("inject failure keeps the transcript in history (P0-5, audit H4)") {
         Harness h;
-        h.injector.fail_inject = true;
+        h.injector.fail = true;
         auto engine = MakeEngine(h);
         PressAndSpeak(h, *engine);
         REQUIRE(h.sink.errors.size() == 1);
         CHECK(h.sink.errors[0] == ErrorCode::InjectFailed);
         CHECK(h.fsm.GetCurrentState() == State::IDLE);
+        // The transcript must not be silently lost when injection fails.
+        REQUIRE(h.sink.results.size() == 1);
+        CHECK_FALSE(h.sink.results[0].text.empty());
+        CHECK_FALSE(h.sink.results[0].raw.empty());
+        CHECK(h.sink.results[0].duration_ms >= 0);
+    }
+    SUBCASE("completed dictation reports the result before injection (P0-5)") {
+        Harness h;
+        auto engine = MakeEngine(h);
+        PressAndSpeak(h, *engine);
+        REQUIRE(h.sink.errors.empty());
+        REQUIRE(h.sink.results.size() == 1);
+        CHECK(h.sink.results[0].text == h.injector.injected.at(0));
+        CHECK(h.sink.results[0].timestamp > 0);
+        CHECK(h.sink.results[0].duration_ms >= 0);
     }
     SUBCASE("mic unavailable") {
         Harness h;
@@ -79,8 +96,8 @@ TEST_CASE("each failure kind maps to exactly one error code and idle fsm") {
                                                              h.settings);
         PressAndSpeak(h, *engine);
         CHECK(h.sink.errors.empty());
-        REQUIRE(h.injector.InjectionCount() == 1);
-        CHECK(h.injector.Injected()[0] == "hello world");
+        REQUIRE(h.injector.injected.size() == 1);
+        CHECK(h.injector.injected[0] == "hello world");
         CHECK(h.fsm.GetCurrentState() == State::IDLE);
     }
 }

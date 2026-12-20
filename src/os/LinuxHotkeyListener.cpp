@@ -1,0 +1,705 @@
+#include "os/LinuxHotkeyListener.h"
+
+#include "core/Log.h"
+#include "os/DataDir.h"
+#include "os/LinuxKeysym.h"
+
+#include <X11/XKBlib.h>
+#include <X11/Xlib.h>
+#include <X11/keysym.h>
+
+#include <poll.h>
+
+#include <fcntl.h>
+#include <unistd.h>
+
+#include <atomic>
+#include <chrono>
+#include <condition_variable>
+#include <deque>
+#include <filesystem>
+#include <mutex>
+#include <set>
+#include <stdexcept>
+
+// The header pins the X connection poll bits to the POSIX-fixed poll(2)
+// values; prove the pin against this platform's <poll.h>.
+static_assert(kXPollReadable == POLLIN, "X connection poll bit pin drifted from POLLIN");
+static_assert(kXPollError == POLLERR, "X connection poll bit pin drifted from POLLERR");
+static_assert(kXPollHangup == POLLHUP, "X connection poll bit pin drifted from POLLHUP");
+static_assert(kXPollInvalid == POLLNVAL, "X connection poll bit pin drifted from POLLNVAL");
+
+// P1-1: the header pins the X11 protocol modifier-mask bits (X.h) for the
+// portable chord-synthesis seam; prove the pins against the real X11
+// headers this file includes.
+static_assert(kX11ShiftMask == ShiftMask, "modifier mask pin drifted from ShiftMask");
+static_assert(kX11LockMask == LockMask, "modifier mask pin drifted from LockMask");
+static_assert(kX11ControlMask == ControlMask,
+              "modifier mask pin drifted from ControlMask");
+static_assert(kX11Mod1Mask == Mod1Mask, "modifier mask pin drifted from Mod1Mask");
+static_assert(kX11Mod2Mask == Mod2Mask, "modifier mask pin drifted from Mod2Mask");
+static_assert(kX11Mod4Mask == Mod4Mask, "modifier mask pin drifted from Mod4Mask");
+
+namespace {
+
+using lwf::linuxkeys::KeysymToCoreVk;
+
+struct X11ErrorState {
+    bool bad_access = false;  // another client already grabbed the key
+    bool bad_value = false;   // keysym has no keycode on this layout
+};
+
+X11ErrorState g_grab_errors;
+
+int GrabErrorHandler(Display*, XErrorEvent* event) {
+    if (event->error_code == BadAccess) {
+        g_grab_errors.bad_access = true;
+    } else {
+        g_grab_errors.bad_value = true;
+    }
+    return 0;
+}
+
+std::int64_t NowMs() {
+    return std::chrono::duration_cast<std::chrono::milliseconds>(
+               std::chrono::steady_clock::now().time_since_epoch())
+        .count();
+}
+
+// UP-N2 (learn-mode lockup): the learn-cancel keysym, pinned locally because
+// <X11/keysym.h> defines XK_Escape as a MACRO, which would rewrite the
+// lwf::linuxkeys::XK_Escape constant's name into gibberish in this TU. The
+// static_assert proves the pin against the X11 macro itself.
+constexpr std::uint32_t kLearnEscapeKeysym = 0xff1b;  // XK_Escape
+static_assert(kLearnEscapeKeysym == XK_Escape, "learn escape keysym pin drifted");
+
+// P0-7 (audit H6): the pre-opened fd for the fatal X I/O marker. The Xlib
+// contract says the installed I/O error handler must not return, so it may
+// only use async-signal-safe calls: one fixed, pre-rendered line written
+// with write(2) to this fd (lwf::Log is not async-safe - it formats, locks
+// and opens files), then _exit(kXIoErrorExitCode).
+int g_xio_marker_fd = -1;
+
+// P0-7: Xlib calls this from whichever thread loses the X connection (the
+// listener worker or the injector's engine thread). It must not return;
+// the marked exit replaces Xlib's silent exit(1) so systemd/autostart
+// restart the daemon observably (full reconnect with backoff is P2-11).
+extern "C" int XFatalIoHandler(Display*) {
+    static const char kMarker[] =
+        "x-io-error: the X server connection was lost; exiting with code 86 so "
+        "the supervisor restarts the daemon (auto-reconnect is P2-11)\n";
+    const ssize_t ignored = ::write(g_xio_marker_fd, kMarker, sizeof(kMarker) - 1);
+    (void)ignored;
+    ::_exit(kXIoErrorExitCode);
+    return 0;  // unreachable: Xlib forbids returning from this handler
+}
+
+std::once_flag g_xlib_init_once;
+
+// P0-7 + UP-N3: process-wide Xlib setup, run once before this file's first
+// Xlib call: XInitThreads (two X connections - this listener and the text
+// injector - live in two threads), the fatal I/O handler, and the marker
+// fd pre-opened while async-safety is still a non-issue.
+void EnsureXlibInit() {
+    std::call_once(g_xlib_init_once, [] {
+        if (XInitThreads() == 0) {
+            lwf::Log::Warning(
+                "XInitThreads failed: Xlib has no thread support; X connections "
+                "stay single-thread-owned as a fallback");
+        }
+        (void)XSetIOErrorHandler(&XFatalIoHandler);
+        // Same layout RunDaemon uses for lwf.log (main.cpp): the marker
+        // lands next to the daemon log so one directory holds the evidence.
+        const std::string logs_dir = GetDataDir() + "/logs";
+        std::error_code ec;
+        std::filesystem::create_directories(logs_dir, ec);
+        const std::string marker_path =
+            (std::filesystem::path(logs_dir) / "x-io-error.txt").string();
+        g_xio_marker_fd = ::open(marker_path.c_str(),
+                                 O_WRONLY | O_CREAT | O_APPEND | O_CLOEXEC, 0644);
+        if (g_xio_marker_fd < 0) {
+            lwf::Log::Warning("x11 hotkey: cannot pre-open the X I/O error marker at " +
+                              marker_path);
+        }
+    });
+}
+
+}  // namespace
+
+namespace {
+
+struct HotkeyGrab {
+    KeyCode keycode = 0;
+    unsigned int modifiers = 0;
+};
+
+// P1-2 (audit H2, decision D-6): the daemon-side resolver for the pure
+// PlanX11Grabs seam; 0 (no keycode for the keysym on this layout) flows
+// through and keeps that chord inactive, exactly like before.
+std::vector<HotkeyGrab> ComputeGrabs(Display* display, const std::vector<Binding>& bindings,
+                                    bool cancel_armed) {
+    const std::vector<X11KeyGrab> plan =
+        PlanX11Grabs(bindings, cancel_armed, [display](std::uint32_t keysym) {
+            return static_cast<std::uint32_t>(XKeysymToKeycode(display, keysym));
+        });
+    std::vector<HotkeyGrab> grabs;
+    grabs.reserve(plan.size());
+    for (const X11KeyGrab& grab : plan) {
+        grabs.push_back(HotkeyGrab{static_cast<KeyCode>(grab.keycode), grab.modifiers});
+    }
+    return grabs;
+}
+
+}  // namespace
+
+struct LinuxHotkeyListener::Impl {
+
+    std::mutex state_mutex;  // guards bindings_, tracker_
+    std::vector<Binding> bindings;
+    HotkeyTracker tracker;
+
+    std::mutex queue_mutex;  // guards events_, learned binding
+    std::deque<EngineEvent> events;
+    std::string learned_binding;
+    bool has_learned = false;
+
+    std::vector<HotkeyGrab> grabs;  // worker-side, owned by the worker thread
+
+    std::atomic<bool> stop{false};
+    std::atomic<bool> hook_installed{false};
+    std::atomic<bool> learn_requested{false};
+    std::atomic<bool> regrab_requested{false};
+    std::atomic<bool> worker_running{false};
+
+    // REV-2 (P1-1 follow-up): set by UpdateBindings right before it requests
+    // the re-grab. SetBindings (the tracker-side half of UpdateBindings)
+    // clears every chord's state, so the worker-side synthesis mask is stale
+    // chord knowledge: the re-grab path consumes this bit and drops it, so
+    // the next event re-synthesizes every participant its state shows.
+    // Stored BEFORE regrab_requested so the worker never consumes a re-grab
+    // without seeing this bit set for the same swap.
+    std::atomic<bool> bindings_swapped{false};
+
+    // P1-2 (audit H2, decision D-6): armed state of the cancel key. The
+    // engine arms it exactly while a cancel is actionable (recording);
+    // a change requests a re-grab so the cancel key is held by us only
+    // while armed and stays free for the user while idle.
+    std::atomic<bool> cancel_armed{false};
+
+    // Startup handshake: the worker owns the Xlib Display end to end (Xlib
+    // Displays are thread-bound), and Start() blocks until the worker has
+    // either installed the grabs or collected a fatal error.
+    std::mutex start_mutex;
+    std::condition_variable start_cv;
+    bool startup_done = false;
+    std::string start_error;
+
+    bool learn_active = false;  // worker-side learn state
+    // UP-N2 (learn-mode lockup): the absolute steady-clock deadline of the
+    // active learn session (set when the keyboard grab succeeds); the loop
+    // and the event path feed it to EvaluateLearnEvent so an abandoned
+    // session auto-cancels even when nothing is pressed at all.
+    std::int64_t learn_deadline_ms = 0;
+
+    // P1-1 (audit H1, +UP-N1/N16): worker-side chord synthesis state. X11
+    // delivers only the grabbed key's events; this machine reconstructs the
+    // other chord participants from the state-mask delta between events.
+    X11ModifierStateTracker synthesis;
+
+    // P0-3 (audit C2): worker-side repeat defense. detectable_autorepeat is
+    // the primary fix (the server stops synthesizing fake releases); the
+    // keycode-keyed filter is the fallback for servers without support and
+    // stays inactive while the server guarantee holds, so real fast taps
+    // (<50ms) are never eaten.
+    bool detectable_autorepeat = false;
+    X11AutoRepeatFilter repeat_filter;
+
+    Display* display = nullptr;  // worker-owned after Start()
+    Window root = 0;
+    std::thread worker;
+};
+
+LinuxHotkeyListener::LinuxHotkeyListener(std::vector<Binding> bindings,
+                                         HotkeyTracker::Options options)
+    : impl_(new Impl) {
+    impl_->bindings = std::move(bindings);
+    impl_->tracker.SetOptions(options);
+}
+
+LinuxHotkeyListener::~LinuxHotkeyListener() {
+    Stop();
+}
+
+bool LinuxHotkeyListener::DisplayAvailable() {
+    EnsureXlibInit();  // P0-7: threads + fatal I/O handler before any Xlib call
+    Display* display = XOpenDisplay(nullptr);
+    if (display == nullptr) {
+        return false;
+    }
+    XCloseDisplay(display);
+    return true;
+}
+
+void LinuxHotkeyListener::Start() {
+    EnsureXlibInit();  // P0-7: threads + fatal I/O handler before any Xlib call
+    if (impl_->worker_running.load()) {
+        return;  // already running
+    }
+
+    {
+        std::lock_guard<std::mutex> lock(impl_->state_mutex);
+        impl_->tracker.SetBindings(impl_->bindings);
+    }
+
+    impl_->stop.store(false);
+    {
+        std::lock_guard<std::mutex> lock(impl_->start_mutex);
+        impl_->startup_done = false;
+        impl_->start_error.clear();
+    }
+    impl_->worker = std::thread([this] { RunLoop(); });
+
+    // Fail fast on the worker's behalf: display unreachable or a chord
+    // already owned by another application both surface as exceptions from
+    // Start, exactly like the Windows hook adapter.
+    std::unique_lock<std::mutex> lock(impl_->start_mutex);
+    impl_->start_cv.wait(lock, [this] { return impl_->startup_done; });
+    if (!impl_->start_error.empty()) {
+        lock.unlock();
+        if (impl_->worker.joinable()) {
+            impl_->worker.join();
+        }
+        throw std::runtime_error(impl_->start_error);
+    }
+}
+
+void LinuxHotkeyListener::Stop() {
+    if (!impl_->worker_running.load()) {
+        return;
+    }
+    impl_->stop.store(true);
+    if (impl_->worker.joinable()) {
+        impl_->worker.join();
+    }
+    impl_->hook_installed.store(false);
+}
+
+bool LinuxHotkeyListener::PollEvent(EngineEvent& out) {
+    std::lock_guard<std::mutex> lock(impl_->queue_mutex);
+    if (impl_->events.empty()) {
+        return false;
+    }
+    out = impl_->events.front();
+    impl_->events.pop_front();
+    return true;
+}
+
+void LinuxHotkeyListener::SetCancelArmed(bool armed) {
+    {
+        std::lock_guard<std::mutex> lock(impl_->state_mutex);
+        impl_->tracker.SetCancelArmed(armed);
+    }
+    // P1-2 (audit H2, decision D-6): re-grab on state changes only (the
+    // daemon calls this every loop pass with the same value); the worker
+    // re-grabs excluding the cancel binding while idle so Escape (default)
+    // stays free for the user and other applications.
+    if (impl_->cancel_armed.exchange(armed) != armed && impl_->worker_running.load()) {
+        impl_->regrab_requested.store(true);
+    }
+}
+
+void LinuxHotkeyListener::UpdateBindings(std::vector<Binding> bindings) {
+    {
+        std::lock_guard<std::mutex> lock(impl_->state_mutex);
+        impl_->bindings = std::move(bindings);
+        impl_->tracker.SetBindings(impl_->bindings);
+    }
+    if (impl_->worker_running.load()) {
+        // The Xlib Display is worker-owned; the worker re-grabs on its next
+        // loop pass.
+        // REV-2: SetBindings above also cleared every chord's tracker state,
+        // so the synthesis previous-state mask must be dropped too (the
+        // worker owns it). Stored before the re-grab request so the worker
+        // never handles that re-grab without the swap flag.
+        impl_->bindings_swapped.store(true);
+        impl_->regrab_requested.store(true);
+    }
+}
+
+void LinuxHotkeyListener::SetTrackerOptions(const HotkeyTracker::Options& options) {
+    std::lock_guard<std::mutex> lock(impl_->state_mutex);
+    impl_->tracker.SetOptions(options);
+}
+
+void LinuxHotkeyListener::BeginLearnMode() {
+    impl_->learn_requested.store(true);
+}
+
+bool LinuxHotkeyListener::TryTakeLearnedBinding(std::string& out) {
+    std::lock_guard<std::mutex> lock(impl_->queue_mutex);
+    if (!impl_->has_learned) {
+        return false;
+    }
+    impl_->has_learned = false;
+    out = impl_->learned_binding;
+    return true;
+}
+
+bool LinuxHotkeyListener::HookInstalled() const {
+    return impl_ != nullptr && impl_->hook_installed.load();
+}
+
+void LinuxHotkeyListener::RunLoop() {
+    impl_->worker_running.store(true);
+    // P1-1: fresh connection, fresh synthesis state (a restart after Stop()
+    // must not inherit a stale previous-state mask).
+    impl_->synthesis.OnChordReset();
+
+    Display* display = XOpenDisplay(nullptr);
+    if (display == nullptr) {
+        {
+            std::lock_guard<std::mutex> lock(impl_->start_mutex);
+            impl_->start_error =
+                "cannot open X display (DISPLAY not set or X server unreachable)";
+            impl_->startup_done = true;
+        }
+        impl_->start_cv.notify_all();
+        impl_->worker_running.store(false);
+        return;
+    }
+    impl_->display = display;
+    impl_->root = DefaultRootWindow(display);
+
+    // P0-3 (audit C2): ask the server to stop synthesizing fake
+    // KeyRelease/KeyPress pairs while a grabbed key is held, so a hold ends
+    // only on the real release. Check and log the return: False means the
+    // server has no detectable auto-repeat and the 50ms release filter below
+    // carries the defense.
+    if (XkbSetDetectableAutoRepeat(display, True, nullptr) == True) {
+        impl_->detectable_autorepeat = true;
+        lwf::Log::Info("x11 hotkey: detectable auto-repeat enabled (held keys emit no "
+                       "synthetic releases)");
+    } else {
+        impl_->detectable_autorepeat = false;
+        lwf::Log::Warning("x11 hotkey: server has no detectable auto-repeat; "
+                          "falling back to the 50ms synthetic-release filter");
+    }
+
+    // Grab phase: a non-fatal error handler records BadAccess (key owned by
+    // another client — the documented fail-fast case) and bad values
+    // (keysym without keycode on this layout — chord stays inactive).
+    // P1-2 (audit H2, D-6): the cancel binding is excluded while idle
+    // (cancel_armed starts false; the engine arms it when recording).
+    g_grab_errors = X11ErrorState{};
+    int (*previous_handler)(Display*, XErrorEvent*) = XSetErrorHandler(&GrabErrorHandler);
+    const std::vector<HotkeyGrab> grabs =
+        ComputeGrabs(display, impl_->bindings, impl_->cancel_armed.load());
+    for (const HotkeyGrab& grab : grabs) {
+        XGrabKey(display, grab.keycode, grab.modifiers, impl_->root, False, GrabModeAsync,
+                 GrabModeAsync);
+    }
+    XSync(display, False);
+    XSetErrorHandler(previous_handler);
+
+    if (g_grab_errors.bad_access) {
+        for (const HotkeyGrab& grab : grabs) {
+            XUngrabKey(display, grab.keycode, grab.modifiers, impl_->root);
+        }
+        XSync(display, False);
+        {
+            std::lock_guard<std::mutex> lock(impl_->start_mutex);
+            impl_->start_error =
+                "hotkey chord already grabbed by another application (XGrabKey BadAccess)";
+            impl_->startup_done = true;
+        }
+        impl_->start_cv.notify_all();
+        XCloseDisplay(display);
+        impl_->display = nullptr;
+        impl_->worker_running.store(false);
+        return;
+    }
+    if (g_grab_errors.bad_value) {
+        lwf::Log::Warning("some hotkey keysyms have no keycode on this keyboard layout; "
+                          "those chords are inactive");
+    }
+    bool any_grabbed = false;
+    for (const HotkeyGrab& grab : grabs) {
+        if (grab.keycode != 0) {
+            any_grabbed = true;
+        }
+    }
+    impl_->hook_installed.store(any_grabbed);
+    impl_->grabs = grabs;
+    lwf::Log::Info("x11 hotkey: " + std::to_string(grabs.size()) + " grabs installed");
+    {
+        std::lock_guard<std::mutex> lock(impl_->start_mutex);
+        impl_->startup_done = true;
+    }
+    impl_->start_cv.notify_all();
+
+    const int fd = XConnectionNumber(display);
+    bool connection_lost = false;
+    while (!impl_->stop.load()) {
+        if (impl_->regrab_requested.exchange(false)) {
+            // REV-2 (P1-1 follow-up): UpdateBindings swapped the bindings and
+            // SetBindings cleared every chord's tracker state with it - the
+            // synthesis previous-state mask is stale chord knowledge, so it
+            // must be dropped here or the first events after a SIGHUP reload
+            // / TUI save would synthesize against pre-swap modifier state
+            // (the same never-matches-again failure as a completed chord).
+            if (impl_->bindings_swapped.exchange(false)) {
+                impl_->synthesis.OnChordReset();
+            }
+            std::vector<HotkeyGrab> fresh_grabs;
+            {
+                std::lock_guard<std::mutex> lock(impl_->state_mutex);
+                fresh_grabs = ComputeGrabs(display, impl_->bindings, impl_->cancel_armed.load());
+            }
+            for (const HotkeyGrab& grab : impl_->grabs) {
+                XUngrabKey(display, grab.keycode, grab.modifiers, impl_->root);
+            }
+            g_grab_errors = X11ErrorState{};
+            int (*previous)(Display*, XErrorEvent*) = XSetErrorHandler(&GrabErrorHandler);
+            for (const HotkeyGrab& grab : fresh_grabs) {
+                XGrabKey(display, grab.keycode, grab.modifiers, impl_->root, False,
+                         GrabModeAsync, GrabModeAsync);
+            }
+            XSync(display, False);
+            XSetErrorHandler(previous);
+            impl_->grabs = fresh_grabs;
+            if (g_grab_errors.bad_access) {
+                lwf::Log::Error("hotkey re-grab hit BadAccess; a chord is owned by "
+                                "another application and stays inactive");
+            }
+        }
+
+        if (impl_->learn_requested.exchange(false)) {
+            const int grab_result =
+                XGrabKeyboard(display, impl_->root, False, GrabModeAsync, GrabModeAsync,
+                              CurrentTime);
+            if (grab_result == GrabSuccess) {
+                impl_->learn_active = true;
+                // UP-N2 (learn-mode lockup): the deadline auto-cancels a
+                // session the user abandoned, and the hint makes the Escape
+                // exit discoverable instead of a surprise capture.
+                impl_->learn_deadline_ms = NowMs() + kLearnModeTimeoutMs;
+                lwf::Log::Info("learn mode: press the new hotkey (Escape cancels; "
+                               "auto-cancels after 10 s)");
+            } else {
+                lwf::Log::Warning("learn mode: could not grab the keyboard");
+            }
+        }
+
+        // UP-N2 (learn-mode lockup): a hesitant user pressing nothing must
+        // not keep the whole keyboard swallowed forever. The poll above
+        // sleeps at most 100 ms, so the deadline is honored within ~100 ms;
+        // feeding "nothing pressed" to the same predicate the event path
+        // uses keeps one decision table (the timeout wins over capture).
+        if (impl_->learn_active &&
+            EvaluateLearnEvent(false, false, false, NowMs(), impl_->learn_deadline_ms) ==
+                LearnExit::Cancel) {
+            CancelLearnMode(display, "learn mode: timed out after 10 s; cancelled");
+        }
+
+        // Poll the X socket with a timeout so stop/regrab/learn flags are
+        // honored even when no keys are pressed.
+        struct pollfd pfd{};
+        pfd.fd = fd;
+        pfd.events = POLLIN;
+        const int ready = ::poll(&pfd, 1, 100);
+        if (ready > 0) {
+            // P0-7 (audit H6): POLLERR/POLLHUP on the X connection is fatal
+            // but logged - break out cleanly instead of spinning on the dead
+            // fd. The cleanup below hits Xlib's fatal I/O path, which the
+            // installed handler turns into the marker + observable exit;
+            // in-process reconnect with backoff is P2-11.
+            const XConnectionPollStatus poll_status = ClassifyXConnectionPoll(pfd.revents);
+            if (poll_status == XConnectionPollStatus::EventsReady) {
+                HandlePendingEvents(display);
+            } else if (poll_status == XConnectionPollStatus::ConnectionLost) {
+                lwf::Log::Error(
+                    "x11 hotkey: X connection lost (poll reported "
+                    "POLLERR/POLLHUP/POLLNVAL); stopping the hotkey listener "
+                    "(auto-reconnect is P2-11)");
+                impl_->hook_installed.store(false);
+                connection_lost = true;
+            }
+        }
+        if (connection_lost) {
+            break;
+        }
+
+        std::vector<EngineEvent> ticked;
+        bool tick_chord_reset = false;
+        {
+            std::lock_guard<std::mutex> lock(impl_->state_mutex);
+            const TrackerResult tick_result = impl_->tracker.Tick(NowMs());
+            ticked = tick_result.events;
+            tick_chord_reset = tick_result.chord_reset;
+        }
+        PushEvents(ticked);
+        // P1-1 + REV-2: the stuck-chord force release resets the tracker's
+        // chord knowledge for EVERY role (fully-matched PTT chords emit
+        // PttRelease; incomplete and non-PTT chords reset silently), so the
+        // synthesis must forget its previous-state mask in all those cases.
+        if (tick_chord_reset) {
+            impl_->synthesis.OnChordReset();
+        }
+    }
+
+    // Release the keyboard (learn mode may hold it) and every grab.
+    XUngrabKeyboard(display, CurrentTime);
+    for (const HotkeyGrab& grab : impl_->grabs) {
+        XUngrabKey(display, grab.keycode, grab.modifiers, impl_->root);
+    }
+    XSync(display, False);
+    XCloseDisplay(display);
+    impl_->display = nullptr;
+    impl_->worker_running.store(false);
+}
+
+void LinuxHotkeyListener::HandlePendingEvents(void* display_ptr) {
+    Display* display = static_cast<Display*>(display_ptr);
+    while (XPending(display) > 0) {
+        XEvent event{};
+        XNextEvent(display, &event);
+        if (event.type != KeyPress && event.type != KeyRelease) {
+            continue;
+        }
+        const std::uint32_t keysym =
+            static_cast<std::uint32_t>(XLookupKeysym(&event.xkey, 0));
+        const std::uint32_t vk = KeysymToCoreVk(keysym);
+
+        if (impl_->learn_active) {
+            HandleLearnEvent(display, &event, keysym);
+            continue;
+        }
+        // P0-3 (audit C2): keycode-keyed synthetic-release filter, active
+        // only when the server could not enable detectable auto-repeat (a
+        // detectable server already suppresses fake releases; running the
+        // filter there would eat real sub-50ms taps). The filter decides on
+        // the event's own key only: a fake release reports the held state,
+        // so no modifier delta is lost by dropping the whole event.
+        if (!impl_->detectable_autorepeat &&
+            impl_->repeat_filter.ShouldDrop(event.xkey.keycode,
+                                            event.type == KeyPress, NowMs())) {
+            continue;  // synthetic auto-repeat release: drop it
+        }
+
+        // P1-1 (audit H1, +UP-N1/N16): X11 delivered only this key's events;
+        // synthesize the other chord participants from the state-mask delta
+        // (downs before the key so the chord is complete at its press, ups
+        // for modifiers that went away) and feed the whole sequence to the
+        // tracker so chords finally match - including the code-default
+        // Ctrl+Win PTT binding.
+        const std::vector<RawKeyEvent> sequence =
+            impl_->synthesis.OnKeyEvent(event.xkey.state, vk, event.type == KeyPress,
+                                        NowMs());
+        for (const RawKeyEvent& raw : sequence) {
+            TrackerResult result;
+            {
+                std::lock_guard<std::mutex> lock(impl_->state_mutex);
+                result = impl_->tracker.Feed(raw);
+            }
+            PushEvents(result.events);
+            // P1-1 + REV-2: the tracker reset a chord (any role's completed
+            // chord or a drained incomplete one - PttRelease is only the
+            // PushToTalk-visible case), so the chord's key state was
+            // forgotten and the next event must re-synthesize every
+            // participant its state shows (without this, only repeated PTT
+            // cycles worked; non-PTT chords fired once, then never again).
+            if (result.chord_reset) {
+                impl_->synthesis.OnChordReset();
+            }
+        }
+    }
+}
+
+void LinuxHotkeyListener::HandleLearnEvent(void* display_ptr, const void* event_ptr,
+                                           std::uint32_t keysym) {
+    Display* display = static_cast<Display*>(display_ptr);
+    const XEvent& event = *static_cast<const XEvent*>(event_ptr);
+    // UP-N2 (learn-mode lockup): the pure decision table decides whether
+    // this event captures, cancels (Escape) or keeps learning; the timeout
+    // also cancels through the loop-side deadline check when nothing is
+    // pressed at all. Before this, the ONLY exit was a non-modifier
+    // KeyPress - so Escape was captured as the new binding and a hesitant
+    // user had every keystroke swallowed system-wide with no way out.
+    const bool is_escape = keysym == kLearnEscapeKeysym;
+    const LearnExit decision = EvaluateLearnEvent(
+        event.type == KeyPress, lwf::linuxkeys::IsModifierKeysym(keysym), is_escape,
+        NowMs(), impl_->learn_deadline_ms);
+    if (decision == LearnExit::Ignore) {
+        return;  // releases and modifier-only presses do not finish learning
+    }
+    if (decision == LearnExit::Cancel) {
+        CancelLearnMode(display, is_escape ? "learn mode: cancelled by Escape"
+                                          : "learn mode: timed out after 10 s; cancelled");
+        return;
+    }
+    impl_->learn_active = false;
+    XUngrabKeyboard(display, CurrentTime);
+    // P1-1: learn mode consumed the whole keyboard; the state masks of the
+    // events it swallowed were never observed, so the synthesis must
+    // re-derive every modifier from the next event's state.
+    impl_->synthesis.OnChordReset();
+
+    std::set<std::uint32_t> pressed;
+    AddStateModifiers(event.xkey.state, pressed);
+    std::vector<std::uint32_t> keys(pressed.begin(), pressed.end());
+    const std::uint32_t vk = KeysymToCoreVk(keysym);
+    if (vk != 0) {
+        keys.push_back(vk);
+    }
+    Binding binding;
+    binding.role = BindingRole::PushToTalk;
+    binding.keys = keys;
+    binding.label = HotkeyBinding::Serialize(binding);
+    {
+        std::lock_guard<std::mutex> lock(impl_->queue_mutex);
+        impl_->learned_binding = binding.label;
+        impl_->has_learned = true;
+    }
+    lwf::Log::Info("learn mode: captured " + binding.label);
+}
+
+// UP-N2 (learn-mode lockup): the cancel exit of learn mode. Releasing the
+// active keyboard grab IS "restore the normal grabs": the passive XGrabKey
+// chord grabs stay installed the whole time (an active keyboard grab merely
+// shadows them), so they take effect again the moment the grab is released.
+// The synthesis reset mirrors the capture path: learn mode swallowed every
+// keystroke, so the previous-state mask is stale either way. A toast for the
+// timeout is deliberately NOT attempted here: LinuxNotifier::Notify blocks
+// on the notify-send child (the runner enforces a wall-clock timeout of up
+// to 5 s) and this worker is the thread that must release the keyboard -
+// the toast is recorded as follow-up for the engine/bridge layer, which owns
+// the notifier.
+void LinuxHotkeyListener::CancelLearnMode(void* display_ptr, const char* log_line) {
+    Display* display = static_cast<Display*>(display_ptr);
+    impl_->learn_active = false;
+    XUngrabKeyboard(display, CurrentTime);
+    // UP-N2: Xlib does not flush a request that needs no reply, and the
+    // poll(2) below waits for input only - without this XSync the ungrab
+    // sits in the output buffer until the next event forces a flush, and
+    // the FIRST keystroke after the timeout cancel is still routed to the
+    // learn-mode grab (probe-verified: it fed the tracker a phantom
+    // modifier-down whose release escaped to the root, and the next chord
+    // hold synthesized a spurious double-tap Toggle). XSync flushes AND
+    // confirms, so the keyboard is really back when this returns.
+    XSync(display, False);
+    impl_->synthesis.OnChordReset();
+    lwf::Log::Info(log_line);
+}
+
+void LinuxHotkeyListener::PushEvents(const std::vector<EngineEvent>& events) {
+    if (events.empty()) {
+        return;
+    }
+    std::lock_guard<std::mutex> lock(impl_->queue_mutex);
+    for (const EngineEvent& event : events) {
+        impl_->events.push_back(event);
+        if (impl_->events.size() > 64) {
+            impl_->events.pop_front();
+        }
+    }
+}

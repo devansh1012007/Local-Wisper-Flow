@@ -1,4 +1,4 @@
-# Contributing to EchoFlow
+# Contributing to Local WisperFlow
 
 Contributions are welcome across the C++ core, Windows desktop application, build system, speech pipeline, and documentation. The project prioritizes local-first behavior, predictable input handling, and explicit user control over networked services.
 

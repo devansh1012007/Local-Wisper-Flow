@@ -1,0 +1,608 @@
+// CLI mains (Lane LE, P2-1..P2-5, P2-7): the input-gathering and printing
+// layer. Every decision lives in the pure modules (Doctor::Diagnose,
+// StatusCommand::FormatStatus/RenderReport, model::CatalogState,
+// setup::ParseChoice, trigger::ParseCommand) which the test binary links;
+// this TU is app-only because it touches the platform layer (session probe,
+// capabilities), the config, the downloader and stdout/stdin.
+
+#include "cli/Autostart.h"
+#include "cli/Doctor.h"
+#include "cli/ModelCommand.h"
+#include "cli/SetupFlow.h"
+#include "cli/StatusCommand.h"
+#include "cli/TriggerSocket.h"
+#include "core/AppVersion.h"
+#include "core/ConfigManager.h"
+#include "core/HistoryStore.h"
+#include "core/Log.h"
+#include "core/Onboarding.h"
+#include "core/Sha256.h"
+#include "os/DataDir.h"
+#include "os/LinuxDownloader.h"
+#include "os/LinuxKeysym.h"
+#include "os/LinuxPlatform.h"
+#include "os/LinuxTextInjector.h"
+#include "ui/tui/SettingsMenuModel.h"
+
+#include <algorithm>
+#include <chrono>
+#include <cmath>
+#include <cstdio>
+#include <filesystem>
+#include <fstream>
+#include <iostream>
+#include <sys/stat.h>
+#include <thread>
+
+#ifdef LWF_BUILD_FULL
+#include "audio/MiniaudioCapture.h"
+#endif
+
+namespace lwf::cli {
+namespace {
+
+std::int64_t NowSeconds() {
+    return std::chrono::duration_cast<std::chrono::seconds>(
+               std::chrono::system_clock::now().time_since_epoch())
+        .count();
+}
+
+std::string UtcNowIso() {
+    const std::time_t now = static_cast<std::time_t>(NowSeconds());
+    std::tm tmval{};
+    if (gmtime_r(&now, &tmval) == nullptr) {
+        return "unknown";
+    }
+    char buffer[32];
+    if (std::strftime(buffer, sizeof(buffer), "%Y-%m-%dT%H:%M:%SZ", &tmval) == 0) {
+        return "unknown";
+    }
+    return buffer;
+}
+
+std::string ModeString(const std::string& path) {
+    struct stat st{};
+    if (::stat(path.c_str(), &st) != 0) {
+        return "";
+    }
+    char buffer[8];
+    std::snprintf(buffer, sizeof(buffer), "%04o", st.st_mode & 07777);
+    return buffer;
+}
+
+std::string HumanSize(std::uint64_t bytes) {
+    char buffer[32];
+    if (bytes >= 1024ull * 1024 * 1024) {
+        std::snprintf(buffer, sizeof(buffer), "%.1f GiB",
+                      static_cast<double>(bytes) / (1024.0 * 1024 * 1024));
+    } else if (bytes >= 1024ull * 1024) {
+        std::snprintf(buffer, sizeof(buffer), "%.1f MiB",
+                      static_cast<double>(bytes) / (1024.0 * 1024));
+    } else {
+        std::snprintf(buffer, sizeof(buffer), "%llu KiB",
+                      static_cast<unsigned long long>(bytes / 1024));
+    }
+    return buffer;
+}
+
+std::string CatalogPath() {
+    return GetExeDir() + "/models.json";
+}
+
+// The models.json pin matching the configured model's basename ("" when
+// unpinned or unmatched).
+std::string PinForModel(const std::string& model_path) {
+    const std::string name = std::filesystem::path(model_path).filename().string();
+    const Onboarding::ModelCatalog catalog = Onboarding::ParseModelsJson(CatalogPath());
+    for (const auto& entry : catalog.whisper) {
+        if (entry.name == name) {
+            return entry.sha256;
+        }
+    }
+    return "";
+}
+
+bool SoundCardsPresent() {
+    std::ifstream cards("/proc/asound/cards");
+    if (!cards.is_open()) {
+        return false;
+    }
+    std::string line;
+    while (std::getline(cards, line)) {
+        if (line.find("]: ") != std::string::npos) {
+            return true;
+        }
+    }
+    return false;
+}
+
+std::string ModelState(const std::string& model_path, bool* exists) {
+    *exists = std::filesystem::is_regular_file(model_path);
+    if (!*exists) {
+        return "missing (E-02)";
+    }
+    const std::string name = std::filesystem::path(model_path).filename().string();
+    const Onboarding::ModelCatalog catalog = Onboarding::ParseModelsJson(CatalogPath());
+    for (const auto& entry : catalog.whisper) {
+        if (entry.name == name) {
+            if (entry.sha256.empty()) {
+                return "present (unpinned entry - unverified)";
+            }
+            bool ok = false;
+            const std::string digest = lwf_sha256::HexDigestOfFile(model_path, ok);
+            if (!ok) {
+                return "present (hash unreadable)";
+            }
+            if (digest == entry.sha256) {
+                return "present, sha256 verified";
+            }
+            return "present, sha256 MISMATCH (E-03)";
+        }
+    }
+    return "present (not in catalog - unverified)";
+}
+
+std::string ReadLine() {
+    std::string line;
+    if (!std::getline(std::cin, line)) {
+        return "";
+    }
+    return line;
+}
+
+}  // namespace
+
+int DoctorMain() {
+    const std::string data_dir = GetDataDir();
+    const std::string config_path = ConfigPathWithSeeding(data_dir);
+
+    DoctorInputs in;
+    in.session = lwf::linuxplatform::DetectSession();
+    in.caps = lwf::linuxplatform::ProbeCapabilities();
+#ifdef LWF_BUILD_FULL
+    in.build_has_engine = true;
+    in.build_has_capture = true;
+#endif
+    in.data_dir = data_dir;
+    in.config_path = config_path;
+    in.config_exists = std::filesystem::is_regular_file(config_path);
+    {
+        ConfigManager config(config_path);
+        in.config_ok = !config.Store().CorruptOnLastLoad();
+        in.model_path = ResolveModelPath(config.WhisperModelPath());
+    }
+    in.model_exists = std::filesystem::is_regular_file(in.model_path);
+    if (in.model_exists) {
+        std::error_code ec;
+        const std::uintmax_t size = std::filesystem::file_size(in.model_path, ec);
+        if (!ec) {
+            in.model_size_bytes = static_cast<std::uint64_t>(size);
+        }
+        in.model_expected_sha = PinForModel(in.model_path);
+        if (!in.model_expected_sha.empty()) {
+            bool ok = false;
+            const std::string digest = lwf_sha256::HexDigestOfFile(in.model_path, ok);
+            if (ok) {
+                in.model_actual_sha = digest;
+            }
+        }
+    }
+    in.vad_model_present = std::filesystem::is_regular_file(data_dir + "/models/silero_vad.onnx");
+    in.clipboard_tool = LinuxTextInjector::ChooseClipboardTool(
+        LinuxTextInjector::DetectSession());
+    in.toasts_available = in.caps.toasts;
+    in.systemd_user = autostart::SystemdUserReachable();
+    in.autostart_unit_exists = autostart::UnitFileExists();
+    in.daemon_pid = lwf::linuxplatform::ReadDaemonPid();
+    in.data_dir_mode = ModeString(data_dir);
+    in.config_mode = ModeString(config_path);
+    in.sound_cards_present = SoundCardsPresent();
+
+    const std::vector<CheckResult> results = Diagnose(in);
+    std::cout << "Local WisperFlow doctor\n";
+    for (const std::string& line : FormatChecks(results)) {
+        std::cout << line << "\n";
+    }
+    const int failed = [&] {
+        int n = 0;
+        for (const CheckResult& row : results) {
+            if (!row.ok) {
+                ++n;
+            }
+        }
+        return n;
+    }();
+    if (AllRequiredPass(results)) {
+        std::cout << "required checks: all pass (" << failed << " advisory row(s) red)\n";
+        return 0;
+    }
+    std::cout << "required checks: FAILED - fix the rows above\n";
+    return 1;
+}
+
+int StatusMain() {
+    const std::string data_dir = GetDataDir();
+    const std::string config_path = ConfigPathWithSeeding(data_dir);
+
+    StatusSnapshot snapshot;
+    snapshot.version = lwf::AppVersion();
+    snapshot.daemon_pid = lwf::linuxplatform::ReadDaemonPid();
+    snapshot.session = lwf::linuxplatform::ToString(lwf::linuxplatform::DetectSession());
+    snapshot.caps = lwf::linuxplatform::ProbeCapabilities();
+#ifdef LWF_BUILD_FULL
+    snapshot.build_has_engine = true;
+#endif
+    {
+        ConfigManager config(config_path);
+        const std::string model_path = ResolveModelPath(config.WhisperModelPath());
+        snapshot.model_name = std::filesystem::path(model_path).filename().string();
+        bool exists = false;
+        snapshot.model_state = ModelState(model_path, &exists);
+    }
+    {
+        StatsStore stats(data_dir + "/stats.json");
+        const std::string today = StatsStore::DateKey(NowSeconds());
+        const std::map<std::string, DayStats> days = stats.Snapshot();
+        const auto it = days.find(today);
+        if (it != days.end()) {
+            snapshot.today_dictations = it->second.dictations;
+            snapshot.today_delivered = it->second.delivered;
+            snapshot.today_failed = it->second.failed;
+            snapshot.today_words = it->second.words;
+            snapshot.today_by_reason = it->second.by_reason;
+        }
+    }
+    snapshot.config_path = config_path;
+    snapshot.data_dir = data_dir;
+
+    for (const std::string& line : FormatStatus(snapshot)) {
+        std::cout << line << "\n";
+    }
+    return 0;
+}
+
+int ReportMain(const std::string& out_path) {
+    const std::string data_dir = GetDataDir();
+    const std::string config_path = ConfigPathWithSeeding(data_dir);
+
+    ReportModel model;
+    model.version = lwf::AppVersion();
+    model.generated_utc = UtcNowIso();
+    model.session = lwf::linuxplatform::ToString(lwf::linuxplatform::DetectSession());
+
+    // Capability set: doctor's diagnosis without re-hashing the model
+    // (presence only) - the report must stay fast even with a 1.6 GiB model.
+    {
+        DoctorInputs in;
+        in.session = lwf::linuxplatform::DetectSession();
+        in.caps = lwf::linuxplatform::ProbeCapabilities();
+#ifdef LWF_BUILD_FULL
+        in.build_has_engine = true;
+        in.build_has_capture = true;
+#endif
+        {
+            ConfigManager config(config_path);
+            in.model_path = ResolveModelPath(config.WhisperModelPath());
+        }
+        in.model_exists = std::filesystem::is_regular_file(in.model_path);
+        in.data_dir = data_dir;
+        in.config_path = config_path;
+        in.config_exists = std::filesystem::is_regular_file(config_path);
+        {
+            ConfigManager config(config_path);
+            in.config_ok = !config.Store().CorruptOnLastLoad();
+        }
+        model.capability_rows = Diagnose(in);
+    }
+
+    {
+        StatsStore stats(data_dir + "/stats.json");
+        model.days = stats.Snapshot();
+    }
+
+    model.log_lines = SettingsMenuModel::TailFile(data_dir + "/logs/lwf.log", 100);
+
+    // FR-14 redaction: recent transcripts must never reach the report. The
+    // phrases come from history (last 50 entries, text and raw).
+    {
+        HistoryStore history(data_dir + "/history.jsonl", /*enabled=*/false,
+                             /*keep_raw=*/false, /*max_entries=*/0, /*max_age_days=*/0);
+        const std::vector<HistoryEntry> entries = history.Search("", 50);
+        model.redaction_phrases.reserve(entries.size() * 2);
+        for (const HistoryEntry& entry : entries) {
+            if (!entry.text.empty()) {
+                model.redaction_phrases.push_back(entry.text);
+            }
+            if (!entry.raw.empty()) {
+                model.redaction_phrases.push_back(entry.raw);
+            }
+        }
+    }
+
+    const std::string body = RenderReport(model);
+    const std::string target = !out_path.empty() ? out_path : (data_dir + "/report.txt");
+    {
+        std::ofstream file(target, std::ios::trunc);
+        if (!file.is_open()) {
+            std::cerr << "could not write report to " << target << std::endl;
+            return 1;
+        }
+        file << body;
+        if (!file) {
+            std::cerr << "failed while writing report to " << target << std::endl;
+            return 1;
+        }
+    }
+    ::chmod(target.c_str(), 0600);
+    std::cout << "report written to " << target << " (" << body.size() << " bytes, "
+              << model.redaction_phrases.size() << " transcript phrase(s) redacted)\n";
+    return 0;
+}
+
+int model::ListMain() {
+    const Onboarding::ModelCatalog catalog = Onboarding::ParseModelsJson(CatalogPath());
+    for (const std::string& warning : catalog.warnings) {
+        std::cout << "warning: " << warning << "\n";
+    }
+    const std::vector<model::Row> rows = model::CatalogState(catalog, model::ModelsDir());
+    for (const std::string& line : model::FormatList(rows)) {
+        std::cout << line << "\n";
+    }
+    return 0;
+}
+
+int model::InstallMain(const std::string& name, bool assume_yes) {
+    const Onboarding::ModelCatalog catalog = Onboarding::ParseModelsJson(CatalogPath());
+    for (const std::string& warning : catalog.warnings) {
+        std::cout << "warning: " << warning << "\n";
+    }
+    const std::vector<model::Row> rows = model::CatalogState(catalog, model::ModelsDir());
+    model::Row row;
+    bool found = false;
+    for (const model::Row& candidate : rows) {
+        if (candidate.name == name) {
+            row = candidate;
+            found = true;
+            break;
+        }
+    }
+    if (found && row.sha256.empty()) {
+        std::cerr << name << " has no sha256 pin in models.json - refusing to install (FR-03)."
+                  << " Add a pinned entry to install it.\n";
+        return 1;
+    }
+    if (!found) {
+        std::cerr << "unknown model: " << name << "\n";
+        std::cerr << "models in the catalog:\n";
+        for (const std::string& line : model::FormatList(rows)) {
+            std::cerr << "  " << line << "\n";
+        }
+        return 2;
+    }
+    if (row.installed && row.installed_state == "installed, verified") {
+        std::cout << name << " is already installed and verified (" << model::ModelsDir() << "/"
+                  << name << ")\n";
+        return 0;
+    }
+
+    // Consent (FR-03 / D-4): the host and the size are on the table before
+    // any byte moves.
+    std::cout << "download " << name << " (" << HumanSize(row.size_bytes) << ") from "
+              << model::HostFor(CatalogPath(), name) << "?\n";
+    if (!assume_yes) {
+        std::cout << "Proceed? [y/N] ";
+        std::string answer;
+        if (!std::getline(std::cin, answer)) {
+            return 1;
+        }
+        if (answer != "y" && answer != "Y" && answer != "yes") {
+            std::cout << "aborted\n";
+            return 1;
+        }
+    }
+    if (!lwf::download::Available()) {
+        std::cerr << "this build has no downloader (install libcurl4-openssl-dev and rebuild, "
+                     "see docs/UBUNTU_DEPS.md) - or download the model manually into "
+                  << model::ModelsDir() << "\n";
+        return 1;
+    }
+
+    const std::string dest = model::ModelsDir() + "/" + name;
+    const auto progress = [](const lwf::download::Progress& p) {
+        if (p.total_bytes > 0) {
+            std::cerr << "\r" << (p.downloaded_bytes / (1024 * 1024)) << " / "
+                      << (p.total_bytes / (1024 * 1024)) << " MiB " << std::flush;
+        } else {
+            std::cerr << "\r" << (p.downloaded_bytes / (1024 * 1024)) << " MiB " << std::flush;
+        }
+    };
+    const lwf::download::Result result = lwf::download::Fetch(row.url, dest, row.sha256, progress);
+    std::cerr << "\n";
+    if (!result.ok) {
+        std::cerr << "install failed: " << result.error << "\n";
+        return 1;
+    }
+    std::cout << "installed and verified: " << result.path << "\n";
+
+    // Point the config at the new model so the daemon (and setup's final
+    // doctor pass) picks it up on the next start/reload.
+    const std::string config_path = GetDataDir() + "/config.json";
+    ConfigManager config(config_path);
+    config.SetWhisperModelPath("models/" + name);
+    config.Save();
+    std::cout << "config: whisper_model_path=models/" << name
+              << " (applies on the next daemon start)\n";
+    return 0;
+}
+
+int model::RemoveMain(const std::string& name) {
+    const std::string path = model::ModelsDir() + "/" + name;
+    if (!std::filesystem::is_regular_file(path)) {
+        std::cerr << "not installed: " << name << "\n";
+        return 1;
+    }
+    std::error_code ec;
+    if (!std::filesystem::remove(path, ec)) {
+        std::cerr << "could not remove " << path << ": " << ec.message() << "\n";
+        return 1;
+    }
+    std::cout << "removed " << path << "\n";
+    return 0;
+}
+
+int setup::SetupMain() {
+    const std::string data_dir = GetDataDir();
+    const std::string config_path = ConfigPathWithSeeding(data_dir);
+    ConfigManager config(config_path);
+
+    std::cout << "Local WisperFlow setup\n";
+    std::cout << "=======================\n";
+
+    // --- Step 1: session + hotkey backend ---------------------------------
+    std::cout << "\n(1 of 5) Checking your desktop session...\n";
+    const lwf::linuxplatform::Session session = lwf::linuxplatform::DetectSession();
+    const lwf::linuxplatform::Capabilities caps = lwf::linuxplatform::ProbeCapabilities();
+    std::cout << "  session: " << lwf::linuxplatform::ToString(session) << "\n";
+    if (session == lwf::linuxplatform::Session::X11 && caps.x11_hotkey) {
+        std::cout << "  hotkey backend: X11 key grab               OK\n";
+    } else if (caps.evdev_hotkey) {
+        std::cout << "  hotkey backend: evdev (opt-in)            OK\n";
+    } else if (session == lwf::linuxplatform::Session::Wayland) {
+        std::cout << "  hotkey backend: none - use the --trigger toggle fallback\n"
+                  << "  (bind a desktop shortcut to: local-wisper-flow --trigger toggle)\n"
+                  << "  or enable evdev later (needs the input group, see docs/UBUNTU_DEPS.md)\n";
+    } else {
+        std::cout << "  hotkey backend: none (headless session)\n";
+    }
+
+    // --- Step 2: dictation key ---------------------------------------------
+    std::cout << "\n(2 of 5) Choose a dictation key. Hold it to speak, release to type.\n";
+    {
+        const int current = config.Store().GetInt("hotkey_keysym");
+        if (current > 0) {
+            std::cout << "  current: "
+                      << lwf::linuxkeys::KeysymDisplayName(static_cast<std::uint32_t>(current))
+                      << "\n";
+        }
+        std::cout << "  1) Right Alt (recommended on most keyboards)\n"
+                  << "  2) Caps Lock\n"
+                  << "  3) Keep the current key\n"
+                  << "Choice [1]: ";
+        for (;;) {
+            const auto choice = setup::ParseChoice(ReadLine(), 1, 3);
+            if (!choice.has_value()) {
+                std::cout << "  enter 1-3: ";
+                continue;
+            }
+            if (*choice == 3 && current > 0) {
+                std::cout << "  keeping the current key ("
+                          << lwf::linuxkeys::KeysymDisplayName(static_cast<std::uint32_t>(current))
+                          << ")\n";
+                break;
+            }
+            const std::uint32_t keysym = setup::HotkeyKeysymFor(*choice);
+            config.Store().SetInt("hotkey_keysym", static_cast<int>(keysym));
+            config.Save();
+            std::cout << "  dictation key set to " << lwf::linuxkeys::KeysymDisplayName(keysym)
+                      << "\n";
+            break;
+        }
+    }
+
+    // --- Step 3: speech model -----------------------------------------------
+    std::cout << "\n(3 of 5) Speech model\n";
+    {
+        const std::vector<model::Row> rows = model::CatalogState(
+            Onboarding::ParseModelsJson(CatalogPath()), model::ModelsDir());
+        const std::string current_model = config.WhisperModelPath();
+        if (!current_model.empty()) {
+            std::cout << "  current: " << current_model << "\n";
+        }
+        for (const std::string& line : setup::ModelMenu(rows)) {
+            std::cout << "  " << line << "\n";
+        }
+        std::cout << "Choice [1]: ";
+        for (;;) {
+            const int index = setup::ModelChoiceIndex(ReadLine(), rows);
+            if (index == -2) {
+                std::cout << "  enter 1-" << rows.size() << " or 9: ";
+                continue;
+            }
+            if (index == -1) {
+                std::cout << "  skipped - dictation stays unavailable until a model is "
+                             "installed (E-02)\n";
+                break;
+            }
+            // The install prompt names the host and asks before downloading
+            // (model command consent gate, FR-03).
+            const int rc = model::InstallMain(rows[static_cast<std::size_t>(index)].name,
+                                              /*assume_yes=*/false);
+            if (rc != 0) {
+                std::cout << "  model install failed or was declined - retry with "
+                             "`model install` later\n";
+            }
+            break;
+        }
+    }
+
+    // --- Step 4: microphone test --------------------------------------------
+    std::cout << "\n(4 of 5) Microphone test\n";
+#ifdef LWF_BUILD_FULL
+    {
+        std::cout << "  say something for 3 seconds...\n";
+        try {
+            MiniaudioCapture audio(16000, 1);
+            audio.Start();
+            std::this_thread::sleep_for(std::chrono::seconds(3));
+            audio.Stop();
+            const std::vector<float> samples = audio.GetRecordedAudio();
+            double peak = 0.0;
+            double sum_squares = 0.0;
+            for (const float s : samples) {
+                peak = std::max(peak, std::abs(static_cast<double>(s)));
+                sum_squares += static_cast<double>(s) * static_cast<double>(s);
+            }
+            const double rms =
+                samples.empty()
+                    ? 0.0
+                    : std::sqrt(sum_squares / static_cast<double>(samples.size()));
+            if (samples.empty()) {
+                std::cout << "  no samples captured - check the input device (E-10)\n";
+            } else if (rms > 0.002) {
+                std::cout << "  heard you (level OK: peak " << peak << ", rms " << rms << ")\n";
+            } else {
+                std::cout << "  too quiet (rms " << rms
+                          << ") - check the input device in system settings (E-10)\n";
+            }
+        } catch (const std::exception& e) {
+            std::cout << "  microphone test failed: " << e.what() << " (E-10)\n";
+        }
+    }
+#else
+    std::cout << "  not available in this build (no capture support, E-01) - install the "
+                 "full package to test the microphone\n";
+#endif
+
+    // --- Step 5: autostart ----------------------------------------------------
+    std::cout << "\n(5 of 5) Start Local WisperFlow when you log in? [Y/n]: ";
+    {
+        const std::string answer = ReadLine();
+        const bool enable = answer.empty() || answer == "y" || answer == "Y" || answer == "yes" ||
+                            answer == "Yes";
+        if (enable) {
+            const autostart::Result result = autostart::Enable("");
+            std::cout << "  autostart: " << result.detail << "\n";
+        } else {
+            std::cout << "  autostart skipped (enable later: local-wisper-flow autostart enable)\n";
+        }
+    }
+
+    // --- Done: verify with doctor ----------------------------------------------
+    std::cout << "\nDone. Verifying the setup...\n";
+    const int doctor_rc = DoctorMain();
+    std::cout << "\nTry it: hold your dictation key, say \"hello\", release.\n"
+              << "Run `local-wisper-flow doctor` any time to re-check the setup.\n";
+    return doctor_rc;
+}
+
+}  // namespace lwf::cli

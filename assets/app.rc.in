@@ -1,4 +1,4 @@
-// Echo flow Windows resources. Processed by configure_file (CMakeLists.txt)
+// Local WisperFlow Windows resources. Processed by configure_file (CMakeLists.txt)
 // so FileVersion/ProductVersion come from project(VERSION) - the single
 // version source (docs/RELEASE.md). windres (MinGW) and rc.exe (MSVC) both
 // compile the generated file.
@@ -22,13 +22,13 @@ BEGIN
     BEGIN
         BLOCK "040904B0"  // US English, Unicode
         BEGIN
-            VALUE "CompanyName",      "Echo flow"
-            VALUE "FileDescription",  "Echo flow - local voice dictation"
+            VALUE "CompanyName",      "Local WisperFlow"
+            VALUE "FileDescription",  "Local WisperFlow - local voice dictation"
             VALUE "FileVersion",      "@PROJECT_VERSION@"
-            VALUE "InternalName",     "EchoFlow"
+            VALUE "InternalName",     "LocalWisperFlow"
             VALUE "LegalCopyright",   "MIT License"
-            VALUE "OriginalFilename", "EchoFlow.exe"
-            VALUE "ProductName",      "Echo flow"
+            VALUE "OriginalFilename", "LocalWisperFlow.exe"
+            VALUE "ProductName",      "Local WisperFlow"
             VALUE "ProductVersion",   "@PROJECT_VERSION@"
         END
     END

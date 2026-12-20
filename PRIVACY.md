@@ -1,6 +1,6 @@
 # Privacy
 
-Echo flow collects nothing. There is no telemetry, no analytics, no crash
+Local WisperFlow collects nothing. There is no telemetry, no analytics, no crash
 upload, no account.
 
 ## What stays on this machine
@@ -8,9 +8,9 @@ upload, no account.
 - Your audio: captured and transcribed locally by whisper. Never written to
   disk by the audio path (enforced by a CI gate, `check_no_network.sh`).
 - Your text: history, dictionary, snippets, stats - all files live under
-  `%APPDATA%\EchoFlow` on your machine. Deleting them removes every trace
+  `%APPDATA%\LocalWisperFlow` on your machine. Deleting them removes every trace
   (the uninstaller asks).
-- Crash reports: written to `%APPDATA%\EchoFlow\logs\` as plain text. They
+- Crash reports: written to `%APPDATA%\LocalWisperFlow\logs\` as plain text. They
   contain version info and a log tail, never transcripts or keys, and never
   leave your machine unless you attach them to a bug report yourself.
 

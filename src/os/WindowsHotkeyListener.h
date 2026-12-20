@@ -26,17 +26,16 @@ public:
     bool PollEvent(EngineEvent& out) override;
     void SetCancelArmed(bool armed) override;
 
-    void UpdateBindings(std::vector<Binding> bindings);
+    void UpdateBindings(std::vector<Binding> bindings) override;
     void SetTrackerOptions(const HotkeyTracker::Options& options);
-    void BeginLearnMode(const std::string& target_key = "hotkey_ptt");
+    void BeginLearnMode();
     bool TryTakeLearnedBinding(std::string& out);
-    bool TryTakeLearnedBinding(std::string& out_chord, std::string& out_target);
-    std::string PendingLearnTarget() const;
     bool HookInstalled() const;
 
-public:
+    // Defined in WindowsHotkeyListener.cpp (pImpl). Must be public: the .cpp
+    // defines Impl at namespace scope, which C++ only allows for public
+    // nested types (caught by the G3 zig type-check, 2026-12-19).
     struct Impl;
-    static Impl* instance();
 
 private:
     std::unique_ptr<Impl> impl_;

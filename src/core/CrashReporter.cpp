@@ -10,6 +10,11 @@
 #include <sstream>
 #include <vector>
 
+#ifndef _WIN32
+// P1-9 (audit M5): crash reports carry the log tail - user-private.
+#include <sys/stat.h>
+#endif
+
 namespace lwf {
 
 std::string CrashReporter::WriteCrashReport(const std::string& logs_dir,
@@ -25,7 +30,7 @@ std::string CrashReporter::WriteCrashReport(const std::string& logs_dir,
         (std::filesystem::path(logs_dir) / ("crash-" + std::to_string(now_ms) + ".txt")).string();
 
     std::ostringstream out;
-    out << "app: Echo flow " << AppVersion() << "\n";
+    out << "app: Local WisperFlow " << AppVersion() << "\n";
     out << "exception: " << exception_code << "\n";
     out << "fsm_state: " << fsm_state << "\n";
     if (!detail.empty()) {
@@ -38,6 +43,9 @@ std::string CrashReporter::WriteCrashReport(const std::string& logs_dir,
 
     std::ofstream file(path, std::ios::trunc);
     if (file.is_open()) {
+#ifndef _WIN32
+        ::chmod(path.c_str(), 0600);  // P1-9
+#endif
         file << out.str();
     }
     return path;

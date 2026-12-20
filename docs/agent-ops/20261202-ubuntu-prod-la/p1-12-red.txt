@@ -1,0 +1,7 @@
+P1-12 red run at HEAD (7e90695) - new tests in tests/test_linux_process.cpp:
+
+$ ./build/lwf_tests --test-case="*exits before consuming*"   # test 1
+exit=141 (141 = 128+SIGPIPE: the blocked-then-restored SIGPIPE from the EPIPE write kills the suite)
+
+$ ./build/lwf_tests --test-case="*full stdin pipe*"          # test 2
+exit=141 (same SIGPIPE death: the child <sleep 5> holds the pipe; the blocking write outlives it)

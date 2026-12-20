@@ -1,0 +1,46 @@
+Date: Tue Dec  1 21:14:02 UTC 2026
+HEAD: ed9f05c (P0-3) + P0-6 fix (working tree)
+
+=== G1 BUILD (-j2, warning count must be 0) ===
+[ 55%] Built target lwf-bench
+[ 82%] Built target lwf-cloud-bench
+[100%] Built target lwf_tests
+warning count: 0
+
+=== G2 CTEST ===
+
+100% tests passed out of 1
+
+Total Test time (real) =   3.39 sec
+
+=== new test cases (targeted run) ===
+===============================================================================
+[doctest] test cases:  4 |  4 passed | 0 failed | 251 skipped
+[doctest] assertions: 24 | 24 passed | 0 failed |
+[doctest] Status: SUCCESS!
+
+=== G4 HYGIENE ===
+hygiene: OK
+
+=== PRIVACY ===
+no-network: OK
+
+=== spin-bound sanity (uncommitted scratch /tmp/spincheck.c, 20 lines) ===
+A control reproducing the OLD loop shape (poll a POLLHUP fd, never drop it)
+does 1502 iterations in a fraction of the 2 s window (capped at 1502; a
+full 2 s window spins millions of times) - far above the test's <100
+iteration bound, so the bound genuinely separates the fixed loop (about 20
+steps: one 100 ms poll sleep per step) from the busy spin.
+
+=== scope notes ===
+- poll cadence kept at 100 ms (kPollTimeoutMs unchanged); rescan-when-empty
+  is rate-limited to once per 1000 ms (kEmptyRescanMs) and starts counting
+  from the moment the set empties, so a flapping device cannot churn opens.
+- the empty set sleeps via poll(nullptr, 0, 100) so the idle loop keeps the
+  original cadence instead of spinning.
+- the fd set is owned by EvdevDevicePoller for the lifetime of the worker
+  loop (it closes dead fds and the survivors at exit; Stop joins the worker
+  first, so no other thread touches the set).
+- real /dev/input unplug (T05) needs a physical keyboard or a hotplug
+  harness: stays pending in the test matrix; the pipe-based dead-fd cases
+  cover the poll-set lifecycle the audit flagged.

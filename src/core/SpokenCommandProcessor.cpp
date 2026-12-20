@@ -70,26 +70,6 @@ std::vector<std::string> SplitSegments(const std::string& text) {
     return segments;
 }
 
-bool WordEquals(const std::string& text, std::size_t begin, std::size_t end,
-                const std::string& phrase) {
-    if (end <= begin || end - begin != phrase.size()) {
-        return false;
-    }
-    for (std::size_t i = 0; i < phrase.size(); ++i) {
-        const unsigned char u = static_cast<unsigned char>(text[begin + i]);
-        if (u < 0x80) {
-            if (static_cast<char>(std::tolower(u)) != phrase[i]) {
-                return false;
-            }
-        } else {
-            if (text[begin + i] != phrase[i]) {
-                return false;
-            }
-        }
-    }
-    return true;
-}
-
 std::size_t WholeWordFind(const std::string& text, const std::string& phrase,
                           std::size_t from) {
     if (phrase.empty()) {

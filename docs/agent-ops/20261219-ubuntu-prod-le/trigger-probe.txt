@@ -1,0 +1,31 @@
+=== start daemon (headless) ===
+daemon pid: 13627
+Local WisperFlow 0.1.0
+daemon:   running (pid 13627)
+session:  headless
+=== trigger toggle ===
+ok: toggle queued
+rc=0
+=== trigger cancel ===
+ok: cancel queued
+rc=0
+=== trigger paste-last ===
+ok: paste-last queued
+rc=0
+=== trigger garbage command ===
+usage: local-wisper-flow --trigger toggle|cancel|paste-last
+rc=2 (usage expected)
+=== socket mode ===
+600 /tmp/tmp.aloJh3A78c/localwisperflow.sock
+=== shutdown ===
+daemon exit: 0
+socket after shutdown exists: no
+=== trigger with no daemon ===
+daemon not reachable (/tmp/tmp.aloJh3A78c/localwisperflow.sock): No such file or directory - is the daemon running? (local-wisper-flow --daemon)
+rc=1
+=== log lines ===
+2026-12-18 19:03:44 [INFO] single-instance: daemon lock acquired
+2026-12-18 19:03:44 [INFO] trigger socket listening at /tmp/tmp.aloJh3A78c/localwisperflow.sock (mode 0600)
+2026-12-18 19:03:46 [INFO] trigger: toggle -> start hands-free capture
+2026-12-18 19:03:46 [INFO] trigger: cancel
+2026-12-18 19:03:46 [INFO] trigger: paste-last

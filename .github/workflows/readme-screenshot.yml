@@ -1,4 +1,4 @@
-name: Capture EchoFlow desktop README screenshot
+name: Capture Local WisperFlow desktop README screenshot
 
 on:
   push:
@@ -10,7 +10,7 @@ permissions:
   contents: write
 
 concurrency:
-  group: echoflow-readme-screenshot
+  group: lwf-readme-screenshot
   cancel-in-progress: false
 
 jobs:
@@ -18,11 +18,11 @@ jobs:
     runs-on: windows-2022
     timeout-minutes: 180
     steps:
-      - uses: actions/checkout@11d5960a326750d5838078e36cf38b85af677262
+      - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
         with:
           fetch-depth: 0
       - name: Cache native dependencies
-        uses: actions/cache@0057852bfaa89a56745cba8c7296529d2fc39830
+        uses: actions/cache@55cc8345863c7cc4c66a329aec7e433d2d1c52a9 # v6.1.0
         with:
           path: |
             build/_deps
@@ -30,7 +30,7 @@ jobs:
             build/llama-install
             build/downloads
             _deps-cache
-          key: echoflow-screenshot-deps-${{ runner.os }}-${{ hashFiles('CMakeLists.txt', 'scripts/fetch_deps.ps1') }}
+          key: lwf-screenshot-deps-${{ runner.os }}-${{ hashFiles('CMakeLists.txt', 'scripts/fetch_deps.ps1') }}
       - name: Fetch pinned dependencies
         run: pwsh scripts/fetch_deps.ps1
       - name: Configure phase 1
@@ -45,7 +45,7 @@ jobs:
         run: |
           $ws = $env:GITHUB_WORKSPACE -replace '\\','/'
           cmake -S . -B build -G "Visual Studio 17 2022" -A x64 "-DGRPC_URL=file://$ws/_deps-cache/grpc-v1.71.0-full.tar.gz" "-DLLAMA_URL=file://$ws/_deps-cache/llama-b10603.tar.gz"
-      - name: Build EchoFlow desktop application
+      - name: Build Local WisperFlow desktop application
         run: cmake --build build --config Release -j 4
       - name: Launch and capture the actual Windows application window
         shell: pwsh
@@ -58,13 +58,13 @@ jobs:
           $block = @"
           ## Desktop application preview
 
-          This image is captured from the actual EchoFlow Windows desktop application built by this workflow. It shows the initial app window; voice capture and model-backed transcription require the user's microphone and model setup.
+          This image is captured from the actual Local WisperFlow Windows desktop application built by this workflow. It shows the initial app window; voice capture and model-backed transcription require the user's microphone and model setup.
 
-          ![EchoFlow Windows desktop application](docs/screenshots/echoflow-desktop.png)
+          ![Local WisperFlow Windows desktop application](docs/screenshots/lwf-desktop.png)
 
           "@
-          if (-not $content.Contains("docs/screenshots/echoflow-desktop.png")) {
-            $marker = "## Processing flow"
+          if (-not $content.Contains("docs/screenshots/lwf-desktop.png")) {
+            $marker = "## Documentation"
             if (-not $content.Contains($marker)) { throw "README insertion point missing" }
             $content = $content.Replace($marker, $block + $marker)
             [IO.File]::WriteAllText((Join-Path (Get-Location) $path), $content, [Text.UTF8Encoding]::new($false))
@@ -74,8 +74,8 @@ jobs:
         run: |
           git config user.name "github-actions[bot]"
           git config user.email "41898282+github-actions[bot]@users.noreply.github.com"
-          git add docs/screenshots/echoflow-desktop.png README.md
+          git add docs/screenshots/lwf-desktop.png README.md
           git diff --cached --quiet
           if ($LASTEXITCODE -eq 0) { exit 0 }
-          git commit -m "docs: add EchoFlow desktop screenshot"
+          git commit -m "docs: add Local WisperFlow desktop screenshot"
           git push

@@ -1,6 +1,6 @@
 # Distribution and update deployment
 
-EchoFlow is a Windows desktop application, not a hosted web service. Its deployment path is the Windows installer or portable ZIP attached to a GitHub Release.
+Local WisperFlow is a Windows desktop application, not a hosted web service. Its deployment path is the Windows installer or portable ZIP attached to a GitHub Release.
 
 ## Release channels
 

@@ -1,6 +1,6 @@
 param(
-    [string]$Executable = "build/Release/EchoFlow.exe",
-    [string]$Output = "docs/screenshots/echoflow-desktop.png"
+    [string]$Executable = "build/Release/LocalWisperFlow.exe",
+    [string]$Output = "docs/screenshots/lwf-desktop.png"
 )
 
 $ErrorActionPreference = "Stop"
@@ -41,7 +41,7 @@ public static class WindowCapture {
 "@
 
 $exePath = Join-Path (Get-Location) $Executable
-if (-not (Test-Path $exePath)) { throw "EchoFlow executable not found: $exePath" }
+if (-not (Test-Path $exePath)) { throw "Local WisperFlow executable not found: $exePath" }
 
 $process = Start-Process -FilePath $exePath -PassThru
 try {
@@ -50,11 +50,11 @@ try {
     while ((Get-Date) -lt $deadline) {
         Start-Sleep -Seconds 2
         $process.Refresh()
-        if ($process.HasExited) { throw "EchoFlow exited before opening its desktop window (exit code $($process.ExitCode))." }
+        if ($process.HasExited) { throw "Local WisperFlow exited before opening its desktop window (exit code $($process.ExitCode))." }
         $handle = $process.MainWindowHandle
         if ($handle -ne [IntPtr]::Zero) { break }
     }
-    if ($handle -eq [IntPtr]::Zero) { throw "Could not find the EchoFlow main window within 90 seconds." }
+    if ($handle -eq [IntPtr]::Zero) { throw "Could not find the Local WisperFlow main window within 90 seconds." }
 
     [WindowCapture]::ShowWindow($handle, 9) | Out-Null
     [WindowCapture]::SetForegroundWindow($handle) | Out-Null
@@ -65,7 +65,7 @@ try {
     [WindowCapture]::SaveWindow($handle, (Join-Path (Get-Location) $Output))
     $item = Get-Item $Output
     if ($item.Length -lt 10000) { throw "Captured image is unexpectedly small ($($item.Length) bytes)." }
-    Write-Host "[capture] Saved actual EchoFlow window: $($item.FullName) ($($item.Length) bytes)"
+    Write-Host "[capture] Saved actual Local WisperFlow window: $($item.FullName) ($($item.Length) bytes)"
 }
 finally {
     if ($process -and -not $process.HasExited) {

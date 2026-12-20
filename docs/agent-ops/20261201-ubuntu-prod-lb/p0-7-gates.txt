@@ -1,0 +1,78 @@
+Date: Tue Dec  1 21:19:16 UTC 2026
+HEAD: a57a77f (P0-6) + P0-7 fix (working tree)
+
+=== G1 BUILD (-j2, warning count must be 0) ===
+[ 57%] Built target lwf-cloud-bench
+[100%] Built target lwf_tests
+warning count: 0
+
+=== G2 CTEST ===
+
+100% tests passed out of 1
+
+Total Test time (real) =   3.34 sec
+
+=== new test cases (targeted run) ===
+===============================================================================
+[doctest] test cases:  4 |  4 passed | 0 failed | 255 skipped
+[doctest] assertions: 19 | 19 passed | 0 failed |
+[doctest] Status: SUCCESS!
+
+=== G4 HYGIENE ===
+hygiene: OK
+
+=== PRIVACY ===
+no-network: OK
+
+=== Xvfb kill probe (BEFORE at a57a77f vs AFTER with the fix) ===
+Procedure (fresh Xvfb :97 + light daemon per run; sandbox kills background
+processes between calls, so each run is one shell):
+
+BEFORE (HEAD a57a77f, fix stashed and rebuilt):
+  daemon starts and logs "daemon ready"; Xvfb killed with SIGTERM;
+  - daemon EXITS quickly (Xlib's default I/O handler: stderr-only
+    "X connection to :97 broken (explicit kill or server shutdown)." and
+    exit code 1)
+  - lwf.log: NO X-loss line of any kind (last line is still
+    "daemon ready: hold the hotkey and speak")
+  - x-io-error.txt: does not exist
+  => the audit H6 premise reproduced on this path as the SILENT variant:
+  exit(1) is indistinct and lwf.log says nothing. The 100%-CPU spin shape
+  (POLLERR/POLLHUP without POLLIN, loop never calls Xlib again) did NOT
+  reproduce on the Xvfb kill path (POLLIN arrives with the hangup, so Xlib
+  hits EOF and the default handler fires); that shape stays covered by the
+  pure classification test (dead -> ConnectionLost breaks the loop).
+
+AFTER (P0-7 fix):
+  daemon starts and logs "daemon ready"; Xvfb killed with SIGTERM;
+  - daemon exits within 100 ms
+  - exit code 86 (kXIoErrorExitCode: collides with neither 0/1/2, nor 127,
+    nor the 128+n signal range)
+  - lwf.log gains:
+    [ERROR] x11 hotkey: X connection lost (poll reported
+    POLLERR/POLLHUP/POLLNVAL); stopping the hotkey listener (auto-reconnect
+    is P2-11)
+  - x-io-error.txt (pre-opened, O_APPEND|O_CLOEXEC, next to lwf.log) gains:
+    x-io-error: the X server connection was lost; exiting with code 86 so
+    the supervisor restarts the daemon (auto-reconnect is P2-11)
+  => observable, logged, distinctive-exit death instead of the silent
+  exit(1). No SIGPIPE preemption observed on this libX11 (the installed
+  handler runs; exit 86 proves it).
+
+=== scope decisions (recorded per the card) ===
+- XInitThreads is called once (std::call_once) at the top of Start() and
+  DisplayAvailable() - the two Xlib entry points this file owns; in the
+  daemon path ProbeCapabilities -> DisplayAvailable runs before the
+  injector opens its first Display, so the init precedes all Xlib use.
+- The I/O error handler must not return (Xlib contract): it writes one
+  pre-rendered line with write(2) to the pre-opened marker fd (lwf::Log is
+  NOT async-signal-safe) and _exit(86)s. Full in-process reconnect with
+  backoff (FR-18: reconnect <=30 s, rebuild grabs) is scoped to P2-11 per
+  the plan; P0-7 delivers the observable, distinctive, logged death so
+  systemd/autostart restart is possible and diagnosable.
+- The listener poll loop treats POLLERR/POLLHUP/POLLNVAL as
+  fatal-but-logged: one lwf::Log::Error line, hook_installed cleared, clean
+  break; the cleanup's XSync then lands in Xlib's fatal path (handler ->
+  marker + exit 86), so the process never sits spinning on a dead fd.
+- T06 (display manager restart on a real session) stays pending in the
+  test matrix; this Xvfb probe is the closest automated evidence.

@@ -1,4 +1,4 @@
-# Lightweight gRPC inference server for Local Wisper Flow.
+# Lightweight gRPC inference server for Local WisperFlow.
 #
 # Layer-caching: requirements are installed BEFORE the source copy so
 # code edits do not invalidate the (heavy) pip layer.

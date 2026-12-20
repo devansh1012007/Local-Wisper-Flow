@@ -1,0 +1,71 @@
+// Setup flow tests (P2-1, FR-02): the skippable-choice parsing contract and
+// the hotkey/model menu mapping - Enter keeps the current value (resumable
+// re-runs), invalid input asks again, sizes come from the catalog rows.
+
+#include "cli/SetupFlow.h"
+
+#include <doctest/doctest.h>
+
+#include <string>
+#include <vector>
+
+TEST_CASE("parse choice: empty uses the default, bounds are enforced") {
+    CHECK(lwf::cli::setup::ParseChoice("", 1, 3).value() == 1);
+    CHECK(lwf::cli::setup::ParseChoice("", 2, 3).value() == 2);
+    CHECK(lwf::cli::setup::ParseChoice("1", 1, 3).value() == 1);
+    CHECK(lwf::cli::setup::ParseChoice("3", 1, 3).value() == 3);
+    CHECK_FALSE(lwf::cli::setup::ParseChoice("4", 1, 3).has_value());
+    CHECK_FALSE(lwf::cli::setup::ParseChoice("0", 1, 3).has_value());
+    CHECK_FALSE(lwf::cli::setup::ParseChoice("x", 1, 3).has_value());
+    CHECK_FALSE(lwf::cli::setup::ParseChoice("-1", 1, 3).has_value());
+}
+
+TEST_CASE("hotkey options map to X11 keysyms matching LinuxKeysym names") {
+    // XK_Alt_R / XK_Caps_Lock; the display names come from the keysym tables
+    // the daemon matches on.
+    CHECK(lwf::cli::setup::HotkeyKeysymFor(1) == 0xffea);
+    CHECK(lwf::cli::setup::HotkeyKeysymFor(2) == 0xffe5);
+    CHECK(lwf::cli::setup::HotkeyKeysymFor(3) == 0);
+    CHECK(lwf::cli::setup::HotkeyKeysymFor(99) == 0);
+}
+
+namespace {
+
+std::vector<lwf::cli::model::Row> TwoRows() {
+    std::vector<lwf::cli::model::Row> rows;
+    lwf::cli::model::Row a;
+    a.name = "ggml-base.en.bin";
+    a.size_bytes = 147964211ull;  // 141 MiB
+    a.sha256 = "pin";
+    rows.push_back(a);
+    lwf::cli::model::Row b;
+    b.name = "ggml-small.bin";
+    b.size_bytes = 487601967ull;  // 465 MiB
+    b.sha256 = "pin2";
+    b.installed = true;
+    rows.push_back(b);
+    return rows;
+}
+
+}  // namespace
+
+TEST_CASE("model menu lists catalog names with catalog sizes and a skip option") {
+    const auto lines = lwf::cli::setup::ModelMenu(TwoRows());
+    REQUIRE(lines.size() == 3);
+    CHECK(lines[0].find("1) ggml-base.en.bin (141 MiB)") == 0);
+    CHECK(lines[1].find("2) ggml-small.bin (465 MiB)") == 0);
+    CHECK(lines[1].find("(already installed)") != std::string::npos);
+    CHECK(lines[2].find("9) Skip for now") != std::string::npos);
+    // sizes come from the catalog rows, never hard-coded (FR-02 rule)
+    CHECK(lines[0].find("147964211") == std::string::npos);
+}
+
+TEST_CASE("model choice: default 1, explicit skip, invalid asks again") {
+    const auto rows = TwoRows();
+    CHECK(lwf::cli::setup::ModelChoiceIndex("", rows) == 0);
+    CHECK(lwf::cli::setup::ModelChoiceIndex("2", rows) == 1);
+    CHECK(lwf::cli::setup::ModelChoiceIndex("9", rows) == -1);
+    CHECK(lwf::cli::setup::ModelChoiceIndex("3", rows) == -2);
+    CHECK(lwf::cli::setup::ModelChoiceIndex("banana", rows) == -2);
+    CHECK(lwf::cli::setup::ModelChoiceIndex("0", rows) == -2);
+}

@@ -1,0 +1,74 @@
+#!/bin/bash
+# G3: zig type-check of the Windows-only adapter TUs (AGENTS.md gate ledger).
+#
+# Scope: the WIN32-only TUs that need no vendor closure (no grpc/whisper/
+# llama/imgui headers) - WindowsDownloader, WindowsHotkeyListener,
+# WindowsTextInjector, WindowsTray, WindowsClipboardInjector (un-wired
+# orphan, checked anyway), FileDialogs, WindowStyles, WindowsHttpClient.
+# The studio GUI tree and main.cpp's _WIN32 branch stay G3-red pending the
+# KINK-10 decision (docs/QUESTIONS.md #12; the GUI consumes core APIs the
+# Ubuntu port reworked away, and main.cpp needs the vendor closure).
+#
+# zig resolution order:
+#   1. $ZIG (if set)             2. zig on PATH
+#   3. python3 -m ziglang        (pip install ziglang; 0.17.1 verified)
+#
+# Verdict rules (as in the 2026-12-19 kink-2 evidence):
+#   PASS - zero errors from the checked TU (warnings also counted; the
+#          adapter layer is warning-free - keep it that way)
+#   FAIL - any "error:" attributed to a src/ path
+# zig's bundled mingw-w64 libc noise (paths under ziglang/lib) is not a
+# verdict. We use `-c -o /dev/null` (full compile, no link) because zig's
+# clang shim does not honor -fsyntax-only; a link would die in the CRT
+# assembly and is not what G3 measures.
+set -u
+
+ZIG_BIN="${ZIG:-}"
+if [ -z "$ZIG_BIN" ]; then
+  if command -v zig >/dev/null 2>&1; then
+    ZIG_BIN="zig"
+  elif python3 -c "import ziglang" >/dev/null 2>&1; then
+    ZIG_BIN="python3 -m ziglang"
+  else
+    echo "G3: no zig found. Either install one on PATH, set \$ZIG, or:" >&2
+    echo "     pip install ziglang" >&2
+    exit 2
+  fi
+fi
+
+FLAGS=(-c -o /dev/null -std=c++17 -target x86_64-windows-gnu
+       -DWINVER=0x0A00 -D_WIN32_WINNT=0x0A00
+       -DNOMINMAX -D_USE_MATH_DEFINES -Isrc)
+
+FILES=(
+    src/os/WindowsDownloader.cpp
+    src/os/WindowsHotkeyListener.cpp
+    src/os/WindowsTextInjector.cpp
+    src/os/WindowsTray.cpp
+    src/os/WindowsClipboardInjector.cpp
+    src/os/FileDialogs.cpp
+    src/os/WindowStyles.cpp
+    src/stt/cloud/WindowsHttpClient.cpp
+)
+
+fail=0
+for f in "${FILES[@]}"; do
+    err_file=$(mktemp)
+    $ZIG_BIN c++ "${FLAGS[@]}" "$f" 2> "$err_file"
+    rc=$?
+    our_errors=$(grep -cE "^src/.*error:" "$err_file" || true)
+    our_warns=$(grep -cE "^src/.*warning:" "$err_file" || true)
+    if [ "$rc" -ne 0 ] || [ "$our_errors" -gt 0 ]; then
+        echo "G3-FAIL: $f (tu errors=$our_errors, tu warnings=$our_warns, rc=$rc)"
+        grep -E "^src/" "$err_file" | grep 'error:' | head -10
+        fail=1
+    else
+        echo "G3-PASS: $f (errors=0, warnings=$our_warns)"
+    fi
+    rm -f "$err_file"
+done
+
+if [ "$fail" -eq 0 ]; then
+    echo "G3: all 8 Windows-only adapter TUs compile clean (x86_64-windows-gnu)"
+fi
+exit "$fail"

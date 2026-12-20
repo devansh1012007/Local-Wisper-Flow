@@ -12,6 +12,7 @@ namespace {
 
 constexpr std::int64_t kSampleRate = 16000;
 constexpr std::size_t kStateElements = 256;
+constexpr std::size_t kContextSamples = 64;  // v5/v6: 64-sample trailing context at 16 kHz
 
 constexpr const char* kInputNames[] = {"input", "state", "sr"};
 constexpr const char* kOutputNames[] = {"output", "stateN"};
@@ -51,6 +52,14 @@ struct SileroVadProvider::Impl {
     Ort::Env env;
     Ort::Session session{nullptr};
     std::vector<float> state = std::vector<float>(kStateElements, 0.0f);
+    // Silero v5/v6 ONNX contract (silero-vad OnnxWrapper, verified against the
+    // pypi wheel byte-identical to our v6.3 tag pin, 2026-12-19): every call
+    // feeds context_size trailing samples of the PREVIOUS input prepended to
+    // the current chunk - 64 samples at 16 kHz, so the input tensor is
+    // [1, 512 + 64] = [1, 576]. Without the context the model scores real
+    // speech at ~0.03 (silence level) and the VAD never fires - the full-gate
+    // vad-selftest run caught this (see kink7 evidence).
+    std::vector<float> context = std::vector<float>(kContextSamples, 0.0f);
 
     explicit Impl(const std::string& model_path)
         : env(ORT_LOGGING_LEVEL_WARNING, "LocalWisperFlow") {
@@ -96,10 +105,16 @@ bool SileroVadProvider::IsSpeech(const std::vector<float>& audio_chunk) {
 
     Ort::MemoryInfo memory = Ort::MemoryInfo::CreateCpu(OrtArenaAllocator, OrtMemTypeDefault);
 
-    const std::int64_t input_shape[] = {1, static_cast<std::int64_t>(audio_chunk.size())};
+    // v5/v6 contract: [64 context samples][512 chunk samples] = [1, 576].
+    std::vector<float> model_input;
+    model_input.reserve(kContextSamples + audio_chunk.size());
+    model_input.insert(model_input.end(), impl_->context.begin(), impl_->context.end());
+    model_input.insert(model_input.end(), audio_chunk.begin(), audio_chunk.end());
+
+    const std::int64_t input_shape[] = {1, static_cast<std::int64_t>(model_input.size())};
     Ort::Value input_tensor =
-        Ort::Value::CreateTensor<float>(memory, const_cast<float*>(audio_chunk.data()),
-                                        audio_chunk.size(), input_shape, 2);
+        Ort::Value::CreateTensor<float>(memory, model_input.data(), model_input.size(),
+                                        input_shape, 2);
 
     const std::int64_t state_shape[] = {2, 1, 128};
     Ort::Value state_tensor = Ort::Value::CreateTensor<float>(
@@ -125,6 +140,11 @@ bool SileroVadProvider::IsSpeech(const std::vector<float>& audio_chunk) {
 
     std::memcpy(impl_->state.data(), outputs[1].GetTensorData<float>(),
                 kStateElements * sizeof(float));
+    // context becomes the trailing 64 samples of the input we just fed
+    // (OnnxWrapper: self._context = x[..., -context_size:])
+    std::memcpy(impl_->context.data(),
+                model_input.data() + model_input.size() - kContextSamples,
+                kContextSamples * sizeof(float));
 
     return outputs[0].GetTensorData<float>()[0] > threshold_;
 }

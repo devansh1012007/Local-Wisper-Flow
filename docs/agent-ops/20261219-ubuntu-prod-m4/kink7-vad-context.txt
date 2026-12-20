@@ -1,0 +1,44 @@
+=== kink 7: Silero VAD never fired - missing v5/v6 context window (2026-12-19) ===
+
+DISCOVERY: the full-gates re-run at the final head built vad-selftest for
+the first time with ONNX Runtime present (kink 1 unblocked the download;
+M4's earlier full-build ran without third_party/onnxruntime and the target
+was skipped - UP-N8's own note: "the ONNX-present registration path itself
+was not executed on this box").
+
+BEFORE (src/vad/SileroVadProvider.cpp at 554449c):
+  [selftest] random noise detected as speech: 0/10
+  [selftest] pure sine detected as speech (informational): 0/10
+  [selftest] real speech (jfk.wav): 0/343 chunks (0.0%)
+  [selftest] FAIL
+
+PROBE (scripts/vad_probe2.cpp / vad_probe3.cpp, onnxruntime C++):
+- output "output" is [1,1] (the speech probability) - reading element 0 is right
+- state [2,1,128] feedback correct
+- feeding 512-sample chunks WITHOUT context scores real speech at ~0.03
+  (silence level) in streaming, batch [343,512] and 15360-sample single-chunk
+  modes alike => the model expects MORE than the raw chunk
+
+ROOT CAUSE: silero v5/v6's ONNX contract (reference OnnxWrapper in the
+silero-vad pypi wheel - its bundled silero_vad.onnx is byte-identical to our
+v6.3 tag pin, sha256 f6f4407b...e09b31, so the pin is correct) prepends the
+trailing 64 samples of the previous input as context:
+    x = torch.cat([self._context, x], dim=1)   # [1, 512+64] at 16 kHz
+    ...
+    self._context = x[..., -context_size:]     # context_size = 64 @ 16k
+The provider was written against the v4 shape (512 raw) and never fired.
+
+FIX: SileroVadProvider::IsSpeech now builds [64 context][512 chunk] = [1,576],
+feeds it, copies stateN -> state, and rolls the context window from the tail
+of the input it just fed. kContextSamples = 64.
+
+AFTER (rebuild at the same head, models from the pinned URLs):
+  [selftest] random noise detected as speech: 0/10
+  [selftest] pure sine detected as speech (informational): 0/10
+  [selftest] real speech (jfk.wav): 220/343 chunks (64.1% of file flagged)
+  [selftest] PASS
+
+BLAST RADIUS: the daemon's full build (LWF_HAVE_VAD) uses Silero for silence
+gating - before this fix every dictation segment looked like silence and the
+gate never admitted speech; the degraded (no-ONNX) path was unaffected.
+models/jfk.wav = whisper.cpp v1.9.3 vendored sample (build-full/_deps copy).
