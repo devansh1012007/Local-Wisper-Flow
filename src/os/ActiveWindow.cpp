@@ -18,13 +18,6 @@
 
 namespace {
 
-std::string ToLower(std::string text) {
-    for (char& c : text) {
-        c = static_cast<char>(tolower(static_cast<unsigned char>(c)));
-    }
-    return text;
-}
-
 }
 
 #ifdef _WIN32

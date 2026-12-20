@@ -450,23 +450,23 @@ void LinuxHotkeyListener::RunLoop() {
             if (impl_->bindings_swapped.exchange(false)) {
                 impl_->synthesis.OnChordReset();
             }
-            std::vector<HotkeyGrab> grabs;
+            std::vector<HotkeyGrab> fresh_grabs;
             {
                 std::lock_guard<std::mutex> lock(impl_->state_mutex);
-                grabs = ComputeGrabs(display, impl_->bindings, impl_->cancel_armed.load());
+                fresh_grabs = ComputeGrabs(display, impl_->bindings, impl_->cancel_armed.load());
             }
             for (const HotkeyGrab& grab : impl_->grabs) {
                 XUngrabKey(display, grab.keycode, grab.modifiers, impl_->root);
             }
             g_grab_errors = X11ErrorState{};
             int (*previous)(Display*, XErrorEvent*) = XSetErrorHandler(&GrabErrorHandler);
-            for (const HotkeyGrab& grab : grabs) {
+            for (const HotkeyGrab& grab : fresh_grabs) {
                 XGrabKey(display, grab.keycode, grab.modifiers, impl_->root, False,
                          GrabModeAsync, GrabModeAsync);
             }
             XSync(display, False);
             XSetErrorHandler(previous);
-            impl_->grabs = grabs;
+            impl_->grabs = fresh_grabs;
             if (g_grab_errors.bad_access) {
                 lwf::Log::Error("hotkey re-grab hit BadAccess; a chord is owned by "
                                 "another application and stays inactive");
@@ -566,7 +566,8 @@ void LinuxHotkeyListener::HandlePendingEvents(void* display_ptr) {
         if (event.type != KeyPress && event.type != KeyRelease) {
             continue;
         }
-        const std::uint32_t keysym = XLookupKeysym(&event.xkey, 0);
+        const std::uint32_t keysym =
+            static_cast<std::uint32_t>(XLookupKeysym(&event.xkey, 0));
         const std::uint32_t vk = KeysymToCoreVk(keysym);
 
         if (impl_->learn_active) {

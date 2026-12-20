@@ -25,7 +25,9 @@ namespace {
 
 constexpr int kToolTimeoutMs = 2000;
 
-std::uint32_t DecodeUtf8(const std::string& text, std::size_t& index) {
+// [[maybe_unused]]: only called from the LWF_HAVE_XTST injection path - the
+// non-XTST build would otherwise flag it unused (analyzer sweep 2026-12-20).
+[[maybe_unused]] std::uint32_t DecodeUtf8(const std::string& text, std::size_t& index) {
     const unsigned char first = static_cast<unsigned char>(text[index]);
     std::size_t length = 1;
     if ((first & 0x80u) == 0x00u) {

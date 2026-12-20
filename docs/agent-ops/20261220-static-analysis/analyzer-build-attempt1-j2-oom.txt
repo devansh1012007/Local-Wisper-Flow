@@ -1,0 +1,1125 @@
+[  0%] Building CXX object CMakeFiles/lwf_core.dir/src/core/AppContextResolver.cpp.o
+[  1%] Building CXX object CMakeFiles/lwf_core.dir/src/core/AudioGain.cpp.o
+/home/z/my-project/lwf-wt-sa/src/core/AudioGain.cpp: In function ‘std::vector<float> AudioGain::NormalizeLoudness(const std::vector<float>&, bool, double)’:
+/home/z/my-project/lwf-wt-sa/src/core/AudioGain.cpp:21:16: warning: use of uninitialized value ‘<unknown>’ [CWE-457] [-Wanalyzer-use-of-uninitialized-value]
+   21 |         return pcm;
+      |                ^~~
+  ‘std::vector<float> AudioGain::NormalizeLoudness(const std::vector<float>&, bool, double)’: events 1-3
+    |
+    |   18 | std::vector<float> NormalizeLoudness(const std::vector<float>& pcm, bool enabled,
+    |      | ^~~
+    |      | |
+    |      | (1) region created on stack here
+    |      | (2) capacity: 8 bytes
+    |......
+    |   21 |         return pcm;
+    |      |                ~~~
+    |      |                |
+    |      |                (3) use of uninitialized value ‘<unknown>’ here
+    |
+/home/z/my-project/lwf-wt-sa/src/core/AudioGain.cpp:24:16: warning: use of uninitialized value ‘<unknown>’ [CWE-457] [-Wanalyzer-use-of-uninitialized-value]
+   24 |         return pcm;
+      |                ^~~
+  ‘std::vector<float> AudioGain::NormalizeLoudness(const std::vector<float>&, bool, double)’: events 1-3
+    |
+    |   18 | std::vector<float> NormalizeLoudness(const std::vector<float>& pcm, bool enabled,
+    |      | ^~~
+    |      | |
+    |      | (1) region created on stack here
+    |      | (2) capacity: 8 bytes
+    |......
+    |   24 |         return pcm;
+    |      |                ~~~
+    |      |                |
+    |      |                (3) use of uninitialized value ‘<unknown>’ here
+    |
+/home/z/my-project/lwf-wt-sa/src/core/AudioGain.cpp:35:16: warning: use of uninitialized value ‘<unknown>’ [CWE-457] [-Wanalyzer-use-of-uninitialized-value]
+   35 |         return pcm;
+      |                ^~~
+  ‘std::vector<float> AudioGain::NormalizeLoudness(const std::vector<float>&, bool, double)’: events 1-3
+    |
+    |   18 | std::vector<float> NormalizeLoudness(const std::vector<float>& pcm, bool enabled,
+    |      | ^~~
+    |      | |
+    |      | (1) region created on stack here
+    |      | (2) capacity: 8 bytes
+    |......
+    |   35 |         return pcm;
+    |      |                ~~~
+    |      |                |
+    |      |                (3) use of uninitialized value ‘<unknown>’ here
+    |
+[  2%] Building CXX object CMakeFiles/lwf_core.dir/src/core/CommandModeController.cpp.o
+/home/z/my-project/lwf-wt-sa/src/core/AppContextResolver.cpp: In member function ‘bool AppContextResolver::Load(const std::string&)’:
+/home/z/my-project/lwf-wt-sa/src/core/AppContextResolver.cpp:120:54: warning: missing initializer for member ‘AppProfile::prompt_addendum’ [-Wmissing-field-initializers]
+  120 |         profiles_["default"] = AppProfile{("default")};
+      |                                                      ^
+/home/z/my-project/lwf-wt-sa/src/core/AppContextResolver.cpp: In member function ‘void AppContextResolver::UseBuiltInProfiles()’:
+/home/z/my-project/lwf-wt-sa/src/core/AppContextResolver.cpp:146:48: warning: missing initializer for member ‘AppProfile::prompt_addendum’ [-Wmissing-field-initializers]
+  146 |     profiles_["default"] = AppProfile{"default"};
+      |                                                ^
+In function ‘std::__exception_ptr::exception_ptr std::make_exception_ptr(_Ex) [with _Ex = future_error]’:
+cc1plus: warning: use of uninitialized value ‘<unknown>’ [CWE-457] [-Wanalyzer-use-of-uninitialized-value]
+  ‘std::__exception_ptr::exception_ptr std::make_exception_ptr(_Ex) [with _Ex = future_error]’: events 1-2
+    |
+    |/usr/include/c++/14/bits/exception_ptr.h:78:3:
+    |   78 |   exception_ptr make_exception_ptr(_Ex) _GLIBCXX_USE_NOEXCEPT;
+    |      |   ^~~~~~~~~~~~~
+    |      |   |
+    |      |   (1) region created on stack here
+    |      |   (2) capacity: 8 bytes
+    |
+  ‘std::__exception_ptr::exception_ptr std::make_exception_ptr(_Ex) [with _Ex = future_error]’: event 3
+    |
+    |cc1plus:
+    | (3): use of uninitialized value ‘[01m[K<unknown>[m[K’ here
+    |
+In function ‘std::string {anonymous}::TrimCopy(const std::string&)’:
+cc1plus: warning: use of uninitialized value ‘<unknown>’ [CWE-457] [-Wanalyzer-use-of-uninitialized-value]
+  ‘std::string {anonymous}::TrimCopy(const std::string&)’: events 1-2
+    |
+    |/home/z/my-project/lwf-wt-sa/src/core/CommandModeController.cpp:38:1:
+    |   38 | std::string TrimCopy(const std::string& text) {
+    |      | ^~~
+    |      | |
+    |      | (1) region created on stack here
+    |      | (2) capacity: 8 bytes
+    |
+  ‘std::string {anonymous}::TrimCopy(const std::string&)’: event 3
+    |
+    |cc1plus:
+    | (3): use of uninitialized value ‘[01m[K<unknown>[m[K’ here
+    |
+cc1plus: warning: use of uninitialized value ‘<unknown>’ [CWE-457] [-Wanalyzer-use-of-uninitialized-value]
+  ‘bool CommandModeController::BeginSelection()’: events 1-2
+    |
+    |   60 | bool CommandModeController::BeginSelection() {
+    |      |      ^~~~~~~~~~~~~~~~~~~~~
+    |      |      |
+    |      |      (1) entry to ‘CommandModeController::BeginSelection’
+    |......
+    |   65 |     if (!pending_selection_.has_value() || TrimCopy(*pending_selection_).empty()) {
+    |      |                                            ~~~~~~~~~~~~~~~~~~~~~~~~~~~~~
+    |      |                                                    |
+    |      |                                                    (2) calling ‘{anonymous}::TrimCopy’ from ‘CommandModeController::BeginSelection’
+    |
+    +--> ‘std::string {anonymous}::TrimCopy(const std::string&)’: events 3-5
+           |
+           |   38 | std::string TrimCopy(const std::string& text) {
+           |      | ~~~         ^~~~~~~~
+           |      | |           |
+           |      | |           (3) entry to ‘{anonymous}::TrimCopy’
+           |      | (4) region created on stack here
+           |      | (5) capacity: 8 bytes
+           |
+         ‘std::string {anonymous}::TrimCopy(const std::string&)’: event 6
+           |
+           |cc1plus:
+           | (6): use of uninitialized value ‘[01m[K<unknown>[m[K’ here
+           |
+In function ‘std::__exception_ptr::exception_ptr std::make_exception_ptr(_Ex) [with _Ex = future_error]’:
+cc1plus: warning: use of uninitialized value ‘<unknown>’ [CWE-457] [-Wanalyzer-use-of-uninitialized-value]
+  ‘void std::__future_base::_State_baseV2::_M_break_promise(_Ptr_type)’: events 1-2
+    |
+    |/usr/include/c++/14/future:467:7:
+    |  467 |       _M_break_promise(_Ptr_type __res)
+    |      |       ^~~~~~~~~~~~~~~~
+    |      |       |
+    |      |       (1) entry to ‘std::__future_base::_State_baseV2::_M_break_promise’
+    |......
+    |  472 |               make_exception_ptr(future_error(future_errc::broken_promise));
+    |      |               ~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~
+    |      |                                 |
+    |      |                                 (2) calling ‘std::make_exception_ptr<future_error>’ from ‘std::__future_base::_State_baseV2::_M_break_promise’
+    |
+    +--> ‘std::__exception_ptr::exception_ptr std::make_exception_ptr(_Ex) [with _Ex = future_error]’: events 3-5
+           |
+           |/usr/include/c++/14/bits/exception_ptr.h:248:5:
+           |   78 |   exception_ptr make_exception_ptr(_Ex) _GLIBCXX_USE_NOEXCEPT;
+           |      |   ~~~~~~~~~~~~~
+           |      |   |
+           |      |   (4) region created on stack here
+           |      |   (5) capacity: 8 bytes
+           |......
+           |  248 |     make_exception_ptr(_Ex __ex) _GLIBCXX_USE_NOEXCEPT
+           |      |     ^~~~~~~~~~~~~~~~~~
+           |      |     |
+           |      |     (3) entry to ‘std::make_exception_ptr<future_error>’
+           |
+         ‘std::__exception_ptr::exception_ptr std::make_exception_ptr(_Ex) [with _Ex = future_error]’: event 6
+           |
+           |cc1plus:
+           | (6): use of uninitialized value ‘[01m[K<unknown>[m[K’ here
+           |
+cc1plus: warning: use of uninitialized value ‘<unknown>’ [CWE-457] [-Wanalyzer-use-of-uninitialized-value]
+  ‘std::packaged_task<_Res(_ArgTypes ...)>::~packaged_task() [with _Res = std::__cxx11::basic_string<char>; _ArgTypes = {}]’: events 1-2
+    |
+    |/usr/include/c++/14/future:1597:7:
+    | 1597 |       ~packaged_task()
+    |      |       ^
+    |      |       |
+    |      |       (1) entry to ‘std::packaged_task<std::__cxx11::basic_string<char>()>::~packaged_task’
+    |......
+    | 1600 |           _M_state->_M_break_promise(std::move(_M_state->_M_result));
+    |      |           ~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~
+    |      |                                     |
+    |      |                                     (2) calling ‘std::__future_base::_State_baseV2::_M_break_promise’ from ‘std::packaged_task<std::__cxx11::basic_string<char>()>::~packaged_task’
+    |
+    +--> ‘void std::__future_base::_State_baseV2::_M_break_promise(_Ptr_type)’: events 3-4
+           |
+           |  467 |       _M_break_promise(_Ptr_type __res)
+           |      |       ^~~~~~~~~~~~~~~~
+           |      |       |
+           |      |       (3) entry to ‘std::__future_base::_State_baseV2::_M_break_promise’
+           |......
+           |  472 |               make_exception_ptr(future_error(future_errc::broken_promise));
+           |      |               ~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~
+           |      |                                 |
+           |      |                                 (4) calling ‘std::make_exception_ptr<future_error>’ from ‘std::__future_base::_State_baseV2::_M_break_promise’
+           |
+           +--> ‘std::__exception_ptr::exception_ptr std::make_exception_ptr(_Ex) [with _Ex = future_error]’: events 5-7
+                  |
+                  |/usr/include/c++/14/bits/exception_ptr.h:248:5:
+                  |   78 |   exception_ptr make_exception_ptr(_Ex) _GLIBCXX_USE_NOEXCEPT;
+                  |      |   ~~~~~~~~~~~~~
+                  |      |   |
+                  |      |   (6) region created on stack here
+                  |      |   (7) capacity: 8 bytes
+                  |......
+                  |  248 |     make_exception_ptr(_Ex __ex) _GLIBCXX_USE_NOEXCEPT
+                  |      |     ^~~~~~~~~~~~~~~~~~
+                  |      |     |
+                  |      |     (5) entry to ‘std::make_exception_ptr<future_error>’
+                  |
+                ‘std::__exception_ptr::exception_ptr std::make_exception_ptr(_Ex) [with _Ex = future_error]’: event 8
+                  |
+                  |cc1plus:
+                  | (8): use of uninitialized value ‘[01m[K<unknown>[m[K’ here
+                  |
+cc1plus: warning: use of uninitialized value ‘<unknown>’ [CWE-457] [-Wanalyzer-use-of-uninitialized-value]
+  ‘void std::_Sp_counted_ptr_inplace<_Tp, _Alloc, _Lp>::_M_dispose() [with _Tp = std::packaged_task<std::__cxx11::basic_string<char>()>; _Alloc = std::allocator<void>; __gnu_cxx::_Lock_policy _Lp = __gnu_cxx::_S_atomic]’: events 1-2
+    |
+    |/usr/include/c++/14/bits/shared_ptr_base.h:614:7:
+    |  614 |       _M_dispose() noexcept
+    |      |       ^~~~~~~~~~
+    |      |       |
+    |      |       (1) entry to ‘std::_Sp_counted_ptr_inplace<std::packaged_task<std::__cxx11::basic_string<char>()>, std::allocator<void>, __gnu_cxx::_S_atomic>::_M_dispose’
+    |  615 |       {
+    |  616 |         allocator_traits<_Alloc>::destroy(_M_impl._M_alloc(), _M_ptr());
+    |      |                                          ~
+    |      |                                          |
+    |      |                                          (2) inlined call to ‘std::allocator_traits<std::allocator<void> >::destroy<std::packaged_task<std::__cxx11::basic_string<char>()> >’ from ‘std::_Sp_counted_ptr_inplace<std::packaged_task<std::__cxx11::basic_string<char>()>, std::allocator<void>, __gnu_cxx::_S_atomic>::_M_dispose’
+    |
+    +--> ‘static void std::allocator_traits<std::allocator<void> >::destroy(allocator_type&, _Up*) [with _Up = std::packaged_task<std::__cxx11::basic_string<char>()>]’: event 3
+           |
+           |/usr/include/c++/14/bits/alloc_traits.h:720:24:
+           |  720 |         { std::_Destroy(__p); }
+           |      |                        ^
+           |      |                        |
+           |      |                        (3) inlined call to ‘std::_Destroy<packaged_task<__cxx11::basic_string<char>()> >’ from ‘std::allocator_traits<std::allocator<void> >::destroy<std::packaged_task<std::__cxx11::basic_string<char>()> >’
+           |
+           +--> ‘constexpr void std::_Destroy(_Tp*) [with _Tp = packaged_task<__cxx11::basic_string<char>()>]’: event 4
+                  |
+                  |/usr/include/c++/14/bits/stl_construct.h:151:22:
+                  |  151 |       __pointer->~_Tp();
+                  |      |       ~~~~~~~~~~~~~~~^~
+                  |      |                      |
+                  |      |                      (4) calling ‘std::packaged_task<std::__cxx11::basic_string<char>()>::~packaged_task’ from ‘std::_Sp_counted_ptr_inplace<std::packaged_task<std::__cxx11::basic_string<char>()>, std::allocator<void>, __gnu_cxx::_S_atomic>::_M_dispose’
+                  |
+           <------+
+           |
+         ‘std::packaged_task<_Res(_ArgTypes ...)>::~packaged_task() [with _Res = std::__cxx11::basic_string<char>; _ArgTypes = {}]’: events 5-6
+           |
+           |/usr/include/c++/14/future:1597:7:
+           | 1597 |       ~packaged_task()
+           |      |       ^
+           |      |       |
+           |      |       (5) entry to ‘std::packaged_task<std::__cxx11::basic_string<char>()>::~packaged_task’
+           |......
+           | 1600 |           _M_state->_M_break_promise(std::move(_M_state->_M_result));
+           |      |           ~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~
+           |      |                                     |
+           |      |                                     (6) calling ‘std::__future_base::_State_baseV2::_M_break_promise’ from ‘std::packaged_task<std::__cxx11::basic_string<char>()>::~packaged_task’
+           |
+           +--> ‘void std::__future_base::_State_baseV2::_M_break_promise(_Ptr_type)’: events 7-8
+                  |
+                  |  467 |       _M_break_promise(_Ptr_type __res)
+                  |      |       ^~~~~~~~~~~~~~~~
+                  |      |       |
+                  |      |       (7) entry to ‘std::__future_base::_State_baseV2::_M_break_promise’
+                  |......
+                  |  472 |               make_exception_ptr(future_error(future_errc::broken_promise));
+                  |      |               ~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~
+                  |      |                                 |
+                  |      |                                 (8) calling ‘std::make_exception_ptr<future_error>’ from ‘std::__future_base::_State_baseV2::_M_break_promise’
+                  |
+                  +--> ‘std::__exception_ptr::exception_ptr std::make_exception_ptr(_Ex) [with _Ex = future_error]’: events 9-11
+                         |
+                         |/usr/include/c++/14/bits/exception_ptr.h:248:5:
+                         |   78 |   exception_ptr make_exception_ptr(_Ex) _GLIBCXX_USE_NOEXCEPT;
+                         |      |   ~~~~~~~~~~~~~
+                         |      |   |
+                         |      |   (10) region created on stack here
+                         |      |   (11) capacity: 8 bytes
+                         |......
+                         |  248 |     make_exception_ptr(_Ex __ex) _GLIBCXX_USE_NOEXCEPT
+                         |      |     ^~~~~~~~~~~~~~~~~~
+                         |      |     |
+                         |      |     (9) entry to ‘std::make_exception_ptr<future_error>’
+                         |
+                       ‘std::__exception_ptr::exception_ptr std::make_exception_ptr(_Ex) [with _Ex = future_error]’: event 12
+                         |
+                         |cc1plus:
+                         | (12): use of uninitialized value ‘[01m[K<unknown>[m[K’ here
+                         |
+In file included from /home/z/my-project/lwf-wt-sa/src/core/CommandModeController.cpp:1:
+In constructor ‘CommandModeController::Result::Result()’,
+    inlined from ‘CommandModeController::Result CommandModeController::Run(const std::string&, int)’ at /home/z/my-project/lwf-wt-sa/src/core/CommandModeController.cpp:75:12:
+/home/z/my-project/lwf-wt-sa/src/core/CommandModeController.h:18:12: warning: use of uninitialized value ‘<unknown>’ [CWE-457] [-Wanalyzer-use-of-uninitialized-value]
+   18 |     struct Result {
+      |            ^~~~~~
+  ‘CommandModeController::Result CommandModeController::Run(const std::string&, int)’: events 1-3
+    |
+    |/home/z/my-project/lwf-wt-sa/src/core/CommandModeController.cpp:73:1:
+    |   73 | CommandModeController::Result CommandModeController::Run(const std::string& instruction,
+    |      | ^~~~~~~~~~~~~~~~~~~~~
+    |      | |
+    |      | (1) region created on stack here
+    |      | (2) capacity: 8 bytes
+    |   74 |                                                          int timeout_ms) {
+    |   75 |     Result result;
+    |      |            ~
+    |      |            |
+    |      |            (3) inlined call to ‘CommandModeController::Result::Result’ from ‘CommandModeController::Run’
+    |
+    +--> ‘CommandModeController::Result::Result()’: event 4
+           |
+           |/home/z/my-project/lwf-wt-sa/src/core/CommandModeController.h:18:12:
+           |   18 |     struct Result {
+           |      |            ^~~~~~
+           |      |            |
+           |      |            (4) use of uninitialized value ‘<unknown>’ here
+           |
+/home/z/my-project/lwf-wt-sa/src/core/CommandModeController.cpp: In function ‘std::string {anonymous}::TrimCopy(const std::string&)’:
+/home/z/my-project/lwf-wt-sa/src/core/CommandModeController.cpp:44:46: warning: use of uninitialized value ‘<unknown>’ [CWE-457] [-Wanalyzer-use-of-uninitialized-value]
+   44 |     return text.substr(begin, end - begin + 1);
+      |                                              ^
+  ‘std::string {anonymous}::TrimCopy(const std::string&)’: events 1-3
+    |
+    |   38 | std::string TrimCopy(const std::string& text) {
+    |      | ^~~
+    |      | |
+    |      | (1) region created on stack here
+    |      | (2) capacity: 8 bytes
+    |......
+    |   44 |     return text.substr(begin, end - begin + 1);
+    |      |                                              ~
+    |      |                                              |
+    |      |                                              (3) use of uninitialized value ‘<unknown>’ here
+    |
+/home/z/my-project/lwf-wt-sa/src/core/CommandModeController.cpp:44:46: warning: use of uninitialized value ‘<unknown>’ [CWE-457] [-Wanalyzer-use-of-uninitialized-value]
+   44 |     return text.substr(begin, end - begin + 1);
+      |                                              ^
+  ‘bool CommandModeController::BeginSelection()’: events 1-2
+    |
+    |   60 | bool CommandModeController::BeginSelection() {
+    |      |      ^~~~~~~~~~~~~~~~~~~~~
+    |      |      |
+    |      |      (1) entry to ‘CommandModeController::BeginSelection’
+    |......
+    |   65 |     if (!pending_selection_.has_value() || TrimCopy(*pending_selection_).empty()) {
+    |      |                                            ~~~~~~~~~~~~~~~~~~~~~~~~~~~~~
+    |      |                                                    |
+    |      |                                                    (2) calling ‘{anonymous}::TrimCopy’ from ‘CommandModeController::BeginSelection’
+    |
+    +--> ‘std::string {anonymous}::TrimCopy(const std::string&)’: events 3-6
+           |
+           |   38 | std::string TrimCopy(const std::string& text) {
+           |      | ~~~         ^~~~~~~~
+           |      | |           |
+           |      | |           (3) entry to ‘{anonymous}::TrimCopy’
+           |      | (4) region created on stack here
+           |      | (5) capacity: 8 bytes
+           |......
+           |   44 |     return text.substr(begin, end - begin + 1);
+           |      |                                              ~
+           |      |                                              |
+           |      |                                              (6) use of uninitialized value ‘<unknown>’ here
+           |
+[  2%] Building CXX object CMakeFiles/lwf_core.dir/src/core/ConfigManager.cpp.o
+/home/z/my-project/lwf-wt-sa/src/core/ConfigManager.cpp: In member function ‘std::string ConfigManager::WhisperModelPath()’:
+/home/z/my-project/lwf-wt-sa/src/core/ConfigManager.cpp:23:50: warning: use of uninitialized value ‘<unknown>’ [CWE-457] [-Wanalyzer-use-of-uninitialized-value]
+   23 |     return store_->GetString("whisper_model_path");
+      |                                                  ^
+  ‘std::string ConfigManager::WhisperModelPath()’: events 1-3
+    |
+    |   21 | std::string ConfigManager::WhisperModelPath() {
+    |      | ^~~
+    |      | |
+    |      | (1) region created on stack here
+    |      | (2) capacity: 8 bytes
+    |   22 |     std::lock_guard<std::mutex> lock(mutex_);
+    |   23 |     return store_->GetString("whisper_model_path");
+    |      |                                                  ~
+    |      |                                                  |
+    |      |                                                  (3) use of uninitialized value ‘<unknown>’ here
+    |
+/home/z/my-project/lwf-wt-sa/src/core/ConfigManager.cpp: In member function ‘std::string ConfigManager::LlmModelPath()’:
+/home/z/my-project/lwf-wt-sa/src/core/ConfigManager.cpp:33:46: warning: use of uninitialized value ‘<unknown>’ [CWE-457] [-Wanalyzer-use-of-uninitialized-value]
+   33 |     return store_->GetString("llm_model_path");
+      |                                              ^
+  ‘std::string ConfigManager::LlmModelPath()’: events 1-3
+    |
+    |   31 | std::string ConfigManager::LlmModelPath() {
+    |      | ^~~
+    |      | |
+    |      | (1) region created on stack here
+    |      | (2) capacity: 8 bytes
+    |   32 |     std::lock_guard<std::mutex> lock(mutex_);
+    |   33 |     return store_->GetString("llm_model_path");
+    |      |                                              ~
+    |      |                                              |
+    |      |                                              (3) use of uninitialized value ‘<unknown>’ here
+    |
+/home/z/my-project/lwf-wt-sa/src/core/ConfigManager.cpp: In member function ‘std::string ConfigManager::RemoteEndpoint()’:
+/home/z/my-project/lwf-wt-sa/src/core/ConfigManager.cpp:43:47: warning: use of uninitialized value ‘<unknown>’ [CWE-457] [-Wanalyzer-use-of-uninitialized-value]
+   43 |     return store_->GetString("remote_endpoint");
+      |                                               ^
+  ‘std::string ConfigManager::RemoteEndpoint()’: events 1-3
+    |
+    |   41 | std::string ConfigManager::RemoteEndpoint() {
+    |      | ^~~
+    |      | |
+    |      | (1) region created on stack here
+    |      | (2) capacity: 8 bytes
+    |   42 |     std::lock_guard<std::mutex> lock(mutex_);
+    |   43 |     return store_->GetString("remote_endpoint");
+    |      |                                               ~
+    |      |                                               |
+    |      |                                               (3) use of uninitialized value ‘<unknown>’ here
+    |
+/home/z/my-project/lwf-wt-sa/src/core/ConfigManager.cpp: In member function ‘std::string ConfigManager::SttProvider()’:
+/home/z/my-project/lwf-wt-sa/src/core/ConfigManager.cpp:76:44: warning: use of uninitialized value ‘<unknown>’ [CWE-457] [-Wanalyzer-use-of-uninitialized-value]
+   76 |     return store_->GetString("stt_provider");
+      |                                            ^
+  ‘std::string ConfigManager::SttProvider()’: events 1-3
+    |
+    |   74 | std::string ConfigManager::SttProvider() {
+    |      | ^~~
+    |      | |
+    |      | (1) region created on stack here
+    |      | (2) capacity: 8 bytes
+    |   75 |     std::lock_guard<std::mutex> lock(mutex_);
+    |   76 |     return store_->GetString("stt_provider");
+    |      |                                            ~
+    |      |                                            |
+    |      |                                            (3) use of uninitialized value ‘<unknown>’ here
+    |
+/home/z/my-project/lwf-wt-sa/src/core/ConfigManager.cpp: In member function ‘std::string ConfigManager::SttLanguage()’:
+/home/z/my-project/lwf-wt-sa/src/core/ConfigManager.cpp:86:44: warning: use of uninitialized value ‘<unknown>’ [CWE-457] [-Wanalyzer-use-of-uninitialized-value]
+   86 |     return store_->GetString("stt_language");
+      |                                            ^
+  ‘std::string ConfigManager::SttLanguage()’: events 1-3
+    |
+    |   84 | std::string ConfigManager::SttLanguage() {
+    |      | ^~~
+    |      | |
+    |      | (1) region created on stack here
+    |      | (2) capacity: 8 bytes
+    |   85 |     std::lock_guard<std::mutex> lock(mutex_);
+    |   86 |     return store_->GetString("stt_language");
+    |      |                                            ~
+    |      |                                            |
+    |      |                                            (3) use of uninitialized value ‘<unknown>’ here
+    |
+[  3%] Building CXX object CMakeFiles/lwf_core.dir/src/core/ConsentGate.cpp.o
+In member function ‘void std::__cxx11::basic_string<_CharT, _Traits, _Alloc>::_M_dispose() [with _CharT = char; _Traits = std::char_traits<char>; _Alloc = std::allocator<char>]’:
+cc1plus: warning: use of uninitialized value ‘<unknown>’ [CWE-457] [-Wanalyzer-use-of-uninitialized-value]
+  ‘_Str std::__str_concat(const typename _Str::value_type*, typename _Str::size_type, const typename _Str::value_type*, typename _Str::size_type, const typename _Str::allocator_type&) [with _Str = __cxx11::basic_string<char>]’: events 1-2
+    |
+    |/usr/include/c++/14/bits/basic_string.h:3573:5:
+    | 3573 |     __str_concat(typename _Str::value_type const* __lhs,
+    |      |     ^~~~~~~~~~~~
+    |      |     |
+    |      |     (1) entry to ‘std::__str_concat<__cxx11::basic_string<char> >’
+    |......
+    | 3586 |     }
+    |      |     ~
+    |      |     |
+    |      |     (2) inlined call to ‘std::__cxx11::basic_string<char>::~basic_string’ from ‘std::__str_concat<__cxx11::basic_string<char> >’
+    |
+    +--> ‘std::__cxx11::basic_string<_CharT, _Traits, _Alloc>::~basic_string() [with _CharT = char; _Traits = std::char_traits<char>; _Alloc = std::allocator<char>]’: event 3
+           |
+           |  809 |       { _M_dispose(); }
+           |      |         ~~~~~~~~~~^~
+           |      |                   |
+           |      |                   (3) calling ‘std::__cxx11::basic_string<char>::_M_dispose’ from ‘std::__str_concat<__cxx11::basic_string<char> >’
+           |
+         ‘void std::__cxx11::basic_string<_CharT, _Traits, _Alloc>::_M_dispose() [with _CharT = char; _Traits = std::char_traits<char>; _Alloc = std::allocator<char>]’: events 4-6
+           |
+           |  285 |       _M_dispose()
+           |      |       ^~~~~~~~~~ ~
+           |      |       |          |
+           |      |       |          (5) region created on stack here
+           |      |       |          (6) capacity: 8 bytes
+           |      |       (4) entry to ‘std::__cxx11::basic_string<char>::_M_dispose’
+           |
+         ‘void std::__cxx11::basic_string<_CharT, _Traits, _Alloc>::_M_dispose() [with _CharT = char; _Traits = std::char_traits<char>; _Alloc = std::allocator<char>]’: event 7
+           |
+           |cc1plus:
+           | (7): use of uninitialized value ‘[01m[K<unknown>[m[K’ here
+           |
+cc1plus: warning: use of uninitialized value ‘<unknown>’ [CWE-457] [-Wanalyzer-use-of-uninitialized-value]
+  ‘std::__cxx11::basic_string<_CharT, _Traits, _Allocator> std::operator+(const _CharT*, const __cxx11::basic_string<_CharT, _Traits, _Allocator>&) [with _CharT = char; _Traits = char_traits<char>; _Alloc = allocator<char>]’: events 1-2
+    |
+    |/usr/include/c++/14/bits/basic_string.h:3616:5:
+    | 3616 |     operator+(const _CharT* __lhs,
+    |      |     ^~~~~~~~
+    |      |     |
+    |      |     (1) entry to ‘std::operator+<char, char_traits<char>, allocator<char> >’
+    |......
+    | 3623 |                                      __rhs.get_allocator());
+    |      |                                                           ~
+    |      |                                                           |
+    |      |                                                           (2) calling ‘std::__str_concat<__cxx11::basic_string<char> >’ from ‘std::operator+<char, char_traits<char>, allocator<char> >’
+    |
+    +--> ‘_Str std::__str_concat(const typename _Str::value_type*, typename _Str::size_type, const typename _Str::value_type*, typename _Str::size_type, const typename _Str::allocator_type&) [with _Str = __cxx11::basic_string<char>]’: events 3-4
+           |
+           | 3573 |     __str_concat(typename _Str::value_type const* __lhs,
+           |      |     ^~~~~~~~~~~~
+           |      |     |
+           |      |     (3) entry to ‘std::__str_concat<__cxx11::basic_string<char> >’
+           |......
+           | 3586 |     }
+           |      |     ~
+           |      |     |
+           |      |     (4) inlined call to ‘std::__cxx11::basic_string<char>::~basic_string’ from ‘std::__str_concat<__cxx11::basic_string<char> >’
+           |
+           +--> ‘std::__cxx11::basic_string<_CharT, _Traits, _Alloc>::~basic_string() [with _CharT = char; _Traits = std::char_traits<char>; _Alloc = std::allocator<char>]’: event 5
+                  |
+                  |  809 |       { _M_dispose(); }
+                  |      |         ~~~~~~~~~~^~
+                  |      |                   |
+                  |      |                   (5) calling ‘std::__cxx11::basic_string<char>::_M_dispose’ from ‘std::__str_concat<__cxx11::basic_string<char> >’
+                  |
+                ‘void std::__cxx11::basic_string<_CharT, _Traits, _Alloc>::_M_dispose() [with _CharT = char; _Traits = std::char_traits<char>; _Alloc = std::allocator<char>]’: events 6-8
+                  |
+                  |  285 |       _M_dispose()
+                  |      |       ^~~~~~~~~~ ~
+                  |      |       |          |
+                  |      |       |          (7) region created on stack here
+                  |      |       |          (8) capacity: 8 bytes
+                  |      |       (6) entry to ‘std::__cxx11::basic_string<char>::_M_dispose’
+                  |
+                ‘void std::__cxx11::basic_string<_CharT, _Traits, _Alloc>::_M_dispose() [with _CharT = char; _Traits = std::char_traits<char>; _Alloc = std::allocator<char>]’: event 9
+                  |
+                  |cc1plus:
+                  | (9): use of uninitialized value ‘[01m[K<unknown>[m[K’ here
+                  |
+In file included from /home/z/my-project/lwf-wt-sa/src/core/ConsentGate.cpp:1:
+In constructor ‘SttConsentVerdict::SttConsentVerdict()’,
+    inlined from ‘SttConsentVerdict EvaluateCloudConsent(const SttConsentInputs&)’ at /home/z/my-project/lwf-wt-sa/src/core/ConsentGate.cpp:50:27:
+/home/z/my-project/lwf-wt-sa/src/core/ConsentGate.h:19:8: warning: use of uninitialized value ‘<unknown>’ [CWE-457] [-Wanalyzer-use-of-uninitialized-value]
+   19 | struct SttConsentVerdict {
+      |        ^~~~~~~~~~~~~~~~~
+  ‘SttConsentVerdict EvaluateCloudConsent(const SttConsentInputs&)’: events 1-3
+    |
+    |/home/z/my-project/lwf-wt-sa/src/core/ConsentGate.cpp:47:1:
+    |   47 | SttConsentVerdict EvaluateCloudConsent(const SttConsentInputs& inputs) {
+    |      | ^~~~~~~~~~~~~~~~~
+    |      | |
+    |      | (1) region created on stack here
+    |      | (2) capacity: 8 bytes
+    |......
+    |   50 |         SttConsentVerdict verdict;
+    |      |                           ~
+    |      |                           |
+    |      |                           (3) inlined call to ‘SttConsentVerdict::SttConsentVerdict’ from ‘EvaluateCloudConsent’
+    |
+    +--> ‘SttConsentVerdict::SttConsentVerdict()’: event 4
+           |
+           |/home/z/my-project/lwf-wt-sa/src/core/ConsentGate.h:19:8:
+           |   19 | struct SttConsentVerdict {
+           |      |        ^~~~~~~~~~~~~~~~~
+           |      |        |
+           |      |        (4) use of uninitialized value ‘<unknown>’ here
+           |
+In constructor ‘SttConsentVerdict::SttConsentVerdict(SttConsentVerdict&&)’,
+    inlined from ‘SttConsentVerdict EvaluateCloudConsent(const SttConsentInputs&)’ at /home/z/my-project/lwf-wt-sa/src/core/ConsentGate.cpp:59:16:
+/home/z/my-project/lwf-wt-sa/src/core/ConsentGate.h:19:8: warning: use of uninitialized value ‘<unknown>’ [CWE-457] [-Wanalyzer-use-of-uninitialized-value]
+   19 | struct SttConsentVerdict {
+      |        ^~~~~~~~~~~~~~~~~
+  ‘SttConsentVerdict EvaluateCloudConsent(const SttConsentInputs&)’: events 1-3
+    |
+    |/home/z/my-project/lwf-wt-sa/src/core/ConsentGate.cpp:47:1:
+    |   47 | SttConsentVerdict EvaluateCloudConsent(const SttConsentInputs& inputs) {
+    |      | ^~~~~~~~~~~~~~~~~
+    |      | |
+    |      | (1) region created on stack here
+    |      | (2) capacity: 8 bytes
+    |......
+    |   59 |         return verdict;
+    |      |                ~
+    |      |                |
+    |      |                (3) inlined call to ‘SttConsentVerdict::SttConsentVerdict’ from ‘EvaluateCloudConsent’
+    |
+    +--> ‘SttConsentVerdict::SttConsentVerdict(SttConsentVerdict&&)’: event 4
+           |
+           |/home/z/my-project/lwf-wt-sa/src/core/ConsentGate.h:19:8:
+           |   19 | struct SttConsentVerdict {
+           |      |        ^~~~~~~~~~~~~~~~~
+           |      |        |
+           |      |        (4) use of uninitialized value ‘<unknown>’ here
+           |
+In constructor ‘SttConsentVerdict::SttConsentVerdict(SttConsentVerdict&&)’,
+    inlined from ‘SttConsentVerdict EvaluateCloudConsent(const SttConsentInputs&)’ at /home/z/my-project/lwf-wt-sa/src/core/ConsentGate.cpp:70:12:
+/home/z/my-project/lwf-wt-sa/src/core/ConsentGate.h:19:8: warning: use of uninitialized value ‘<unknown>’ [CWE-457] [-Wanalyzer-use-of-uninitialized-value]
+   19 | struct SttConsentVerdict {
+      |        ^~~~~~~~~~~~~~~~~
+  ‘SttConsentVerdict EvaluateCloudConsent(const SttConsentInputs&)’: events 1-3
+    |
+    |/home/z/my-project/lwf-wt-sa/src/core/ConsentGate.cpp:47:1:
+    |   47 | SttConsentVerdict EvaluateCloudConsent(const SttConsentInputs& inputs) {
+    |      | ^~~~~~~~~~~~~~~~~
+    |      | |
+    |      | (1) region created on stack here
+    |      | (2) capacity: 8 bytes
+    |......
+    |   70 |     return verdict;
+    |      |            ~
+    |      |            |
+    |      |            (3) inlined call to ‘SttConsentVerdict::SttConsentVerdict’ from ‘EvaluateCloudConsent’
+    |
+    +--> ‘SttConsentVerdict::SttConsentVerdict(SttConsentVerdict&&)’: event 4
+           |
+           |/home/z/my-project/lwf-wt-sa/src/core/ConsentGate.h:19:8:
+           |   19 | struct SttConsentVerdict {
+           |      |        ^~~~~~~~~~~~~~~~~
+           |      |        |
+           |      |        (4) use of uninitialized value ‘<unknown>’ here
+           |
+In constructor ‘SttConsentVerdict::SttConsentVerdict(SttConsentVerdict&&)’,
+    inlined from ‘SttConsentVerdict EvaluateCloudConsent(const SttConsentInputs&)’ at /home/z/my-project/lwf-wt-sa/src/core/ConsentGate.cpp:65:16:
+/home/z/my-project/lwf-wt-sa/src/core/ConsentGate.h:19:8: warning: use of uninitialized value ‘<unknown>’ [CWE-457] [-Wanalyzer-use-of-uninitialized-value]
+   19 | struct SttConsentVerdict {
+      |        ^~~~~~~~~~~~~~~~~
+  ‘SttConsentVerdict EvaluateCloudConsent(const SttConsentInputs&)’: events 1-3
+    |
+    |/home/z/my-project/lwf-wt-sa/src/core/ConsentGate.cpp:47:1:
+    |   47 | SttConsentVerdict EvaluateCloudConsent(const SttConsentInputs& inputs) {
+    |      | ^~~~~~~~~~~~~~~~~
+    |      | |
+    |      | (1) region created on stack here
+    |      | (2) capacity: 8 bytes
+    |......
+    |   65 |         return verdict;
+    |      |                ~
+    |      |                |
+    |      |                (3) inlined call to ‘SttConsentVerdict::SttConsentVerdict’ from ‘EvaluateCloudConsent’
+    |
+    +--> ‘SttConsentVerdict::SttConsentVerdict(SttConsentVerdict&&)’: event 4
+           |
+           |/home/z/my-project/lwf-wt-sa/src/core/ConsentGate.h:19:8:
+           |   19 | struct SttConsentVerdict {
+           |      |        ^~~~~~~~~~~~~~~~~
+           |      |        |
+           |      |        (4) use of uninitialized value ‘<unknown>’ here
+           |
+/home/z/my-project/lwf-wt-sa/src/core/ConsentGate.cpp: In function ‘std::vector<std::__cxx11::basic_string<char> > KnownCloudProviders()’:
+/home/z/my-project/lwf-wt-sa/src/core/ConsentGate.cpp:35:18: warning: use of uninitialized value ‘<unknown>’ [CWE-457] [-Wanalyzer-use-of-uninitialized-value]
+   35 |     names.reserve(kCloudProviderCount);
+      |     ~~~~~~~~~~~~~^~~~~~~~~~~~~~~~~~~~~
+  ‘std::vector<std::__cxx11::basic_string<char> > KnownCloudProviders()’: events 1-3
+    |
+    |   33 | std::vector<std::string> KnownCloudProviders() {
+    |      | ^~~
+    |      | |
+    |      | (1) region created on stack here
+    |      | (2) capacity: 8 bytes
+    |   34 |     std::vector<std::string> names;
+    |   35 |     names.reserve(kCloudProviderCount);
+    |      |     ~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~
+    |      |                  |
+    |      |                  (3) use of uninitialized value ‘<unknown>’ here
+    |
+[  3%] Building CXX object CMakeFiles/lwf_core.dir/src/core/SttRouter.cpp.o
+In member function ‘virtual std::string SttRouter::TranscribeWithPrompt(const std::vector<float>&, const std::string&)’:
+cc1plus: warning: use of uninitialized value ‘<unknown>’ [CWE-457] [-Wanalyzer-use-of-uninitialized-value]
+  ‘virtual std::string SttRouter::TranscribeWithPrompt(const std::vector<float>&, const std::string&)’: events 1-2
+    |
+    |/home/z/my-project/lwf-wt-sa/src/core/SttRouter.cpp:33:1:
+    |   33 | std::string SttRouter::TranscribeWithPrompt(const std::vector<float>& audio_pcm,
+    |      | ^~~
+    |      | |
+    |      | (1) region created on stack here
+    |      | (2) capacity: 8 bytes
+    |
+  ‘virtual std::string SttRouter::TranscribeWithPrompt(const std::vector<float>&, const std::string&)’: event 3
+    |
+    |cc1plus:
+    | (3): use of uninitialized value ‘[01m[K<unknown>[m[K’ here
+    |
+In file included from /home/z/my-project/lwf-wt-sa/src/core/SttRouter.h:3,
+                 from /home/z/my-project/lwf-wt-sa/src/core/SttRouter.cpp:1:
+/home/z/my-project/lwf-wt-sa/src/core/IInferenceProvider.h: In member function ‘virtual std::string IInferenceProvider::TranscribeWithPrompt(const std::vector<float>&, const std::string&)’:
+/home/z/my-project/lwf-wt-sa/src/core/IInferenceProvider.h:16:36: warning: use of uninitialized value ‘<unknown>’ [CWE-457] [-Wanalyzer-use-of-uninitialized-value]
+   16 |         return Transcribe(audio_pcm);
+      |                                    ^
+  ‘virtual std::string IInferenceProvider::TranscribeWithPrompt(const std::vector<float>&, const std::string&)’: events 1-3
+    |
+    |   13 |     virtual std::string TranscribeWithPrompt(const std::vector<float>& audio_pcm,
+    |      |             ^~~
+    |      |             |
+    |      |             (1) region created on stack here
+    |      |             (2) capacity: 8 bytes
+    |......
+    |   16 |         return Transcribe(audio_pcm);
+    |      |                                    ~
+    |      |                                    |
+    |      |                                    (3) use of uninitialized value ‘<unknown>’ here
+    |
+/home/z/my-project/lwf-wt-sa/src/core/SttRouter.cpp: In member function ‘virtual std::string SttRouter::Transcribe(const std::vector<float>&)’:
+/home/z/my-project/lwf-wt-sa/src/core/SttRouter.cpp:30:57: warning: use of uninitialized value ‘<unknown>’ [CWE-457] [-Wanalyzer-use-of-uninitialized-value]
+   30 |     return TranscribeWithPrompt(audio_pcm, std::string());
+      |                                                         ^
+  ‘virtual std::string SttRouter::Transcribe(const std::vector<float>&)’: events 1-3
+    |
+    |   29 | std::string SttRouter::Transcribe(const std::vector<float>& audio_pcm) {
+    |      | ^~~
+    |      | |
+    |      | (1) region created on stack here
+    |      | (2) capacity: 8 bytes
+    |   30 |     return TranscribeWithPrompt(audio_pcm, std::string());
+    |      |                                                         ~
+    |      |                                                         |
+    |      |                                                         (3) use of uninitialized value ‘<unknown>’ here
+    |
+/home/z/my-project/lwf-wt-sa/src/core/SttRouter.cpp: In member function ‘virtual std::string SttRouter::TranscribeWithPrompt(const std::vector<float>&, const std::string&)’:
+/home/z/my-project/lwf-wt-sa/src/core/SttRouter.cpp:51:44: warning: use of uninitialized value ‘<unknown>’ [CWE-457] [-Wanalyzer-use-of-uninitialized-value]
+   51 |         return local_->Transcribe(audio_pcm);
+      |                                            ^
+  ‘virtual std::string SttRouter::TranscribeWithPrompt(const std::vector<float>&, const std::string&)’: events 1-3
+    |
+    |   33 | std::string SttRouter::TranscribeWithPrompt(const std::vector<float>& audio_pcm,
+    |      | ^~~
+    |      | |
+    |      | (1) region created on stack here
+    |      | (2) capacity: 8 bytes
+    |......
+    |   51 |         return local_->Transcribe(audio_pcm);
+    |      |                                            ~
+    |      |                                            |
+    |      |                                            (3) use of uninitialized value ‘<unknown>’ here
+    |
+/home/z/my-project/lwf-wt-sa/src/core/SttRouter.cpp:53:58: warning: use of uninitialized value ‘<unknown>’ [CWE-457] [-Wanalyzer-use-of-uninitialized-value]
+   53 |     return local_->TranscribeWithPrompt(audio_pcm, prompt);
+      |                                                          ^
+  ‘virtual std::string SttRouter::TranscribeWithPrompt(const std::vector<float>&, const std::string&)’: events 1-3
+    |
+    |   33 | std::string SttRouter::TranscribeWithPrompt(const std::vector<float>& audio_pcm,
+    |      | ^~~
+    |      | |
+    |      | (1) region created on stack here
+    |      | (2) capacity: 8 bytes
+    |......
+    |   53 |     return local_->TranscribeWithPrompt(audio_pcm, prompt);
+    |      |                                                          ~
+    |      |                                                          |
+    |      |                                                          (3) use of uninitialized value ‘<unknown>’ here
+    |
+/home/z/my-project/lwf-wt-sa/src/core/SttRouter.cpp: In member function ‘virtual std::string SttRouter::ProcessText(const std::string&, const std::string&)’:
+/home/z/my-project/lwf-wt-sa/src/core/SttRouter.cpp:58:49: warning: use of uninitialized value ‘<unknown>’ [CWE-457] [-Wanalyzer-use-of-uninitialized-value]
+   58 |     return local_->ProcessText(text, instruction);
+      |                                                 ^
+  ‘virtual std::string SttRouter::ProcessText(const std::string&, const std::string&)’: events 1-3
+    |
+    |   56 | std::string SttRouter::ProcessText(const std::string& text, const std::string& instruction) {
+    |      | ^~~
+    |      | |
+    |      | (1) region created on stack here
+    |      | (2) capacity: 8 bytes
+    |   57 |     // Cleanup and spoken commands never leave the machine; only STT routes.
+    |   58 |     return local_->ProcessText(text, instruction);
+    |      |                                                 ~
+    |      |                                                 |
+    |      |                                                 (3) use of uninitialized value ‘<unknown>’ here
+    |
+[  4%] Building CXX object CMakeFiles/lwf_core.dir/src/stt/cloud/ClipSplitter.cpp.o
+[  5%] Building CXX object CMakeFiles/lwf_core.dir/src/stt/cloud/WavEncoder.cpp.o
+/home/z/my-project/lwf-wt-sa/src/stt/cloud/WavEncoder.cpp: In function ‘std::vector<unsigned char> EncodeWav16Mono(const std::vector<float>&, uint32_t)’:
+/home/z/my-project/lwf-wt-sa/src/stt/cloud/WavEncoder.cpp:26:16: warning: use of uninitialized value ‘<unknown>’ [CWE-457] [-Wanalyzer-use-of-uninitialized-value]
+   26 |     out.reserve(44 + data_bytes);
+      |     ~~~~~~~~~~~^~~~~~~~~~~~~~~~~
+  ‘std::vector<unsigned char> EncodeWav16Mono(const std::vector<float>&, uint32_t)’: events 1-3
+    |
+    |   23 | std::vector<std::uint8_t> EncodeWav16Mono(const std::vector<float>& pcm, std::uint32_t sample_rate) {
+    |      | ^~~
+    |      | |
+    |      | (1) region created on stack here
+    |      | (2) capacity: 8 bytes
+    |......
+    |   26 |     out.reserve(44 + data_bytes);
+    |      |     ~~~~~~~~~~~~~~~~~~~~~~~~~~~~
+    |      |                |
+    |      |                (3) use of uninitialized value ‘<unknown>’ here
+    |
+[  5%] Building CXX object CMakeFiles/lwf_core.dir/src/stt/cloud/MultipartBuilder.cpp.o
+In member function ‘void std::__cxx11::basic_string<_CharT, _Traits, _Alloc>::_M_dispose() [with _CharT = char; _Traits = std::char_traits<char>; _Alloc = std::allocator<char>]’:
+cc1plus: warning: use of uninitialized value ‘<unknown>’ [CWE-457] [-Wanalyzer-use-of-uninitialized-value]
+  ‘_Str std::__str_concat(const typename _Str::value_type*, typename _Str::size_type, const typename _Str::value_type*, typename _Str::size_type, const typename _Str::allocator_type&) [with _Str = __cxx11::basic_string<char>]’: events 1-2
+    |
+    |/usr/include/c++/14/bits/basic_string.h:3573:5:
+    | 3573 |     __str_concat(typename _Str::value_type const* __lhs,
+    |      |     ^~~~~~~~~~~~
+    |      |     |
+    |      |     (1) entry to ‘std::__str_concat<__cxx11::basic_string<char> >’
+    |......
+    | 3586 |     }
+    |      |     ~
+    |      |     |
+    |      |     (2) inlined call to ‘std::__cxx11::basic_string<char>::~basic_string’ from ‘std::__str_concat<__cxx11::basic_string<char> >’
+    |
+    +--> ‘std::__cxx11::basic_string<_CharT, _Traits, _Alloc>::~basic_string() [with _CharT = char; _Traits = std::char_traits<char>; _Alloc = std::allocator<char>]’: event 3
+           |
+           |  809 |       { _M_dispose(); }
+           |      |         ~~~~~~~~~~^~
+           |      |                   |
+           |      |                   (3) calling ‘std::__cxx11::basic_string<char>::_M_dispose’ from ‘std::__str_concat<__cxx11::basic_string<char> >’
+           |
+         ‘void std::__cxx11::basic_string<_CharT, _Traits, _Alloc>::_M_dispose() [with _CharT = char; _Traits = std::char_traits<char>; _Alloc = std::allocator<char>]’: events 4-6
+           |
+           |  285 |       _M_dispose()
+           |      |       ^~~~~~~~~~ ~
+           |      |       |          |
+           |      |       |          (5) region created on stack here
+           |      |       |          (6) capacity: 8 bytes
+           |      |       (4) entry to ‘std::__cxx11::basic_string<char>::_M_dispose’
+           |
+         ‘void std::__cxx11::basic_string<_CharT, _Traits, _Alloc>::_M_dispose() [with _CharT = char; _Traits = std::char_traits<char>; _Alloc = std::allocator<char>]’: event 7
+           |
+           |cc1plus:
+           | (7): use of uninitialized value ‘[01m[K<unknown>[m[K’ here
+           |
+cc1plus: warning: use of uninitialized value ‘<unknown>’ [CWE-457] [-Wanalyzer-use-of-uninitialized-value]
+  ‘std::__cxx11::basic_string<_CharT, _Traits, _Allocator> std::operator+(const _CharT*, const __cxx11::basic_string<_CharT, _Traits, _Allocator>&) [with _CharT = char; _Traits = char_traits<char>; _Alloc = allocator<char>]’: events 1-2
+    |
+    |/usr/include/c++/14/bits/basic_string.h:3616:5:
+    | 3616 |     operator+(const _CharT* __lhs,
+    |      |     ^~~~~~~~
+    |      |     |
+    |      |     (1) entry to ‘std::operator+<char, char_traits<char>, allocator<char> >’
+    |......
+    | 3623 |                                      __rhs.get_allocator());
+    |      |                                                           ~
+    |      |                                                           |
+    |      |                                                           (2) calling ‘std::__str_concat<__cxx11::basic_string<char> >’ from ‘std::operator+<char, char_traits<char>, allocator<char> >’
+    |
+    +--> ‘_Str std::__str_concat(const typename _Str::value_type*, typename _Str::size_type, const typename _Str::value_type*, typename _Str::size_type, const typename _Str::allocator_type&) [with _Str = __cxx11::basic_string<char>]’: events 3-4
+           |
+           | 3573 |     __str_concat(typename _Str::value_type const* __lhs,
+           |      |     ^~~~~~~~~~~~
+           |      |     |
+           |      |     (3) entry to ‘std::__str_concat<__cxx11::basic_string<char> >’
+           |......
+           | 3586 |     }
+           |      |     ~
+           |      |     |
+           |      |     (4) inlined call to ‘std::__cxx11::basic_string<char>::~basic_string’ from ‘std::__str_concat<__cxx11::basic_string<char> >’
+           |
+           +--> ‘std::__cxx11::basic_string<_CharT, _Traits, _Alloc>::~basic_string() [with _CharT = char; _Traits = std::char_traits<char>; _Alloc = std::allocator<char>]’: event 5
+                  |
+                  |  809 |       { _M_dispose(); }
+                  |      |         ~~~~~~~~~~^~
+                  |      |                   |
+                  |      |                   (5) calling ‘std::__cxx11::basic_string<char>::_M_dispose’ from ‘std::__str_concat<__cxx11::basic_string<char> >’
+                  |
+                ‘void std::__cxx11::basic_string<_CharT, _Traits, _Alloc>::_M_dispose() [with _CharT = char; _Traits = std::char_traits<char>; _Alloc = std::allocator<char>]’: events 6-8
+                  |
+                  |  285 |       _M_dispose()
+                  |      |       ^~~~~~~~~~ ~
+                  |      |       |          |
+                  |      |       |          (7) region created on stack here
+                  |      |       |          (8) capacity: 8 bytes
+                  |      |       (6) entry to ‘std::__cxx11::basic_string<char>::_M_dispose’
+                  |
+                ‘void std::__cxx11::basic_string<_CharT, _Traits, _Alloc>::_M_dispose() [with _CharT = char; _Traits = std::char_traits<char>; _Alloc = std::allocator<char>]’: event 9
+                  |
+                  |cc1plus:
+                  | (9): use of uninitialized value ‘[01m[K<unknown>[m[K’ here
+                  |
+/home/z/my-project/lwf-wt-sa/src/stt/cloud/MultipartBuilder.cpp: In member function ‘std::string MultipartBuilder::ContentType() const’:
+/home/z/my-project/lwf-wt-sa/src/stt/cloud/MultipartBuilder.cpp:60:47: warning: use of uninitialized value ‘<unknown>’ [CWE-457] [-Wanalyzer-use-of-uninitialized-value]
+   60 |     return "multipart/form-data; boundary=" + boundary_;
+      |                                               ^~~~~~~~~
+  ‘std::string MultipartBuilder::ContentType() const’: events 1-3
+    |
+    |   59 | std::string MultipartBuilder::ContentType() const {
+    |      | ^~~
+    |      | |
+    |      | (1) region created on stack here
+    |      | (2) capacity: 8 bytes
+    |   60 |     return "multipart/form-data; boundary=" + boundary_;
+    |      |                                               ~~~~~~~~~
+    |      |                                               |
+    |      |                                               (3) use of uninitialized value ‘<unknown>’ here
+    |
+/home/z/my-project/lwf-wt-sa/src/stt/cloud/MultipartBuilder.cpp: In member function ‘std::vector<unsigned char> MultipartBuilder::Build() const’:
+/home/z/my-project/lwf-wt-sa/src/stt/cloud/MultipartBuilder.cpp:69:60: warning: use of uninitialized value ‘<unknown>’ [CWE-457] [-Wanalyzer-use-of-uninitialized-value]
+   69 |     return std::vector<std::uint8_t>(out.begin(), out.end());
+      |                                                            ^
+  ‘std::vector<unsigned char> MultipartBuilder::Build() const’: events 1-3
+    |
+    |   63 | std::vector<std::uint8_t> MultipartBuilder::Build() const {
+    |      | ^~~
+    |      | |
+    |      | (1) region created on stack here
+    |      | (2) capacity: 8 bytes
+    |......
+    |   69 |     return std::vector<std::uint8_t>(out.begin(), out.end());
+    |      |                                                            ~
+    |      |                                                            |
+    |      |                                                            (3) use of uninitialized value ‘<unknown>’ here
+    |
+[  6%] Building CXX object CMakeFiles/lwf_core.dir/src/stt/cloud/GnaniRequest.cpp.o
+[  6%] Building CXX object CMakeFiles/lwf_core.dir/src/stt/cloud/GnaniResponse.cpp.o
+g++: fatal error: Killed signal terminated program cc1plus
+compilation terminated.
+gmake[2]: *** [CMakeFiles/lwf_core.dir/build.make:76: CMakeFiles/lwf_core.dir/src/core/AppContextResolver.cpp.o] Error 1
+gmake[2]: *** Waiting for unfinished jobs....
+In file included from /home/z/my-project/lwf-wt-sa/src/stt/cloud/GnaniResponse.cpp:5:
+In constructor ‘nlohmann::json_abi_v3_12_0::basic_json<ObjectType, ArrayType, StringType, BooleanType, NumberIntegerType, NumberUnsignedType, NumberFloatType, AllocatorType, JSONSerializer, BinaryType, CustomBaseClass>::basic_json(nlohmann::json_abi_v3_12_0::basic_json<ObjectType, ArrayType, StringType, BooleanType, NumberIntegerType, NumberUnsignedType, NumberFloatType, AllocatorType, JSONSerializer, BinaryType, CustomBaseClass>&&) [with ObjectType = std::map; ArrayType = std::vector; StringType = std::__cxx11::basic_string<char>; BooleanType = bool; NumberIntegerType = long int; NumberUnsignedType = long unsigned int; NumberFloatType = double; AllocatorType = std::allocator; JSONSerializer = nlohmann::json_abi_v3_12_0::adl_serializer; BinaryType = std::vector<unsigned char>; CustomBaseClass = void]’,
+    inlined from ‘void std::__new_allocator<_Tp>::construct(_Up*, _Args&& ...) [with _Up = nlohmann::json_abi_v3_12_0::basic_json<>; _Args = {nlohmann::json_abi_v3_12_0::basic_json<std::map, std::vector, std::__cxx11::basic_string<char, std::char_traits<char>, std::allocator<char> >, bool, long int, long unsigned int, double, std::allocator, nlohmann::json_abi_v3_12_0::adl_serializer, std::vector<unsigned char, std::allocator<unsigned char> >, void>}; _Tp = nlohmann::json_abi_v3_12_0::basic_json<>]’ at /usr/include/c++/14/bits/new_allocator.h:191:4,
+    inlined from ‘static void std::allocator_traits<std::allocator<_Tp1> >::construct(allocator_type&, _Up*, _Args&& ...) [with _Up = nlohmann::json_abi_v3_12_0::basic_json<>; _Args = {nlohmann::json_abi_v3_12_0::basic_json<std::map, std::vector, std::__cxx11::basic_string<char, std::char_traits<char>, std::allocator<char> >, bool, long int, long unsigned int, double, std::allocator, nlohmann::json_abi_v3_12_0::adl_serializer, std::vector<unsigned char, std::allocator<unsigned char> >, void>}; _Tp = nlohmann::json_abi_v3_12_0::basic_json<>]’ at /usr/include/c++/14/bits/alloc_traits.h:575:17,
+    inlined from ‘std::vector<_Tp, _Alloc>::reference std::vector<_Tp, _Alloc>::emplace_back(_Args&& ...) [with _Args = {nlohmann::json_abi_v3_12_0::basic_json<std::map, std::vector, std::__cxx11::basic_string<char, std::char_traits<char>, std::allocator<char> >, bool, long int, long unsigned int, double, std::allocator, nlohmann::json_abi_v3_12_0::adl_serializer, std::vector<unsigned char, std::allocator<unsigned char> >, void>}; _Tp = nlohmann::json_abi_v3_12_0::basic_json<>; _Alloc = std::allocator<nlohmann::json_abi_v3_12_0::basic_json<> >]’ at /usr/include/c++/14/bits/vector.tcc:117:30:
+/home/z/my-project/lwf-wt-sa/build-analyzer/_deps/json-src/include/nlohmann/json.hpp:1228:11: warning: heap-based buffer overflow [CWE-122] [-Wanalyzer-out-of-bounds]
+ 1228 |           m_data(std::move(other.m_data)) // cppcheck-suppress[accessForwarded] TODO check
+      |           ^~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~
+  ‘BasicJsonType* nlohmann::json_abi_v3_12_0::detail::json_sax_dom_parser<BasicJsonType, InputAdapterType>::handle_value(Value&&) [with Value = std::__cxx11::basic_string<char>&; BasicJsonType = nlohmann::json_abi_v3_12_0::basic_json<>; InputAdapterType = nlohmann::json_abi_v3_12_0::detail::iterator_input_adapter<__gnu_cxx::__normal_iterator<const unsigned char*, std::vector<unsigned char> > >]’: events 1-2
+    |
+    |/home/z/my-project/lwf-wt-sa/build-analyzer/_deps/json-src/include/nlohmann/detail/input/json_sax.hpp:421:20:
+    |  421 |     BasicJsonType* handle_value(Value&& v)
+    |      |                    ^~~~~~~~~~~~
+    |      |                    |
+    |      |                    (1) entry to ‘nlohmann::json_abi_v3_12_0::detail::json_sax_dom_parser<nlohmann::json_abi_v3_12_0::basic_json<>, nlohmann::json_abi_v3_12_0::detail::iterator_input_adapter<__gnu_cxx::__normal_iterator<const unsigned char*, std::vector<unsigned char> > > >::_ZN8nlohmann16json_abi_v3_12_06detail19json_sax_dom_parserINS0_10basic_jsonISt3mapSt6vectorNSt7__cxx1112basic_stringIcSt11char_traitsIcESaIcEEEblmdSaNS0_14adl_serializerES5_IhSaIhEEvEENS1_22iterator_input_adapterIN9__gnu_cxx17__normal_iteratorIPKhSE_EEEEE12handle_valueIRSB_EEPSF_OT_.part.0<std::__cxx11::basic_string<char>&>’
+    |......
+    |  425 |             root = BasicJsonType(std::forward<Value>(v));
+    |      |                    ~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~
+    |      |                    |
+    |      |                    (2) calling ‘nlohmann::json_abi_v3_12_0::basic_json<>::basic_json<std::__cxx11::basic_string<char>&>’ from ‘nlohmann::json_abi_v3_12_0::detail::json_sax_dom_parser<nlohmann::json_abi_v3_12_0::basic_json<>, nlohmann::json_abi_v3_12_0::detail::iterator_input_adapter<__gnu_cxx::__normal_iterator<const unsigned char*, std::vector<unsigned char> > > >::_ZN8nlohmann16json_abi_v3_12_06detail19json_sax_dom_parserINS0_10basic_jsonISt3mapSt6vectorNSt7__cxx1112basic_stringIcSt11char_traitsIcESaIcEEEblmdSaNS0_14adl_serializerES5_IhSaIhEEvEENS1_22iterator_input_adapterIN9__gnu_cxx17__normal_iteratorIPKhSE_EEEEE12handle_valueIRSB_EEPSF_OT_.part.0<std::__cxx11::basic_string<char>&>’
+    |
+    +--> ‘nlohmann::json_abi_v3_12_0::basic_json<ObjectType, ArrayType, StringType, BooleanType, NumberIntegerType, NumberUnsignedType, NumberFloatType, AllocatorType, JSONSerializer, BinaryType, CustomBaseClass>::basic_json(CompatibleType&&) [with CompatibleType = std::__cxx11::basic_string<char>&; U = std::__cxx11::basic_string<char>; typename std::enable_if<((! nlohmann::json_abi_v3_12_0::detail::is_basic_json<U>::value) && nlohmann::json_abi_v3_12_0::detail::is_compatible_type<nlohmann::json_abi_v3_12_0::basic_json<ObjectType, ArrayType, StringType, BooleanType, NumberIntegerType, NumberUnsignedType, NumberFloatType, AllocatorType, JSONSerializer, BinaryType, CustomBaseClass>, U>::value), int>::type <anonymous> = 0; ObjectType = std::map; ArrayType = std::vector; StringType = std::__cxx11::basic_string<char>; BooleanType = bool; NumberIntegerType = long int; NumberUnsignedType = long unsigned int; NumberFloatType = double; AllocatorType = std::allocator; JSONSerializer = nlohmann::json_abi_v3_12_0::adl_serializer; BinaryType = std::vector<unsigned char>; CustomBaseClass = void]’: events 3-4
+           |
+           |/home/z/my-project/lwf-wt-sa/build-analyzer/_deps/json-src/include/nlohmann/json.hpp:838:5:
+           |  838 |     basic_json(CompatibleType && val) noexcept(noexcept( // NOLINT(bugprone-forwarding-reference-overload,bugprone-exception-escape)
+           |      |     ^~~~~~~~~~
+           |      |     |
+           |      |     (3) entry to ‘nlohmann::json_abi_v3_12_0::basic_json<>::basic_json<std::__cxx11::basic_string<char>&>’
+           |......
+           |  845 |     }
+           |      |     ~
+           |      |     |
+           |      |     (4) inlined call to ‘nlohmann::json_abi_v3_12_0::basic_json<>::data::~data’ from ‘nlohmann::json_abi_v3_12_0::basic_json<>::basic_json<std::__cxx11::basic_string<char>&>’
+           |
+           +--> ‘nlohmann::json_abi_v3_12_0::basic_json<ObjectType, ArrayType, StringType, BooleanType, NumberIntegerType, NumberUnsignedType, NumberFloatType, AllocatorType, JSONSerializer, BinaryType, CustomBaseClass>::data::~data() [with ObjectType = std::map; ArrayType = std::vector; StringType = std::__cxx11::basic_string<char>; BooleanType = bool; NumberIntegerType = long int; NumberUnsignedType = long unsigned int; NumberFloatType = double; AllocatorType = std::allocator; JSONSerializer = nlohmann::json_abi_v3_12_0::adl_serializer; BinaryType = std::vector<unsigned char>; CustomBaseClass = void]’: event 5
+                  |
+                  | 4244 |             m_value.destroy(m_type);
+                  |      |             ~~~~~~~~~~~~~~~^~~~~~~~
+                  |      |                            |
+                  |      |                            (5) calling ‘nlohmann::json_abi_v3_12_0::basic_json<>::json_value::destroy’ from ‘nlohmann::json_abi_v3_12_0::basic_json<>::basic_json<std::__cxx11::basic_string<char>&>’
+                  |
+                ‘void nlohmann::json_abi_v3_12_0::basic_json<ObjectType, ArrayType, StringType, BooleanType, NumberIntegerType, NumberUnsignedType, NumberFloatType, AllocatorType, JSONSerializer, BinaryType, CustomBaseClass>::json_value::destroy(nlohmann::json_abi_v3_12_0::basic_json<ObjectType, ArrayType, StringType, BooleanType, NumberIntegerType, NumberUnsignedType, NumberFloatType, AllocatorType, JSONSerializer, BinaryType, CustomBaseClass>::value_t) [with ObjectType = std::map; ArrayType = std::vector; StringType = std::__cxx11::basic_string<char>; BooleanType = bool; NumberIntegerType = long int; NumberUnsignedType = long unsigned int; NumberFloatType = double; AllocatorType = std::allocator; JSONSerializer = nlohmann::json_abi_v3_12_0::adl_serializer; BinaryType = std::vector<unsigned char>; CustomBaseClass = void]’: events 6-9
+                  |
+                  |  557 |         void destroy(value_t t)
+                  |      |              ^~~~~~~
+                  |      |              |
+                  |      |              (6) entry to ‘nlohmann::json_abi_v3_12_0::basic_json<>::json_value::destroy’
+                  |......
+                  |  585 |                         stack.push_back(std::move(it.second));
+                  |      |                         ~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~
+                  |      |                                        |
+                  |      |                                        (7) calling ‘std::vector<nlohmann::json_abi_v3_12_0::basic_json<>, std::allocator<nlohmann::json_abi_v3_12_0::basic_json<> > >::push_back’ from ‘nlohmann::json_abi_v3_12_0::basic_json<>::json_value::destroy’
+                  |      |                                        (8) returning to ‘nlohmann::json_abi_v3_12_0::basic_json<>::json_value::destroy’ from ‘std::vector<nlohmann::json_abi_v3_12_0::basic_json<>, std::allocator<nlohmann::json_abi_v3_12_0::basic_json<> > >::push_back’
+                  |      |                                        (9) calling ‘std::vector<nlohmann::json_abi_v3_12_0::basic_json<>, std::allocator<nlohmann::json_abi_v3_12_0::basic_json<> > >::push_back’ from ‘nlohmann::json_abi_v3_12_0::basic_json<>::json_value::destroy’
+                  |
+                  +--> ‘void std::vector<_Tp, _Alloc>::push_back(value_type&&) [with _Tp = nlohmann::json_abi_v3_12_0::basic_json<>; _Alloc = std::allocator<nlohmann::json_abi_v3_12_0::basic_json<> >]’: events 10-11
+                         |
+                         |/usr/include/c++/14/bits/stl_vector.h:1300:7:
+                         | 1300 |       push_back(value_type&& __x)
+                         |      |       ^~~~~~~~~
+                         |      |       |
+                         |      |       (10) entry to ‘std::vector<nlohmann::json_abi_v3_12_0::basic_json<>, std::allocator<nlohmann::json_abi_v3_12_0::basic_json<> > >::push_back’
+                         | 1301 |       { emplace_back(std::move(__x)); }
+                         |      |         ~~~~~~~~~~~~~~~~~~~~~~~~~~~~
+                         |      |                     |
+                         |      |                     (11) calling ‘std::vector<nlohmann::json_abi_v3_12_0::basic_json<>, std::allocator<nlohmann::json_abi_v3_12_0::basic_json<> > >::emplace_back<nlohmann::json_abi_v3_12_0::basic_json<std::map, std::vector, std::__cxx11::basic_string<char, std::char_traits<char>, std::allocator<char> >, bool, long int, long unsigned int, double, std::allocator, nlohmann::json_abi_v3_12_0::adl_serializer, std::vector<unsigned char, std::allocator<unsigned char> >, void> >’ from ‘std::vector<nlohmann::json_abi_v3_12_0::basic_json<>, std::allocator<nlohmann::json_abi_v3_12_0::basic_json<> > >::push_back’
+                         |
+                         +--> ‘std::vector<_Tp, _Alloc>::reference std::vector<_Tp, _Alloc>::emplace_back(_Args&& ...) [with _Args = {nlohmann::json_abi_v3_12_0::basic_json<std::map, std::vector, std::__cxx11::basic_string<char, std::char_traits<char>, std::allocator<char> >, bool, long int, long unsigned int, double, std::allocator, nlohmann::json_abi_v3_12_0::adl_serializer, std::vector<unsigned char, std::allocator<unsigned char> >, void>}; _Tp = nlohmann::json_abi_v3_12_0::basic_json<>; _Alloc = std::allocator<nlohmann::json_abi_v3_12_0::basic_json<> >]’: events 12-13
+                                |
+                                |/usr/include/c++/14/bits/vector.tcc:111:7:
+                                |  111 |       vector<_Tp, _Alloc>::
+                                |      |       ^~~~~~~~~~~~~~~~~~~
+                                |      |       |
+                                |      |       (12) entry to ‘std::vector<nlohmann::json_abi_v3_12_0::basic_json<>, std::allocator<nlohmann::json_abi_v3_12_0::basic_json<> > >::emplace_back<nlohmann::json_abi_v3_12_0::basic_json<std::map, std::vector, std::__cxx11::basic_string<char, std::char_traits<char>, std::allocator<char> >, bool, long int, long unsigned int, double, std::allocator, nlohmann::json_abi_v3_12_0::adl_serializer, std::vector<unsigned char, std::allocator<unsigned char> >, void> >’
+                                |......
+                                |  117 |             _Alloc_traits::construct(this->_M_impl, this->_M_impl._M_finish,
+                                |      |                                     ~
+                                |      |                                     |
+                                |      |                                     (13) inlined call to ‘std::allocator_traits<std::allocator<nlohmann::json_abi_v3_12_0::basic_json<> > >::construct<nlohmann::json_abi_v3_12_0::basic_json<>, nlohmann::json_abi_v3_12_0::basic_json<std::map, std::vector, std::__cxx11::basic_string<char, std::char_traits<char>, std::allocator<char> >, bool, long int, long unsigned int, double, std::allocator, nlohmann::json_abi_v3_12_0::adl_serializer, std::vector<unsigned char, std::allocator<unsigned char> >, void> >’ from ‘std::vector<nlohmann::json_abi_v3_12_0::basic_json<>, std::allocator<nlohmann::json_abi_v3_12_0::basic_json<> > >::emplace_back<nlohmann::json_abi_v3_12_0::basic_json<std::map, std::vector, std::__cxx11::basic_string<char, std::char_traits<char>, std::allocator<char> >, bool, long int, long unsigned int, double, std::allocator, nlohmann::json_abi_v3_12_0::adl_serializer, std::vector<unsigned char, std::allocator<unsigned char> >, void> >’
+                                |
+                                +--> ‘static void std::allocator_traits<std::allocator<_Tp1> >::construct(allocator_type&, _Up*, _Args&& ...) [with _Up = nlohmann::json_abi_v3_12_0::basic_json<>; _Args = {nlohmann::json_abi_v3_12_0::basic_json<std::map, std::vector, std::__cxx11::basic_string<char, std::char_traits<char>, std::allocator<char> >, bool, long int, long unsigned int, double, std::allocator, nlohmann::json_abi_v3_12_0::adl_serializer, std::vector<unsigned char, std::allocator<unsigned char> >, void>}; _Tp = nlohmann::json_abi_v3_12_0::basic_json<>]’: event 14
+                                       |
+                                       |/usr/include/c++/14/bits/alloc_traits.h:575:24:
+                                       |  575 |           __a.construct(__p, std::forward<_Args>(__args)...);
+                                       |      |                        ^
+                                       |      |                        |
+                                       |      |                        (14) inlined call to ‘std::__new_allocator<nlohmann::json_abi_v3_12_0::basic_json<> >::construct<nlohmann::json_abi_v3_12_0::basic_json<>, nlohmann::json_abi_v3_12_0::basic_json<std::map, std::vector, std::__cxx11::basic_string<char, std::char_traits<char>, std::allocator<char> >, bool, long int, long unsigned int, double, std::allocator, nlohmann::json_abi_v3_12_0::adl_serializer, std::vector<unsigned char, std::allocator<unsigned char> >, void> >’ from ‘std::allocator_traits<std::allocator<nlohmann::json_abi_v3_12_0::basic_json<> > >::construct<nlohmann::json_abi_v3_12_0::basic_json<>, nlohmann::json_abi_v3_12_0::basic_json<std::map, std::vector, std::__cxx11::basic_string<char, std::char_traits<char>, std::allocator<char> >, bool, long int, long unsigned int, double, std::allocator, nlohmann::json_abi_v3_12_0::adl_serializer, std::vector<unsigned char, std::allocator<unsigned char> >, void> >’
+                                       |
+                                       +--> ‘void std::__new_allocator<_Tp>::construct(_Up*, _Args&& ...) [with _Up = nlohmann::json_abi_v3_12_0::basic_json<>; _Args = {nlohmann::json_abi_v3_12_0::basic_json<std::map, std::vector, std::__cxx11::basic_string<char, std::char_traits<char>, std::allocator<char> >, bool, long int, long unsigned int, double, std::allocator, nlohmann::json_abi_v3_12_0::adl_serializer, std::vector<unsigned char, std::allocator<unsigned char> >, void>}; _Tp = nlohmann::json_abi_v3_12_0::basic_json<>]’: event 15
+                                              |
+                                              |/usr/include/c++/14/bits/new_allocator.h:191:11:
+                                              |  191 |         { ::new((void *)__p) _Up(std::forward<_Args>(__args)...); }
+                                              |      |           ^
+                                              |      |           |
+                                              |      |           (15) inlined call to ‘nlohmann::json_abi_v3_12_0::basic_json<>::basic_json’ from ‘std::__new_allocator<nlohmann::json_abi_v3_12_0::basic_json<> >::construct<nlohmann::json_abi_v3_12_0::basic_json<>, nlohmann::json_abi_v3_12_0::basic_json<std::map, std::vector, std::__cxx11::basic_string<char, std::char_traits<char>, std::allocator<char> >, bool, long int, long unsigned int, double, std::allocator, nlohmann::json_abi_v3_12_0::adl_serializer, std::vector<unsigned char, std::allocator<unsigned char> >, void> >’
+                                              |
+                                              +--> ‘nlohmann::json_abi_v3_12_0::basic_json<ObjectType, ArrayType, StringType, BooleanType, NumberIntegerType, NumberUnsignedType, NumberFloatType, AllocatorType, JSONSerializer, BinaryType, CustomBaseClass>::basic_json(nlohmann::json_abi_v3_12_0::basic_json<ObjectType, ArrayType, StringType, BooleanType, NumberIntegerType, NumberUnsignedType, NumberFloatType, AllocatorType, JSONSerializer, BinaryType, CustomBaseClass>&&) [with ObjectType = std::map; ArrayType = std::vector; StringType = std::__cxx11::basic_string<char>; BooleanType = bool; NumberIntegerType = long int; NumberUnsignedType = long unsigned int; NumberFloatType = double; AllocatorType = std::allocator; JSONSerializer = nlohmann::json_abi_v3_12_0::adl_serializer; BinaryType = std::vector<unsigned char>; CustomBaseClass = void]’: event 16
+                                                     |
+                                                     |/home/z/my-project/lwf-wt-sa/build-analyzer/_deps/json-src/include/nlohmann/json.hpp:1228:11:
+                                                     | 1228 |           m_data(std::move(other.m_data)) // cppcheck-suppress[accessForwarded] TODO check
+                                                     |      |           ^~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~
+                                                     |      |           |
+                                                     |      |           (16) out-of-bounds write from byte 16 till byte 31 but region ends at byte 16
+                                                     |
+/home/z/my-project/lwf-wt-sa/build-analyzer/_deps/json-src/include/nlohmann/json.hpp:1228:11: note: write of 16 bytes to beyond the end of the region
+
+                                      ┌──────────────────────────────────┐
+                                      │write of ‘struct data’ (16 bytes) │
+                                      └──────────────────────────────────┘
+                                                       │
+                                                       │
+                                                       v
+  ┌──────────────────────────────────┐┌──────────────────────────────────┐
+  │      heap-allocated buffer       ││        after valid range         │
+  └──────────────────────────────────┘└──────────────────────────────────┘
+  ├────────────────┬─────────────────┤├────────────────┬─────────────────┤
+                   │                                   │
+         ╭─────────┴────────╮              ╭───────────┴───────────╮
+         │capacity: 16 bytes│              │⚠️  overflow of 16 bytes│
+         ╰──────────────────╯              ╰───────────────────────╯
+
+/home/z/my-project/lwf-wt-sa/build-analyzer/_deps/json-src/include/nlohmann/json.hpp:1228:11: warning: heap-based buffer overflow [CWE-122] [-Wanalyzer-out-of-bounds]
+  ‘BasicJsonType* nlohmann::json_abi_v3_12_0::detail::json_sax_dom_parser<BasicJsonType, InputAdapterType>::handle_value(Value&&) [with Value = std::__cxx11::basic_string<char>&; BasicJsonType = nlohmann::json_abi_v3_12_0::basic_json<>; InputAdapterType = nlohmann::json_abi_v3_12_0::detail::iterator_input_adapter<__gnu_cxx::__normal_iterator<const unsigned char*, std::vector<unsigned char> > >]’: events 1-2
+    |
+    |/home/z/my-project/lwf-wt-sa/build-analyzer/_deps/json-src/include/nlohmann/detail/input/json_sax.hpp:421:20:
+    |  421 |     BasicJsonType* handle_value(Value&& v)
+    |      |                    ^~~~~~~~~~~~
+    |      |                    |
+    |      |                    (1) entry to ‘nlohmann::json_abi_v3_12_0::detail::json_sax_dom_parser<nlohmann::json_abi_v3_12_0::basic_json<>, nlohmann::json_abi_v3_12_0::detail::iterator_input_adapter<__gnu_cxx::__normal_iterator<const unsigned char*, std::vector<unsigned char> > > >::_ZN8nlohmann16json_abi_v3_12_06detail19json_sax_dom_parserINS0_10basic_jsonISt3mapSt6vectorNSt7__cxx1112basic_stringIcSt11char_traitsIcESaIcEEEblmdSaNS0_14adl_serializerES5_IhSaIhEEvEENS1_22iterator_input_adapterIN9__gnu_cxx17__normal_iteratorIPKhSE_EEEEE12handle_valueIRSB_EEPSF_OT_.part.0<std::__cxx11::basic_string<char>&>’
+    |......
+    |  425 |             root = BasicJsonType(std::forward<Value>(v));
+    |      |                    ~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~
+    |      |                    |
+    |      |                    (2) calling ‘nlohmann::json_abi_v3_12_0::basic_json<>::basic_json<std::__cxx11::basic_string<char>&>’ from ‘nlohmann::json_abi_v3_12_0::detail::json_sax_dom_parser<nlohmann::json_abi_v3_12_0::basic_json<>, nlohmann::json_abi_v3_12_0::detail::iterator_input_adapter<__gnu_cxx::__normal_iterator<const unsigned char*, std::vector<unsigned char> > > >::_ZN8nlohmann16json_abi_v3_12_06detail19json_sax_dom_parserINS0_10basic_jsonISt3mapSt6vectorNSt7__cxx1112basic_stringIcSt11char_traitsIcESaIcEEEblmdSaNS0_14adl_serializerES5_IhSaIhEEvEENS1_22iterator_input_adapterIN9__gnu_cxx17__normal_iteratorIPKhSE_EEEEE12handle_valueIRSB_EEPSF_OT_.part.0<std::__cxx11::basic_string<char>&>’
+    |
+    +--> ‘nlohmann::json_abi_v3_12_0::basic_json<ObjectType, ArrayType, StringType, BooleanType, NumberIntegerType, NumberUnsignedType, NumberFloatType, AllocatorType, JSONSerializer, BinaryType, CustomBaseClass>::basic_json(CompatibleType&&) [with CompatibleType = std::__cxx11::basic_string<char>&; U = std::__cxx11::basic_string<char>; typename std::enable_if<((! nlohmann::json_abi_v3_12_0::detail::is_basic_json<U>::value) && nlohmann::json_abi_v3_12_0::detail::is_compatible_type<nlohmann::json_abi_v3_12_0::basic_json<ObjectType, ArrayType, StringType, BooleanType, NumberIntegerType, NumberUnsignedType, NumberFloatType, AllocatorType, JSONSerializer, BinaryType, CustomBaseClass>, U>::value), int>::type <anonymous> = 0; ObjectType = std::map; ArrayType = std::vector; StringType = std::__cxx11::basic_string<char>; BooleanType = bool; NumberIntegerType = long int; NumberUnsignedType = long unsigned int; NumberFloatType = double; AllocatorType = std::allocator; JSONSerializer = nlohmann::json_abi_v3_12_0::adl_serializer; BinaryType = std::vector<unsigned char>; CustomBaseClass = void]’: events 3-4
+           |
+           |/home/z/my-project/lwf-wt-sa/build-analyzer/_deps/json-src/include/nlohmann/json.hpp:838:5:
+           |  838 |     basic_json(CompatibleType && val) noexcept(noexcept( // NOLINT(bugprone-forwarding-reference-overload,bugprone-exception-escape)
+           |      |     ^~~~~~~~~~
+           |      |     |
+           |      |     (3) entry to ‘nlohmann::json_abi_v3_12_0::basic_json<>::basic_json<std::__cxx11::basic_string<char>&>’
+           |......
+           |  845 |     }
+           |      |     ~
+           |      |     |
+           |      |     (4) inlined call to ‘nlohmann::json_abi_v3_12_0::basic_json<>::data::~data’ from ‘nlohmann::json_abi_v3_12_0::basic_json<>::basic_json<std::__cxx11::basic_string<char>&>’
+           |
+           +--> ‘nlohmann::json_abi_v3_12_0::basic_json<ObjectType, ArrayType, StringType, BooleanType, NumberIntegerType, NumberUnsignedType, NumberFloatType, AllocatorType, JSONSerializer, BinaryType, CustomBaseClass>::data::~data() [with ObjectType = std::map; ArrayType = std::vector; StringType = std::__cxx11::basic_string<char>; BooleanType = bool; NumberIntegerType = long int; NumberUnsignedType = long unsigned int; NumberFloatType = double; AllocatorType = std::allocator; JSONSerializer = nlohmann::json_abi_v3_12_0::adl_serializer; BinaryType = std::vector<unsigned char>; CustomBaseClass = void]’: event 5
+                  |
+                  | 4244 |             m_value.destroy(m_type);
+                  |      |             ~~~~~~~~~~~~~~~^~~~~~~~
+                  |      |                            |
+                  |      |                            (5) calling ‘nlohmann::json_abi_v3_12_0::basic_json<>::json_value::destroy’ from ‘nlohmann::json_abi_v3_12_0::basic_json<>::basic_json<std::__cxx11::basic_string<char>&>’
+                  |
+                ‘void nlohmann::json_abi_v3_12_0::basic_json<ObjectType, ArrayType, StringType, BooleanType, NumberIntegerType, NumberUnsignedType, NumberFloatType, AllocatorType, JSONSerializer, BinaryType, CustomBaseClass>::json_value::destroy(nlohmann::json_abi_v3_12_0::basic_json<ObjectType, ArrayType, StringType, BooleanType, NumberIntegerType, NumberUnsignedType, NumberFloatType, AllocatorType, JSONSerializer, BinaryType, CustomBaseClass>::value_t) [with ObjectType = std::map; ArrayType = std::vector; StringType = std::__cxx11::basic_string<char>; BooleanType = bool; NumberIntegerType = long int; NumberUnsignedType = long unsigned int; NumberFloatType = double; AllocatorType = std::allocator; JSONSerializer = nlohmann::json_abi_v3_12_0::adl_serializer; BinaryType = std::vector<unsigned char>; CustomBaseClass = void]’: events 6-9
+                  |
+                  |  557 |         void destroy(value_t t)
+                  |      |              ^~~~~~~
+                  |      |              |
+                  |      |              (6) entry to ‘nlohmann::json_abi_v3_12_0::basic_json<>::json_value::destroy’
+                  |......
+                  |  585 |                         stack.push_back(std::move(it.second));
+                  |      |                         ~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~
+                  |      |                                        |
+                  |      |                                        (7) calling ‘std::vector<nlohmann::json_abi_v3_12_0::basic_json<>, std::allocator<nlohmann::json_abi_v3_12_0::basic_json<> > >::push_back’ from ‘nlohmann::json_abi_v3_12_0::basic_json<>::json_value::destroy’
+                  |      |                                        (8) returning to ‘nlohmann::json_abi_v3_12_0::basic_json<>::json_value::destroy’ from ‘std::vector<nlohmann::json_abi_v3_12_0::basic_json<>, std::allocator<nlohmann::json_abi_v3_12_0::basic_json<> > >::push_back’
+                  |      |                                        (9) calling ‘std::vector<nlohmann::json_abi_v3_12_0::basic_json<>, std::allocator<nlohmann::json_abi_v3_12_0::basic_json<> > >::push_back’ from ‘nlohmann::json_abi_v3_12_0::basic_json<>::json_value::destroy’
+                  |
+                  +--> ‘void std::vector<_Tp, _Alloc>::push_back(value_type&&) [with _Tp = nlohmann::json_abi_v3_12_0::basic_json<>; _Alloc = std::allocator<nlohmann::json_abi_v3_12_0::basic_json<> >]’: events 10-11
+                         |
+                         |/usr/include/c++/14/bits/stl_vector.h:1300:7:
+                         | 1300 |       push_back(value_type&& __x)
+                         |      |       ^~~~~~~~~
+                         |      |       |
+                         |      |       (10) entry to ‘std::vector<nlohmann::json_abi_v3_12_0::basic_json<>, std::allocator<nlohmann::json_abi_v3_12_0::basic_json<> > >::push_back’
+                         | 1301 |       { emplace_back(std::move(__x)); }
+                         |      |         ~~~~~~~~~~~~~~~~~~~~~~~~~~~~
+                         |      |                     |
+                         |      |                     (11) calling ‘std::vector<nlohmann::json_abi_v3_12_0::basic_json<>, std::allocator<nlohmann::json_abi_v3_12_0::basic_json<> > >::emplace_back<nlohmann::json_abi_v3_12_0::basic_json<std::map, std::vector, std::__cxx11::basic_string<char, std::char_traits<char>, std::allocator<char> >, bool, long int, long unsigned int, double, std::allocator, nlohmann::json_abi_v3_12_0::adl_serializer, std::vector<unsigned char, std::allocator<unsigned char> >, void> >’ from ‘std::vector<nlohmann::json_abi_v3_12_0::basic_json<>, std::allocator<nlohmann::json_abi_v3_12_0::basic_json<> > >::push_back’
+                         |
+                         +--> ‘std::vector<_Tp, _Alloc>::reference std::vector<_Tp, _Alloc>::emplace_back(_Args&& ...) [with _Args = {nlohmann::json_abi_v3_12_0::basic_json<std::map, std::vector, std::__cxx11::basic_string<char, std::char_traits<char>, std::allocator<char> >, bool, long int, long unsigned int, double, std::allocator, nlohmann::json_abi_v3_12_0::adl_serializer, std::vector<unsigned char, std::allocator<unsigned char> >, void>}; _Tp = nlohmann::json_abi_v3_12_0::basic_json<>; _Alloc = std::allocator<nlohmann::json_abi_v3_12_0::basic_json<> >]’: events 12-13
+                                |
+                                |/usr/include/c++/14/bits/vector.tcc:111:7:
+                                |  111 |       vector<_Tp, _Alloc>::
+                                |      |       ^~~~~~~~~~~~~~~~~~~
+                                |      |       |
+                                |      |       (12) entry to ‘std::vector<nlohmann::json_abi_v3_12_0::basic_json<>, std::allocator<nlohmann::json_abi_v3_12_0::basic_json<> > >::emplace_back<nlohmann::json_abi_v3_12_0::basic_json<std::map, std::vector, std::__cxx11::basic_string<char, std::char_traits<char>, std::allocator<char> >, bool, long int, long unsigned int, double, std::allocator, nlohmann::json_abi_v3_12_0::adl_serializer, std::vector<unsigned char, std::allocator<unsigned char> >, void> >’
+                                |......
+                                |  117 |             _Alloc_traits::construct(this->_M_impl, this->_M_impl._M_finish,
+                                |      |                                     ~
+                                |      |                                     |
+                                |      |                                     (13) inlined call to ‘std::allocator_traits<std::allocator<nlohmann::json_abi_v3_12_0::basic_json<> > >::construct<nlohmann::json_abi_v3_12_0::basic_json<>, nlohmann::json_abi_v3_12_0::basic_json<std::map, std::vector, std::__cxx11::basic_string<char, std::char_traits<char>, std::allocator<char> >, bool, long int, long unsigned int, double, std::allocator, nlohmann::json_abi_v3_12_0::adl_serializer, std::vector<unsigned char, std::allocator<unsigned char> >, void> >’ from ‘std::vector<nlohmann::json_abi_v3_12_0::basic_json<>, std::allocator<nlohmann::json_abi_v3_12_0::basic_json<> > >::emplace_back<nlohmann::json_abi_v3_12_0::basic_json<std::map, std::vector, std::__cxx11::basic_string<char, std::char_traits<char>, std::allocator<char> >, bool, long int, long unsigned int, double, std::allocator, nlohmann::json_abi_v3_12_0::adl_serializer, std::vector<unsigned char, std::allocator<unsigned char> >, void> >’
+                                |
+                                +--> ‘static void std::allocator_traits<std::allocator<_Tp1> >::construct(allocator_type&, _Up*, _Args&& ...) [with _Up = nlohmann::json_abi_v3_12_0::basic_json<>; _Args = {nlohmann::json_abi_v3_12_0::basic_json<std::map, std::vector, std::__cxx11::basic_string<char, std::char_traits<char>, std::allocator<char> >, bool, long int, long unsigned int, double, std::allocator, nlohmann::json_abi_v3_12_0::adl_serializer, std::vector<unsigned char, std::allocator<unsigned char> >, void>}; _Tp = nlohmann::json_abi_v3_12_0::basic_json<>]’: event 14
+                                       |
+                                       |/usr/include/c++/14/bits/alloc_traits.h:575:24:
+                                       |  575 |           __a.construct(__p, std::forward<_Args>(__args)...);
+                                       |      |                        ^
+                                       |      |                        |
+                                       |      |                        (14) inlined call to ‘std::__new_allocator<nlohmann::json_abi_v3_12_0::basic_json<> >::construct<nlohmann::json_abi_v3_12_0::basic_json<>, nlohmann::json_abi_v3_12_0::basic_json<std::map, std::vector, std::__cxx11::basic_string<char, std::char_traits<char>, std::allocator<char> >, bool, long int, long unsigned int, double, std::allocator, nlohmann::json_abi_v3_12_0::adl_serializer, std::vector<unsigned char, std::allocator<unsigned char> >, void> >’ from ‘std::allocator_traits<std::allocator<nlohmann::json_abi_v3_12_0::basic_json<> > >::construct<nlohmann::json_abi_v3_12_0::basic_json<>, nlohmann::json_abi_v3_12_0::basic_json<std::map, std::vector, std::__cxx11::basic_string<char, std::char_traits<char>, std::allocator<char> >, bool, long int, long unsigned int, double, std::allocator, nlohmann::json_abi_v3_12_0::adl_serializer, std::vector<unsigned char, std::allocator<unsigned char> >, void> >’
+                                       |
+                                       +--> ‘void std::__new_allocator<_Tp>::construct(_Up*, _Args&& ...) [with _Up = nlohmann::json_abi_v3_12_0::basic_json<>; _Args = {nlohmann::json_abi_v3_12_0::basic_json<std::map, std::vector, std::__cxx11::basic_string<char, std::char_traits<char>, std::allocator<char> >, bool, long int, long unsigned int, double, std::allocator, nlohmann::json_abi_v3_12_0::adl_serializer, std::vector<unsigned char, std::allocator<unsigned char> >, void>}; _Tp = nlohmann::json_abi_v3_12_0::basic_json<>]’: event 15
+                                              |
+                                              |/usr/include/c++/14/bits/new_allocator.h:191:11:
+                                              |  191 |         { ::new((void *)__p) _Up(std::forward<_Args>(__args)...); }
+                                              |      |           ^
+                                              |      |           |
+                                              |      |           (15) inlined call to ‘nlohmann::json_abi_v3_12_0::basic_json<>::basic_json’ from ‘std::__new_allocator<nlohmann::json_abi_v3_12_0::basic_json<> >::construct<nlohmann::json_abi_v3_12_0::basic_json<>, nlohmann::json_abi_v3_12_0::basic_json<std::map, std::vector, std::__cxx11::basic_string<char, std::char_traits<char>, std::allocator<char> >, bool, long int, long unsigned int, double, std::allocator, nlohmann::json_abi_v3_12_0::adl_serializer, std::vector<unsigned char, std::allocator<unsigned char> >, void> >’
+                                              |
+                                              +--> ‘nlohmann::json_abi_v3_12_0::basic_json<ObjectType, ArrayType, StringType, BooleanType, NumberIntegerType, NumberUnsignedType, NumberFloatType, AllocatorType, JSONSerializer, BinaryType, CustomBaseClass>::basic_json(nlohmann::json_abi_v3_12_0::basic_json<ObjectType, ArrayType, StringType, BooleanType, NumberIntegerType, NumberUnsignedType, NumberFloatType, AllocatorType, JSONSerializer, BinaryType, CustomBaseClass>&&) [with ObjectType = std::map; ArrayType = std::vector; StringType = std::__cxx11::basic_string<char>; BooleanType = bool; NumberIntegerType = long int; NumberUnsignedType = long unsigned int; NumberFloatType = double; AllocatorType = std::allocator; JSONSerializer = nlohmann::json_abi_v3_12_0::adl_serializer; BinaryType = std::vector<unsigned char>; CustomBaseClass = void]’: event 16
+                                                     |
+                                                     |/home/z/my-project/lwf-wt-sa/build-analyzer/_deps/json-src/include/nlohmann/json.hpp:1228:11:
+                                                     | 1228 |           m_data(std::move(other.m_data)) // cppcheck-suppress[accessForwarded] TODO check
+                                                     |      |           ^~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~
+                                                     |      |           |
+                                                     |      |           (16) out-of-bounds write from byte 32 till byte 47 but region ends at byte 16
+                                                     |
+/home/z/my-project/lwf-wt-sa/build-analyzer/_deps/json-src/include/nlohmann/json.hpp:1228:11: note: write of 16 bytes to beyond the end of the region
+
+                                       ┌─────────────────────────────────┐
+                                       │write of ‘struct data’ (16 bytes)│
+                                       └─────────────────────────────────┘
+                                                        │
+                                                        │
+                                                        v
+  ┌─────────────────────┐              ┌─────────────────────────────────┐
+  │heap-allocated buffer│              │        after valid range        │
+  └─────────────────────┘              └─────────────────────────────────┘
+  ├──────────┬──────────┤├─────┬──────┤├────────────────┬────────────────┤
+             │                 │                        │
+   ╭─────────┴────────╮   ╭────┴───╮        ╭───────────┴───────────╮
+   │capacity: 16 bytes│   │16 bytes│        │⚠️  overflow of 16 bytes│
+   ╰──────────────────╯   ╰────────╯        ╰───────────────────────╯
+
+gmake[1]: *** [CMakeFiles/Makefile2:126: CMakeFiles/lwf_core.dir/all] Error 2
+gmake: *** [Makefile:166: all] Error 2
