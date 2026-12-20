@@ -1,0 +1,17 @@
+=== G3 re-run at the RENAME-1 head (dbc2515), zig 0.17.1 via pip ===
+date: 2026-12-20T06:23:37Z
+purpose: commit the re-runnable scripts/g3-zig-check.sh (kink-2 follow-up - the
+2026-12-19 evidence used zig 0.13 under /tmp/zig which no longer exists) and
+prove the adapter layer is still clean at the final head under 0.17.1.
+
+G3-PASS: src/os/WindowsDownloader.cpp (errors=0, warnings=0)
+G3-PASS: src/os/WindowsHotkeyListener.cpp (errors=0, warnings=0)
+G3-PASS: src/os/WindowsTextInjector.cpp (errors=0, warnings=0)
+G3-PASS: src/os/WindowsTray.cpp (errors=0, warnings=0)
+G3-PASS: src/os/WindowsClipboardInjector.cpp (errors=0, warnings=0)
+G3-PASS: src/os/FileDialogs.cpp (errors=0, warnings=0)
+G3-PASS: src/os/WindowStyles.cpp (errors=0, warnings=0)
+G3-PASS: src/stt/cloud/WindowsHttpClient.cpp (errors=0, warnings=0)
+G3: all 8 Windows-only adapter TUs compile clean (x86_64-windows-gnu)
+
+exit: 0

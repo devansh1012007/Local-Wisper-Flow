@@ -121,3 +121,19 @@ evidence gathered so far.
    recommendation, so both surfaces are now honest: code default = functional
    chord, shipped config = recommended single key. config.json handling was
    deliberately not touched (packaging hygiene is another lane's file set).
+
+12. Windows studio-GUI revival (consolidated owner note, 2026-12-20): the
+   KINK-10 deferral recorded in docs/PROGRESS.md is the standing decision -
+   the WIN32 GUI tree (MainWindow, pages, widgets, theme) consumes core
+   APIs the Ubuntu port reworked away (full inventory: the KINK-10 row +
+   docs/agent-ops/20261219-ubuntu-prod-m4/kink9-msvc-drift-inventory.log),
+   so LocalWisperFlow.exe cannot compile at HEAD; reviving it is real
+   Windows product work that no Linux box can verify, and it was scoped out
+   (pre-approved). The windows-2022 CI leg therefore validates the PORTABLE
+   CORE (MSVC configure + lwf_tests + ctest + G4 + privacy - first-ever
+   MSVC validation, green run 50531122602). When a Windows box is
+   available: work the KINK-10 inventory, then scripts/g3-zig-check.sh
+   green + the windows-2022 leg green define "done" for the revival. G-W
+   stays "pending: no Windows box" until then. Nothing is blocked on this
+   for the Linux release: the .deb, daemon, TUI and CLI surfaces are fully
+   verified without it.

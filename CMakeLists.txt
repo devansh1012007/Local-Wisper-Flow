@@ -735,11 +735,14 @@ if(CMAKE_SYSTEM_NAME STREQUAL "Linux")
     set(CPACK_DEBIAN_PACKAGE_SECTION "sound")
     set(CPACK_DEBIAN_PACKAGE_PRIORITY "optional")
     set(CPACK_DEBIAN_PACKAGE_ARCHITECTURE "amd64")
-    # Runtime deps the light layer needs (dpkg-shlibdeps would compute this,
-    # but the static full build links almost nothing dynamically beyond the
-    # toolchain: libcurl stays optional for the model downloader).
+    # Runtime deps for the packaged binary: libcurl4 (model downloader),
+    # a notifier, the clipboard helpers, and ncurses (the settings TUI -
+    # find_package(Curses) links libncurses + libtinfo when present; the
+    # deb declares libncurses6, which pulls libtinfo6 transitively. On a
+    # build without ncurses the dep is harmless: the library is part of
+    # the base Ubuntu desktop install anyway.)
     set(CPACK_DEBIAN_PACKAGE_DEPENDS
-        "libcurl4 (>= 7.0), libnotify-bin | notification-daemon, xclip, wl-clipboard")
+        "libcurl4 (>= 7.0), libncurses6, libnotify-bin | notification-daemon, xclip, wl-clipboard")
     set(CPACK_DEBIAN_PACKAGE_SHLIBDEPS OFF)
     set(CPACK_GENERATOR "DEB")
     set(CPACK_PACKAGING_INSTALL_PREFIX "/usr")

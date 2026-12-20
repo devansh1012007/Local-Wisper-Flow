@@ -27,8 +27,13 @@ ctest --test-dir build
   hygiene + privacy, and the Windows full job with cached tarballs.
 - Gate ledger: G1 build -j4 zero new warnings, G2 ctest green, G3 zig type-check of
   Windows sources, G4 scripts/check_hygiene.sh, G5 config_v0 backward-compat test.
-  This box has no zig and no Windows: G3 stays "pending" and is recorded per task in
-  docs/QUESTIONS.md.
+  Update 2026-12-20: G3 is RUNNABLE here - `scripts/g3-zig-check.sh` (resolves zig
+  from $ZIG, PATH, or `pip install ziglang`; 0.13 and 0.17.1 both verified green on
+  the adapter layer - evidence docs/agent-ops/20261219-ubuntu-prod-m4/kink2-g3-zig.txt
+  and docs/agent-ops/20261220-g3-recheck/g3-zig-0.17.1.txt). The studio GUI tree
+  stays G3-red pending the KINK-10 decision (docs/QUESTIONS.md #12). Still no
+  MSVC/Windows box: G-W (full Windows configure+build+link) stays "pending" and is
+  recorded per task in docs/QUESTIONS.md.
 
 ## Dependencies (offline recipe)
 
