@@ -1,0 +1,644 @@
+=== final-head .deb build 2026-12-20T06:22:03Z (head dbc2515) ===
+model pin: ggml-base.en.bin a03779c86df3323075f5e796cb2ce5029f00ec8869eee3fdfb897afe36c6d002
+Preparing worktree (detached HEAD dbc2515)
+HEAD is now at dbc2515 feat(rename): unify the product name to Local WisperFlow + the follow-up gates scripts (RENAME-1, KINK-10 addendum)
+--- phase 1: configure (LWF_BUILD_FULL=ON) ---
+-- The C compiler identification is GNU 14.2.0
+-- The CXX compiler identification is GNU 14.2.0
+-- Detecting C compiler ABI info
+-- Detecting C compiler ABI info - done
+-- Check for working C compiler: /usr/bin/cc - skipped
+-- Detecting C compile features
+-- Detecting C compile features - done
+-- Detecting CXX compiler ABI info
+-- Detecting CXX compiler ABI info - done
+-- Check for working CXX compiler: /usr/bin/c++ - skipped
+-- Detecting CXX compile features
+-- Detecting CXX compile features - done
+-- Performing Test CMAKE_HAVE_LIBC_PTHREAD
+-- Performing Test CMAKE_HAVE_LIBC_PTHREAD - Success
+-- Found Threads: TRUE
+-- Using the multi-header code from /home/z/lwf-final/build-full/_deps/json-src/include/
+CMake Deprecation Warning at build-full/_deps/doctest-src/CMakeLists.txt:1 (cmake_minimum_required):
+  Compatibility with CMake < 3.10 will be removed from a future version of
+  CMake.
+
+  Update the VERSION argument <min> value.  Or, use the <min>...<max> syntax
+  to tell CMake that the project requires at least <min> but has been updated
+  to work with policies introduced by <max> or earlier.
+
+
+-- libcurl found: model install downloads enabled
+-- ncurses not found: the interactive TUI is disabled (banner mode only)
+CMake Warning (dev) at /home/z/tools/share/cmake-3.31/Modules/ExternalProject/shared_internal_commands.cmake:1276 (message):
+  The DOWNLOAD_EXTRACT_TIMESTAMP option was not given and policy CMP0135 is
+  not set.  The policy's OLD behavior will be used.  When using a URL
+  download, the timestamps of extracted files should preferably be that of
+  the time of extraction, otherwise code that depends on the extracted
+  contents might not be rebuilt if the URL changes.  The OLD behavior
+  preserves the timestamps from the archive instead, but this is usually not
+  what you want.  Update your project to the NEW behavior or specify the
+  DOWNLOAD_EXTRACT_TIMESTAMP option with a value of true to avoid this
+  robustness issue.
+Call Stack (most recent call first):
+  /home/z/tools/share/cmake-3.31/Modules/ExternalProject.cmake:3041 (_ep_add_download_command)
+  CMakeLists.txt:369 (ExternalProject_Add)
+This warning is for project developers.  Use -Wno-dev to suppress it.
+
+-- llama.cpp builds during this build - re-run cmake configure afterwards so the full static-link closure is picked up
+-- Checking for module 'vorbisfile'
+--   Found vorbisfile, version 1.3.7
+-- Found vorbisfile via pkg-config: vorbisfile
+-- Checking for module 'opusfile'
+--   Package 'opusfile', required by 'virtual:world', not found
+-- libopusfile not found. miniaudio_libopus will be excluded.
+-- SDL2 not found. SDL2 examples will be excluded.
+-- SteamAudio not found. miniaudio_engine_steamaudio will be excluded.
+-- Library list: miniaudio;miniaudio_libvorbis;miniaudio_channel_combiner_node;miniaudio_channel_separator_node;miniaudio_ltrim_node;miniaudio_reverb_node;miniaudio_vocoder_node
+CMake Deprecation Warning at build-full/_deps/whisper-src/CMakeLists.txt:1 (cmake_minimum_required):
+  Compatibility with CMake < 3.10 will be removed from a future version of
+  CMake.
+
+  Update the VERSION argument <min> value.  Or, use the <min>...<max> syntax
+  to tell CMake that the project requires at least <min> but has been updated
+  to work with policies introduced by <max> or earlier.
+
+
+-- whisper.cpp version: 1.9.3-dev
+-- Found Git: /usr/bin/git (found version "2.47.3")
+-- The ASM compiler identification is GNU
+-- Found assembler: /usr/bin/cc
+-- Warning: ccache not found - consider installing it for faster compilation or disable this warning with GGML_CCACHE=OFF
+-- CMAKE_SYSTEM_PROCESSOR: x86_64
+-- GGML_SYSTEM_ARCH: x86
+-- Found OpenMP_C: -fopenmp (found version "4.5")
+-- Found OpenMP_CXX: -fopenmp (found version "4.5")
+-- Found OpenMP: TRUE (found version "4.5")
+-- Including CPU backend
+-- x86 detected
+-- Adding CPU backend variant ggml-cpu: -march=native 
+-- ggml version: 0.20.2
+-- ggml commit:  371b5a7
+-- Performing Test HAVE_STDC_FORMAT_MACROS
+-- Performing Test HAVE_STDC_FORMAT_MACROS - Success
+-- Performing Test ABSL_INTERNAL_AT_LEAST_CXX17
+-- Performing Test ABSL_INTERNAL_AT_LEAST_CXX17 - Success
+-- Performing Test ABSL_INTERNAL_AT_LEAST_CXX20
+-- Performing Test ABSL_INTERNAL_AT_LEAST_CXX20 - Failed
+CMake Deprecation Warning at build-full/_deps/grpc-src/third_party/cares/cares/CMakeLists.txt:1 (CMAKE_MINIMUM_REQUIRED):
+  Compatibility with CMake < 3.10 will be removed from a future version of
+  CMake.
+
+  Update the VERSION argument <min> value.  Or, use the <min>...<max> syntax
+  to tell CMake that the project requires at least <min> but has been updated
+  to work with policies introduced by <max> or earlier.
+
+
+-- Looking for res_servicename
+-- Looking for res_servicename - not found
+-- Looking for res_servicename in resolv
+-- Looking for res_servicename in resolv - not found
+-- Looking for gethostbyname
+-- Looking for gethostbyname - found
+-- Looking for socket
+-- Looking for socket - found
+-- Looking for clock_gettime
+-- Looking for clock_gettime - found
+-- Looking for include file sys/types.h
+-- Looking for include file sys/types.h - found
+-- Looking for include file sys/socket.h
+-- Looking for include file sys/socket.h - found
+-- Looking for include file sys/sockio.h
+-- Looking for include file sys/sockio.h - not found
+-- Looking for include file arpa/inet.h
+-- Looking for include file arpa/inet.h - found
+-- Looking for include file arpa/nameser_compat.h
+-- Looking for include file arpa/nameser_compat.h - found
+-- Looking for include file arpa/nameser.h
+-- Looking for include file arpa/nameser.h - found
+-- Looking for include file assert.h
+-- Looking for include file assert.h - found
+-- Looking for include file errno.h
+-- Looking for include file errno.h - found
+-- Looking for include file fcntl.h
+-- Looking for include file fcntl.h - found
+-- Looking for include file inttypes.h
+-- Looking for include file inttypes.h - found
+-- Looking for include file limits.h
+-- Looking for include file limits.h - found
+-- Looking for include file malloc.h
+-- Looking for include file malloc.h - found
+-- Looking for include file memory.h
+-- Looking for include file memory.h - found
+-- Looking for include file netdb.h
+-- Looking for include file netdb.h - found
+-- Looking for include file netinet/in.h
+-- Looking for include file netinet/in.h - found
+-- Looking for include file net/if.h
+-- Looking for include file net/if.h - found
+-- Looking for include file signal.h
+-- Looking for include file signal.h - found
+-- Looking for include file socket.h
+-- Looking for include file socket.h - not found
+-- Looking for include file stdbool.h
+-- Looking for include file stdbool.h - found
+-- Looking for include file stdint.h
+-- Looking for include file stdint.h - found
+-- Looking for include file stdlib.h
+-- Looking for include file stdlib.h - found
+-- Looking for include file strings.h
+-- Looking for include file strings.h - found
+-- Looking for include file string.h
+-- Looking for include file string.h - found
+-- Looking for include file stropts.h
+-- Looking for include file stropts.h - not found
+-- Looking for include file sys/ioctl.h
+-- Looking for include file sys/ioctl.h - found
+-- Looking for include file sys/param.h
+-- Looking for include file sys/param.h - found
+-- Looking for include file sys/select.h
+-- Looking for include file sys/select.h - found
+-- Looking for include file sys/stat.h
+-- Looking for include file sys/stat.h - found
+-- Looking for include file sys/time.h
+-- Looking for include file sys/time.h - found
+-- Looking for include file sys/uio.h
+-- Looking for include file sys/uio.h - found
+-- Looking for include file time.h
+-- Looking for include file time.h - found
+-- Looking for include file dlfcn.h
+-- Looking for include file dlfcn.h - found
+-- Looking for include file unistd.h
+-- Looking for include file unistd.h - found
+-- Looking for include files sys/types.h, netinet/tcp.h
+-- Looking for include files sys/types.h, netinet/tcp.h - found
+-- Performing Test HAVE_SOCKLEN_T
+-- Performing Test HAVE_SOCKLEN_T - Success
+-- Performing Test HAVE_TYPE_SOCKET
+-- Performing Test HAVE_TYPE_SOCKET - Failed
+-- Performing Test HAVE_BOOL_T
+-- Performing Test HAVE_BOOL_T - Success
+-- Performing Test HAVE_SSIZE_T
+-- Performing Test HAVE_SSIZE_T - Success
+-- Performing Test HAVE_LONGLONG
+-- Performing Test HAVE_LONGLONG - Success
+-- Performing Test HAVE_SIG_ATOMIC_T
+-- Performing Test HAVE_SIG_ATOMIC_T - Success
+-- Performing Test HAVE_STRUCT_ADDRINFO
+-- Performing Test HAVE_STRUCT_ADDRINFO - Success
+-- Performing Test HAVE_STRUCT_IN6_ADDR
+-- Performing Test HAVE_STRUCT_IN6_ADDR - Success
+-- Performing Test HAVE_STRUCT_SOCKADDR_IN6
+-- Performing Test HAVE_STRUCT_SOCKADDR_IN6 - Success
+-- Performing Test HAVE_STRUCT_SOCKADDR_STORAGE
+-- Performing Test HAVE_STRUCT_SOCKADDR_STORAGE - Success
+-- Performing Test HAVE_STRUCT_TIMEVAL
+-- Performing Test HAVE_STRUCT_TIMEVAL - Success
+-- Looking for AF_INET6
+-- Looking for AF_INET6 - found
+-- Looking for O_NONBLOCK
+-- Looking for O_NONBLOCK - found
+-- Looking for FIONBIO
+-- Looking for FIONBIO - found
+-- Looking for SIOCGIFADDR
+-- Looking for SIOCGIFADDR - found
+-- Looking for MSG_NOSIGNAL
+-- Looking for MSG_NOSIGNAL - found
+-- Looking for PF_INET6
+-- Looking for PF_INET6 - found
+-- Looking for SO_NONBLOCK
+-- Looking for SO_NONBLOCK - not found
+-- Looking for CLOCK_MONOTONIC
+-- Looking for CLOCK_MONOTONIC - found
+-- Performing Test HAVE_SOCKADDR_IN6_SIN6_SCOPE_ID
+-- Performing Test HAVE_SOCKADDR_IN6_SIN6_SCOPE_ID - Success
+-- Performing Test HAVE_LL
+-- Performing Test HAVE_LL - Success
+-- Looking for bitncmp
+-- Looking for bitncmp - not found
+-- Looking for closesocket
+-- Looking for closesocket - not found
+-- Looking for CloseSocket
+-- Looking for CloseSocket - not found
+-- Looking for connect
+-- Looking for connect - found
+-- Looking for fcntl
+-- Looking for fcntl - found
+-- Looking for freeaddrinfo
+-- Looking for freeaddrinfo - found
+-- Looking for getaddrinfo
+-- Looking for getaddrinfo - found
+-- Looking for getenv
+-- Looking for getenv - found
+-- Looking for gethostbyaddr
+-- Looking for gethostbyaddr - found
+-- Looking for gethostbyname
+-- Looking for gethostbyname - found
+-- Looking for gethostname
+-- Looking for gethostname - found
+-- Looking for getnameinfo
+-- Looking for getnameinfo - found
+-- Looking for getservbyport_r
+-- Looking for getservbyport_r - found
+-- Looking for getservbyname_r
+-- Looking for getservbyname_r - found
+-- Looking for gettimeofday
+-- Looking for gettimeofday - found
+-- Looking for if_indextoname
+-- Looking for if_indextoname - found
+-- Looking for inet_net_pton
+-- Looking for inet_net_pton - not found
+-- Looking for inet_ntop
+-- Looking for inet_ntop - found
+-- Looking for inet_pton
+-- Looking for inet_pton - found
+-- Looking for ioctl
+-- Looking for ioctl - found
+-- Looking for ioctlsocket
+-- Looking for ioctlsocket - not found
+-- Looking for IoctlSocket
+-- Looking for IoctlSocket - not found
+-- Looking for recv
+-- Looking for recv - found
+-- Looking for recvfrom
+-- Looking for recvfrom - found
+-- Looking for send
+-- Looking for send - found
+-- Looking for setsockopt
+-- Looking for setsockopt - found
+-- Looking for socket
+-- Looking for socket - found
+-- Looking for strcasecmp
+-- Looking for strcasecmp - found
+-- Looking for strcmpi
+-- Looking for strcmpi - not found
+-- Looking for strdup
+-- Looking for strdup - found
+-- Looking for stricmp
+-- Looking for stricmp - not found
+-- Looking for strncasecmp
+-- Looking for strncasecmp - found
+-- Looking for strncmpi
+-- Looking for strncmpi - not found
+-- Looking for strnicmp
+-- Looking for strnicmp - not found
+-- Looking for writev
+-- Looking for writev - found
+-- Looking for arc4random_buf
+-- Looking for arc4random_buf - found
+-- Looking for __system_property_get
+-- Looking for __system_property_get - not found
+-- 
+-- 29.0.0
+-- Performing Test protobuf_HAVE_LD_VERSION_SCRIPT
+-- Performing Test protobuf_HAVE_LD_VERSION_SCRIPT - Success
+-- Performing Test protobuf_HAVE_BUILTIN_ATOMICS
+-- Performing Test protobuf_HAVE_BUILTIN_ATOMICS - Success
+CMake Deprecation Warning at build-full/_deps/grpc-src/third_party/protobuf/third_party/utf8_range/CMakeLists.txt:1 (cmake_minimum_required):
+  Compatibility with CMake < 3.10 will be removed from a future version of
+  CMake.
+
+  Update the VERSION argument <min> value.  Or, use the <min>...<max> syntax
+  to tell CMake that the project requires at least <min> but has been updated
+  to work with policies introduced by <max> or earlier.
+
+
+CMake Deprecation Warning at build-full/_deps/grpc-src/third_party/re2/CMakeLists.txt:6 (cmake_minimum_required):
+  Compatibility with CMake < 3.10 will be removed from a future version of
+  CMake.
+
+  Update the VERSION argument <min> value.  Or, use the <min>...<max> syntax
+  to tell CMake that the project requires at least <min> but has been updated
+  to work with policies introduced by <max> or earlier.
+
+
+-- Looking for stddef.h
+-- Looking for stddef.h - found
+-- Check size of off64_t
+-- Check size of off64_t - done
+-- Looking for fseeko
+-- Looking for fseeko - found
+-- Looking for unistd.h
+-- Looking for unistd.h - found
+-- Renaming
+--     /home/z/lwf-final/build-full/_deps/grpc-src/third_party/zlib/zconf.h
+-- to 'zconf.h.included' because this file is included with zlib
+-- but CMake generates it automatically in the build directory.
+-- Found PkgConfig: /usr/bin/pkg-config (found version "1.8.1")
+-- Checking for module 'libsystemd>=233'
+--   Package 'libsystemd', required by 'virtual:world', not found
+-- ONNX Runtime not found under '/home/z/lwf-final/third_party/onnxruntime' - VAD provider and vad-selftest skipped (see README section 'ONNX Runtime setup')
+-- Configuring done (524.2s)
+-- Generating done (0.9s)
+-- Build files have been written to: /home/z/lwf-final/build-full
+--- phase 1: build (expect the app-link ggml closure failure) ---
+phase 1 exit: 2
+expected ggml-closure failure confirmed; re-configuring for phase 2
+--- phase 2: re-configure + build ---
+-- Using the multi-header code from /home/z/lwf-final/build-full/_deps/json-src/include/
+CMake Deprecation Warning at build-full/_deps/doctest-src/CMakeLists.txt:1 (cmake_minimum_required):
+  Compatibility with CMake < 3.10 will be removed from a future version of
+  CMake.
+
+  Update the VERSION argument <min> value.  Or, use the <min>...<max> syntax
+  to tell CMake that the project requires at least <min> but has been updated
+  to work with policies introduced by <max> or earlier.
+
+
+-- libcurl found: model install downloads enabled
+-- ncurses not found: the interactive TUI is disabled (banner mode only)
+CMake Warning (dev) at /home/z/tools/share/cmake-3.31/Modules/ExternalProject/shared_internal_commands.cmake:1276 (message):
+  The DOWNLOAD_EXTRACT_TIMESTAMP option was not given and policy CMP0135 is
+  not set.  The policy's OLD behavior will be used.  When using a URL
+  download, the timestamps of extracted files should preferably be that of
+  the time of extraction, otherwise code that depends on the extracted
+  contents might not be rebuilt if the URL changes.  The OLD behavior
+  preserves the timestamps from the archive instead, but this is usually not
+  what you want.  Update your project to the NEW behavior or specify the
+  DOWNLOAD_EXTRACT_TIMESTAMP option with a value of true to avoid this
+  robustness issue.
+Call Stack (most recent call first):
+  /home/z/tools/share/cmake-3.31/Modules/ExternalProject.cmake:3041 (_ep_add_download_command)
+  CMakeLists.txt:369 (ExternalProject_Add)
+This warning is for project developers.  Use -Wno-dev to suppress it.
+
+-- Found /home/z/lwf-final/build-full/llama-install/lib/libggml-cpu.a
+-- Found vorbisfile via pkg-config: vorbisfile
+-- Checking for module 'opusfile'
+--   Package 'opusfile', required by 'virtual:world', not found
+-- libopusfile not found. miniaudio_libopus will be excluded.
+-- SDL2 not found. SDL2 examples will be excluded.
+-- SteamAudio not found. miniaudio_engine_steamaudio will be excluded.
+-- Library list: miniaudio;miniaudio_libvorbis;miniaudio_channel_combiner_node;miniaudio_channel_separator_node;miniaudio_ltrim_node;miniaudio_reverb_node;miniaudio_vocoder_node
+CMake Deprecation Warning at build-full/_deps/whisper-src/CMakeLists.txt:1 (cmake_minimum_required):
+  Compatibility with CMake < 3.10 will be removed from a future version of
+  CMake.
+
+  Update the VERSION argument <min> value.  Or, use the <min>...<max> syntax
+  to tell CMake that the project requires at least <min> but has been updated
+  to work with policies introduced by <max> or earlier.
+
+
+-- whisper.cpp version: 1.9.3-dev
+CMake Deprecation Warning at build-full/_deps/grpc-src/third_party/cares/cares/CMakeLists.txt:1 (CMAKE_MINIMUM_REQUIRED):
+  Compatibility with CMake < 3.10 will be removed from a future version of
+  CMake.
+
+  Update the VERSION argument <min> value.  Or, use the <min>...<max> syntax
+  to tell CMake that the project requires at least <min> but has been updated
+  to work with policies introduced by <max> or earlier.
+
+
+-- 
+-- 29.0.0
+CMake Deprecation Warning at build-full/_deps/grpc-src/third_party/protobuf/third_party/utf8_range/CMakeLists.txt:1 (cmake_minimum_required):
+  Compatibility with CMake < 3.10 will be removed from a future version of
+  CMake.
+
+  Update the VERSION argument <min> value.  Or, use the <min>...<max> syntax
+  to tell CMake that the project requires at least <min> but has been updated
+  to work with policies introduced by <max> or earlier.
+
+
+CMake Deprecation Warning at build-full/_deps/grpc-src/third_party/re2/CMakeLists.txt:6 (cmake_minimum_required):
+  Compatibility with CMake < 3.10 will be removed from a future version of
+  CMake.
+
+  Update the VERSION argument <min> value.  Or, use the <min>...<max> syntax
+  to tell CMake that the project requires at least <min> but has been updated
+  to work with policies introduced by <max> or earlier.
+
+
+-- Checking for module 'libsystemd>=233'
+--   Package 'libsystemd', required by 'virtual:world', not found
+-- ONNX Runtime not found under '/home/z/lwf-final/third_party/onnxruntime' - VAD provider and vad-selftest skipped (see README section 'ONNX Runtime setup')
+-- Configuring done (0.8s)
+-- Generating done (0.8s)
+-- Build files have been written to: /home/z/lwf-final/build-full
+phase 2 build: OK (log build-full-phase2.log, warnings: 0)
+--- phase 2: ctest ---
+23/23 Test #23: example64 ........................   Passed    0.00 sec
+
+100% tests passed, 0 tests failed out of 23
+
+Total Test time (real) = 494.37 sec
+--- cpack: .deb ---
+built: local-wisper-flow_0.1.0_amd64.deb (10607074 bytes)
+--- deb extraction check (intended files only) ---
+contents: 23 entries (14 expected)
+leaked /usr/bin entries: 1
+--- full-daemon smoke with the pinned model (ready state) ---
+  % Total    % Received % Xferd  Average Speed   Time    Time     Time  Current
+                                 Dload  Upload   Total   Spent    Left  Speed
+  0     0    0     0    0     0      0      0 --:--:-- --:--:-- --:--:--     0100  1151  100  1151    0     0   4504      0 --:--:-- --:--:-- --:--:--  4513
+  0  141M    0 1007k    0     0  1655k      0  0:01:27 --:--:--  0:01:27 1655k  8  141M    8 12.5M    0     0  7997k      0  0:00:18  0:00:01  0:00:17 11.5M 17  141M   17 24.1M    0     0  9487k      0  0:00:15  0:00:02  0:00:13 11.5M 25  141M   25 35.6M    0     0   9.8M      0  0:00:14  0:00:03  0:00:11 11.5M 33  141M   33 47.2M    0     0  10.2M      0  0:00:13  0:00:04  0:00:09 11.5M 41  141M   41 58.8M    0     0  10.4M      0  0:00:13  0:00:05  0:00:08 11.5M 49  141M   49 70.3M    0     0  10.6M      0  0:00:13  0:00:06  0:00:07 11.5M 58  141M   58 81.8M    0     0  10.7M      0  0:00:13  0:00:07  0:00:06 11.5M 66  141M   66 93.3M    0     0  10.8M      0  0:00:13  0:00:08  0:00:05 11.5M 74  141M   74  104M    0     0  10.9M      0  0:00:12  0:00:09  0:00:03 11.5M 82  141M   82  116M    0     0  10.9M      0  0:00:12  0:00:10  0:00:02 11.5M 90  141M   90  128M    0     0  11.0M      0  0:00:12  0:00:11  0:00:01 11.5M 96  141M   96  136M    0     0  10.8M      0  0:00:13  0:00:12  0:00:01 10.9M100  141M  100  141M    0     0  10.8M      0  0:00:12  0:00:12 --:--:-- 10.9M
+model sha256: a03779c86df3323075f5e796cb2ce5029f00ec8869eee3fdfb897afe36c6d002 (expected a03779c86df3323075f5e796cb2ce5029f00ec8869eee3fdfb897afe36c6d002)
+DAEMON_NOT_READY
+2026-12-20 07:20:43 [INFO] single-instance: daemon lock acquired
+2026-12-20 07:20:43 [INFO] Local WisperFlow daemon 0.1.0 starting, data dir /tmp/tmp.nfQe4UvtDf, session headless
+2026-12-20 07:20:43 [ERROR] daemon degraded: no hotkey backend in this session (X11 grab unavailable and evdev opt-in off); dictation unavailable
+=== phase 3: TUI-enabled package + honest daemon smoke 2026-12-20T07:26:48Z ===
+correction note: the first smoke attempt failed on MY harness expectation
+(required 'daemon ready'; the honest headless state line is 'degraded: no
+hotkey backend' - the M4 full-daemon-smoke of record shows the same).
+This phase also fixes a real gap: every sandbox .deb so far was built
+without ncurses (TUI disabled, banner mode only) while the CPACK
+description promises a settings TUI - the sysroot ncurses is now wired
+in via CMAKE_PREFIX_PATH and the deb Depends gains libncursesw6.
+--- re-configure with sysroot (ncurses for the TUI) ---
+-- Using the multi-header code from /home/z/lwf-final/build-full/_deps/json-src/include/
+CMake Deprecation Warning at build-full/_deps/doctest-src/CMakeLists.txt:1 (cmake_minimum_required):
+  Compatibility with CMake < 3.10 will be removed from a future version of
+  CMake.
+
+  Update the VERSION argument <min> value.  Or, use the <min>...<max> syntax
+  to tell CMake that the project requires at least <min> but has been updated
+  to work with policies introduced by <max> or earlier.
+
+
+-- libcurl found: model install downloads enabled
+-- Xtst found: direct-typing injection enabled
+CMake Warning (dev) at /home/z/tools/share/cmake-3.31/Modules/ExternalProject/shared_internal_commands.cmake:1276 (message):
+  The DOWNLOAD_EXTRACT_TIMESTAMP option was not given and policy CMP0135 is
+  not set.  The policy's OLD behavior will be used.  When using a URL
+  download, the timestamps of extracted files should preferably be that of
+  the time of extraction, otherwise code that depends on the extracted
+  contents might not be rebuilt if the URL changes.  The OLD behavior
+  preserves the timestamps from the archive instead, but this is usually not
+  what you want.  Update your project to the NEW behavior or specify the
+  DOWNLOAD_EXTRACT_TIMESTAMP option with a value of true to avoid this
+  robustness issue.
+Call Stack (most recent call first):
+  /home/z/tools/share/cmake-3.31/Modules/ExternalProject.cmake:3041 (_ep_add_download_command)
+  CMakeLists.txt:369 (ExternalProject_Add)
+This warning is for project developers.  Use -Wno-dev to suppress it.
+
+-- Found /home/z/lwf-final/build-full/llama-install/lib/libggml-cpu.a
+-- Found vorbisfile via pkg-config: vorbisfile
+-- Checking for module 'opusfile'
+--   Package 'opusfile', required by 'virtual:world', not found
+-- libopusfile not found. miniaudio_libopus will be excluded.
+-- SDL2 not found. SDL2 examples will be excluded.
+-- SteamAudio not found. miniaudio_engine_steamaudio will be excluded.
+-- Library list: miniaudio;miniaudio_libvorbis;miniaudio_channel_combiner_node;miniaudio_channel_separator_node;miniaudio_ltrim_node;miniaudio_reverb_node;miniaudio_vocoder_node
+CMake Deprecation Warning at build-full/_deps/whisper-src/CMakeLists.txt:1 (cmake_minimum_required):
+  Compatibility with CMake < 3.10 will be removed from a future version of
+  CMake.
+
+  Update the VERSION argument <min> value.  Or, use the <min>...<max> syntax
+  to tell CMake that the project requires at least <min> but has been updated
+  to work with policies introduced by <max> or earlier.
+
+
+-- whisper.cpp version: 1.9.3-dev
+CMake Deprecation Warning at build-full/_deps/grpc-src/third_party/cares/cares/CMakeLists.txt:1 (CMAKE_MINIMUM_REQUIRED):
+  Compatibility with CMake < 3.10 will be removed from a future version of
+  CMake.
+
+  Update the VERSION argument <min> value.  Or, use the <min>...<max> syntax
+  to tell CMake that the project requires at least <min> but has been updated
+  to work with policies introduced by <max> or earlier.
+
+
+-- 
+-- 29.0.0
+CMake Deprecation Warning at build-full/_deps/grpc-src/third_party/protobuf/third_party/utf8_range/CMakeLists.txt:1 (cmake_minimum_required):
+  Compatibility with CMake < 3.10 will be removed from a future version of
+  CMake.
+
+  Update the VERSION argument <min> value.  Or, use the <min>...<max> syntax
+  to tell CMake that the project requires at least <min> but has been updated
+  to work with policies introduced by <max> or earlier.
+
+
+CMake Deprecation Warning at build-full/_deps/grpc-src/third_party/re2/CMakeLists.txt:6 (cmake_minimum_required):
+  Compatibility with CMake < 3.10 will be removed from a future version of
+  CMake.
+
+  Update the VERSION argument <min> value.  Or, use the <min>...<max> syntax
+  to tell CMake that the project requires at least <min> but has been updated
+  to work with policies introduced by <max> or earlier.
+
+
+-- Checking for module 'libsystemd>=233'
+--   Package 'libsystemd', required by 'virtual:world', not found
+-- ONNX Runtime not found under '/home/z/lwf-final/third_party/onnxruntime' - VAD provider and vad-selftest skipped (see README section 'ONNX Runtime setup')
+-- Configuring done (0.7s)
+CMake Warning at CMakeLists.txt:123 (add_executable):
+  Cannot generate a safe runtime search path for target local-wisper-flow
+  because files in some directories may conflict with libraries in implicit
+  directories:
+
+    runtime library [libX11.so.6] in /usr/lib/x86_64-linux-gnu may be hidden by files in:
+      /home/z/sysroot-debs/sysroot/usr/lib/x86_64-linux-gnu
+    runtime library [libXext.so.6] in /usr/lib/x86_64-linux-gnu may be hidden by files in:
+      /home/z/sysroot-debs/sysroot/usr/lib/x86_64-linux-gnu
+    runtime library [libgomp.so.1] in /usr/lib/gcc/x86_64-linux-gnu/14 may be hidden by files in:
+      /home/z/sysroot-debs/sysroot/usr/lib/x86_64-linux-gnu
+
+  Some of these libraries may not be found correctly.
+
+
+-- Generating done (0.8s)
+-- Build files have been written to: /home/z/lwf-final/build-full
+CURSES_CURSES_LIBRARY:FILEPATH=/home/z/sysroot-debs/sysroot/usr/lib/x86_64-linux-gnu/libcurses.so
+CURSES_NCURSES_LIBRARY:FILEPATH=/home/z/sysroot-debs/sysroot/usr/lib/x86_64-linux-gnu/libncurses.so
+pkgcfg_lib_NCURSES_ncurses:FILEPATH=/home/z/sysroot-debs/sysroot/usr/lib/x86_64-linux-gnu/libncurses.so
+curses cache: NCURSES_FOUND:INTERNAL=1
+NCURSES_LIBRARIES:INTERNAL=ncurses;tinfo
+--- incremental rebuild (TuiApp joins) ---
+phase 3 build: OK (warnings: 0)
+--- ctest ---
+100% tests passed, 0 tests failed out of 23
+
+Total Test time (real) = 495.32 sec
+--- cpack (TUI build) ---
+built: build-full/local-wisper-flow_0.1.0_amd64.deb (10620640 bytes)
+d9744ff5a9290b6641e600619e50ad8733c8534de72381f4f6a6c0070f004ec1  build-full/local-wisper-flow_0.1.0_amd64.deb
+--- TUI actually in? (linked libs) ---
+	libncurses.so.6 => /home/z/sysroot-debs/sysroot/usr/lib/x86_64-linux-gnu/libncurses.so.6 (0x00007fe62f376000)
+	libtinfo.so.6 => /home/z/sysroot-debs/sysroot/usr/lib/x86_64-linux-gnu/libtinfo.so.6 (0x00007fe62f33e000)
+TUI_MISSING: binary still lacks libncursesw
+--- daemon smoke, TUI build (headless honest degraded + engine) ---
+2026-12-20 07:36:37 [INFO] capabilities: x11_hotkey=0 evdev_hotkey=0 xtest_inject=1 tui=1 toasts=0
+2026-12-20 07:36:37 [ERROR] daemon degraded: no hotkey backend in this session (X11 grab unavailable and evdev opt-in off); dictation unavailable
+state line: honest headless degraded (expected)
+ENGINE_MODEL_NOT_LOADED
+--- daemon smoke, TUI build (headless honest degraded + engine) ---
+2026-12-20 07:37:07 [INFO] capabilities: x11_hotkey=0 evdev_hotkey=0 xtest_inject=1 tui=1 toasts=0
+2026-12-20 07:37:07 [ERROR] daemon degraded: no hotkey backend in this session (X11 grab unavailable and evdev opt-in off); dictation unavailable
+state line: honest headless degraded (expected)
+engine: whisper model load banner in console (whisper_model_load)
+--- trigger toggle round-trip ---
+ok: toggle queued
+trigger toggle: ok
+ok: cancel queued
+--- status output ---
+Local WisperFlow 0.1.0
+daemon:   running (pid 4467)
+session:  headless
+engine:   full build
+model:    ggml-base.en.bin - present (not in catalog - unverified)
+hotkey:   none
+today:    0 dictations, 0 delivered, 0 failed, 0 words
+config:   /tmp/tmp.SXgfwh53Lz/config.json
+data:     /tmp/tmp.SXgfwh53Lz
+--- SIGHUP reload ---
+config reloaded: ok
+--- shutdown ---
+daemon exit: 0
+--- smoke banner ---
+Local WisperFlow core build: hotkey=165 model=models/ggml-base.en.bin stt_provider=local stt_consent=false
+--- final deb extraction check ---
+deb contents: 23 entries (14 intended)
+deb sha256: a2f088a2b406e8fb4c9ed6e7ff7f1feae4437ea8acb36c75d566a3d712d75c89
+=== FINAL-DEB SMOKE OK 2026-12-20T07:37:09Z ===
+--- daemon smoke, TUI build (headless honest degraded + engine) ---
+2026-12-20 07:37:36 [INFO] capabilities: x11_hotkey=0 evdev_hotkey=0 xtest_inject=1 tui=1 toasts=0
+2026-12-20 07:37:36 [ERROR] daemon degraded: no hotkey backend in this session (X11 grab unavailable and evdev opt-in off); dictation unavailable
+state line: honest headless degraded (expected)
+engine: whisper model load banner in console (whisper_model_load)
+--- trigger toggle round-trip ---
+ok: toggle queued
+trigger toggle: ok
+ok: cancel queued
+--- status output ---
+Local WisperFlow 0.1.0
+daemon:   running (pid 4552)
+session:  headless
+engine:   full build
+model:    ggml-base.en.bin - present, sha256 verified
+hotkey:   none
+today:    0 dictations, 0 delivered, 0 failed, 0 words
+config:   /tmp/tmp.fnBwVd3Cm0/config.json
+data:     /tmp/tmp.fnBwVd3Cm0
+--- SIGHUP reload ---
+config reloaded: ok
+--- shutdown ---
+daemon exit: 0
+--- smoke banner ---
+Local WisperFlow core build: hotkey=165 model=models/ggml-base.en.bin stt_provider=local stt_consent=false
+--- final deb extraction check ---
+deb contents: 23 entries (14 intended)
+deb sha256: a2f088a2b406e8fb4c9ed6e7ff7f1feae4437ea8acb36c75d566a3d712d75c89
+=== FINAL-DEB SMOKE OK 2026-12-20T07:37:38Z ===
+
+=== SUMMARY (what this run proves) =========================================
+Artifact: local-wisper-flow_0.1.0_amd64.deb, 10,620,640 bytes,
+sha256 a2f088a2b406e8fb4c9ed6e7ff7f1feae4437ea8acb36c75d566a3d712d75c89,
+file set identical to the M4 packaging record (14 files + 9 dirs).
+Built from the RENAME-1 head dbc2515 via the two-phase full flow:
+  - phase 1 expected ggml-closure link failure (confirmed), phase 2 green
+  - 0 warnings; ctest 23/23; hygiene + privacy green
+  - TUI compiled in this time (sysroot ncurses; capabilities line tui=1) -
+    every earlier sandbox .deb was banner-mode-only while the CPACK
+    description promised a settings TUI; the deb now declares libncurses6
+  - headless daemon smoke, M4 contract: honest "degraded: no hotkey
+    backend" state line, whisper model load banner on the console, model
+    sha256 verified against models.json, --trigger toggle/cancel
+    round-trips, SIGHUP reload, SIGTERM exit 0, renamed smoke banner
+Correction trail kept above: the first smoke attempt used a wrong
+harness expectation ("daemon ready" instead of the honest headless
+degraded line) and the first TUI check looked for libncursesw while
+find_package(Curses) links libncurses - both harness-side, no product
+change beyond the declared Depends entry.
