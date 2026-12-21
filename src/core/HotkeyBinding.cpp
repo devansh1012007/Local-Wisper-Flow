@@ -1,4 +1,5 @@
 #include "core/HotkeyBinding.h"
+#include "core/Log.h"
 
 #include <algorithm>
 #include <cctype>
@@ -44,8 +45,14 @@ bool ParseSingleKey(const std::string& token_in, std::uint32_t& out_vk,
             return true;
         }
     }
-    if (token.size() == 3 && token[0] == 'f' && std::isdigit(static_cast<unsigned char>(token[1])) &&
-        std::isdigit(static_cast<unsigned char>(token[2]))) {
+    // R05-2: accept f-keys with one OR two digits ("f5", "F24") - the old
+    // size()==3 check only matched F10-F24, so F1-F9 never parsed and a
+    // learn-mode round-trip silently dropped the binding after restart
+    // (Serialize emits "F5" for vk 0x74 via CanonicalName).
+    if (token.size() >= 2 && token.size() <= 3 && token[0] == 'f' &&
+        std::isdigit(static_cast<unsigned char>(token[1])) &&
+        (token.size() == 2 ||
+         std::isdigit(static_cast<unsigned char>(token[2])))) {
         const int index = std::stoi(token.substr(1));
         if (index >= 1 && index <= 24) {
             out_vk = HotkeyBinding::kF1 + static_cast<std::uint32_t>(index - 1);
@@ -175,6 +182,18 @@ const char* ToString(BindingRole role) {
 }
 
 std::vector<Binding> LoadBindings(const SettingsStore& settings) {
+    // R05-2 follow-up: a stored string that no longer parses used to be
+    // dropped silently (a single typo or a stale key name disabled the role
+    // with no trace). Warn so the drop is at least visible in the log.
+    const auto parse_or_warn = [](const std::string& text, BindingRole role,
+                                  const char* setting) -> std::optional<Binding> {
+        std::optional<Binding> binding = HotkeyBinding::Parse(text, role);
+        if (!binding.has_value()) {
+            lwf::Log::Warning(std::string("ignoring unparseable hotkey setting ") +
+                              setting + "=\"" + text + "\"");
+        }
+        return binding;
+    };
     std::vector<Binding> bindings;
     std::string ptt = settings.GetString("hotkey_ptt");
     if (ptt.empty()) {
@@ -191,30 +210,32 @@ std::vector<Binding> LoadBindings(const SettingsStore& settings) {
             ptt = "Ctrl+Win";
         }
     }
-    if (auto binding = HotkeyBinding::Parse(ptt, BindingRole::PushToTalk)) {
+    if (auto binding = parse_or_warn(ptt, BindingRole::PushToTalk, "hotkey_ptt")) {
         bindings.push_back(*binding);
     }
     const std::string handsfree = settings.GetString("hotkey_handsfree");
     if (!handsfree.empty()) {
-        if (auto binding = HotkeyBinding::Parse(handsfree, BindingRole::HandsFreeToggle)) {
+        if (auto binding =
+                parse_or_warn(handsfree, BindingRole::HandsFreeToggle, "hotkey_handsfree")) {
             bindings.push_back(*binding);
         }
     }
     const std::string cancel = settings.GetString("hotkey_cancel");
     if (!cancel.empty()) {
-        if (auto binding = HotkeyBinding::Parse(cancel, BindingRole::Cancel)) {
+        if (auto binding = parse_or_warn(cancel, BindingRole::Cancel, "hotkey_cancel")) {
             bindings.push_back(*binding);
         }
     }
     const std::string command = settings.GetString("hotkey_command");
     if (!command.empty()) {
-        if (auto binding = HotkeyBinding::Parse(command, BindingRole::CommandMode)) {
+        if (auto binding = parse_or_warn(command, BindingRole::CommandMode, "hotkey_command")) {
             bindings.push_back(*binding);
         }
     }
     const std::string paste_last = settings.GetString("hotkey_paste_last");
     if (!paste_last.empty()) {
-        if (auto binding = HotkeyBinding::Parse(paste_last, BindingRole::PasteLast)) {
+        if (auto binding =
+                parse_or_warn(paste_last, BindingRole::PasteLast, "hotkey_paste_last")) {
             bindings.push_back(*binding);
         }
     }

@@ -27,6 +27,7 @@ EngineEvent HotkeyTracker::MakeEvent(EngineEventType type, std::int64_t timestam
 void HotkeyTracker::ResetChord(ChordState& chord) {
     chord.in_progress = false;
     chord.fully_matched = false;
+    chord.last_press_toggled = false;
     chord.down_keys.clear();
     chord.swallowed_keys.clear();
 }
@@ -34,6 +35,12 @@ void HotkeyTracker::ResetChord(ChordState& chord) {
 EngineEventType HotkeyTracker::EventForRole(BindingRole role, std::int64_t now_ms) {
     switch (role) {
         case BindingRole::HandsFreeToggle:
+            // R05-3: the engine's Toggle handler starts hands-free from IDLE
+            // and stops/discards from a capturing-like state, so each press of
+            // the dedicated hands-free binding toggles the session; the
+            // release must emit nothing (it used to emit PttPress and start a
+            // PTT capture nothing could stop).
+            return EngineEventType::Toggle;
         case BindingRole::PushToTalk:
             break;
         case BindingRole::CommandMode:
@@ -116,6 +123,7 @@ TrackerResult HotkeyTracker::Feed(const RawKeyEvent& event) {
                             awaiting_double_tap_ = true;
                         }
                         last_press_ms_ = event.timestamp_ms;
+                        chord.last_press_toggled = type == EngineEventType::Toggle;
                     }
                     result.events.push_back(MakeEvent(type, event.timestamp_ms));
                 }
@@ -137,6 +145,7 @@ TrackerResult HotkeyTracker::Feed(const RawKeyEvent& event) {
                         awaiting_double_tap_ = true;
                     }
                     last_press_ms_ = event.timestamp_ms;
+                    chord.last_press_toggled = type == EngineEventType::Toggle;
                 }
                 result.events.push_back(MakeEvent(type, event.timestamp_ms));
             }
@@ -148,7 +157,12 @@ TrackerResult HotkeyTracker::Feed(const RawKeyEvent& event) {
         chord.swallowed_keys.erase(event.vk);
         if (chord.fully_matched) {
             any_swallow = true;
-            if (binding.role == BindingRole::PushToTalk) {
+            // R05-1: a chord whose last fully-matched press emitted Toggle
+            // (double-tap hands-free) must not emit PttRelease on the way up
+            // - the engine treats release in ARMED hands-free as
+            // stop-and-discard, so hands-free would die before any speech.
+            // The chord still resets so the next press works.
+            if (binding.role == BindingRole::PushToTalk && !chord.last_press_toggled) {
                 result.events.push_back(
                     MakeEvent(EngineEventType::PttRelease, event.timestamp_ms));
             }
@@ -180,7 +194,11 @@ TrackerResult HotkeyTracker::Tick(std::int64_t now_ms) {
             now_ms - chord.started_ms >
                 static_cast<std::int64_t>(options_.stuck_key_guard_ms)) {
             const Binding& binding = bindings_[i];
-            if (binding.role == BindingRole::PushToTalk && chord.fully_matched) {
+            // R05-1: same suppression as the release path - a stuck-key force
+            // release of a double-tap (Toggle) chord must not emit a stray
+            // PttRelease into an ARMED hands-free session.
+            if (binding.role == BindingRole::PushToTalk && chord.fully_matched &&
+                !chord.last_press_toggled) {
                 result.events.push_back(MakeEvent(EngineEventType::PttRelease, now_ms));
             }
             ResetChord(chord);

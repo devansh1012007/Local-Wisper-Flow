@@ -1,12 +1,12 @@
 #include "core/CommandModeController.h"
 #include "core/ITextInjector.h"
-#include "core/WorkerQueue.h"
 
 #include <algorithm>
 #include <chrono>
 #include <cctype>
 #include <future>
 #include <memory>
+#include <thread>
 
 namespace {
 
@@ -94,15 +94,27 @@ CommandModeController::Result CommandModeController::Run(const std::string& inst
                     "text. Keep the input language, never translate.\nInstruction: ") +
         instruction;
 
-    WorkerQueue worker;
+    // R05-4: the LLM call runs on its own thread so Run() can return within
+    // its timeout. A joinable thread whose provider stalled past the cancel
+    // grace period is detached (leaked until process exit) instead of joined
+    // - joining would block Run() past the documented timeout because the
+    // base ILlmProvider::RequestCancel is a no-op. The shared_ptr keeps the
+    // task alive for as long as the detached thread needs it; the lambda
+    // captures the provider pointer by value (never `this`), so a detached
+    // stall never touches the controller after Run() returns.
+    ILlmProvider* llm = llm_;
     auto task = std::make_shared<std::packaged_task<std::string()>>(
-        [this, selection, system_prompt]() { return llm_->Process(selection, system_prompt); });
+        [llm, selection, system_prompt]() { return llm->Process(selection, system_prompt); });
     std::future<std::string> future = task->get_future();
-    worker.Submit([task] { (*task)(); });
+    std::thread worker([task] { (*task)(); });
 
     if (future.wait_for(std::chrono::milliseconds(timeout_ms)) != std::future_status::ready) {
         llm_->RequestCancel();
-        future.wait_for(std::chrono::seconds(3));
+        if (future.wait_for(std::chrono::seconds(3)) == std::future_status::ready) {
+            worker.join();
+        } else {
+            worker.detach();  // stalled: leak until process exit (comment above)
+        }
         capture_.RestoreClipboard();
         pending_selection_.reset();
         result.code = ErrorCode::LlmTimeout;
@@ -110,6 +122,7 @@ CommandModeController::Result CommandModeController::Run(const std::string& inst
         return result;
     }
 
+    worker.join();
     std::string edited;
     try {
         edited = future.get();
