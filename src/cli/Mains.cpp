@@ -432,7 +432,12 @@ int model::InstallRow(const model::Row& row, bool assume_yes) {
             std::cerr << "\r" << (p.downloaded_bytes / (1024 * 1024)) << " MiB " << std::flush;
         }
     };
-    const lwf::download::Result result = lwf::download::Fetch(row.url, dest, row.sha256, progress);
+    // D-11 (R15-6): models.json carries the artifact size - pass it so the
+    // disk preflight uses the strict free > size rule and a stale .part
+    // larger than the artifact is detected up front, not at the 416
+    // fallback. The sha256 pin stays the acceptance authority.
+    const lwf::download::Result result =
+        lwf::download::Fetch(row.url, dest, row.sha256, progress, row.size_bytes);
     std::cerr << "\n";
     if (!result.ok) {
         std::cerr << "install failed: " << result.error << "\n";

@@ -76,6 +76,15 @@ FetchContent_Declare(
 set(DOCTEST_NO_INSTALL ON)
 FetchContent_MakeAvailable(doctest)
 
+# D-1 (R24-5, review 2026-12-21): project-wide -Wall -Wextra on OUR targets
+# only. FetchContent deps keep their own warning posture (the G1 gate
+# already excludes _deps lines); MSVC legs are unaffected (GNU/Clang-only).
+function(lwf_enable_warnings tgt)
+    if(CMAKE_CXX_COMPILER_ID MATCHES "GNU|Clang")
+        target_compile_options(${tgt} PRIVATE -Wall -Wextra)
+    endif()
+endfunction()
+
 set(LWF_CORE_SOURCES
     src/core/AppContextResolver.cpp
     src/core/AtomicFile.cpp
@@ -148,9 +157,11 @@ add_library(lwf_core STATIC ${LWF_CORE_SOURCES})
 target_include_directories(lwf_core PUBLIC "${CMAKE_CURRENT_SOURCE_DIR}/src")
 target_compile_definitions(lwf_core PUBLIC LWF_APP_VERSION="${PROJECT_VERSION}")
 target_link_libraries(lwf_core PUBLIC nlohmann_json::nlohmann_json Threads::Threads)
+lwf_enable_warnings(lwf_core)
 
 add_executable(local-wisper-flow src/main.cpp src/os/ActiveWindow.cpp src/os/CrashHandler.cpp src/os/DataDir.cpp src/os/WindowStyles.cpp)
 target_link_libraries(local-wisper-flow PRIVATE lwf_core)
+lwf_enable_warnings(local-wisper-flow)
 # Branding (followups-6): ship as LocalWisperFlow.exe on Windows - the release chain
 # (release.yml, package_windows.ps1, lwf.iss) expects build/Release/LocalWisperFlow.exe.
 # The CMake target keeps the historical local-wisper-flow name - scripts, CI
@@ -276,6 +287,9 @@ add_executable(lwf_tests
     tests/elevenlabs_provider_test.cpp
     tests/language_map_test.cpp
     tests/muse_provider_test.cpp
+    # N-3 (review 2026-12-21): the OpenRouter provider was compile-clean but
+    # behavior-unpinned - wired test through the IHttpTransport fake seam.
+    tests/test_openrouter.cpp
     tests/test_crash.cpp
     tests/test_engine.cpp
     tests/test_worker.cpp
@@ -324,6 +338,7 @@ add_executable(lwf_tests
 target_include_directories(lwf_tests PRIVATE "${CMAKE_CURRENT_SOURCE_DIR}/src" "${CMAKE_CURRENT_SOURCE_DIR}")
 target_compile_definitions(lwf_tests PRIVATE LWF_SOURCE_DIR="${CMAKE_CURRENT_SOURCE_DIR}")
 target_link_libraries(lwf_tests PRIVATE lwf_core doctest::doctest)
+lwf_enable_warnings(lwf_tests)
 add_test(NAME lwf-tests COMMAND lwf_tests WORKING_DIRECTORY "${CMAKE_CURRENT_SOURCE_DIR}")
 
 # Linux platform unit tests (plan 2026-11-21, changes C03-C07): compiled
@@ -333,8 +348,11 @@ add_test(NAME lwf-tests COMMAND lwf_tests WORKING_DIRECTORY "${CMAKE_CURRENT_SOU
 if(CMAKE_SYSTEM_NAME STREQUAL "Linux")
     # Lane LE pure layers (P2-1..P2-10): the doctor diagnosis, status/report
     # rendering + redaction, model catalog state, setup helpers, autostart
-    # unit content and trigger parsing are unit-tested headless. Mains.cpp /
-    # LinuxDownloader.cpp stay app-only (platform + network surfaces).
+    # unit content and trigger parsing are unit-tested headless. Mains.cpp
+    # stays app-only. LinuxDownloader.cpp compiles here WITHOUT LWF_HAVE_CURL
+    # (the app target keeps that define) so its pure resume/preflight
+    # helpers (D-11/R15-6, D-1) are testable without libcurl; the
+    # curl-backed surface stays app-only.
     target_sources(lwf_tests PRIVATE
         src/cli/Autostart.cpp
         src/cli/Doctor.cpp
@@ -356,6 +374,9 @@ if(CMAKE_SYSTEM_NAME STREQUAL "Linux")
         src/os/LinuxHotkeyEvdev.cpp
         src/os/LinuxTextInjector.cpp
         src/os/SingleInstance.cpp
+        # D-11/D-1 (review 2026-12-21): downloader helpers compiled into the
+        # tests WITHOUT LWF_HAVE_CURL - see the block comment above.
+        src/os/LinuxDownloader.cpp
         src/ui/tui/SettingsMenuModel.cpp
         tests/test_linux_keysym.cpp
         tests/test_linux_process.cpp
@@ -363,6 +384,7 @@ if(CMAKE_SYSTEM_NAME STREQUAL "Linux")
         tests/test_linux_hotkey_x11.cpp
         tests/test_linux_injector.cpp
         tests/test_linux_notifier.cpp
+        tests/test_linux_downloader.cpp
         tests/test_datadir_permissions.cpp
         tests/test_singleinstance.cpp
         tests/test_tui_model.cpp
@@ -371,9 +393,11 @@ endif()
 
 add_executable(lwf-bench bench/lwf_bench.cpp)
 target_link_libraries(lwf-bench PRIVATE lwf_core)
+lwf_enable_warnings(lwf-bench)
 
 add_executable(lwf-cloud-bench bench/lwf_cloud_bench.cpp)
 target_link_libraries(lwf-cloud-bench PRIVATE lwf_core)
+lwf_enable_warnings(lwf-cloud-bench)
 
 if(LWF_BUILD_FULL)
     set(LLAMA_TAG      b10603)
@@ -543,6 +567,7 @@ if(LWF_BUILD_FULL)
     )
     target_include_directories(lwf_proto PUBLIC "${GEN_DIR}")
     target_link_libraries(lwf_proto PUBLIC grpc++ protobuf::libprotobuf)
+    lwf_enable_warnings(lwf_proto)
 
     target_sources(local-wisper-flow PRIVATE
         src/audio/miniaudio_impl.cpp
@@ -598,9 +623,12 @@ if(LWF_BUILD_FULL)
                 src/ui/widgets/Overlays.cpp
             )
         endif()
-        if(EXISTS "${CMAKE_CURRENT_SOURCE_DIR}/source/app.manifest")
-            target_sources(local-wisper-flow PRIVATE source/app.manifest)
-        endif()
+        # D-6 (R24-8, review 2026-12-21): the manifest's assembly version is
+        # templated from project(VERSION) - the single version source
+        # (docs/RELEASE.md) - instead of a hand-synced 0.1.0.0 literal.
+        configure_file("${CMAKE_CURRENT_SOURCE_DIR}/source/app.manifest.in"
+                       "${CMAKE_CURRENT_BINARY_DIR}/app.manifest" @ONLY)
+        target_sources(local-wisper-flow PRIVATE "${CMAKE_CURRENT_BINARY_DIR}/app.manifest")
         # Exe icon + VERSIONINFO (followups-6): Explorer uses the first icon
         # resource for the exe tile; the tray and the window/taskbar (via
         # WindowStyles::ApplyAppIcon -> WM_SETICON) load resource id 1.
@@ -705,6 +733,7 @@ if(LWF_BUILD_FULL)
         )
         target_include_directories(vad-selftest PRIVATE ${CMAKE_CURRENT_SOURCE_DIR}/src)
         target_link_libraries(vad-selftest PRIVATE lwf_core onnxruntime)
+        lwf_enable_warnings(vad-selftest)
         if(WIN32)
             add_custom_command(TARGET vad-selftest POST_BUILD
                 COMMAND ${CMAKE_COMMAND} -E copy_if_different
