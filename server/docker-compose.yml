@@ -5,6 +5,13 @@ services:
       dockerfile: server/Dockerfile
     image: lwf-inference-server:latest
     container_name: lwf-inference
+    environment:
+      # Inside the container the server must bind the container's eth0
+      # (0.0.0.0) - Docker's published port forwards to that interface, not
+      # to container-internal loopback (RV-K2). The EXPOSURE control stays
+      # on the host side: the loopback-only publish below is what keeps the
+      # unauthenticated server off the LAN.
+      - LWF_LISTEN_HOST=0.0.0.0
     ports:
       # R27-3/R30-1: loopback-only publish - this server has no
       # authentication. Change to "50051:50051" deliberately (and only on

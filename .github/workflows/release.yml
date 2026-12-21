@@ -54,8 +54,9 @@ jobs:
       - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
 
       # R25-3 (review 2026-12-21): per-workflow key prefix - ci.yml's
-      # windows-2022 leg caches a DIFFERENT path set; the old shared
-      # `windows-deps-` key could restore one job's paths into the other.
+      # windows-2022 leg caches the same path set under its own key; the
+      # old shared `windows-deps-` key was one mutable namespace for two
+      # workflows, so whichever job saved first starved the other.
       - name: Cache vendored deps
         uses: actions/cache@55cc8345863c7cc4c66a329aec7e433d2d1c52a9 # v6.1.0
         with:
