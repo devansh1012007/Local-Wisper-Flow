@@ -80,7 +80,13 @@ WinHTTP session reuse (no MSVC toolchain to verify a change here).
   acceptance authority).
 - 4 pre-existing test_tui_model cases fail in unoptimized (-O0) builds and
   pass in Release — pre-existing build-type sensitivity, noted for a
-  future look; CI builds Release.
+  future look; CI builds Release. **CLOSED by wave 4** (FR-1, d0b4586):
+  root cause was a `const char*` pointer comparison between cross-TU
+  literals in BuildGroups (Release-masked literal pooling) — now a
+  strcmp content compare; see docs/agent-ops/20261221-final-residuals/.
 - fetch_deps.ps1 still fetches grpc from the tag URL (hash-pinned) while
   .sh uses the R26-1 commit archive — documented divergence; alignment
-  needs a windows CI run.
+  needs a windows CI run. **CLOSED by wave 4** (FR-2, f6a2fa3): the ps1
+  now fetches the same commit archive/hash as the .sh (and the
+  hardcoded `grpc-1.71.0/` extraction dir that the alignment exposed was
+  fixed too); the windows CI run exists and verifies on push.
