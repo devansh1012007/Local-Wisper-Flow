@@ -124,3 +124,16 @@ TEST_CASE("host for a model names the download host for the consent prompt") {
     CHECK(lwf::cli::model::HostFor(catalog, "ggml-small.bin") == "huggingface.co");
     CHECK(lwf::cli::model::HostFor(catalog, "definitely-not-a-model.bin").empty());
 }
+
+TEST_CASE("host extraction is a pure URL operation (R15-5)") {
+    // The consent prompt derives the host from the row URL it already
+    // holds - no catalog re-read, no re-hash of installed models.
+    CHECK(lwf::cli::model::HostOfUrl(
+              "https://huggingface.co/ggerganov/whisper.cpp/resolve/PIN/ggml-base.en.bin") ==
+          "huggingface.co");
+    CHECK(lwf::cli::model::HostOfUrl("https://example.com/model.bin") == "example.com");
+    CHECK(lwf::cli::model::HostOfUrl("https://no-path.example") == "no-path.example");
+    // Not an https URL: shown verbatim, never guessed at.
+    CHECK(lwf::cli::model::HostOfUrl("http://insecure.example/x") == "http://insecure.example/x");
+    CHECK(lwf::cli::model::HostOfUrl("").empty());
+}

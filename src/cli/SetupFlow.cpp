@@ -29,6 +29,13 @@ std::uint32_t HotkeyKeysymFor(int option) {
     }
 }
 
+int EffectiveHotkeyChoice(int choice, int current_keysym) {
+    if (choice == 3 && current_keysym <= 0) {
+        return 1;  // no current key: "keep" means the default (Right Alt)
+    }
+    return choice;
+}
+
 std::vector<std::string> ModelMenu(const std::vector<model::Row>& rows) {
     std::vector<std::string> lines;
     int index = 1;

@@ -8,7 +8,19 @@
 // main loop (PollCommand) - no new engine-thread surfaces; the client side
 // is a short-lived connect/send/read. Peers are verified with SO_PEERCRED
 // and any other uid is refused, on top of the 0600 socket mode.
+//
+// Queue semantics (R15-1): every accepted command line enters an internal
+// queue and is acked "ok: queued" only when it actually did - a full queue
+// answers "err: busy". PollCommand drains ONE command per call, so a burst
+// is served over successive main-loop ticks instead of overwriting itself.
+// Every connection keeps its own partial-line buffer (R15-2), so a
+// half-sent line from one client can never contaminate another client's
+// parse; connections are closed only after a full line, EOF, the 256-byte
+// abuse guard, or the 2 s idle timeout (R29-3), and concurrent clients are
+// capped (8) with an honest "err: busy" refusal.
 
+#include <chrono>
+#include <deque>
 #include <optional>
 #include <string>
 #include <vector>
@@ -42,15 +54,27 @@ public:
     // Stops listening and unlinks the socket file.
     void Stop();
 
-    // True when a pending command line arrived; `out` receives it. Must run
-    // on the daemon main thread (it drives the engine). Answers the client
-    // with "ok: queued" - the engine action itself happens in this call's
-    // caller, on this thread.
+    // True when a queued command is ready; `out` receives it (one command
+    // per call - a burst drains over successive calls, in order). Must run
+    // on the daemon main thread (it drives the engine). Clients are answered
+    // "ok: <command> queued" when their command actually entered the queue,
+    // "err: busy" when the queue is full, "err: unknown command" for
+    // unparseable lines. The engine action happens in this call's caller,
+    // on this thread.
     bool PollCommand(Command& out);
 
 private:
+    // One connected `--trigger` client: its fd plus the partial line read so
+    // far (R15-2) and its last-activity time for the idle reaper (R29-3).
+    struct Client {
+        int fd = -1;
+        std::string pending;
+        std::chrono::steady_clock::time_point last_active;
+    };
+
     int listen_fd_ = -1;
-    std::vector<int> clients_;
+    std::vector<Client> clients_;
+    std::deque<Command> queue_;  // acked commands awaiting their engine tick
 };
 
 struct ClientResult {

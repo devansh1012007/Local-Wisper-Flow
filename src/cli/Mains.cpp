@@ -31,6 +31,7 @@
 #include <filesystem>
 #include <fstream>
 #include <iostream>
+#include <optional>
 #include <sys/stat.h>
 #include <thread>
 
@@ -142,10 +143,13 @@ std::string ModelState(const std::string& model_path, bool* exists) {
     return "present (not in catalog - unverified)";
 }
 
-std::string ReadLine() {
+// Reads one line from stdin; nullopt on EOF (a closed pipe, a non-interactive
+// run). Every interactive prompt treats that as "skip this step" - never as
+// an empty answer that silently accepts a default (R14-3/R14-7).
+std::optional<std::string> ReadLine() {
     std::string line;
     if (!std::getline(std::cin, line)) {
-        return "";
+        return std::nullopt;
     }
     return line;
 }
@@ -192,7 +196,12 @@ int DoctorMain() {
         LinuxTextInjector::DetectSession());
     in.toasts_available = in.caps.toasts;
     in.systemd_user = autostart::SystemdUserReachable();
-    in.autostart_unit_exists = autostart::UnitFileExists();
+    // R14-2: the .deb ships the unit system-wide (/usr/lib/systemd/user) and
+    // enables it there without ever writing the user-level unit file, so a
+    // user-file-only check reports "not configured" on exactly the installs
+    // where autostart IS on. Both file-level states count as "unit present".
+    in.autostart_unit_exists =
+        autostart::UnitFileExists() || autostart::SystemUnitInstalled();
     in.daemon_pid = lwf::linuxplatform::ReadDaemonPid();
     in.data_dir_mode = ModeString(data_dir);
     in.config_mode = ModeString(config_path);
@@ -292,6 +301,11 @@ int ReportMain(const std::string& out_path) {
             ConfigManager config(config_path);
             in.config_ok = !config.Store().CorruptOnLastLoad();
         }
+        // File-level autostart state (R14-2): the .deb's system-wide unit
+        // counts as "unit present". No systemctl probe - the report stays
+        // fast; the row is informational.
+        in.autostart_unit_exists =
+            autostart::UnitFileExists() || autostart::SystemUnitInstalled();
         model.capability_rows = Diagnose(in);
     }
 
@@ -357,45 +371,47 @@ int model::InstallMain(const std::string& name, bool assume_yes) {
         std::cout << "warning: " << warning << "\n";
     }
     const std::vector<model::Row> rows = model::CatalogState(catalog, model::ModelsDir());
-    model::Row row;
-    bool found = false;
     for (const model::Row& candidate : rows) {
         if (candidate.name == name) {
-            row = candidate;
-            found = true;
-            break;
+            return model::InstallRow(candidate, assume_yes);
         }
     }
-    if (found && row.sha256.empty()) {
-        std::cerr << name << " has no sha256 pin in models.json - refusing to install (FR-03)."
+    std::cerr << "unknown model: " << name << "\n";
+    std::cerr << "models in the catalog:\n";
+    for (const std::string& line : model::FormatList(rows)) {
+        std::cerr << "  " << line << "\n";
+    }
+    return 2;
+}
+
+// The install flow for an already-resolved catalog row. Setup passes its
+// computed rows here so the catalog is parsed and installed models hashed
+// exactly once per run (R15-5) - and the consent prompt names the host from
+// the row's own URL instead of re-reading the catalog for it.
+int model::InstallRow(const model::Row& row, bool assume_yes) {
+    if (row.sha256.empty()) {
+        std::cerr << row.name << " has no sha256 pin in models.json - refusing to install (FR-03)."
                   << " Add a pinned entry to install it.\n";
         return 1;
     }
-    if (!found) {
-        std::cerr << "unknown model: " << name << "\n";
-        std::cerr << "models in the catalog:\n";
-        for (const std::string& line : model::FormatList(rows)) {
-            std::cerr << "  " << line << "\n";
-        }
-        return 2;
-    }
     if (row.installed && row.installed_state == "installed, verified") {
-        std::cout << name << " is already installed and verified (" << model::ModelsDir() << "/"
-                  << name << ")\n";
+        std::cout << row.name << " is already installed and verified (" << model::ModelsDir() << "/"
+                  << row.name << ")\n";
         return 0;
     }
 
     // Consent (FR-03 / D-4): the host and the size are on the table before
     // any byte moves.
-    std::cout << "download " << name << " (" << HumanSize(row.size_bytes) << ") from "
-              << model::HostFor(CatalogPath(), name) << "?\n";
+    std::cout << "download " << row.name << " (" << HumanSize(row.size_bytes) << ") from "
+              << model::HostOfUrl(row.url) << "?\n";
     if (!assume_yes) {
         std::cout << "Proceed? [y/N] ";
-        std::string answer;
-        if (!std::getline(std::cin, answer)) {
+        const std::optional<std::string> answer = ReadLine();
+        if (!answer.has_value()) {
+            std::cerr << "input closed - install aborted\n";
             return 1;
         }
-        if (answer != "y" && answer != "Y" && answer != "yes") {
+        if (*answer != "y" && *answer != "Y" && *answer != "yes") {
             std::cout << "aborted\n";
             return 1;
         }
@@ -407,7 +423,7 @@ int model::InstallMain(const std::string& name, bool assume_yes) {
         return 1;
     }
 
-    const std::string dest = model::ModelsDir() + "/" + name;
+    const std::string dest = model::ModelsDir() + "/" + row.name;
     const auto progress = [](const lwf::download::Progress& p) {
         if (p.total_bytes > 0) {
             std::cerr << "\r" << (p.downloaded_bytes / (1024 * 1024)) << " / "
@@ -428,9 +444,16 @@ int model::InstallMain(const std::string& name, bool assume_yes) {
     // doctor pass) picks it up on the next start/reload.
     const std::string config_path = GetDataDir() + "/config.json";
     ConfigManager config(config_path);
-    config.SetWhisperModelPath("models/" + name);
-    config.Save();
-    std::cout << "config: whisper_model_path=models/" << name
+    config.SetWhisperModelPath("models/" + row.name);
+    if (!config.Save()) {
+        // R14-5: the download succeeded but the pin was not persisted - say
+        // so and fail honestly instead of printing success.
+        std::cerr << "error: " << row.name << " was installed and verified, but the config at "
+                  << config_path << " could not be saved - set whisper_model_path to models/"
+                  << row.name << " manually\n";
+        return 1;
+    }
+    std::cout << "config: whisper_model_path=models/" << row.name
               << " (applies on the next daemon start)\n";
     return 0;
 }
@@ -485,24 +508,44 @@ int setup::SetupMain() {
                       << "\n";
         }
         std::cout << "  1) Right Alt (recommended on most keyboards)\n"
-                  << "  2) Caps Lock\n"
-                  << "  3) Keep the current key\n"
-                  << "Choice [1]: ";
+                  << "  2) Caps Lock\n";
+        // R14-6: "Keep the current key" is only an option when there IS a
+        // current key - offering it with none would write keysym 0.
+        if (current > 0) {
+            std::cout << "  3) Keep the current key\n";
+        }
+        std::cout << "Choice [1]: ";
         for (;;) {
-            const auto choice = setup::ParseChoice(ReadLine(), 1, 3);
+            const std::optional<std::string> answer = ReadLine();
+            if (!answer.has_value()) {
+                // EOF (R14-7): skip - the key stays whatever it is now.
+                std::cout << "  input closed - skipping the dictation key step\n";
+                break;
+            }
+            const auto choice = setup::ParseChoice(*answer, 1, 3);
             if (!choice.has_value()) {
                 std::cout << "  enter 1-3: ";
                 continue;
             }
-            if (*choice == 3 && current > 0) {
+            const int selection = setup::EffectiveHotkeyChoice(*choice, current);
+            if (selection == 3) {
                 std::cout << "  keeping the current key ("
                           << lwf::linuxkeys::KeysymDisplayName(static_cast<std::uint32_t>(current))
                           << ")\n";
                 break;
             }
-            const std::uint32_t keysym = setup::HotkeyKeysymFor(*choice);
+            if (*choice == 3 && current <= 0) {
+                std::cout << "  no current key set - using the default\n";
+            }
+            const std::uint32_t keysym = setup::HotkeyKeysymFor(selection);
             config.Store().SetInt("hotkey_keysym", static_cast<int>(keysym));
-            config.Save();
+            if (!config.Save()) {
+                // R14-5: the choice was never persisted - say so and fail
+                // instead of printing success.
+                std::cerr << "error: could not save the config at " << config_path
+                          << " - the dictation key was not changed\n";
+                return 1;
+            }
             std::cout << "  dictation key set to " << lwf::linuxkeys::KeysymDisplayName(keysym)
                       << "\n";
             break;
@@ -512,36 +555,58 @@ int setup::SetupMain() {
     // --- Step 3: speech model -----------------------------------------------
     std::cout << "\n(3 of 5) Speech model\n";
     {
-        const std::vector<model::Row> rows = model::CatalogState(
-            Onboarding::ParseModelsJson(CatalogPath()), model::ModelsDir());
+        const Onboarding::ModelCatalog catalog = Onboarding::ParseModelsJson(CatalogPath());
+        for (const std::string& warning : catalog.warnings) {
+            std::cout << "warning: " << warning << "\n";
+        }
+        const std::vector<model::Row> rows = model::CatalogState(catalog, model::ModelsDir());
         const std::string current_model = config.WhisperModelPath();
         if (!current_model.empty()) {
             std::cout << "  current: " << current_model << "\n";
         }
-        for (const std::string& line : setup::ModelMenu(rows)) {
-            std::cout << "  " << line << "\n";
-        }
-        std::cout << "Choice [1]: ";
-        for (;;) {
-            const int index = setup::ModelChoiceIndex(ReadLine(), rows);
-            if (index == -2) {
-                std::cout << "  enter 1-" << rows.size() << " or 9: ";
-                continue;
+        // R14-3: an empty catalog means the choice loop below has nothing
+        // valid to loop over (the default index 1 would be out of range on a
+        // closed stdin) - skip the step instead of spinning.
+        if (rows.empty()) {
+            std::cout << "  no models in the catalog (models.json next to the binary) - nothing "
+                         "to install\n"
+                      << "  skipped - dictation stays unavailable until a model is "
+                         "installed (E-02)\n";
+        } else {
+            for (const std::string& line : setup::ModelMenu(rows)) {
+                std::cout << "  " << line << "\n";
             }
-            if (index == -1) {
-                std::cout << "  skipped - dictation stays unavailable until a model is "
-                             "installed (E-02)\n";
+            std::cout << "Choice [1]: ";
+            for (;;) {
+                const std::optional<std::string> answer = ReadLine();
+                if (!answer.has_value()) {
+                    // EOF (R14-3/R14-7): spinning on an empty read or silently
+                    // installing the default model would both be wrong.
+                    std::cout << "  input closed - skipped - dictation stays unavailable until "
+                                 "a model is installed (E-02)\n";
+                    break;
+                }
+                const int index = setup::ModelChoiceIndex(*answer, rows);
+                if (index == -2) {
+                    std::cout << "  enter 1-" << rows.size() << " or 9: ";
+                    continue;
+                }
+                if (index == -1) {
+                    std::cout << "  skipped - dictation stays unavailable until a model is "
+                                 "installed (E-02)\n";
+                    break;
+                }
+                // The install prompt names the host and asks before downloading
+                // (model command consent gate, FR-03); InstallRow reuses these
+                // rows instead of re-reading (and re-hashing) the catalog.
+                const int rc = model::InstallRow(rows[static_cast<std::size_t>(index)],
+                                                /*assume_yes=*/false);
+                if (rc != 0) {
+                    std::cout << "  model install failed or was declined - retry with "
+                                 "`model install` later\n";
+                }
                 break;
             }
-            // The install prompt names the host and asks before downloading
-            // (model command consent gate, FR-03).
-            const int rc = model::InstallMain(rows[static_cast<std::size_t>(index)].name,
-                                              /*assume_yes=*/false);
-            if (rc != 0) {
-                std::cout << "  model install failed or was declined - retry with "
-                             "`model install` later\n";
-            }
-            break;
         }
     }
 
@@ -586,14 +651,22 @@ int setup::SetupMain() {
     // --- Step 5: autostart ----------------------------------------------------
     std::cout << "\n(5 of 5) Start Local WisperFlow when you log in? [Y/n]: ";
     {
-        const std::string answer = ReadLine();
-        const bool enable = answer.empty() || answer == "y" || answer == "Y" || answer == "yes" ||
-                            answer == "Yes";
-        if (enable) {
-            const autostart::Result result = autostart::Enable("");
-            std::cout << "  autostart: " << result.detail << "\n";
+        const std::optional<std::string> answer = ReadLine();
+        if (!answer.has_value()) {
+            // EOF (R14-7): an empty answer is a YES on this prompt - a closed
+            // stdin must not silently enable autostart. Skip instead.
+            std::cout << "  input closed - autostart skipped (enable later: "
+                         "local-wisper-flow autostart enable)\n";
         } else {
-            std::cout << "  autostart skipped (enable later: local-wisper-flow autostart enable)\n";
+            const bool enable = answer->empty() || *answer == "y" || *answer == "Y" ||
+                                *answer == "yes" || *answer == "Yes";
+            if (enable) {
+                const autostart::Result result = autostart::Enable("");
+                std::cout << "  autostart: " << result.detail << "\n";
+            } else {
+                std::cout << "  autostart skipped (enable later: local-wisper-flow "
+                              "autostart enable)\n";
+            }
         }
     }
 

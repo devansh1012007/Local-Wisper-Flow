@@ -39,14 +39,24 @@ std::vector<std::string> FormatList(const std::vector<Row>& rows);
 
 // The URL host that an install of `name` would contact (for the consent
 // prompt), read from the catalog at `catalog_path`. "" when the model is
-// not in the catalog.
+// not in the catalog. Reads the catalog only - it never hashes installed
+// models (R15-5); the install path uses HostOfUrl on the row it already
+// holds.
 std::string HostFor(const std::string& catalog_path, const std::string& name);
+
+// The host part of a catalog URL ("https://host/path" -> "host") for the
+// consent prompt; a non-https URL is shown verbatim. Pure - a URL operation,
+// never a catalog read.
+std::string HostOfUrl(const std::string& url);
 
 // CLI entry points. InstallMain(name, assume_yes): consent prompt names the
 // host and size, then downloads + verifies into <data>/models and points
-// config.whisper_model_path at it.
+// config.whisper_model_path at it. InstallRow(row, ...) is the same flow for
+// an already-resolved catalog row (setup passes its computed rows so the
+// catalog is parsed - and installed models hashed - exactly once, R15-5).
 int ListMain();
 int InstallMain(const std::string& name, bool assume_yes);
+int InstallRow(const Row& row, bool assume_yes);
 int RemoveMain(const std::string& name);
 
 }  // namespace lwf::cli::model
