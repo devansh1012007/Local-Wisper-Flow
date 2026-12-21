@@ -70,7 +70,7 @@ if [ -n "$violations" ]; then
     status=1
 fi
 
-violations=$(grep -rn --include='*.py' -E 'api\.(vachana\.ai|elevenlabs\.io|meta\.ai)' scripts/ server/ 2>/dev/null | grep -v '^scripts/gnani_smoke\.py' || true)
+violations=$(grep -rn --include='*.py' -E 'api\.(vachana\.ai|elevenlabs\.io|meta\.ai)' scripts/ server/ 2>/dev/null || true)
 if [ -n "$violations" ]; then
     echo "FAIL: cloud endpoints outside the smoke script:"
     echo "$violations"

@@ -21,9 +21,10 @@ ctest --test-dir build
 - Gates beyond the build: `scripts/check_hygiene.sh` (comment/OS-header/TODO lint;
   `--self-test` plants offenders and verifies they are caught) and
   `scripts/check_no_network.sh` (network APIs only in src/stt/GrpcInferenceProvider.*,
-  src/os/WindowsDownloader.* and src/os/WindowsHttpClient.*; file-write APIs banned in
-  src/audio|stt|vad|llm and most of core; cloud endpoint names only in src/stt/cloud/*
-  and scripts/gnani_smoke.py). CI (.github/workflows/ci.yml) runs three legs:
+  src/os/WindowsDownloader.*, src/os/LinuxDownloader.* and
+  src/stt/cloud/WindowsHttpClient.*; file-write APIs banned in
+  src/audio|stt|vad|llm and most of core; cloud endpoint names only in
+  src/stt/cloud/*). CI (.github/workflows/ci.yml) runs three legs:
   ubuntu-24.04 core + linux-port (G1 warning gate, G2 ctest, G4 hygiene,
   privacy, smoke + daemon headless smoke, then the full two-phase
   LWF_BUILD_FULL build - phase 1 llama_ext bootstrap with the expected

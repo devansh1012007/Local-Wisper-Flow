@@ -43,9 +43,9 @@ Runtime data files (downloaded on first run, with an explicit click):
 | Qwen2.5-1.5B-Instruct `q4_k_m` GGUF | Apache-2.0 | https://huggingface.co/Qwen/Qwen2.5-1.5B-Instruct-GGUF (official Qwen GGUF repo; base model card https://huggingface.co/Qwen/Qwen2.5-1.5B-Instruct) | 2026-11-13 |
 
 Cloud speech-to-text providers (strictly opt-in behind the consent gate in
-Settings > Cloud; nothing is sent until the user enables a provider and
-stores an API key). Their terms are the user's contract with the vendor, not
-with this project:
+Settings > Cloud; nothing is sent until the user enables a provider and sets
+its API key in the environment - the app never stores keys anywhere). Their
+terms are the user's contract with the vendor, not with this project:
 
 | Provider | Endpoint host | Terms |
 |---|---|---|

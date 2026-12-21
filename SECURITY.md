@@ -34,14 +34,16 @@ Local WisperFlow is a local-first dictation app:
   same log redaction - until then, treat any `api_keys.json` you find as
   stale data, not something this app wrote.
 - A privacy gate in CI (`scripts/check_no_network.sh`) fails the build when
-  network APIs appear outside the three allowlisted seams (model downloader,
-  cloud STT HTTP client, gRPC inference client) or when cloud endpoint names
+  network APIs appear outside the four allowlisted files the gate itself names
+  (the optional gRPC inference client, the explicit Windows and Linux model
+  downloaders, and the cloud STT HTTP client) or when cloud endpoint names
   appear outside `src/stt/cloud/`.
 
 ## Verify a release download
 
-Every tagged release publishes a `SHA256SUMS.txt` covering the installer and
-the portable zip. Verify before running:
+Every tagged release publishes a `SHA256SUMS.txt` covering the published
+`.deb` (the Windows installer/zip packaging is parked with the GUI revival,
+KINK-10, and does not ship at HEAD). Verify before running:
 
 ```sh
 sha256sum -c SHA256SUMS.txt          # Linux / MSYS2
@@ -60,8 +62,10 @@ Only run installers downloaded from this repository's GitHub Releases page.
 ## Update channel trust
 
 The in-app update check (Settings > General > Check for updates) reads
-`latest.json` from this repository's newest GitHub Release over HTTPS. That
-manifest is **not cryptographically signed**: a compromised GitHub account or
+`latest.json` from this repository's newest GitHub Release over HTTPS (no
+release publishes `latest.json` while the Windows packaging is parked,
+KINK-10 — until then the check just reports that it cannot fetch a manifest).
+That manifest is **not cryptographically signed**: a compromised GitHub account or
 a TLS-level attacker could serve a modified file. This is an accepted,
 documented limit because the check is manual and inert by design:
 

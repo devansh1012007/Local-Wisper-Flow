@@ -13,9 +13,13 @@ Record of the agreed decisions for the Linux/Ubuntu port. Full plan:
 | D6 | **LLM cleanup:** llama.cpp builds on Linux under `LWF_BUILD_FULL=ON` (same ExternalProject as Windows). |
 | D7 | **`--smoke` flag** keeps the xvfb smoke contract (banner + exit 0) after replacing the stub main. |
 
-Deferred (non-goals): `.deb`/AppImage packaging (L8), cloud STT remote
-transport on Linux (post-MVP; the router runs the local chain and a cloud
-`stt_provider` degrades to local with a logged reason), tray/StatusNotifierItem.
+Deferred (non-goals): `.deb`/AppImage packaging (L8) — **resolved for the
+`.deb`**: it landed and is the production deliverable (`cpack -G DEB` from a
+FULL tree, P2-8; see `docs/UBUNTU_DEPS.md` "Packaging (P2-8)" — the release
+workflow's ubuntu-release job publishes it); AppImage stays a non-goal.
+Cloud STT remote transport on Linux (post-MVP; the router runs the local
+chain and a cloud `stt_provider` degrades to local with a logged reason),
+tray/StatusNotifierItem.
 
 Naming note: this repository builds `local-wisper-flow` and stores data under
 `~/.local/share/LocalWisperFlow` (`LWF_HOME` overrides); the plan's "LocalWisperFlow"

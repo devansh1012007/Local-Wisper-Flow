@@ -42,8 +42,9 @@ Cloud tab all consume the same verdict.
 All keys are additive and type-tolerant like every other optional key: wrong
 types produce a warning and keep the default; out-of-range values are clamped.
 
-The API key is read **only** from `GNANI_API_KEY` and is never written to any
-file, log, or error message. Do not put it in `config.json`.
+The API key is read **only** from the provider's environment variable
+(`GNANI_API_KEY` / `ELEVENLABS_API_KEY` / `META_MODEL_API_KEY`) and is never
+written to any file, log, or error message. Do not put it in `config.json`.
 
 ## Data flow
 
@@ -52,12 +53,15 @@ file, log, or error message. Do not put it in `config.json`.
    `IInferenceProvider` seam.
 2. `SttRouter` checks the consent gate, picks cloud or local, and owns the
    cloud-to-local fallback.
-3. `GnaniProvider` (`src/stt/cloud/GnaniProvider.*`) splits the audio into at
-   most 29.5 s clips at silence boundaries (`ClipSplitter`), encodes each clip
-   to an in-memory WAV (`WavEncoder`, 16-bit PCM mono), and builds the exact
-   multipart body the smoke script sends (`MultipartBuilder`, `GnaniRequest`).
-4. `WindowsHttpClient` (`src/os/WindowsHttpClient.*`, the only file allowed to
-   touch WinHTTP) performs the HTTPS POST and returns status/headers/body.
+3. `GnaniProvider` (`src/stt/cloud/GnaniProvider.*`) splits the audio into
+   fixed at-most-29.5 s clips (`ClipSplitter` cuts on exact frame counts - it
+   has no silence detection, so a clip boundary can land mid-word; the
+   per-clip transcripts are joined with a single space), encodes each clip
+   to an in-memory WAV (`WavEncoder`, 16-bit PCM mono), and builds the
+   multipart body from `GnaniContract.h` (`MultipartBuilder`, `GnaniRequest`).
+4. `WindowsHttpClient` (`src/stt/cloud/WindowsHttpClient.*`, the only file
+   allowed to touch WinHTTP) performs the HTTPS POST and returns
+   status/headers/body.
 5. `GnaniResponse` parses success and the three documented error body shapes
    and classifies them into `SttErrorCategory`; the provider aborts remaining
    clips on the first failure and records per-request statistics.
@@ -71,27 +75,32 @@ commas/line breaks), mirroring the local initial-prompt hint.
   freed with the request.
 - **Logs carry only**: provider name, request id, HTTP status, error category,
   byte counts, latency in ms. Never the API key, the audio, or the transcript.
-- **Network allowlist** (`scripts/check_hygiene.sh`): WinHTTP usage may only
-  live in `src/os/WindowsHttpClient.*`; cloud endpoints may only be named in
-  `src/stt/cloud/*` and in `scripts/gnani_smoke.py` (the offline contract tool).
+- **Network allowlist** (`scripts/check_no_network.sh`): direct network APIs
+  may only live in `src/stt/GrpcInferenceProvider.*`, `src/os/WindowsDownloader.*`,
+  `src/os/LinuxDownloader.*` and `src/stt/cloud/WindowsHttpClient.*`; cloud
+  endpoint names may only appear in `src/stt/cloud/` (the endpoint confinement
+  is mirrored by `scripts/check_hygiene.sh`, which also guards the OS-header
+  rules).
 
 ## Verify the contract before trusting the cloud path
 
 The sandbox that produced this code cannot reach `api.vachana.ai`, so the
 request/response shapes above follow the written contract plus defensive
 parsing; **nothing here has been integration-tested against the live API.**
-Before relying on cloud mode, run the smoke test with a real key:
+The offline smoke script the original S0 plan called for was lost with the
+dev-environment reset and is not rebuilt, so the live check is the first real
+dictation:
 
-```sh
-GNANI_API_KEY=... python3 scripts/gnani_smoke.py --file tests/data/sample.wav
-```
-
-It prints the status, every response header (to locate the real request-id
-header name), the parsed body shape, byte counts and latency. If the live shape
-differs, adjust `src/stt/cloud/GnaniContract.h` (single source of truth: field
-names, endpoint, header names) and the tolerant field lookup in
-`src/stt/cloud/GnaniResponse.cpp`, then re-run `ctest`. Use `--dry-run` to
-inspect the exact multipart layout without spending a request.
+1. On the Windows build (cloud STT is wired only there today - the Linux
+   daemon routes every dictation through the local chain), set the provider's
+   key in the environment, accept the consent notice, and dictate a
+   sentence.
+2. Check the `[stt]` log lines (provider, request id, HTTP status, error
+   category, byte counts, latency) - never the API key, never the transcript.
+3. If the live response shape differs from the contract, adjust
+   `src/stt/cloud/GnaniContract.h` (single source of truth: field names,
+   endpoint, header names) and the tolerant field lookup in
+   `src/stt/cloud/GnaniResponse.cpp`, then re-run `ctest`.
 
 ## Cancellation
 
@@ -99,7 +108,10 @@ Cancelling a dictation (Esc while capturing) never reaches the cloud: the
 engine drops the recording before transcription starts. Mid-transcription, the
 router checks its cancel hook between clips — wired to the app quit flag — and
 aborts remaining requests without falling back. A stuck in-flight request is
-bounded by `stt_timeout_ms`.
+bounded by the per-request timeout: `stt_timeout_ms` for Gnani and ElevenLabs,
+while Muse enforces an effective-timeout floor of 10 s + 0.5 s per second of
+clip audio (capped at 10 minutes), so a long Muse clip can outwait the
+configured value (`src/stt/cloud/MuseProvider.cpp`).
 
 ## Consent in the app (S5)
 
@@ -111,7 +123,7 @@ read the same verdict, so the config boolean, the wiring, and the UI cannot
 drift apart.
 
 Settings > Cloud tab (S5) turns consent into an explicit in-app action: a
-provider combo (local/gnani today) and an "I understand; enable cloud
+provider combo (local / gnani / elevenlabs / muse) and an "I understand; enable cloud
 transcription" checkbox that explains what leaving the device means. Changing
 either needs a restart. The API key is never entered in the UI - it stays in
 the environment. Onboarding keeps pushing local-first; cloud consent is a
@@ -129,8 +141,8 @@ id, status, category, byte counts, and latency.
 WAV encode ~3 ms and request build ~5 ms per 30 s clip, clip splitting free, the
 router/consent gate sub-0.1 ms, and a round-trip of roughly `clips x (rtt + server_ms)`
 through a loopback transport. Numbers and the reading are in `docs/BENCHMARKS.md`; the
-server-side half of the equation lands here after the S0 smoke run against the real
-endpoint. Cost is a formula, not a promise: `audio_hours x price_per_hour`, with the
+server-side half of the equation lands here after the first live run against the
+real endpoint. Cost is a formula, not a promise: `audio_hours x price_per_hour`, with the
 Muse Voice Transcribe $0.18/h as the one vendor-verified constant so far.
 
 ## ElevenLabs Scribe (S7)
@@ -221,7 +233,7 @@ architecture; this is the mapping, so nobody hunts for ghosts:
 | Stage | Deliverable | Commit |
 |---|---|---|
 | Phase 0 | base decision + rebase report | a1d927b..8662441 |
-| S0 | `scripts/gnani_smoke.py` + tests/data guide | fd6fe84 |
+| S0 | live smoke-check basis (offline script lost with the base; the live check is the first real dictation, see above) | fd6fe84 |
 | S1 | WavEncoder / MultipartBuilder / ClipSplitter | 5cd6f45 |
 | S2 | Gnani request/response/contract + error categories | b6c5e0a |
 | S3 | SttRouter with consent gate and cloud-to-local fallback | 91a55ed |

@@ -28,10 +28,11 @@ evidence gathered so far.
 5. S0/S4/S7/S8 live verification: the sandbox cannot reach api.vachana.ai,
    api.elevenlabs.io or api.meta.ai, so every cloud provider is unit-tested
    with fakes only. Needed from Devansh on a Windows machine with real keys:
-   run the Windows build + ctest, then `python scripts/gnani_smoke.py --file
-   tests/data/sample.wav` with GNANI_API_KEY set (adjust GnaniContract.h if
-   the live shape differs), then a dictation per provider (gnani, elevenlabs,
-   muse) following the S4/S5-S8 checklist in docs/MANUAL_TEST_WINDOWS.md.
+   run the Windows build + ctest, then a first live dictation per provider
+   (gnani, elevenlabs, muse) with the provider key set, checking the [stt]
+   log lines and the live response handling against the provider contracts in
+   src/stt/cloud/ (adjust them if the live shape differs), following the
+   S4/S5-S8 checklist in docs/MANUAL_TEST_WINDOWS.md.
    Until then cloud mode should be treated as contract-verified, not
    integration-verified.
 
