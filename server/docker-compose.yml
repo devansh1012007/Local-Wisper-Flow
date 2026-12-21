@@ -6,11 +6,21 @@ services:
     image: lwf-inference-server:latest
     container_name: lwf-inference
     ports:
-      - "50051:50051"
+      # R27-3/R30-1: loopback-only publish - this server has no
+      # authentication. Change to "50051:50051" deliberately (and only on
+      # a network you trust) to expose it to other hosts.
+      - "127.0.0.1:50051:50051"
     restart: unless-stopped
+    volumes:
+      # R27-9: whisper/HuggingFace model cache survives container restarts
+      # (faster-whisper downloads base.en into ~/.cache/huggingface).
+      - hf-model-cache:/root/.cache/huggingface
     # CPU-only workload; raise if you swap in a GPU-enabled whisper backend.
     deploy:
       resources:
         limits:
           cpus: "2.0"
           memory: 2g
+
+volumes:
+  hf-model-cache:

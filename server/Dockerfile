@@ -2,6 +2,10 @@
 #
 # Layer-caching: requirements are installed BEFORE the source copy so
 # code edits do not invalidate the (heavy) pip layer.
+#
+# D-8 follow-up (R27-9): base tags are mutable - pin this image by digest
+# (`python@sha256:...` recorded from one verified build) once the server
+# image is released; requirements are already version-pinned.
 
 FROM python:3.11-slim
 
@@ -32,5 +36,12 @@ RUN cd server \
 WORKDIR /app/server
 
 EXPOSE 50051
+
+# R27-9: basic liveness check - the gRPC port must accept TCP connections.
+# (start-period gives whisper time to load on first boot.) D-8 follow-up:
+# upgrade to the standard gRPC health-checking protocol (grpc_health_probe or
+# grpc.health) once the server implements it.
+HEALTHCHECK --interval=30s --timeout=5s --start-period=60s --retries=3 \
+    CMD python -c "import socket; socket.create_connection(('127.0.0.1', 50051), timeout=3).close()"
 
 CMD ["python", "server.py"]

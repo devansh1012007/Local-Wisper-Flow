@@ -23,7 +23,13 @@ cd "$(dirname "$0")/.."
 BUILD=build-tsan
 REPORTS=$(mktemp -d /tmp/lwf-tsan-reports.XXXXXX)
 LWF_HOME_DIR=$(mktemp -d /tmp/lwf-tsan-home.XXXXXX)
+DAEMON_PID=""
+# R26-4: the EXIT trap must also kill the smoke daemon - removing the temp
+# dirs alone leaked the process when a step failed after the daemon started.
 cleanup() {
+    if [ -n "$DAEMON_PID" ]; then
+        kill "$DAEMON_PID" 2>/dev/null || true
+    fi
     rm -rf "$REPORTS" "$LWF_HOME_DIR"
 }
 trap cleanup EXIT
@@ -50,6 +56,7 @@ TSAN_OPTIONS="halt_on_error=0 exitcode=0 log_path=$REPORTS/daemon" \
     LWF_HOME="$LWF_HOME_DIR" \
     ./"$BUILD/local-wisper-flow" --daemon > "$LWF_HOME_DIR/console.log" 2>&1 &
 pid=$!
+DAEMON_PID=$pid
 state=0
 for _ in $(seq 1 100); do
     if grep -qE "daemon (ready|degraded)" "$LWF_HOME_DIR/logs/lwf.log" 2>/dev/null; then state=1; break; fi
@@ -67,6 +74,7 @@ done
 if [ "$reloaded" -ne 1 ]; then echo "FAIL: no config reloaded line within 20s" >&2; exit 1; fi
 kill -TERM $pid
 wait $pid
+DAEMON_PID=""  # reaped: nothing left for the trap to kill (no recycled-pid kill)
 echo "daemon headless smoke (TSan): OK"
 
 echo "=== TSan findings (fail on any race) ==="

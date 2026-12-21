@@ -23,17 +23,26 @@ ctest --test-dir build
   `scripts/check_no_network.sh` (network APIs only in src/stt/GrpcInferenceProvider.*,
   src/os/WindowsDownloader.* and src/os/WindowsHttpClient.*; file-write APIs banned in
   src/audio|stt|vad|llm and most of core; cloud endpoint names only in src/stt/cloud/*
-  and scripts/gnani_smoke.py). CI (.github/workflows/ci.yml) runs the Linux core job +
-  hygiene + privacy, and the Windows full job with cached tarballs.
+  and scripts/gnani_smoke.py). CI (.github/workflows/ci.yml) runs three legs:
+  ubuntu-24.04 core + linux-port (G1 warning gate, G2 ctest, G4 hygiene,
+  privacy, smoke + daemon headless smoke, then the full two-phase
+  LWF_BUILD_FULL build - phase 1 llama_ext bootstrap with the expected
+  ggml-closure link failure, phase 2 re-configure + build + ctest), an
+  ubuntu-24.04 ThreadSanitizer matrix leg (G2 under TSan + daemon smoke
+  under TSan, fails on any collected race report), and a windows-2022
+  MSVC portable core + tests leg (fetch_deps pins, VS 2022 configure,
+  lwf_tests build, ctest -R lwf-tests, hygiene + privacy).
 - Gate ledger: G1 build -j4 zero new warnings, G2 ctest green, G3 zig type-check of
   Windows sources, G4 scripts/check_hygiene.sh, G5 config_v0 backward-compat test.
   Update 2026-12-20: G3 is RUNNABLE here - `scripts/g3-zig-check.sh` (resolves zig
   from $ZIG, PATH, or `pip install ziglang`; 0.13 and 0.17.1 both verified green on
   the adapter layer - evidence docs/agent-ops/20261219-ubuntu-prod-m4/kink2-g3-zig.txt
   and docs/agent-ops/20261220-g3-recheck/g3-zig-0.17.1.txt). The studio GUI tree
-  stays G3-red pending the KINK-10 decision (docs/QUESTIONS.md #12). Still no
-  MSVC/Windows box: G-W (full Windows configure+build+link) stays "pending" and is
-  recorded per task in docs/QUESTIONS.md.
+  stays G3-red pending the KINK-10 decision (docs/QUESTIONS.md #12). MSVC has a CI
+  box since kink 5: the windows-2022 leg gates the portable core under VS 2022
+  (configure, lwf_tests build, ctest -R lwf-tests, hygiene + privacy). G-W (the
+  full Windows GUI configure+build+link) stays "pending" - the GUI-tree revival
+  is recorded per task in docs/QUESTIONS.md (KINK-10).
 
 ## Dependencies (offline recipe)
 
