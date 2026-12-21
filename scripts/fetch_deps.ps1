@@ -5,6 +5,11 @@ $cache = Join-Path $root "_deps-cache"
 New-Item -ItemType Directory -Force -Path $cache | Out-Null
 
 $grpcTag = "v1.71.0"
+# R26-1: GitHub tag refs are mutable - a moved v1.71.0 tag would silently
+# change the fetched tree. Fetch by the commit SHA the tag pointed at when
+# pinned (resolved 2026-12-21; see scripts/fetch_deps.sh for the resolution
+# commands). The cache filename keeps the tag name; the tag only names the pin.
+$grpcCommit = "4e9357bca1408596663a218c0c608a4c0560a867"
 $llamaTag = "b10603"
 $llamaUrl = $env:LLAMA_URL
 if (-not $llamaUrl) {
@@ -12,7 +17,7 @@ if (-not $llamaUrl) {
 }
 $grpcUrl = $env:GRPC_URL
 if (-not $grpcUrl) {
-    $grpcUrl = "https://github.com/grpc/grpc/archive/refs/tags/$grpcTag.tar.gz"
+    $grpcUrl = "https://github.com/grpc/grpc/archive/$grpcCommit.tar.gz"
 }
 
 $deps = @(
@@ -28,15 +33,14 @@ $deps = @(
 # as scripts/fetch_deps.sh; hashes computed with Get-FileHash from a real
 # download of the exact URL above on 2026-12-21 - never estimated, AGENTS.md
 # rule). Bumping a tag/SHA requires recomputing the paired hash the same way.
-# NOTE: this script still fetches grpc from the v1.71.0 TAG URL while
-# scripts/fetch_deps.sh fetches the R26-1 commit archive; tag and commit
-# archives embed different top-level dirs (grpc-1.71.0/ vs grpc-<sha>/), so
-# the bytes differ and the grpc entry here pins the TAG archive's hash. A
-# moved tag now fails this check loudly instead of changing the fetched tree
-# silently. Aligning the URL is a follow-up that needs a windows CI run.
+# NOTE: this script and scripts/fetch_deps.sh now fetch the SAME grpc
+# archive: the R26-1 commit-pinned URL (top-level dir grpc-<sha>/), same
+# bytes, same pinned hash below. The windows CI run this alignment needed
+# exists - .github/workflows/ci.yml and .github/workflows/release.yml both
+# run this script on push.
 $wantSha = @{
     "llama-b10603.tar.gz" = "7a319224f291d4c533e634aa861ed9407f5287d06424212830ff7444db5a578b";
-    "grpc-v1.71.0.tar.gz" = "0d631419e54ec5b29def798623ee3bf5520dac77abeab3284ef7027ec2363f91";
+    "grpc-v1.71.0.tar.gz" = "f82a9a85bb28ebb552c3418efcdb2cc5e85850e3e8c4883303debe08348d3d55";
     "abseil-cpp-4447c7562e3bc702ade25105912dce503f0c4010.tar.gz" = "df8b3e0da03567badd9440377810c39a38ab3346fa89df077bb52e68e4d61e74";
     "boringssl-c64b8fe.tar.gz" = "cea4c77cd69279585ea53efa2bb2ae6eb5f31fb39c214213c5b7cdf3c44d7b52";
     "cares-6360e96.tar.gz" = "bf26e5b25e259911914a85ae847b6d723488adb5af4f8bdeb9d0871a318476e3";
@@ -96,7 +100,11 @@ $work = Join-Path ([System.IO.Path]::GetTempPath()) ([System.Guid]::NewGuid().To
 New-Item -ItemType Directory -Force -Path $work | Out-Null
 try {
     tar -xzf (Join-Path $cache "grpc-$grpcTag.tar.gz") -C $work
-    $grpcDir = Join-Path $work "grpc-$($grpcTag.TrimStart('v'))"
+    # The commit-pinned archive (R26-1) extracts to grpc-<sha>, a tag archive
+    # to grpc-<tag> - derive the top-level dir from the tar listing the same
+    # way the DEPS loop below does, matching scripts/fetch_deps.sh.
+    $grpcListing = tar -tzf (Join-Path $cache "grpc-$grpcTag.tar.gz")
+    $grpcDir = Join-Path $work ($grpcListing | Select-Object -First 1).Split("/")[0]
     foreach ($dep in $deps) {
         tar -xzf (Join-Path $cache $dep.name) -C $work
         $listing = tar -tzf (Join-Path $cache $dep.name)

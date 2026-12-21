@@ -32,10 +32,9 @@ DEPS=(
 # of the exact URL above on 2026-12-21 (never estimated - AGENTS.md rule).
 # Bumping any tag/SHA below requires recomputing the paired hash the same
 # way: the verify step aborts on a stale pin instead of trusting old bytes.
-# NOTE: the grpc entry hashes the COMMIT archive (grpc-<sha>/ top level, as
-# fetched by the R26-1-pinned GRPC_URL); scripts/fetch_deps.ps1 still fetches
-# the TAG archive (grpc-1.71.0/ top level), whose bytes differ, and pins its
-# own grpc hash in its manifest.
+# NOTE: scripts/fetch_deps.ps1 now fetches the same R26-1-pinned COMMIT
+# archive as this script (grpc-<sha>/ top level, identical bytes) and pins
+# the same hash in its manifest.
 WANT_SHA=(
     "llama-b10603.tar.gz|7a319224f291d4c533e634aa861ed9407f5287d06424212830ff7444db5a578b"
     "grpc-v1.71.0.tar.gz|f82a9a85bb28ebb552c3418efcdb2cc5e85850e3e8c4883303debe08348d3d55"
