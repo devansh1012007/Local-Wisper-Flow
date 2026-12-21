@@ -62,11 +62,18 @@ FetchContent_MakeAvailable(doctest)
 
 set(LWF_CORE_SOURCES
     src/core/AppContextResolver.cpp
+    src/core/AtomicFile.cpp
     src/core/AudioGain.cpp
     src/core/CommandModeController.cpp
     src/core/ConfigManager.cpp
     src/core/ConsentGate.cpp
     src/core/SttRouter.cpp
+    # CR (review 2026-12-21, R19-1): compile the OpenRouter LLM layer into
+    # lwf_core so it cannot rot unwired again (header-injection only - the
+    # provider is constructed by callers with an IHttpTransport; still not
+    # wired into any main, see plan D-3).
+    src/llm/OpenRouterProvider.cpp
+    src/llm/OpenRouterModels.cpp
     src/stt/cloud/ClipSplitter.cpp
     src/stt/cloud/WavEncoder.cpp
     src/stt/cloud/MultipartBuilder.cpp
@@ -224,7 +231,9 @@ add_executable(lwf_tests
     # their recovered orphan tests can link. Full disposition (wired /
     # deleted / left un-wired with reasons) in
     # docs/agent-ops/20261202-ubuntu-prod-ld/d9-orphan-tests.txt.
-    src/core/AtomicFile.cpp
+    # (AtomicFile.cpp moved into lwf_core: the 2026-12-21 review wired its
+    # UniqueTmpPath/fsync helpers into every store writer.)
+    src/core/DictionaryStore.cpp
     src/core/InsightsModel.cpp
     src/core/TextDiff.cpp
     src/core/TransformStore.cpp
@@ -271,13 +280,20 @@ add_executable(lwf_tests
     # D-9 (UP-N7): orphan test files wired back into lwf_tests - each
     # compiles against current HEAD and all its cases pass; preroll_test
     # and test_history_page only need header-inline subjects.
+    # CR (review 2026-12-21, R22-1/R23-1/R23-2): three more orphan test
+    # files wired in - apppaths_test needs AppPaths.cpp compiled here
+    # (it was in no target at all).
+    src/os/AppPaths.cpp
+    tests/apppaths_test.cpp
     tests/fsm_test.cpp
     tests/preroll_test.cpp
     tests/router_test.cpp
     tests/test_atomicfile.cpp
+    tests/test_chunked.cpp
     tests/test_history_page.cpp
     tests/test_insights.cpp
     tests/test_textdiff.cpp
+    tests/test_tone_volume_live.cpp
     tests/test_transformstore.cpp
     tests/test_versioncheck.cpp
     tests/utf8_test.cpp
