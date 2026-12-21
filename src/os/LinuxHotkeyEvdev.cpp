@@ -177,13 +177,26 @@ bool EvdevDeviceIsKeyboard(const std::string& path, std::string& exclude_reason)
 // per scan). R10-3: paths already listened on are skipped - a second open
 // of the same evdev node gives the new fd its own event queue, so every key
 // would fire twice; the skip set is the hot-add dedupe.
+// N-1 (review 2026-12-21): the same selection also enforces the cumulative
+// device-open bound (kEvdevMaxCumulativeDeviceOpens) - the per-scan cap
+// alone cannot bound lifetime opens because this step re-runs on every
+// periodic rescan. cumulative_opens is the caller's session counter and is
+// advanced by selection.new_devices (accepted candidates that would open a
+// new fd, counted even when the open itself then fails - conservative: a
+// failed open only tightens the bound). Start resets the counter per
+// listening session.
 std::vector<EvdevDevicePoller::Device> OpenEventDevices(
-    const std::set<std::string>& open_paths) {
+    const std::set<std::string>& open_paths, std::size_t& cumulative_opens,
+    std::size_t max_cumulative_opens) {
     const EvdevDeviceSelection selection =
-        SelectEvdevDevices(ListEventDevices(), EvdevDeviceIsKeyboard, kEvdevMaxDevices);
+        SelectEvdevDevices(ListEventDevices(), EvdevDeviceIsKeyboard, kEvdevMaxDevices,
+                           cumulative_opens, max_cumulative_opens, open_paths);
     for (const std::string& line : selection.excluded) {
         lwf::Log::Info("evdev hotkey: " + line);
     }
+    // N-1: the session counter's per-scan delta (see the header contract for
+    // EvdevDeviceSelection::new_devices).
+    cumulative_opens += selection.new_devices;
     std::vector<EvdevDevicePoller::Device> devices;
     for (const std::string& device : selection.accepted) {
         if (open_paths.count(device) > 0) {
@@ -204,16 +217,34 @@ std::vector<EvdevDevicePoller::Device> OpenEventDevices(
 // contract): natural ordering, injected capability probe, cap counted after
 // filtering, one excluded-reason line per rejected candidate. Cap-reached
 // devices are excluded without probing them.
-EvdevDeviceSelection SelectEvdevDevices(std::vector<std::string> paths,
-                                         const EvdevCapabilityProbe& is_keyboard,
-                                         std::size_t max_devices) {
+// N-1 (review 2026-12-21): the cumulative device-open bound rides on the
+// same loop - candidates whose path is not already open consume one budget
+// slot per acceptance and are excluded with the cumulative reason (without
+// probing) once the budget is spent; already-open candidates consume
+// nothing because re-listing them opens nothing.
+EvdevDeviceSelection SelectEvdevDevices(
+    std::vector<std::string> paths, const EvdevCapabilityProbe& is_keyboard,
+    std::size_t max_devices, std::size_t cumulative_opens,
+    std::size_t max_cumulative_opens, const std::set<std::string>& open_paths) {
     EvdevDeviceSelection selection;
     std::sort(paths.begin(), paths.end(), NaturalLess);
+    std::size_t new_accepts = 0;  // N-1: budget slots consumed this scan
     for (std::string& path : paths) {
         if (selection.accepted.size() >= max_devices) {
             selection.excluded.push_back(
                 path + ": excluded: device cap reached (" +
                 std::to_string(max_devices) + " keyboard devices already accepted)");
+            continue;
+        }
+        const bool already_open = open_paths.count(path) > 0;
+        // N-1: checked before the probe, like the cap, so an exhausted
+        // budget also stops the per-rescan probe churn; already-open
+        // candidates skip this check entirely (they keep being accepted).
+        if (!already_open && cumulative_opens + new_accepts >= max_cumulative_opens) {
+            selection.excluded.push_back(
+                path + ": excluded: cumulative device-open bound reached (" +
+                std::to_string(max_cumulative_opens) +
+                " device opens per listener session)");
             continue;
         }
         std::string reason;
@@ -225,7 +256,11 @@ EvdevDeviceSelection SelectEvdevDevices(std::vector<std::string> paths,
             continue;
         }
         selection.accepted.push_back(std::move(path));
+        if (!already_open) {
+            ++new_accepts;
+        }
     }
+    selection.new_devices = new_accepts;
     return selection;
 }
 
@@ -402,6 +437,16 @@ struct LinuxHotkeyEvdev::Impl {
     std::atomic<bool> worker_running{false};
     std::atomic<bool> devices_open{false};
 
+    // N-1 (review 2026-12-21): session counter of accepted new-device opens,
+    // bounded by kEvdevMaxCumulativeDeviceOpens and reset at each Start.
+    // Thread-safety by construction, so a plain member needs no lock: Start
+    // resets and increments it before the worker thread exists, the only
+    // other accessor is the worker's scanner (all rescans serialize through
+    // EvdevDevicePoller::StepOnce on that single worker thread), and Stop
+    // joins the worker before returning - no concurrent access is possible.
+    // TSan-clean: thread create/join provide the happens-before edges.
+    std::size_t cumulative_device_opens = 0;
+
     std::thread worker;
 };
 
@@ -434,8 +479,17 @@ void LinuxHotkeyEvdev::Start() {
         std::lock_guard<std::mutex> lock(impl_->state_mutex);
         impl_->tracker.SetBindings(impl_->bindings);
     }
-    std::vector<EvdevDevicePoller::Device> devices =
-        OpenEventDevices(std::set<std::string>{});
+    // N-1: the cumulative device-open bound applies per listening session -
+    // reset here so a Stop/Start cycle (an explicit user action) starts with
+    // a fresh budget. Without the reset, a session that had exhausted the
+    // bound could never start again: the initial open pass would select
+    // nothing and Start would throw. The pathological case the bound targets
+    // (one daemon process rescanning forever) never restarts, so the
+    // per-session bound still caps it.
+    impl_->cumulative_device_opens = 0;
+    std::vector<EvdevDevicePoller::Device> devices = OpenEventDevices(
+        std::set<std::string>{}, impl_->cumulative_device_opens,
+        kEvdevMaxCumulativeDeviceOpens);
     if (devices.empty()) {
         throw std::runtime_error(
             "no readable /dev/input/event* devices (Wayland hotkey needs the "
@@ -512,7 +566,16 @@ void LinuxHotkeyEvdev::RunLoop(std::vector<EvdevDevicePoller::Device> devices) {
     // dead ones (P0-6), closes the survivors when the loop exits (Stop
     // joins this thread first, so nothing else touches the set), and scans
     // for hot-added keyboards on the default periodic interval (R10-3).
-    EvdevDevicePoller poller(std::move(devices), OpenEventDevices);
+    // N-1 (review 2026-12-21): the scanner closure threads the session's
+    // cumulative open counter (Impl member; see the thread-safety note
+    // there) and the bound into every rescan - OpenEventDevices applies the
+    // bound through the same pure selection that enforces the per-scan cap.
+    EvdevDevicePoller poller(
+        std::move(devices),
+        [this](const std::set<std::string>& open_paths) {
+            return OpenEventDevices(open_paths, impl_->cumulative_device_opens,
+                                    kEvdevMaxCumulativeDeviceOpens);
+        });
 
     while (!impl_->stop.load()) {
         const EvdevDevicePoller::StepResult step = poller.StepOnce();

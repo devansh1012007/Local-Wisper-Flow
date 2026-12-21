@@ -23,6 +23,7 @@
 #include <atomic>
 #include <cstdint>
 #include <functional>
+#include <limits>
 #include <memory>
 #include <mutex>
 #include <set>
@@ -104,6 +105,20 @@ private:
 // burn slots because non-key devices are filtered before the cap).
 constexpr std::size_t kEvdevMaxDevices = 16;
 
+// N-1 (review 2026-12-21): cumulative bound on device-fd opens per listener
+// session. The per-scan cap above bounds SIMULTANEOUS devices, but the
+// periodic hot-add rescan (kPeriodicRescanMs, R10-3) re-runs the selection
+// forever, so the per-scan cap alone does not bound how many NEW device fds
+// a long-running daemon may open over its uptime (pathological hot-add and
+// flapping churn). 16x the simultaneous cap = 256 opens: far above any
+// legitimate replug pattern (each physical replug shows up as a new
+// /dev/input/eventN node and costs exactly one open), while hard-bounding
+// the churn. The counter counts accepted candidates that would open a new
+// fd (conservative: a failed open still consumed its slot) and is reset at
+// each Start() - see LinuxHotkeyEvdev::Start for why the bound is per
+// listening session rather than forever.
+constexpr std::size_t kEvdevMaxCumulativeDeviceOpens = kEvdevMaxDevices * 16;
+
 // P1-4: capability probe for one /dev/input path. Returns true for devices
 // that emit keyboard keys; on false, exclude_reason receives a short human
 // reason for the log. The daemon passes the EVIOCGBIT probe; tests pass
@@ -117,6 +132,11 @@ using EvdevCapabilityProbe =
 struct EvdevDeviceSelection {
     std::vector<std::string> accepted;
     std::vector<std::string> excluded;  // "<path>: <reason>"
+    // N-1 (review 2026-12-21): how many of the accepted devices would open a
+    // NEW fd (path not in the selection's open_paths input). The caller adds
+    // this to its cumulative open counter after each scan; it is the
+    // counter's per-scan delta.
+    std::size_t new_devices = 0;
 };
 
 // P1-4 (audit H7, +UP-N6): pure device selection. The old scan sorted the
@@ -128,9 +148,26 @@ struct EvdevDeviceSelection {
 // one KEY_* code on real hardware), (3) at most max_devices are accepted,
 // counted after filtering, and (4) every excluded device is reported with
 // its reason (cap-reached devices are excluded without probing).
-EvdevDeviceSelection SelectEvdevDevices(std::vector<std::string> paths,
-                                         const EvdevCapabilityProbe& is_keyboard,
-                                         std::size_t max_devices);
+//
+// N-1 (review 2026-12-21): the selection also enforces the CUMULATIVE
+// device-open bound across rescans. cumulative_opens is the caller's
+// running count of accepted new-device opens for the current listening
+// session (precondition: <= max_cumulative_opens); a candidate whose path
+// is NOT in open_paths is excluded with an explicit cumulative reason once
+// that budget is spent, checked before the probe (like the cap) so an
+// exhausted budget also stops the per-rescan probe churn. Candidates
+// already in open_paths never consume cumulative budget (their fd is
+// already open; re-listing them opens nothing) and keep being accepted, so
+// already-open devices keep working when the bound is hit. The defaults
+// preserve the pre-N-1 behavior exactly (no cumulative bound, per-scan cap
+// only); the daemon passes kEvdevMaxCumulativeDeviceOpens as the bound.
+EvdevDeviceSelection SelectEvdevDevices(
+    std::vector<std::string> paths,
+    const EvdevCapabilityProbe& is_keyboard,
+    std::size_t max_devices,
+    std::size_t cumulative_opens = 0,
+    std::size_t max_cumulative_opens = std::numeric_limits<std::size_t>::max(),
+    const std::set<std::string>& open_paths = {});
 
 // P1-4: true when a device's EV_KEY bitmap contains at least one code in
 // the KEY_* range (1..0xFF, below BTN_MISC = 0x100). Mice/touchpads also
