@@ -91,8 +91,16 @@ foreach ($dep in $deps) {
 
 $fullTarball = Join-Path $cache "grpc-$grpcTag-full.tar.gz"
 if (Test-Path $fullTarball) {
-    Write-Host "have grpc-$grpcTag-full.tar.gz"
-    exit 0
+    # R26-1 parity with fetch_deps.sh: existence alone is not trust -
+    # validate the cached bundle is a readable gzip tarball before
+    # honoring it; discard + rebuild when not.
+    $null = tar -tzf $fullTarball
+    if ($LASTEXITCODE -eq 0) {
+        Write-Host "have grpc-$grpcTag-full.tar.gz (tar -tzf verified)"
+        exit 0
+    }
+    Write-Host "discarding corrupt grpc-$grpcTag-full.tar.gz (tar -tzf failed); rebuilding"
+    Remove-Item -Force $fullTarball
 }
 
 Write-Host "building grpc-$grpcTag-full.tar.gz"

@@ -35,7 +35,10 @@ foreach ($Model in $Wanted) {
     if (-not $Model.sha256) { throw "model '$($Model.name)' has no sha256 - refusing to stage" }
     $Dest = Join-Path $OutDir $Model.name
     if ((Test-Path $Dest) -and (Get-FileHash -Algorithm SHA256 $Dest).Hash.ToLowerInvariant() -eq $Model.sha256) {
-        Write-Host "[bundle] $($_) already staged and verified: $($Model.name)"
+        # W10-16: $_ is not bound in a foreach statement - the old
+        # "$($_)" interpolation logged an empty field; the model name is
+        # already at the end of the line.
+        Write-Host "[bundle] already staged and verified: $($Model.name)"
         continue
     }
     Write-Host "[bundle] downloading $($Model.name) ..."

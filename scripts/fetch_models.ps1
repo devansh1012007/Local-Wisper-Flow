@@ -97,7 +97,14 @@ function Fetch-WithRetry($Url, $FileName) {
 $Failed = @()
 
 # User choice: base.en (~148 MB) for Whisper
-if (-not (Fetch-WithRetry 'https://huggingface.co/ggerganov/whisper.cpp/resolve/main/ggml-base.en.bin' 'ggml-base.en.bin')) { $Failed += 'ggml-base.en.bin' }
+# W10-11: the catalog pins the exact commit URL for this file - prefer it
+# over the mutable resolve/main URL (a moved/replaced main would break this
+# script's sha256 gate forever even though the pinned bytes stay fetchable;
+# scripts/verify_model_hashes.sh --lint enforces the same pin rule on the
+# catalog itself). Falls back to the old URL only if no catalog entry exists.
+$baseEn = Get-CatalogEntry 'ggml-base.en.bin'
+$baseEnUrl = if ($baseEn -and $baseEn.url) { $baseEn.url } else { 'https://huggingface.co/ggerganov/whisper.cpp/resolve/main/ggml-base.en.bin' }
+if (-not (Fetch-WithRetry $baseEnUrl 'ggml-base.en.bin')) { $Failed += 'ggml-base.en.bin' }
 # User choice: configured Phi-4-mini-reasoning Q8 (~4.7 GB) — may not finish quickly; we keep retrying.
 # (Not in models.json, so it has no pinned sha256 - add a catalog entry to make it verifiable.)
 New-Item -ItemType Directory -Force -Path (Join-Path $Root 'models/Phi-4-mini-reasoning-GGUF') | Out-Null

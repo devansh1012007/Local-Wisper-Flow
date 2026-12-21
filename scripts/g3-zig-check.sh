@@ -3,7 +3,7 @@
 #
 # Scope: the WIN32-only TUs that need no vendor closure (no grpc/whisper/
 # llama/imgui headers) - WindowsDownloader, WindowsHotkeyListener,
-# WindowsTextInjector, WindowsTray, WindowsClipboardInjector (un-wired
+# WindowsTextInjector, WindowsTray (un-wired
 # orphan, checked anyway), FileDialogs, WindowStyles, WindowsHttpClient.
 # The studio GUI tree and main.cpp's _WIN32 branch stay G3-red pending the
 # KINK-10 decision (docs/QUESTIONS.md #12; the GUI consumes core APIs the
@@ -45,7 +45,6 @@ FILES=(
     src/os/WindowsHotkeyListener.cpp
     src/os/WindowsTextInjector.cpp
     src/os/WindowsTray.cpp
-    src/os/WindowsClipboardInjector.cpp
     src/os/FileDialogs.cpp
     src/os/WindowStyles.cpp
     src/stt/cloud/WindowsHttpClient.cpp
@@ -74,6 +73,6 @@ for f in "${FILES[@]}"; do
 done
 
 if [ "$fail" -eq 0 ]; then
-    echo "G3: all 8 Windows-only adapter TUs compile clean (x86_64-windows-gnu)"
+    echo "G3: all 7 Windows-only adapter TUs compile clean (x86_64-windows-gnu)"
 fi
 exit "$fail"

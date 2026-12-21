@@ -337,6 +337,13 @@ add_executable(lwf_tests
     tests/test_versioncheck.cpp
     tests/utf8_test.cpp
     tests/whisperfilter_test.cpp
+    # FJ (post-fix review 2026-12-21): pinned-name registrations for the
+    # parallel fix agents - FG (src/stt cloud + SttRouter/StreamingDictation)
+    # and FT (tests) create their regression files under these exact names;
+    # portable subjects, so they register unconditionally (every platform
+    # that builds lwf_tests compiles them).
+    tests/test_fix_fg.cpp
+    tests/test_fix_ft.cpp
 )
 target_include_directories(lwf_tests PRIVATE "${CMAKE_CURRENT_SOURCE_DIR}/src" "${CMAKE_CURRENT_SOURCE_DIR}")
 target_compile_definitions(lwf_tests PRIVATE LWF_SOURCE_DIR="${CMAKE_CURRENT_SOURCE_DIR}")

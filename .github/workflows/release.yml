@@ -46,10 +46,23 @@ on:
 permissions:
   contents: write
 
+# W10-4 (post-fix review 2026-12-21): grouped by ref WITHOUT
+# cancel-in-progress - a release publication must never be killed
+# mid-publish (a half-created GitHub release is unrecoverable from the
+# workflow side). A re-pushed tag queues behind the running publication
+# of the same ref; different tags are in different groups and stay
+# parallel, as before.
+concurrency:
+  group: release-${{ github.ref }}
+  cancel-in-progress: false
+
 jobs:
   windows-release:
     name: windows-2022 (MSVC core validation; GUI parked, KINK-10/R24-1)
     runs-on: windows-2022
+    # W10-5: sized like ci.yml's identical windows-2022 leg (~2x its
+    # observed runtime) instead of the 360-min GitHub default.
+    timeout-minutes: 90
     steps:
       - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
 
@@ -57,13 +70,17 @@ jobs:
       # windows-2022 leg caches the same path set under its own key; the
       # old shared `windows-deps-` key was one mutable namespace for two
       # workflows, so whichever job saved first starved the other.
+      # W10-6: the whisper patch is hashed for the same reason the
+      # ubuntu key below documents - FetchContent applies it at populate
+      # time, so a changed patch with a restored cache would silently skip
+      # re-population of the patched whisper source.
       - name: Cache vendored deps
         uses: actions/cache@55cc8345863c7cc4c66a329aec7e433d2d1c52a9 # v6.1.0
         with:
           path: |
             build/_deps
             _deps-cache
-          key: release-windows-deps-${{ runner.os }}-${{ hashFiles('CMakeLists.txt', 'scripts/fetch_deps.ps1') }}
+          key: release-windows-deps-${{ runner.os }}-${{ hashFiles('CMakeLists.txt', 'scripts/fetch_deps.ps1', 'patches/whisper-v1.9.3-ggml-alias.patch') }}
 
       - name: Fetch dependencies (tarballs + grpc submodules at pinned SHAs)
         run: pwsh scripts/fetch_deps.ps1
@@ -103,14 +120,46 @@ jobs:
   ubuntu-release:
     name: ubuntu-24.04 (production .deb)
     runs-on: ubuntu-24.04
+    # W10-5: sized like ci.yml's identical linux full leg (~2x its observed
+    # 31-42 min runtime) with headroom for cpack + publish; not the
+    # 360-min GitHub default.
+    timeout-minutes: 90
     steps:
       - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
+
+      # W10-15 (post-fix review 2026-12-21): per-tag reproducibility anchor.
+      # SOURCE_DATE_EPOCH is derived from the tagged commit's committer
+      # date, exported into the job env for every later step, and consumed
+      # where the toolchain honors it: gcc expands __DATE__/__TIME__ from it
+      # during the build, and CPack's DEB generator clamps the .deb's file
+      # mtimes to it during cpack. Covered honestly: this makes the package
+      # METADATA and macro-derived timestamps per-tag stable. NOT covered:
+      # the ELF bytes themselves (no -ffile-prefix-map/build-path
+      # normalization, vendored build flags) - byte-identical .debs across
+      # machines are NOT claimed, so SHA256SUMS.txt remains a fingerprint of
+      # the run until those land.
+      - name: Set SOURCE_DATE_EPOCH from the tagged commit (reproducibility)
+        run: |
+          epoch=$(git log -1 --pretty=%ct)
+          if [ -z "$epoch" ] || [ "$epoch" -le 0 ]; then
+            echo "::error::could not read the tagged commit's date for SOURCE_DATE_EPOCH"
+            exit 1
+          fi
+          echo "SOURCE_DATE_EPOCH=$epoch" >> "$GITHUB_ENV"
+          echo "SOURCE_DATE_EPOCH=$epoch (committer date of $GITHUB_SHA)"
 
       - name: Install platform dependencies
         run: |
           sudo apt-get update -qq
+          # W10-2: libcurl4-openssl-dev is the 6th documented build dep
+          # (README.md/docs/UBUNTU_DEPS.md/scripts/install_ubuntu_deps.sh)
+          # and the .deb itself declares Depends: libcurl4 - without the dev
+          # package CURL_FOUND is false (CMakeLists' find_package(CURL QUIET)
+          # gate) and the shipped binary's `model install` compiles to an
+          # honest refusal, i.e. the production deliverable would silently
+          # ship the degraded surface.
           sudo apt-get install -y --no-install-recommends \
-            libx11-dev libxtst-dev libxi-dev libncurses-dev libnotify-bin
+            libx11-dev libxtst-dev libxi-dev libncurses-dev libnotify-bin libcurl4-openssl-dev
 
       # R25-3: per-workflow key prefix. The whisper patch is hashed because
       # its FetchContent applies it at populate time - a changed patch with
@@ -151,7 +200,23 @@ jobs:
         shell: bash
         run: |
           cmake -S . -B build-full -DCMAKE_BUILD_TYPE=Release -DLWF_BUILD_FULL=ON
-          cmake --build build-full -j4
+          cmake --build build-full -j4 2>&1 | tee build-full.log
+
+      # W10-7: same G1 gate as ci.yml's full leg - the production package
+      # build must not be LESS strict than CI. Carve-outs: "_deps" and
+      # "deprecat" (the light gate's existing pair), plus the full log's
+      # two vendor patterns: build-full/generated (protoc-generated .pb.cc)
+      # and llama-install (llama's installed vendor headers). Phase 1 stays
+      # ungated - it is the llama_ext vendor bootstrap with its own expected
+      # link failure.
+      - name: Check for warnings (G1, full build)
+        run: |
+          # P1-14: fail on a missing/empty log instead of passing vacuously.
+          test -s build-full.log
+          if grep -iE "warning:" build-full.log | grep -v "_deps" | grep -vi "deprecat" | grep -v "build-full/generated" | grep -v "llama-install"; then
+            echo "::error::new warnings in the full build"
+            exit 1
+          fi
 
       - name: Test full
         run: ctest --test-dir build-full --output-on-failure
@@ -200,5 +265,15 @@ jobs:
             exit 1
           fi
           test -s build-full/SHA256SUMS.txt || { echo "::error::SHA256SUMS.txt is missing or empty"; exit 1; }
-          gh release create "$TAG" "${debs[0]}" build-full/SHA256SUMS.txt \
+          # W10-14: prerelease discrimination - a v*-rc* (or -beta/-alpha)
+          # tag must publish as a PRERELEASE so "latest" keeps pointing at
+          # the newest stable; stable tags are explicitly marked --latest.
+          # (The version-drift check above only warns on tag != VERSION, so
+          # it cannot catch an -rc suffix on its own.)
+          release_flags=(--latest)
+          case "$TAG" in
+            *-rc*|*-beta*|*-alpha*) release_flags=(--prerelease) ;;
+          esac
+          echo "publishing $TAG with: ${release_flags[*]}"
+          gh release create "$TAG" "${debs[0]}" build-full/SHA256SUMS.txt "${release_flags[@]}" \
             --title "Local WisperFlow $TAG" --generate-notes --verify-tag

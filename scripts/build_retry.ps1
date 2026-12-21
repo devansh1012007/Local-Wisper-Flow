@@ -55,6 +55,15 @@ $ok = Run-WithRetry -Label "phase2-reconfigure" -Cmd @(
     '-DCMAKE_BUILD_TYPE=Release',
     '-DCMAKE_CXX_COMPILER=g++', '-DCMAKE_C_COMPILER=gcc',
     "-DLLAMA_URL=file://$RootFwd/_deps-cache/llama-b10603.tar.gz",
+    # W10-13 (post-fix review 2026-12-21): the old '-DLWF_BUILD_GRPC=OFF'
+    # line is REMOVED - that option has not existed in CMakeLists.txt since
+    # LWF_BUILD_FULL subsumed it, so an unknown -D was silently cached and
+    # ignored while the "offline" reconfigure still cloned grpc from the
+    # network via its default GIT_TAG path. The retry now carries the same
+    # GRPC_URL=file:// override both CI windows legs use, so grpc also comes
+    # from the local cache. Requires scripts/fetch_deps.ps1 to have run once
+    # (it builds _deps-cache/grpc-v1.71.0-full.tar.gz).
+    "-DGRPC_URL=file://$RootFwd/_deps-cache/grpc-v1.71.0-full.tar.gz",
     '-DLLAMA_JOBS=4',
     "-DFETCHCONTENT_SOURCE_DIR_MINIAUDIO=$RootFwd/_deps-src/miniaudio",
     "-DFETCHCONTENT_SOURCE_DIR_WHISPER=$RootFwd/_deps-src/whisper",
@@ -62,7 +71,6 @@ $ok = Run-WithRetry -Label "phase2-reconfigure" -Cmd @(
     "-DFETCHCONTENT_SOURCE_DIR_DOCTEST=$RootFwd/_deps-src/doctest",
     "-DFETCHCONTENT_SOURCE_DIR_GLFW=$RootFwd/_deps-src/glfw",
     "-DFETCHCONTENT_SOURCE_DIR_IMGUI=$RootFwd/_deps-src/imgui",
-    '-DLWF_BUILD_GRPC=OFF',
     "-DONNXRUNTIME_DIR=$RootFwd/third_party/onnxruntime"
 )
 if (-not $ok) { Write-Host 'BUILD PHASE 2 RECONFIGURE FAILED'; exit 1 }
