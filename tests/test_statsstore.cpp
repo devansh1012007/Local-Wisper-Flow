@@ -257,15 +257,20 @@ TEST_CASE("stats store concurrent records are thread safe") {
 TEST_CASE("stats store tolerates corrupt file") {
     const std::string path = TempPath("corrupt");
     std::filesystem::remove(path);
+    std::filesystem::remove(path + ".bad");
     {
         std::ofstream file(path, std::ios::trunc);
         file << "THIS IS NOT JSON";
     }
     StatsStore store(path);
     CHECK(store.Snapshot().empty());
+    // R02-7: the corrupt file is preserved for inspection (.bad), not
+    // silently wiped by the next persist.
+    CHECK(std::filesystem::exists(path + ".bad"));
     store.Record(MakeRecord(NowSeconds(), "fresh start words", "notepad.exe"));
     CHECK(store.Snapshot().size() == 1);
     std::filesystem::remove(path);
+    std::filesystem::remove(path + ".bad");
 }
 
 TEST_CASE("stats word count splits on unicode whitespace") {

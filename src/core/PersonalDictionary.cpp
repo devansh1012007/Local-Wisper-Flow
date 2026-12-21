@@ -113,7 +113,12 @@ bool PersonalDictionary::Load(const std::string& path) {
         }
         if (json.contains("replacements") && json["replacements"].is_array()) {
             for (const auto& element : json["replacements"]) {
-                if (element.is_object() && element.contains("from") && element.contains("to")) {
+                // R02-2: is_object/contains do not guarantee the values are
+                // strings; a non-string from/to would throw type_error out
+                // of Load(). Skip malformed entries, like the words loop.
+                if (element.is_object() && element.contains("from") &&
+                    element.contains("to") && element["from"].is_string() &&
+                    element["to"].is_string()) {
                     replacements.emplace_back(element["from"].get<std::string>(),
                                               element["to"].get<std::string>());
                 }

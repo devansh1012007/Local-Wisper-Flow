@@ -1,4 +1,6 @@
+#include "core/DictionaryStore.h"
 #include "core/PersonalDictionary.h"
+#include "test_env.h"
 
 #include <doctest/doctest.h>
 #include <filesystem>
@@ -50,6 +52,55 @@ TEST_CASE("dictionary loads legacy and modern formats") {
     WriteFile(dir + "/bad.json", "{not json");
     CHECK_FALSE(garbage.Load(dir + "/bad.json"));
     CHECK_FALSE(garbage.Load(dir + "/missing.json"));
+}
+
+TEST_CASE("dictionary with non-string replacement fields skips them without throwing") {
+    // R02-2 regression: is_object/contains do not check the JSON type, so
+    // a non-string from/to used to throw type_error out of Load().
+    const std::string path = lwf_test::TempPath("lwf_dict_malformed.json");
+    WriteFile(path,
+              R"({"words": ["Kubernetes"],
+                  "replacements": [{"from": 5, "to": "GitHub"},
+                                    {"from": "gihub", "to": 7}]})");
+    PersonalDictionary dict;
+    CHECK(dict.Load(path));
+    CHECK(dict.Words().size() == 1);
+    CHECK(dict.Replacements().empty());
+    CHECK(dict.Enforce("push to gihub now", true) == "push to gihub now");
+}
+
+TEST_CASE("dictionary store file is restored from its .bak when corrupt") {
+    // R02-6 regression: a parseable .bak beats an empty store.
+    const std::string dir =
+        (std::filesystem::path(lwf_test::TempDirRoot()) / "lwf_dictstore_bak").string();
+    std::filesystem::remove_all(dir);
+    std::filesystem::create_directories(dir);
+    const std::string path = dir + "/dictionary.json";
+    const char* good =
+        R"({"schema_version": 2, "entries": [{"id": 1, "phrase": "gihub", "replacement": "GitHub"}]})";
+    WriteFile(path, good);
+    WriteFile(path + ".bak", good);
+    WriteFile(path, "{ this is not json !!!");
+
+    DictionaryStore store(path);
+    CHECK(store.Load());
+    CHECK(store.Loaded());
+    REQUIRE(store.Entries().size() == 1);
+    CHECK(store.Entries()[0].phrase == "gihub");
+    CHECK(store.Entries()[0].replacement == "GitHub");
+    CHECK(std::filesystem::exists(path + ".bad"));
+
+    // Without a .bak the corrupt load still fails cleanly (empty store).
+    const std::string nobak_dir =
+        (std::filesystem::path(lwf_test::TempDirRoot()) / "lwf_dictstore_nobak").string();
+    std::filesystem::remove_all(nobak_dir);
+    std::filesystem::create_directories(nobak_dir);
+    const std::string nobak_path = nobak_dir + "/dictionary.json";
+    WriteFile(nobak_path, "{ this is not json !!!");
+    DictionaryStore failed(nobak_path);
+    CHECK_FALSE(failed.Load());
+    CHECK_FALSE(failed.Loaded());
+    CHECK(std::filesystem::exists(nobak_path + ".bad"));
 }
 
 TEST_CASE("replacements force exact spelling case-insensitively") {

@@ -7,6 +7,11 @@
 #include <sstream>
 #include <string>
 
+#ifndef _WIN32
+// R29-1 regression test needs a read-only directory (POSIX perms).
+#include <sys/stat.h>
+#endif
+
 namespace {
 
 std::string TempPath(const char* name) {
@@ -43,9 +48,12 @@ TEST_CASE("append, search, last and clear") {
     std::filesystem::remove(path);
     HistoryStore history(path, true, false, 100, 90);
 
-    history.Append(MakeEntry(NowSeconds() - 300, "alpha meeting notes"));
-    history.Append(MakeEntry(NowSeconds() - 200, "beta grocery list"));
-    history.Append(MakeEntry(NowSeconds() - 100, "gamma standup"));
+    // R21-2: capture the wall clock once - re-reading NowSeconds() after the
+    // appends made the timestamp check flake across a second boundary.
+    const std::int64_t now = NowSeconds();
+    history.Append(MakeEntry(now - 300, "alpha meeting notes"));
+    history.Append(MakeEntry(now - 200, "beta grocery list"));
+    history.Append(MakeEntry(now - 100, "gamma standup"));
     REQUIRE(history.Size() == 3);
 
     const auto last = history.Last();
@@ -54,7 +62,7 @@ TEST_CASE("append, search, last and clear") {
 
     const auto hits = history.Search("standup", 10);
     REQUIRE(hits.size() == 1);
-    CHECK(hits[0].timestamp == NowSeconds() - 100);
+    CHECK(hits[0].timestamp == now - 100);
 
     const auto limited = history.Search("", 2);
     CHECK(limited.size() == 2);
@@ -161,3 +169,31 @@ TEST_CASE("export writes a readable report") {
     CHECK(content.find("exported sentence") != std::string::npos);
     CHECK(content.find("default") != std::string::npos);
 }
+
+#ifndef _WIN32
+TEST_CASE("compaction write failure keeps the existing history file") {
+    // R29-1 regression: when the compaction tmp cannot be written (here a
+    // read-only directory; ENOSPC in the field) the old history.jsonl must
+    // survive intact instead of being renamed over with a partial file.
+    const std::string dir =
+        (std::filesystem::temp_directory_path() / "lwf_hist_fail").string();
+    std::filesystem::remove_all(dir);
+    std::filesystem::create_directories(dir);
+    const std::string path = dir + "/history.jsonl";
+    {
+        std::ofstream file(path, std::ios::trunc);
+        file << "{\"ts\":" << (NowSeconds() - 60) << ",\"text\":\"kept line one\"}\n";
+        file << "{\"ts\":" << (NowSeconds() - 30) << ",\"text\":\"kept line two\"}\n";
+    }
+
+    ::chmod(dir.c_str(), 0500);  // the compaction tmp cannot be created
+    HistoryStore history(path, true, false, 50, 90);
+    ::chmod(dir.c_str(), 0700);  // restore before any assertion can bail
+
+    CHECK(history.Size() == 2);
+    const std::string content = ReadAll(path);
+    CHECK(content.find("kept line one") != std::string::npos);
+    CHECK(content.find("kept line two") != std::string::npos);
+    std::filesystem::remove_all(dir);
+}
+#endif

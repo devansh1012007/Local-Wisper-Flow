@@ -1,4 +1,6 @@
 #include "core/SettingsStore.h"
+#include "core/AtomicFile.h"
+#include "core/Log.h"
 
 #include <nlohmann/json.hpp>
 
@@ -117,22 +119,26 @@ void SettingsStore::Load() {
     LoadLocked();
 }
 
+void SettingsStore::ApplyDefaultsLocked() {
+    raw_unknown_.clear();
+    for (const SchemaEntry& entry : BuildSchema()) {
+        if (entry.type != Type::String) {
+            numbers_[entry.key] = entry.default_value;
+        } else {
+            strings_[entry.key] = entry.default_string;
+        }
+        if (entry.type == Type::Bool) {
+            bools_[entry.key] = entry.default_value != 0.0;
+        }
+    }
+}
+
 void SettingsStore::LoadLocked() {
 
     std::ifstream file(path_);
     if (!file.is_open()) {
         loaded_existing_ = false;
-        raw_unknown_.clear();
-        for (const SchemaEntry& entry : BuildSchema()) {
-            if (entry.type != Type::String) {
-                numbers_[entry.key] = entry.default_value;
-            } else {
-                strings_[entry.key] = entry.default_string;
-            }
-            if (entry.type == Type::Bool) {
-                bools_[entry.key] = entry.default_value != 0.0;
-            }
-        }
+        ApplyDefaultsLocked();
         return;
     }
 
@@ -149,9 +155,36 @@ void SettingsStore::LoadLocked() {
         file.close();
         std::error_code ec;
         std::filesystem::rename(path_, path_ + ".bad", ec);
-        LoadLocked();
-        corrupt_ = true;
-        return;
+        if (ec) {
+            // R02-3: the corrupt primary could not be moved aside, so
+            // retrying the load would parse it (and fail the same rename)
+            // forever. Fall back to defaults in place instead.
+            lwf::Log::Warning("config: could not rename corrupt '" + path_ +
+                              "' to .bad: " + ec.message());
+            ApplyDefaultsLocked();
+            return;
+        }
+        // R02-6: every Save() leaves a .bak; a parseable backup beats
+        // factory defaults when the primary is corrupt.
+        nlohmann::json backup;
+        std::ifstream backup_file(path_ + ".bak");
+        bool backup_ok = false;
+        if (backup_file.is_open()) {
+            try {
+                backup_file >> backup;
+                backup_ok = backup.is_object();
+            } catch (const std::exception&) {
+                backup_ok = false;
+            }
+        }
+        if (!backup_ok) {
+            ApplyDefaultsLocked();
+            return;
+        }
+        lwf::Log::Warning("config: '" + path_ +
+                          "' is corrupt; restored from backup");
+        json = std::move(backup);
+        loaded_existing_ = true;
     }
 
     for (auto it = json.begin(); it != json.end(); ++it) {
@@ -242,7 +275,7 @@ bool SettingsStore::Save() {
         json[key] = value;
     }
 
-    const std::string tmp_path = path_ + ".tmp";
+    const std::string tmp_path = lwf::UniqueTmpPath(path_);
     {
         std::ofstream tmp(tmp_path, std::ios::trunc);
         if (!tmp.is_open()) {
@@ -259,6 +292,13 @@ bool SettingsStore::Save() {
             return false;
         }
     }
+    // R02-5: the tmp must reach the disk before it is renamed over the
+    // live config, or a crash right after the rename leaves it empty.
+    if (!lwf::SyncFileToDisk(tmp_path)) {
+        std::error_code cleanup_ec;
+        std::filesystem::remove(tmp_path, cleanup_ec);
+        return false;
+    }
     std::error_code ec;
     std::filesystem::copy_file(path_, path_ + ".bak", std::filesystem::copy_options::overwrite_existing, ec);
 #ifndef _WIN32
@@ -266,8 +306,15 @@ bool SettingsStore::Save() {
         ::chmod((path_ + ".bak").c_str(), 0600);  // P1-9
     }
 #endif
+    ec.clear();
     std::filesystem::rename(tmp_path, path_, ec);
-    return !ec;
+    if (ec) {
+        std::error_code cleanup_ec;
+        std::filesystem::remove(tmp_path, cleanup_ec);
+        return false;
+    }
+    (void)lwf::SyncParentDirectory(path_);
+    return true;
 }
 
 double SettingsStore::GetNumber(const std::string& key) const {

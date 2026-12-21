@@ -49,6 +49,8 @@ public:
 
 private:
     void LoadLocked();
+    // R02-3/R02-6: the corrupt-load path fills defaults without recursing.
+    void ApplyDefaultsLocked();
 
     const SchemaEntry* FindSchema(const std::string& key) const;
     double GetNumber(const std::string& key) const;

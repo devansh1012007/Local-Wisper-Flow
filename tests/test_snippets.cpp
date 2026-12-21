@@ -64,3 +64,28 @@ TEST_CASE("missing or broken file leaves store unloaded") {
     CHECK_FALSE(snippets.Load(lwf_test::TempPath("lwf_snippets_bad.json")));
     CHECK(snippets.Expand("anything") == "anything");
 }
+
+TEST_CASE("malformed snippet entries with non-string values are skipped") {
+    // R02-1 regression: contains() does not check the JSON type, so a
+    // non-string trigger/expansion used to throw type_error out of Load()
+    // and take the daemon down at startup.
+    const std::string path = lwf_test::TempPath("lwf_snippets_malformed.json");
+    WriteFile(path,
+              R"([{"trigger": 123, "expansion": "numbers are not triggers"},
+                  {"trigger": "good", "expansion": 45},
+                  {"trigger": "valid", "expansion": "works"}])");
+    SnippetStore snippets;
+    CHECK(snippets.Load(path));
+    REQUIRE(snippets.Entries().size() == 1);
+    CHECK(snippets.Entries()[0].trigger == "valid");
+    CHECK(snippets.Entries()[0].expansion == "works");
+    CHECK(snippets.Expand("valid") == "works");
+    CHECK(snippets.Expand("good") == "good");
+    bool warned = false;
+    for (const std::string& warning : snippets.Warnings()) {
+        if (warning.find("non-string") != std::string::npos) {
+            warned = true;
+        }
+    }
+    CHECK(warned);
+}

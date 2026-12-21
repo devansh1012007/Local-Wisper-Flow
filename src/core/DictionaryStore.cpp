@@ -1,4 +1,5 @@
 #include "core/DictionaryStore.h"
+#include "core/AtomicFile.h"
 #include "core/Log.h"
 
 #include <nlohmann/json.hpp>
@@ -342,6 +343,13 @@ void DictionaryStore::SeedLocked() {
     next_id_ = 2;
 }
 
+void DictionaryStore::MarkLoadFailedLocked() {
+    entries_.clear();
+    next_id_ = 1;
+    loaded_ = false;
+    migrated_ = false;
+}
+
 bool DictionaryStore::Load() {
     std::lock_guard<std::mutex> lock(mutex_);
     if (path_.empty()) {
@@ -364,29 +372,46 @@ bool DictionaryStore::Load() {
         return true;
     }
     nlohmann::json json;
+    bool restored_from_backup = false;
     try {
         file >> json;
     } catch (const nlohmann::json::exception&) {
         file.close();
         MoveToBad(path_);
         lwf::Log::Warning("dictionary: corrupt file renamed to .bad");
-        entries_.clear();
-        next_id_ = 1;
-        loaded_ = false;
-        migrated_ = false;
-        return false;
+        // R02-6: the .bak from the last save beats an empty store.
+        nlohmann::json backup;
+        bool backup_ok = false;
+        std::ifstream backup_file(path_ + ".bak");
+        if (backup_file.is_open()) {
+            try {
+                backup_file >> backup;
+                backup_ok = true;
+            } catch (const nlohmann::json::exception&) {
+                backup_ok = false;
+            }
+        }
+        if (!backup_ok) {
+            MarkLoadFailedLocked();
+            return false;
+        }
+        json = std::move(backup);
+        restored_from_backup = true;
     }
     std::vector<Entry> parsed;
     bool migrated = false;
     if (!ParseAny(json, NowSeconds(), Source::Manual, parsed, migrated)) {
-        file.close();
-        MoveToBad(path_);
-        lwf::Log::Warning("dictionary: unsupported file renamed to .bad");
-        entries_.clear();
-        next_id_ = 1;
-        loaded_ = false;
-        migrated_ = false;
+        if (!restored_from_backup) {
+            file.close();
+            MoveToBad(path_);
+            lwf::Log::Warning("dictionary: unsupported file renamed to .bad");
+        }
+        MarkLoadFailedLocked();
         return false;
+    }
+    if (restored_from_backup) {
+        lwf::Log::Warning("dictionary: '" + path_ +
+                          "' is corrupt; restored from backup");
     }
     bool truncated = false;
     if (parsed.size() > kMaxEntries) {
@@ -425,7 +450,7 @@ void DictionaryStore::Clear() {
         return;
     }
     const nlohmann::json root = EntriesToJson(entries_);
-    const std::string tmp_path = path_ + ".tmp";
+    const std::string tmp_path = lwf::UniqueTmpPath(path_);
     {
         std::ofstream tmp(tmp_path, std::ios::trunc);
         if (!tmp.is_open()) {
@@ -442,13 +467,21 @@ void DictionaryStore::Clear() {
             return;
         }
     }
+    if (!lwf::SyncFileToDisk(tmp_path)) {
+        std::error_code cleanup_ec;
+        std::filesystem::remove(tmp_path, cleanup_ec);
+        lwf::Log::Warning("dictionary: could not write cleared file");
+        return;
+    }
     std::error_code ec;
     std::filesystem::rename(tmp_path, path_, ec);
     if (ec) {
         std::error_code cleanup_ec;
         std::filesystem::remove(tmp_path, cleanup_ec);
         lwf::Log::Warning("dictionary: could not write cleared file");
+        return;
     }
+    (void)lwf::SyncParentDirectory(path_);
 }
 
 bool DictionaryStore::Save() {
@@ -460,7 +493,7 @@ bool DictionaryStore::Save() {
         return false;
     }
     const nlohmann::json root = EntriesToJson(entries_);
-    const std::string tmp_path = path_ + ".tmp";
+    const std::string tmp_path = lwf::UniqueTmpPath(path_);
     {
         std::ofstream tmp(tmp_path, std::ios::trunc);
         if (!tmp.is_open()) {
@@ -474,6 +507,11 @@ bool DictionaryStore::Save() {
             std::filesystem::remove(tmp_path, cleanup_ec);
             return false;
         }
+    }
+    if (!lwf::SyncFileToDisk(tmp_path)) {
+        std::error_code cleanup_ec;
+        std::filesystem::remove(tmp_path, cleanup_ec);
+        return false;
     }
     if (migrated_ || bak_pending_) {
         std::error_code ec;
@@ -488,8 +526,11 @@ bool DictionaryStore::Save() {
     std::error_code ec;
     std::filesystem::rename(tmp_path, path_, ec);
     if (ec) {
+        std::error_code cleanup_ec;
+        std::filesystem::remove(tmp_path, cleanup_ec);
         return false;
     }
+    (void)lwf::SyncParentDirectory(path_);
     loaded_ = true;
     migrated_ = false;
     bak_pending_ = false;
@@ -712,7 +753,7 @@ bool DictionaryStore::ImportJson(const std::string& content, std::string* error)
 
 bool DictionaryStore::ExportFile(const std::string& path) const {
     std::lock_guard<std::mutex> lock(mutex_);
-    const std::string tmp_path = path + ".tmp";
+    const std::string tmp_path = lwf::UniqueTmpPath(path);
     {
         std::ofstream file(tmp_path, std::ios::trunc);
         if (!file.is_open()) {
@@ -727,6 +768,11 @@ bool DictionaryStore::ExportFile(const std::string& path) const {
             return false;
         }
     }
+    if (!lwf::SyncFileToDisk(tmp_path)) {
+        std::error_code cleanup_ec;
+        std::filesystem::remove(tmp_path, cleanup_ec);
+        return false;
+    }
     std::error_code ec;
     std::filesystem::rename(tmp_path, path, ec);
     if (ec) {
@@ -734,6 +780,7 @@ bool DictionaryStore::ExportFile(const std::string& path) const {
         std::filesystem::remove(tmp_path, cleanup_ec);
         return false;
     }
+    (void)lwf::SyncParentDirectory(path);
     return true;
 }
 

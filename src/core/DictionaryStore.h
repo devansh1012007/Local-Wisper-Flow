@@ -53,6 +53,9 @@ public:
 private:
     std::int64_t NowSeconds() const;
     void SeedLocked();
+    // R02-6: shared reset for every load-failure path (corrupt, unsupported,
+    // unusable backup).
+    void MarkLoadFailedLocked();
 
     mutable std::mutex mutex_;
     std::string path_;

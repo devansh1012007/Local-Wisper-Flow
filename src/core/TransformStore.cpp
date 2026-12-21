@@ -1,4 +1,5 @@
 #include "core/TransformStore.h"
+#include "core/AtomicFile.h"
 #include "core/Log.h"
 
 #include <nlohmann/json.hpp>
@@ -254,10 +255,26 @@ bool TransformStore::Load(const std::string& path) {
         file >> json;
     } catch (const nlohmann::json::exception&) {
         file.close();
-        std::lock_guard<std::mutex> lock(mutex_);
-        load_warnings_.push_back("transforms: '" + path + "' is corrupt; keeping defaults");
-        warnings_ = load_warnings_;
-        return false;
+        // R02-6: Save() keeps a .bak; a parseable backup beats defaults.
+        nlohmann::json backup;
+        bool backup_ok = false;
+        std::ifstream backup_file(path + ".bak");
+        if (backup_file.is_open()) {
+            try {
+                backup_file >> backup;
+                backup_ok = true;
+            } catch (const nlohmann::json::exception&) {
+                backup_ok = false;
+            }
+        }
+        if (!backup_ok) {
+            std::lock_guard<std::mutex> lock(mutex_);
+            load_warnings_.push_back("transforms: '" + path + "' is corrupt; keeping defaults");
+            warnings_ = load_warnings_;
+            return false;
+        }
+        lwf::Log::Warning("transforms: '" + path + "' is corrupt; restored from backup");
+        json = std::move(backup);
     }
     file.close();
 
@@ -491,7 +508,7 @@ bool TransformStore::Save(const std::string& path) const {
     }
     json["slots"] = std::move(slots);
 
-    const std::string tmp_path = path + ".tmp";
+    const std::string tmp_path = lwf::UniqueTmpPath(path);
     {
         std::ofstream tmp(tmp_path, std::ios::trunc);
         if (!tmp.is_open()) {
@@ -506,6 +523,12 @@ bool TransformStore::Save(const std::string& path) const {
             return false;
         }
     }
+    // R02-5: durable before the rename.
+    if (!lwf::SyncFileToDisk(tmp_path)) {
+        std::error_code cleanup_ec;
+        std::filesystem::remove(tmp_path, cleanup_ec);
+        return false;
+    }
     std::error_code ec;
     std::filesystem::copy_file(path, path + ".bak",
                                std::filesystem::copy_options::overwrite_existing, ec);
@@ -516,6 +539,7 @@ bool TransformStore::Save(const std::string& path) const {
         std::filesystem::remove(tmp_path, cleanup_ec);
         return false;
     }
+    (void)lwf::SyncParentDirectory(path);
     return true;
 }
 

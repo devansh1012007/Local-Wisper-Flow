@@ -96,6 +96,14 @@ bool SnippetStore::Load(const std::string& path) {
             !element.contains("expansion")) {
             continue;
         }
+        // R02-1: contains() says nothing about the JSON type; a non-string
+        // trigger/expansion would throw type_error straight out of Load()
+        // and take the daemon down at startup. Skip the entry (and warn)
+        // like the sibling stores do.
+        if (!element["trigger"].is_string() || !element["expansion"].is_string()) {
+            warnings_.push_back("snippet entry with non-string trigger or expansion skipped");
+            continue;
+        }
         Entry entry;
         entry.trigger = element["trigger"].get<std::string>();
         entry.expansion = element["expansion"].get<std::string>();
