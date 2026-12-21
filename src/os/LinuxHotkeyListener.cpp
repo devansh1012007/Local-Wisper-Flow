@@ -8,6 +8,8 @@
 #include <X11/Xlib.h>
 #include <X11/keysym.h>
 
+#include "os/X11ErrorTrap.h"
+
 #include <poll.h>
 
 #include <fcntl.h>
@@ -58,8 +60,6 @@ struct X11ErrorState {
 };
 
 X11ErrorState g_grab_errors;
-Display* g_grab_display = nullptr;
-int (*g_grab_previous_handler)(Display*, XErrorEvent*) = nullptr;
 
 // W04-3 (post-fix review): XSetErrorHandler is PROCESS-global, not
 // per-display, and while the grab burst runs, errors from the OTHER X
@@ -73,16 +73,25 @@ int (*g_grab_previous_handler)(Display*, XErrorEvent*) = nullptr;
 //   - swallows only the two grab-request outcomes: BadAccess (the chord is
 //     already owned by another client) and BadValue (the server rejected
 //     the grab request itself);
-//   - delegates everything else to the handler installed before the trap
-//     (chained via XSetErrorHandler's return value), so the probe's own
-//     recorder (W04-1, os/ActiveWindow.cpp) still sees its errors when
-//     the traps overlap. A null previous handler means the Xlib default
-//     was installed; swallowing matches what a trap is for - never
-//     exit(1) for another connection's transient error.
+//   - delegates everything else through the shared trap guard's chain, so
+//     the probe's own recorder (W04-1, os/ActiveWindow.cpp) still sees its
+//     errors when the traps overlap.
+// FD2 (RV-FD N1/N2/N3): the trap LIFECYCLE (install/restore, previous-handler
+// and owner-display bookkeeping) is managed by the shared
+// lwf::x11trap::X11ErrorTrap (os/X11ErrorTrap.h): serialized with the
+// probe's trap under one process-wide mutex, LIFO-disciplined restore, and
+// delegation resolved against the live open-trap registry. A delegated error
+// no open trap owns is recorded by the guard (ForeignErrorRecorded) and
+// swallowed - NOT handed to Xlib's default handler, which prints and calls
+// exit(1). There is no null "previous" to branch on: XSetErrorHandler's
+// first return in a process is the DEFAULT handler's pointer (RV-FD,
+// live-verified against libX11 1.8.12), so the old null-check branch was
+// dead code and this comment's "never exit(1) for another connection's
+// transient error" promise did not hold as implemented.
 int GrabErrorHandler(Display* display, XErrorEvent* event) {
     const bool grab_related =
         event->error_code == BadAccess || event->error_code == BadValue;
-    if (display == g_grab_display && grab_related) {
+    if (lwf::x11trap::X11ErrorTrap::OwnsDisplay(&GrabErrorHandler, display) && grab_related) {
         if (event->error_code == BadAccess) {
             g_grab_errors.bad_access.store(true);
         } else {
@@ -90,7 +99,7 @@ int GrabErrorHandler(Display* display, XErrorEvent* event) {
         }
         return 0;
     }
-    return g_grab_previous_handler != nullptr ? g_grab_previous_handler(display, event) : 0;
+    return lwf::x11trap::X11ErrorTrap::Delegate(&GrabErrorHandler, display, event);
 }
 
 std::int64_t NowMs() {
@@ -438,17 +447,33 @@ void LinuxHotkeyListener::RunLoop() {
     // previous handler is restored right after the XSync flush, so no
     // error from later calls (or other connections' traps) can be
     // swallowed by GrabErrorHandler outside this window.
+    // FD2 (RV-FD N2): the trap layer's RAII scope serializes install and
+    // restore with the probe's trap and restores with LIFO discipline (a
+    // probe layer open above this one survives this burst's restore
+    // untouched, and this layer's restore cannot be overthrown by one);
+    // the restore also runs on exception unwind, closing the ComputeGrabs
+    // bad_alloc gap between install and restore the review noted.
     g_grab_errors.Reset();
-    g_grab_display = display;
-    g_grab_previous_handler = XSetErrorHandler(&GrabErrorHandler);
-    const std::vector<HotkeyGrab> grabs =
-        ComputeGrabs(display, impl_->bindings, impl_->cancel_armed.load());
-    for (const HotkeyGrab& grab : grabs) {
-        XGrabKey(display, grab.keycode, grab.modifiers, impl_->root, False, GrabModeAsync,
-                 GrabModeAsync);
+    std::vector<HotkeyGrab> grabs;
+    bool grab_foreign_error = false;
+    {
+        const lwf::x11trap::X11ErrorTrap grab_trap(&GrabErrorHandler, display);
+        grabs = ComputeGrabs(display, impl_->bindings, impl_->cancel_armed.load());
+        for (const HotkeyGrab& grab : grabs) {
+            XGrabKey(display, grab.keycode, grab.modifiers, impl_->root, False, GrabModeAsync,
+                     GrabModeAsync);
+        }
+        XSync(display, False);
+        // N1: an error no open trap owns was delegated past the whole chain
+        // during the burst - recorded here instead of the default handler's
+        // exit(1). Read before the layer closes.
+        grab_foreign_error = grab_trap.ForeignErrorRecorded();
     }
-    XSync(display, False);
-    XSetErrorHandler(g_grab_previous_handler);
+    if (grab_foreign_error) {
+        lwf::Log::Warning("x11 hotkey: an error arrived on another X connection during the "
+                          "grab burst (recorded by the shared error trap; no trap owns that "
+                          "connection); ignoring it");
+    }
 
     if (g_grab_errors.bad_access) {
         for (const HotkeyGrab& grab : grabs) {
@@ -509,14 +534,25 @@ void LinuxHotkeyListener::RunLoop() {
                 XUngrabKey(display, grab.keycode, grab.modifiers, impl_->root);
             }
             g_grab_errors.Reset();
-            g_grab_display = display;
-            g_grab_previous_handler = XSetErrorHandler(&GrabErrorHandler);
-            for (const HotkeyGrab& grab : fresh_grabs) {
-                XGrabKey(display, grab.keycode, grab.modifiers, impl_->root, False,
-                         GrabModeAsync, GrabModeAsync);
+            bool grab_foreign_error = false;
+            {
+                // FD2 (RV-FD N2): same shared-trap discipline as the startup
+                // grab - serialized, LIFO-safe against a concurrently open
+                // probe layer (the SIGHUP/TUI re-grab racing a dictation
+                // end), restored on unwind as well as on scope exit.
+                const lwf::x11trap::X11ErrorTrap grab_trap(&GrabErrorHandler, display);
+                for (const HotkeyGrab& grab : fresh_grabs) {
+                    XGrabKey(display, grab.keycode, grab.modifiers, impl_->root, False,
+                             GrabModeAsync, GrabModeAsync);
+                }
+                XSync(display, False);
+                grab_foreign_error = grab_trap.ForeignErrorRecorded();
             }
-            XSync(display, False);
-            XSetErrorHandler(g_grab_previous_handler);
+            if (grab_foreign_error) {
+                lwf::Log::Warning("x11 hotkey: an error arrived on another X connection during "
+                                  "the re-grab (recorded by the shared error trap; no trap "
+                                  "owns that connection); ignoring it");
+            }
             impl_->grabs = fresh_grabs;
             if (g_grab_errors.bad_access) {
                 lwf::Log::Error("hotkey re-grab hit BadAccess; a chord is owned by "
