@@ -12,6 +12,9 @@ version source:
 - `src/core/AppVersion.h` gets it via the `LWF_APP_VERSION` compile
   definition (About page, crash reports, update check).
 - `build/LocalWisperFlow.rc` (VERSIONINFO) is configured from it at build time.
+- `build/app.manifest` (Windows assembly manifest) is templated from
+  `source/app.manifest.in` via `configure_file(... @ONLY)`; the assembly
+  version comes from project(VERSION).
 - The Inno Setup installer accepts it via `iscc /DAppVersion=x.y.z`.
 - `scripts/package_windows.ps1` extracts it from CMakeLists.txt for the zip
   name.

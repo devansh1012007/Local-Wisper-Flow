@@ -561,11 +561,12 @@ bool WaitForToneCount(const BarrierTones& tones, int wanted) {
 
 bool WaitForStopCount(const FakeAudioCapture& capture, int wanted) {
     const auto deadline = std::chrono::steady_clock::now() + std::chrono::seconds(2);
-    while (capture.stop_count.load(std::memory_order_relaxed) < wanted &&
+    // RV-W7 N-5 nit: acquire pairs with Stop()'s release stores (see Fakes.h).
+    while (capture.stop_count.load(std::memory_order_acquire) < wanted &&
            std::chrono::steady_clock::now() < deadline) {
         std::this_thread::sleep_for(std::chrono::milliseconds(1));
     }
-    return capture.stop_count.load(std::memory_order_relaxed) >= wanted;
+    return capture.stop_count.load(std::memory_order_acquire) >= wanted;
 }
 
 // N-5 regression: a Quit event used to just break the Run() loop - running_
@@ -644,9 +645,9 @@ TEST_CASE("quit during capture releases the mic like stop does and stays restart
     // Same as Stop(): Quit does not unwind the FSM mid-session.
     CHECK(h.fsm.GetCurrentState() == State::CAPTURING);
 
-    // Stop() directly after Quit joins the finished worker (skipping that
-    // join would leave a joinable thread object behind and terminate on
-    // destruction - the pre-fix destructor path).
+    // Stop() directly after Quit joins the finished worker: the new Quit
+    // teardown resets running_, so the pre-fix was_running-gated join (which
+    // did join after a pre-fix Quit - Quit left running_ true) would skip it.
     engine->Stop();
 
     // The documented restart recipe for a warm FSM: a Cancel event returns

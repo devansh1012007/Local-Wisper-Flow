@@ -630,8 +630,10 @@ TEST_CASE("evdev poller replug cycles work within the cumulative bound and an ex
     }
     REQUIRE(::read(harness.read_end_for_path["/dev/input/event1"], &drained, 1) == 1);
 
-    // Unplug event1 (the dead fd is dropped on the next poll) and replug on
-    // a NEW node - a physical replug never reuses the old eventN.
+    // Unplug event1 (the dead fd is dropped on the next poll) and replug -
+    // usually on a fresh eventN node; a reused minor is equally safe (it is
+    // absent from open_paths and consumes one slot). This harness replugs
+    // on event5.
     harness.Unplug("/dev/input/event1");
     const EvdevDevicePoller::StepResult after_unplug = poller.StepOnce();
     CHECK(after_unplug.dropped_dead);  // event1's fd is gone from the set

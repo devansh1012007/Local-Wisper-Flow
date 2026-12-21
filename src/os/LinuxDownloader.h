@@ -12,10 +12,11 @@
 // message and the manual copy instructions - never a silent failure.
 //
 // D-11 (R15-6): an interrupted download resumes from the existing
-// dest_path + ".part" instead of restarting, a range-rejecting server
-// (HTTP 416, or a full-body answer to a range request) falls back to one
-// clean truncated restart, and a statvfs preflight on the destination
-// directory refuses to start when the disk cannot hold the artifact.
+// dest_path + ".part" instead of restarting; a 416 to a resume request (the
+// .part may already be the complete artifact) goes to the sha256 gate, a
+// server that ignores ranges falls back to one clean truncated restart, and
+// a statvfs preflight on the destination directory refuses to start when
+// the disk cannot hold the bytes still missing from the .part.
 
 #include <cstdint>
 #include <functional>
@@ -53,9 +54,10 @@ constexpr std::uint64_t kPreflightMinFreeBytes = 64 * 1024 * 1024;
 // (CURLOPT_RESUME_FROM_LARGE + append mode) rather than discarded.
 // `expected_size` is the caller's advisory artifact size (0 when unknown,
 // e.g. the models.json size_bytes): it upgrades the disk preflight to the
-// strict free > size rule and lets a stale .part larger than the artifact
-// be detected instead of resumed. The sha256 pin remains the only
-// acceptance authority on every path, resumed or not.
+// strict free > remaining rule (the bytes still missing from the .part, not
+// the full artifact) and lets a stale .part larger than the artifact be
+// detected instead of resumed. The sha256 pin remains the only acceptance
+// authority on every path, resumed or not.
 Result Fetch(const std::string& url, const std::string& dest_path,
              const std::string& sha256,
              const std::function<void(const Progress&)>& progress,
@@ -81,6 +83,20 @@ std::uint64_t ComputeResumeOffset(std::uint64_t existing_bytes,
 // file, or its size cannot be read.
 std::uint64_t ExistingPartBytes(const std::string& part_path);
 
+// Bytes the initial disk preflight must still hold for a KNOWN artifact
+// size: the bytes missing from the .part (expected_size - existing_bytes),
+// not the full artifact - an interrupted download whose .part holds a
+// prefix must not be refused when the disk can hold the remainder. 0 means
+// the .part already holds the artifact (complete) or more than it (stale):
+// no space is needed and the check is skipped; the resume/verify path
+// decides, and a stale .part is truncated by the restart whose full-size
+// need the during-transfer re-check covers. Also 0 for an unknown size
+// (expected_size == 0), which callers must NOT read as "no space needed":
+// Fetch applies the kPreflightMinFreeBytes floor for unknown sizes instead
+// of this helper.
+std::uint64_t RemainingDownloadBytes(std::uint64_t expected_size,
+                                     std::uint64_t existing_bytes);
+
 // True when a disk preflight has something to compare: only a known size
 // (catalog size, or the Content-Length once the server reveals it) is
 // worth a statvfs call.
@@ -91,13 +107,16 @@ enum class DiskPreflight { kProceed, kInsufficient };
 // free_bytes > expected_total proceeds (strictly greater: that difference
 // is the safety margin, and it also absorbs filesystem block rounding);
 // an unknown total (0) applies the kPreflightMinFreeBytes floor instead.
+// Callers pass the REMAINING need, not the artifact size: the initial
+// preflight subtracts the .part prefix (RemainingDownloadBytes), the
+// during-transfer re-check subtracts what already arrived.
 DiskPreflight EvaluateDiskPreflight(std::uint64_t free_bytes,
                                     std::uint64_t expected_total);
 
 enum class ResumeRecovery {
     kProceed,            // the finished transfer is usable as-is
-    kVerifyExistingPart, // range rejected (416): the .part may be complete - hash it
-    kRestartFresh,       // full body arrived for a range request: truncate and restart
+    kVerifyExistingPart, // 416 to a resume (CURLE_OK since curl 7.75, error before): the .part may be complete - hash it
+    kRestartFresh,       // a successful non-206/416 resume answer: truncate and restart (defensive)
     kFail,               // plain failure: honest error, .part kept for the next resume
 };
 
@@ -105,9 +124,20 @@ enum class ResumeRecovery {
 // resume_attempted: the attempt set CURLOPT_RESUME_FROM_LARGE. perform_ok:
 // curl_easy_perform returned CURLE_OK. range_rejected: curl reported a
 // range/resume rejection (CURLE_RANGE_ERROR, CURLE_BAD_DOWNLOAD_RESUME, or
-// HTTP 416). Any successful response other than 206 to a range request
-// means the server sent the FULL body, so the appended .part mixes the old
-// prefix with a complete copy and only a truncated restart is safe.
+// HTTP 416 under FAILONERROR on libcurl < 7.75).
+//
+// Response shapes verified against libcurl 8.14.1 (Ubuntu 24.04) on
+// 2026-12-21 with a loopback server: a resume at exactly the .part size
+// answers HTTP 416 while perform still returns CURLE_OK - the body is
+// suppressed and the .part untouched (curl >= 7.75 treats resume-at-EOF as
+// success) - so that 416 routes to kVerifyExistingPart and the sha256 gate
+// decides whether the .part is the finished artifact. A server that
+// ignored the Range header fails the transfer with CURLE_RANGE_ERROR
+// (http 200) before any body byte is written, which also routes to
+// kVerifyExistingPart. A successful non-206/416 answer to a range request
+// (not produced by 8.14.1; defensive for other stacks) would leave the
+// appended .part mixing the old prefix with a foreign body, and only a
+// truncated restart is safe.
 ResumeRecovery PlanResumeRecovery(bool resume_attempted, bool perform_ok,
                                   long http_code, bool range_rejected);
 

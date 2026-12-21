@@ -52,8 +52,7 @@ function Get-Sha256([string]$path) {
 function Fetch([string]$name, [string]$url) {
     $want = $wantSha[$name]
     if (-not $want) {
-        Write-Error "sha256: no pinned hash for $name - refusing to fetch"
-        return
+        throw "sha256: no pinned hash for $name - refusing to fetch"
     }
     $path = Join-Path $cache $name
     if (Test-Path $path) {
@@ -63,7 +62,7 @@ function Fetch([string]$name, [string]$url) {
             Write-Host "have $name (sha256 verified)"
             return
         }
-        Write-Host "discarding corrupt cached $name; re-downloading"
+        Write-Host "cached $name does not match the pinned sha256 - discarding; re-downloading"
         Remove-Item -Force $path
     }
     Write-Host "downloading $name"
@@ -75,8 +74,7 @@ function Fetch([string]$name, [string]$url) {
     $have = Get-Sha256 $part
     if ($have -ne $want) {
         Remove-Item -Force $part
-        Write-Error ("aborting: sha256 mismatch for {0}`n  expected {1}`n  actual   {2}`n  url      {3}" -f $name, $want, $have, $url)
-        return
+        throw ("aborting: sha256 mismatch for {0}`n  expected {1}`n  actual   {2}`n  url      {3}" -f $name, $want, $have, $url)
     }
     Move-Item -Force $part $path
 }

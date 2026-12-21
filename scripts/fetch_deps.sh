@@ -79,7 +79,17 @@ verify_sha() {
 }
 
 fetch() {
-    local name="$1" url="$2"
+    local name="$1" url="$2" want
+    # D-7 nit: resolve the pin BEFORE touching the cache or the network -
+    # an unpinned name aborts here, whereas the old order refused at the
+    # cache-hit check and then still deleted the cached file and
+    # re-downloaded before exiting 1. Fetch() in fetch_deps.ps1 already
+    # checks the pin first; this matches it.
+    want="$(want_sha "$name" || true)"
+    if [ -z "$want" ]; then
+        echo "sha256: no pinned hash for $name - refusing to fetch" >&2
+        exit 1
+    fi
     if [ -f "$cache/$name" ]; then
         # D-7: cache hits are re-verified so a corrupted cache is caught and
         # self-healed instead of being fed to the build.
@@ -87,7 +97,7 @@ fetch() {
             echo "have $name (sha256 verified)"
             return 0
         fi
-        echo "discarding corrupt cached $name; re-downloading" >&2
+        echo "cached $name does not match the pinned sha256 - discarding; re-downloading" >&2
         rm -f "$cache/$name"
     fi
     echo "downloading $name"

@@ -8,6 +8,8 @@
 #include <nlohmann/json.hpp>
 
 #include <atomic>
+#include <chrono>
+#include <future>
 #include <stdexcept>
 #include <string>
 #include <thread>
@@ -435,14 +437,34 @@ TEST_CASE("openrouter provider reports busy while a request is in flight") {
     std::string in_flight;
     std::thread worker([&in_flight, &provider] { in_flight = provider.Process("hello", "be terse"); });
     const bool entered = transport.WaitForEntered(10000);
+    // The entered==false skip is backstopped by the REQUIRE after join.
+    std::future<std::string> busy_probe;
+    bool probe_ready = false;
     if (entered) {
-        const std::string busy = provider.Process("hello", "be terse");
-        CHECK(busy.empty());
-        CHECK(provider.LastOutcome().error == OpenRouterError::Busy);
-        CHECK(provider.LastOutcome().detail == "previous request still in flight");
+        // RV-W6 nit: the probe runs on its own thread behind a bounded wait -
+        // if try_to_lock ever regressed into a blocking lock, an unbounded
+        // main-thread probe would deadlock here (main blocked on the provider
+        // mutex, worker blocked on Release) instead of failing.
+        busy_probe = std::async(std::launch::async, [&provider] {
+            return provider.Process("hello", "be terse");
+        });
+        probe_ready =
+            busy_probe.wait_for(std::chrono::seconds(2)) == std::future_status::ready;
+        CHECK(probe_ready);
+        if (probe_ready) {
+            const std::string busy = busy_probe.get();
+            CHECK(busy.empty());
+            CHECK(provider.LastOutcome().error == OpenRouterError::Busy);
+            CHECK(provider.LastOutcome().detail == "previous request still in flight");
+        }
     }
     transport.Release();
     worker.join();
+    if (entered && !probe_ready) {
+        // The regression-path probe only completes once Release() frees the
+        // provider mutex; drain it so nothing outlives the reads below.
+        (void)busy_probe.get();
+    }
     REQUIRE(entered);
     CHECK(in_flight == "cleaned transcript");
     CHECK(provider.LastOutcome().error == OpenRouterError::None);

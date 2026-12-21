@@ -172,7 +172,8 @@ bool SystemdUserReachable() {
     // "unreachable", the same contract an unset variable gets; silent by
     // design - this is a bool probe, its callers surface the state
     // themselves.
-    if (::stat(runtime_dir.c_str(), &st) != 0 ||
+    // absolute path first, exactly like SingleInstance's ResolveLockDir.
+    if (runtime_dir.front() != '/' || ::stat(runtime_dir.c_str(), &st) != 0 ||
         !RuntimeDirUsable(runtime_dir, st, ::geteuid())) {
         return false;
     }

@@ -307,10 +307,11 @@ TEST_CASE("stats store tolerates corrupt file") {
     std::filesystem::remove(path + ".bad");
 }
 
-// N-2: invalid-JSON garbage bytes (parse failure) are pinned by "stats store
-// tolerates corrupt file" above; the cases below cover inputs that parse as
-// valid JSON but whose root is not an object, which LoadLocked rejects after
-// the successful parse (src/core/StatsStore.cpp !json.is_object() branch).
+// N-2: the "stats store tolerates corrupt file" case above pins only the
+// empty-snapshot/.bad/recovery contract for invalid-JSON garbage bytes - NOT
+// generation 0 or the original-file removal, which the cases below pin just
+// for the non-object roots (valid JSON, LoadLocked's !json.is_object()
+// branch in src/core/StatsStore.cpp).
 TEST_CASE("stats store treats a JSON array root like a corrupt file") {
     nlohmann::json root = nlohmann::json::array();
     nlohmann::json day;

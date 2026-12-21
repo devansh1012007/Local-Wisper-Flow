@@ -111,12 +111,15 @@ constexpr std::size_t kEvdevMaxDevices = 16;
 // forever, so the per-scan cap alone does not bound how many NEW device fds
 // a long-running daemon may open over its uptime (pathological hot-add and
 // flapping churn). 16x the simultaneous cap = 256 opens: far above any
-// legitimate replug pattern (each physical replug shows up as a new
-// /dev/input/eventN node and costs exactly one open), while hard-bounding
-// the churn. The counter counts accepted candidates that would open a new
-// fd (conservative: a failed open still consumed its slot) and is reset at
-// each Start() - see LinuxHotkeyEvdev::Start for why the bound is per
-// listening session rather than forever.
+// legitimate replug pattern (a replug usually gets a fresh /dev/input/eventN
+// node and costs exactly one open; a reused minor is equally safe - it is
+// absent from open_paths once its fd dropped, so it just consumes one slot),
+// while hard-bounding the churn. The counter counts accepted candidates that
+// would open a new fd (conservative: a failed open still consumed its slot)
+// and is reset at each Start() - see LinuxHotkeyEvdev::Start for why the
+// bound is per listening session rather than forever. The one user-visible
+// degradation: with the budget exhausted AND every device unplugged, the
+// session stays silent until Stop->Start, which resets the budget.
 constexpr std::size_t kEvdevMaxCumulativeDeviceOpens = kEvdevMaxDevices * 16;
 
 // P1-4: capability probe for one /dev/input path. Returns true for devices

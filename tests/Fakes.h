@@ -76,8 +76,9 @@ public:
     }
 
     void Stop() override {
-        stop_count.fetch_add(1, std::memory_order_relaxed);
-        capturing.store(false, std::memory_order_relaxed);
+        // RV-W7 N-5 nit: capture the flag (release) before the release counter bump.
+        capturing.store(false, std::memory_order_release);
+        stop_count.fetch_add(1, std::memory_order_release);
     }
 
     std::vector<float> GetRecordedAudio() override {

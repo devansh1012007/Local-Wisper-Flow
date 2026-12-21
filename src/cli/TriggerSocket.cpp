@@ -100,7 +100,8 @@ std::string SocketPath() {
         // the 0600 socket where the effective user holds no ownership.
         // Untrusted falls back to the data dir exactly like an unset
         // variable.
-        if (::stat(runtime_dir.c_str(), &st) == 0 &&
+        // absolute path first, exactly like SingleInstance's ResolveLockDir.
+        if (runtime_dir.front() == '/' && ::stat(runtime_dir.c_str(), &st) == 0 &&
             RuntimeDirUsable(runtime_dir, st, ::geteuid())) {
             return runtime_dir + "/localwisperflow.sock";
         }

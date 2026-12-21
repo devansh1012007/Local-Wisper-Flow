@@ -41,6 +41,17 @@ std::uint64_t ExistingPartBytes(const std::string& part_path) {
     return static_cast<std::uint64_t>(size);
 }
 
+std::uint64_t RemainingDownloadBytes(std::uint64_t expected_size,
+                                     std::uint64_t existing_bytes) {
+    // A .part that already holds the artifact (or more - stale) needs no
+    // space; an unknown size (0) is the caller's floor-check case, not a
+    // zero need (see the header doc).
+    if (expected_size <= existing_bytes) {
+        return 0;
+    }
+    return expected_size - existing_bytes;
+}
+
 bool ShouldAttemptDiskPreflight(std::uint64_t expected_total) {
     return expected_total > 0;
 }
@@ -63,19 +74,35 @@ ResumeRecovery PlanResumeRecovery(bool resume_attempted, bool perform_ok,
                                   long http_code, bool range_rejected) {
     if (!resume_attempted) {
         // A fresh attempt has no resume state to recover: any completed
-        // transfer proceeds to the hash gate, any failure is final.
+        // transfer proceeds to the hash gate, any failure is final. A 416
+        // here is not a resume rejection (no range was requested), so it
+        // must not route to the verify path.
         return perform_ok ? ResumeRecovery::kProceed : ResumeRecovery::kFail;
     }
     if (perform_ok) {
-        // 206 Partial Content is the only success that means the server
-        // honored the range; anything else (in practice a full-body 200)
-        // leaves the appended .part corrupt.
-        return http_code == 206 ? ResumeRecovery::kProceed
-                                : ResumeRecovery::kRestartFresh;
+        // Response shapes verified against libcurl 8.14.1 (Ubuntu 24.04,
+        // 2026-12-21) with a loopback server: a resume at exactly the .part
+        // size answers HTTP 416 while perform returns CURLE_OK (curl >=
+        // 7.75 treats resume-at-EOF as success: the body is suppressed and
+        // the .part untouched), so that 416 means the .part may already be
+        // the complete artifact and the hash gate decides - truncating it
+        // would re-download a completable file. 206 is the only other
+        // success that means the range was honored; any other status leaves
+        // the appended .part unusable (defensive - 8.14.1 fails a
+        // range-ignoring server with CURLE_RANGE_ERROR instead).
+        if (http_code == 206) {
+            return ResumeRecovery::kProceed;
+        }
+        if (http_code == 416) {
+            return ResumeRecovery::kVerifyExistingPart;
+        }
+        return ResumeRecovery::kRestartFresh;
     }
     // Failure: only a range rejection is recoverable - the .part may
     // already be complete (a resume request at exactly the file size
-    // answers 416).
+    // answers 416; on libcurl < 7.75 that same 416 surfaces under
+    // FAILONERROR as CURLE_HTTP_RETURNED_ERROR, still covered by the
+    // range_rejected mapping below).
     return range_rejected ? ResumeRecovery::kVerifyExistingPart
                           : ResumeRecovery::kFail;
 }
@@ -205,9 +232,19 @@ Result Fetch(const std::string& url, const std::string& dest_path,
     std::filesystem::create_directories(
         std::filesystem::path(dest_path).parent_path(), ec);  // best effort
 
+    // D-11 (R15-6): the .part is measured BEFORE the preflight so the disk
+    // check compares the bytes still MISSING, not the full artifact size -
+    // the same remaining-need arithmetic the during-transfer re-check below
+    // uses. An ENOSPC-interrupted download whose .part holds a prefix must
+    // not be refused when the disk can hold the remainder.
+    const std::uint64_t existing_bytes = ExistingPartBytes(part_path);
+
     // D-11 (R15-6): disk preflight BEFORE the host is contacted. A known
     // size (e.g. a size-aware caller passing the models.json size) gets
-    // the strict free > size rule; an unknown size gets the documented
+    // the strict free > remaining rule; a .part that already holds the
+    // artifact (complete, or stale-larger - that path restarts truncated
+    // and the during-transfer re-check compares the full size) needs no
+    // space, so the check is skipped. An unknown size keeps the documented
     // kPreflightMinFreeBytes floor. A statvfs failure itself is not fatal:
     // the preflight only exists to fail early and clearly, the write path
     // still reports real write errors.
@@ -220,15 +257,29 @@ Result Fetch(const std::string& url, const std::string& dest_path,
         const std::uint64_t free_bytes =
             static_cast<std::uint64_t>(vfs.f_bavail) *
             static_cast<std::uint64_t>(vfs.f_frsize);
-        if (EvaluateDiskPreflight(free_bytes, expected_size) ==
-            DiskPreflight::kInsufficient) {
+        if (expected_size > 0) {
+            const std::uint64_t remaining =
+                RemainingDownloadBytes(expected_size, existing_bytes);
+            if (remaining > 0 &&
+                EvaluateDiskPreflight(free_bytes, remaining) ==
+                    DiskPreflight::kInsufficient) {
+                // The message names the REMAINDER and the existing .part,
+                // not the full artifact size.
+                result.error =
+                    "not enough free space on " + stat_dir + ": " +
+                    std::to_string(free_bytes) + " bytes available, the " +
+                    "download needs " + std::to_string(remaining) +
+                    " more bytes (" + std::to_string(existing_bytes) +
+                    " already in " + part_path + ")";
+                return result;
+            }
+        } else if (EvaluateDiskPreflight(free_bytes, 0) ==
+                   DiskPreflight::kInsufficient) {
             result.error =
                 "not enough free space on " + stat_dir + ": " +
-                std::to_string(free_bytes) + " bytes available, " +
-                (expected_size > 0
-                     ? "the download needs " + std::to_string(expected_size)
-                     : "at least " + std::to_string(kPreflightMinFreeBytes) +
-                           " required (download size unknown)");
+                std::to_string(free_bytes) + " bytes available, at least " +
+                std::to_string(kPreflightMinFreeBytes) +
+                " required (download size unknown)";
             return result;
         }
     }
@@ -237,7 +288,7 @@ Result Fetch(const std::string& url, const std::string& dest_path,
     // byte 0. The offset seeds ctx.downloaded so Progress reports stay
     // absolute; a stale partial larger than a known total restarts instead.
     const std::uint64_t resume_offset =
-        ComputeResumeOffset(ExistingPartBytes(part_path), expected_size);
+        ComputeResumeOffset(existing_bytes, expected_size);
     if (resume_offset > 0) {
         lwf::Log::Info("resuming an interrupted download: " + part_path + " has " +
                        std::to_string(resume_offset) +
@@ -298,24 +349,34 @@ Result Fetch(const std::string& url, const std::string& dest_path,
         ::curl_easy_setopt(curl, CURLOPT_USERAGENT, "local-wisper-flow");
         ::curl_easy_setopt(curl, CURLOPT_FAILONERROR, 1L);
         // D-11 (R15-6): ask the server for the bytes after the interrupted
-        // prefix. A server that answers a range request with a full body is
-        // detected via the response code below and restarts truncated.
+        // prefix. Verified on libcurl 8.14.1 (2026-12-21): a server that
+        // ignores the Range header fails the transfer with CURLE_RANGE_ERROR
+        // before any body byte is written, and a resume at exactly the .part
+        // size answers HTTP 416 with CURLE_OK - PlanResumeRecovery maps both
+        // onto the recovery paths.
         if (resumed) {
             ::curl_easy_setopt(curl, CURLOPT_RESUME_FROM_LARGE,
                                static_cast<curl_off_t>(resume_offset));
         }
         ctx.curl = curl;  // R10-6: ProgressCallback reads Content-Length from it
         const CURLcode code = ::curl_easy_perform(curl);
-        char error_buffer[CURL_ERROR_SIZE] = {};
-        (void)error_buffer;
         std::fclose(ctx.file);
         long http_code = 0;
         ::curl_easy_getinfo(curl, CURLINFO_RESPONSE_CODE, &http_code);
         ::curl_easy_cleanup(curl);
 
-        // D-11 (R15-6): range rejections surface under FAILONERROR as
-        // CURLE_HTTP_RETURNED_ERROR with HTTP 416, as CURLE_RANGE_ERROR
-        // ("RANGE command did not work"), or as CURLE_BAD_DOWNLOAD_RESUME.
+        // D-11 (R15-6): range/reject surface, verified against libcurl
+        // 8.14.1 (Ubuntu 24.04) on 2026-12-21 with a loopback server:
+        // - a resume at the .part size answers HTTP 416 with CURLE_OK (curl
+        //   >= 7.75 suppresses the body and leaves the .part untouched);
+        //   PlanResumeRecovery routes that via http_code == 416;
+        // - a 200 that ignored the Range header surfaces as CURLE_RANGE_ERROR
+        //   ("Requested range was not delivered by the server" - the 8.14.1
+        //   strerror text) with http 200;
+        // - CURLE_BAD_DOWNLOAD_RESUME covers a prefix curl cannot continue.
+        // The pre-7.75 shape (a 416 under FAILONERROR as
+        // CURLE_HTTP_RETURNED_ERROR) stays covered by this mapping because
+        // FAILONERROR is always set here.
         const bool range_rejected =
             code == CURLE_RANGE_ERROR || code == CURLE_BAD_DOWNLOAD_RESUME ||
             (code == CURLE_HTTP_RETURNED_ERROR && http_code == 416);
@@ -323,10 +384,13 @@ Result Fetch(const std::string& url, const std::string& dest_path,
             PlanResumeRecovery(resumed, code == CURLE_OK, http_code, range_rejected);
 
         if (recovery == ResumeRecovery::kRestartFresh) {
-            // The server ignored the Range request and sent the whole body
-            // (HTTP 200): the appended .part mixes the old prefix with a
-            // full copy and can never pass the hash gate. Truncate (the
-            // next iteration opens "wb") and restart once.
+            // Defensive: on libcurl >= 7.75 a range-ignoring server fails
+            // the transfer with CURLE_RANGE_ERROR before any body byte is
+            // written (verified 2026-12-21), so a successful non-206/416
+            // answer is not produced by that shape. The branch stays for
+            // older/other stacks, where a body appended after the old prefix
+            // can never pass the hash gate: truncate (the next iteration
+            // opens "wb") and restart once.
             lwf::Log::Info("server answered a resume request with http " +
                            std::to_string(http_code) +
                            " - restarting the download from byte 0");
@@ -349,9 +413,11 @@ Result Fetch(const std::string& url, const std::string& dest_path,
             return result;
         }
 
-        // kProceed (a completed transfer) and kVerifyExistingPart (the
-        // range was rejected and the .part may already be the complete
-        // file - verify instead of re-downloading): the sha256 gate decides.
+        // kProceed (a completed transfer) and kVerifyExistingPart (a 416 to
+        // the resume - whether CURLE_OK with the body suppressed since curl
+        // 7.75, or a range-rejection error code - means the .part may
+        // already be the complete file - verify instead of re-downloading):
+        // the sha256 gate decides.
         bool hash_ok = false;
         const std::string digest = lwf_sha256::HexDigestOfFile(part_path, hash_ok);
         if (!hash_ok || LowerHex(digest) != LowerHex(sha256)) {
@@ -374,8 +440,14 @@ Result Fetch(const std::string& url, const std::string& dest_path,
         std::error_code rename_ec;
         std::filesystem::rename(part_path, dest_path, rename_ec);
         if (rename_ec) {
-            std::filesystem::remove(part_path, ec);
-            result.error = "verified, but could not move the file into place: " + rename_ec.message();
+            // D-11 (R15-6): the .part just passed its sha256 pin - removing
+            // it would throw away a verified artifact. Keeping it means the
+            // next attempt resumes, gets the 416-verify path (no bytes
+            // move), and only needs this rename to succeed.
+            result.error =
+                "verified, but could not move the file into place: " +
+                rename_ec.message() + "; the verified .part is kept at " +
+                part_path + ", the next attempt re-verifies and renames it";
             return result;
         }
         lwf::Log::Info("model download verified (sha256 ok): " + dest_path);

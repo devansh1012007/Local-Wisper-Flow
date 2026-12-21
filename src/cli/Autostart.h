@@ -40,8 +40,7 @@ struct Result {
 // running or degraded). N-4: the runtime dir is trusted only when it passes
 // SingleInstance's ownership check (absolute path, a directory, owned by
 // the effective user); anything else answers "unreachable" exactly like an
-// unset variable. Used by doctor's informational row and the enable
-// fallback message.
+// unset variable. Used by doctor's informational row.
 bool SystemdUserReachable();
 
 // N-4 (2026-12-21 review): the trust contract SingleInstance applies to
