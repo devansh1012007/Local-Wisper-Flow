@@ -61,6 +61,27 @@ TEST_CASE("x io error exit code is distinctive and nonzero") {
     CHECK((kXIoErrorExitCode < 128 || kXIoErrorExitCode > 192));
 }
 
+// R28-1: Stop()'s join policy. RunLoop exits on its own when the X
+// connection dies and used to clear worker_running on the way out, so the
+// old early-return guard ("not running -> nothing to join") skipped the
+// join: the joinable std::thread member then invoked std::terminate in
+// ~thread at daemon shutdown, and a Start() restart move-assigned onto the
+// still-joinable thread. The pinned rule: joinability of the thread OBJECT
+// decides, never the worker_running flag.
+TEST_CASE("stop join policy: joinability decides, worker_running does not (R28-1)") {
+    // Normal stop: the loop is alive and the thread object is joinable.
+    CHECK(StopShouldJoinWorker(true, true));
+    // The R28-1 regression: the worker exited by itself (X connection
+    // lost) and had cleared worker_running - it still must be joined.
+    // The old policy (worker_running && joinable) left it dangling.
+    CHECK(StopShouldJoinWorker(false, true));
+    // Never started, or already joined/reaped: nothing to join.
+    CHECK_FALSE(StopShouldJoinWorker(false, false));
+    // Even a contradictory pair (flag set, thread object not joinable)
+    // must not attempt a join - join() on a non-joinable thread throws.
+    CHECK_FALSE(StopShouldJoinWorker(true, false));
+}
+
 // P1-1 (audit H1, +UP-N1/N16): chord synthesis. X11 delivers events only
 // for the grabbed key; a chord's other participants never arrive as their
 // own events, so the portable tracker (which needs every binding key down)
@@ -301,7 +322,10 @@ TEST_CASE("synthesized x11 stream keeps non-ptt chords firing across repeat cycl
             {kX11Mod4Mask, HotkeyBinding::kCtrl, false},
         };
         const auto emitted = FeedObservedXEvents(tracker, synthesis, events, 4'000'000);
-        CHECK(JoinTypes(emitted) == "PttPress,PttPress");
+        // R05-3: a HandsFreeToggle press maps to Toggle (not PttPress); two
+        // full press/release cycles toggle twice, and the releases never
+        // emit anything for this role.
+        CHECK(JoinTypes(emitted) == "Toggle,Toggle");
     }
 }
 

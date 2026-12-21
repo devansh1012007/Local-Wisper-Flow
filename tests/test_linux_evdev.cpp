@@ -14,6 +14,7 @@ static_assert(EVIOCGBIT(EV_KEY, 96) == ((2u << 30) | (96u << 16) | (0x45u << 8) 
 
 #include <chrono>
 #include <cstdio>
+#include <set>
 #include <string>
 #include <thread>
 #include <vector>
@@ -21,6 +22,8 @@ static_assert(EVIOCGBIT(EV_KEY, 96) == ((2u << 30) | (96u << 16) | (0x45u << 8) 
 #include <unistd.h>
 
 namespace {
+
+using EvdevDevice = EvdevDevicePoller::Device;
 
 // utime+stime of this process in clock ticks, read from /proc/self/stat
 // (fields 14 and 15 after the parenthesized command name). Used to sample
@@ -76,10 +79,13 @@ TEST_CASE("evdev poll step drops a hung-up fd and does not spin") {
     ::close(pipefds[1]);  // simulate an unplugged device: writer gone
 
     int scans = 0;
-    std::vector<int> fds;
-    fds.push_back(pipefds[0]);
-    EvdevDevicePoller poller(std::move(fds),
-                             [&scans] { ++scans; return std::vector<int>{}; });
+    std::vector<EvdevDevicePoller::Device> devices;
+    devices.push_back(EvdevDevice{pipefds[0], ""});
+    EvdevDevicePoller poller(
+        std::move(devices), [&scans](const std::set<std::string>&) {
+            ++scans;
+            return std::vector<EvdevDevicePoller::Device>{};
+        });
 
     // The first step must notice POLLHUP, close the fd and drop it.
     const EvdevDevicePoller::StepResult first = poller.StepOnce();
@@ -120,7 +126,10 @@ TEST_CASE("evdev poll step drops an invalid fd") {
     const int read_end = pipefds[0];
     ::close(pipefds[1]);
     ::close(read_end);  // the fd number is now invalid: poll says POLLNVAL
-    EvdevDevicePoller poller({read_end}, [] { return std::vector<int>{}; });
+    EvdevDevicePoller poller({EvdevDevice{read_end, ""}},
+                             [](const std::set<std::string>&) {
+                                 return std::vector<EvdevDevicePoller::Device>{};
+                             });
     const EvdevDevicePoller::StepResult result = poller.StepOnce();
     CHECK(result.dropped_dead);
     CHECK(result.empty);
@@ -134,9 +143,12 @@ TEST_CASE("evdev poll step rescans devices after the set emptied") {
     // scan runs on the first empty step and this step then polls the
     // refilled set), and a device with pending data surfaces as readable on
     // the next step.
-    std::vector<int> replacement;
-    replacement.push_back(pipefds[0]);
-    EvdevDevicePoller poller(std::vector<int>{}, [&replacement] { return replacement; });
+    std::vector<EvdevDevicePoller::Device> replacement;
+    replacement.push_back(EvdevDevice{pipefds[0], "/dev/input/event0"});
+    EvdevDevicePoller poller(std::vector<EvdevDevicePoller::Device>{},
+                             [&replacement](const std::set<std::string>&) {
+                                 return replacement;
+                             });
 
     const EvdevDevicePoller::StepResult refilled = poller.StepOnce();
     CHECK_FALSE(refilled.empty);  // the scan refilled the set within the step
@@ -155,12 +167,128 @@ TEST_CASE("evdev poll step rescans devices after the set emptied") {
     ::close(pipefds[1]);
 }
 
+// R10-3: the poller used to rescan only when the fd set was COMPLETELY
+// empty, so a keyboard plugged in while other keyboards stayed open was
+// invisible until every device died (and no udev monitor exists). The
+// periodic rescan asks the scanner for devices whose paths are not open
+// yet and adds them without closing the live ones - observable here with
+// real pipes: the scanner is invoked while the set is non-empty, it is
+// handed exactly the open paths (the dedupe contract), the hot-added fd
+// joins the polled set, and the original device keeps working.
+TEST_CASE("evdev poll step picks up a hot-added keyboard while another is open") {
+    int keyboard_a[2];
+    int keyboard_b[2];
+    REQUIRE(::pipe(keyboard_a) == 0);
+    REQUIRE(::pipe(keyboard_b) == 0);
+
+    bool b_plugged = false;
+    int scans = 0;
+    std::vector<std::set<std::string>> open_paths_seen;
+
+    auto scan = [&](const std::set<std::string>& open_paths) {
+        ++scans;
+        open_paths_seen.push_back(open_paths);
+        std::vector<EvdevDevicePoller::Device> fresh;
+        if (b_plugged && open_paths.count("/dev/input/event1") == 0) {
+            fresh.push_back(EvdevDevice{keyboard_b[0], "/dev/input/event1"});
+        }
+        return fresh;
+    };
+
+    std::vector<EvdevDevicePoller::Device> initial;
+    initial.push_back(EvdevDevice{keyboard_a[0], "/dev/input/event0"});
+    // A short periodic interval so the test steps over it quickly; the
+    // daemon keeps the kPeriodicRescanMs default (5 s).
+    EvdevDevicePoller poller(std::move(initial), scan, 150);
+
+    // Drive steps until the periodic rescan has run at least once with B
+    // unplugged: it must fire while the set is NON-empty (the R10-3
+    // regression was that it never did), and the scanner must be handed
+    // exactly A's path as the open set. The bounds are generous: each step
+    // sleeps ~100 ms, so 50 steps cover ~5 s against a 150 ms interval.
+    int steps = 0;
+    while (scans == 0) {
+        REQUIRE(steps++ < 50);
+        (void)poller.StepOnce();
+    }
+    REQUIRE(open_paths_seen.back() == std::set<std::string>{"/dev/input/event0"});
+    CHECK_FALSE(poller.IsEmpty());
+
+    // Hot-add B: the next periodic rescan must return it, and the poller
+    // must add it to the polled set WITHOUT dropping A (never closed).
+    b_plugged = true;
+    const char byte = 'x';
+    REQUIRE(::write(keyboard_b[1], &byte, 1) == 1);
+    bool b_readable = false;
+    steps = 0;
+    while (!b_readable) {
+        REQUIRE(steps++ < 50);
+        const EvdevDevicePoller::StepResult step = poller.StepOnce();
+        CHECK_FALSE(step.dropped_dead);
+        for (const int fd : step.readable) {
+            b_readable = b_readable || fd == keyboard_b[0];
+        }
+    }
+    // Drain B's byte exactly like the daemon's read loop does: with the
+    // byte still pending, poll() returns instantly, StepOnce stops
+    // sleeping the 100 ms timeout and the TIME-based periodic rescan
+    // below would starve inside a step-counted budget.
+    char drained = 0;
+    REQUIRE(::read(keyboard_b[0], &drained, 1) == 1);
+    // The scan that picked B up saw only A open (B was new), and a later
+    // scan must be told BOTH paths so B can never be opened twice (the
+    // second open of an evdev node duplicates every key event).
+    REQUIRE(open_paths_seen.back() == std::set<std::string>{"/dev/input/event0"});
+    steps = 0;
+    while (open_paths_seen.back().size() < 2) {
+        REQUIRE(steps++ < 50);
+        (void)poller.StepOnce();
+    }
+    CHECK(open_paths_seen.back() ==
+          std::set<std::string>({"/dev/input/event0", "/dev/input/event1"}));
+
+    // A survived the rescan: data on A still surfaces, and B is polled
+    // exactly once (a dedupe miss would list its fd twice in one step).
+    REQUIRE(::write(keyboard_a[1], &byte, 1) == 1);
+    bool a_readable = false;
+    steps = 0;
+    while (!a_readable) {
+        REQUIRE(steps++ < 50);
+        const EvdevDevicePoller::StepResult step = poller.StepOnce();
+        CHECK_FALSE(step.dropped_dead);
+        for (const int fd : step.readable) {
+            a_readable = a_readable || fd == keyboard_a[0];
+        }
+    }
+    REQUIRE(::read(keyboard_a[0], &drained, 1) == 1);  // drain like above
+    REQUIRE(::write(keyboard_b[1], &byte, 1) == 1);
+    int b_read_count = 0;
+    steps = 0;
+    while (b_read_count == 0) {
+        REQUIRE(steps++ < 50);
+        const EvdevDevicePoller::StepResult step = poller.StepOnce();
+        CHECK_FALSE(step.dropped_dead);
+        for (const int fd : step.readable) {
+            if (fd == keyboard_b[0]) {
+                ++b_read_count;
+            }
+        }
+    }
+    CHECK(b_read_count == 1);
+
+    ::close(keyboard_a[1]);
+    ::close(keyboard_b[1]);
+}
+
 TEST_CASE("evdev poll step reports readable fds without dropping them") {
     int pipefds[2];
     REQUIRE(::pipe(pipefds) == 0);
-    std::vector<int> fds;
-    fds.push_back(pipefds[0]);
-    EvdevDevicePoller poller(std::move(fds), [] { return std::vector<int>{}; });
+    std::vector<EvdevDevicePoller::Device> devices;
+    devices.push_back(EvdevDevice{pipefds[0], ""});
+    EvdevDevicePoller poller(
+        std::move(devices), [](const std::set<std::string>&) {
+            return std::vector<EvdevDevicePoller::Device>{};
+        });
     const char byte = 'x';
     REQUIRE(::write(pipefds[1], &byte, 1) == 1);
     const EvdevDevicePoller::StepResult result = poller.StepOnce();

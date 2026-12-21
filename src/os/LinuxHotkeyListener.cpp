@@ -261,7 +261,10 @@ void LinuxHotkeyListener::Start() {
 
     // Fail fast on the worker's behalf: display unreachable or a chord
     // already owned by another application both surface as exceptions from
-    // Start, exactly like the Windows hook adapter.
+    // Start, exactly like the Windows hook adapter. R28-1: the flags are
+    // cleared HERE after the join - RunLoop no longer clears them itself,
+    // so the flag can never say "not running" while the thread object is
+    // still joinable.
     std::unique_lock<std::mutex> lock(impl_->start_mutex);
     impl_->start_cv.wait(lock, [this] { return impl_->startup_done; });
     if (!impl_->start_error.empty()) {
@@ -269,18 +272,25 @@ void LinuxHotkeyListener::Start() {
         if (impl_->worker.joinable()) {
             impl_->worker.join();
         }
+        impl_->worker_running.store(false);
         throw std::runtime_error(impl_->start_error);
     }
 }
 
 void LinuxHotkeyListener::Stop() {
-    if (!impl_->worker_running.load()) {
-        return;
-    }
+    // R28-1: no early-return guard. RunLoop exits on its own when the X
+    // connection dies; it used to clear worker_running on the way out, so
+    // the old "not running -> nothing to join" guard skipped the join and
+    // the joinable std::thread member hit std::terminate in ~thread at
+    // daemon shutdown. Join whenever the thread object is joinable
+    // (StopShouldJoinWorker pins that policy); worker_running is cleared
+    // HERE, after the join, so it never claims "not running" while the
+    // member is still joinable.
     impl_->stop.store(true);
-    if (impl_->worker.joinable()) {
+    if (StopShouldJoinWorker(impl_->worker_running.load(), impl_->worker.joinable())) {
         impl_->worker.join();
     }
+    impl_->worker_running.store(false);
     impl_->hook_installed.store(false);
 }
 
@@ -364,7 +374,9 @@ void LinuxHotkeyListener::RunLoop() {
             impl_->startup_done = true;
         }
         impl_->start_cv.notify_all();
-        impl_->worker_running.store(false);
+        // worker_running stays true: Start's failure path joins this thread
+        // and clears the flag (R28-1), so the flag is never "not running"
+        // while the thread object is still joinable.
         return;
     }
     impl_->display = display;
@@ -415,7 +427,8 @@ void LinuxHotkeyListener::RunLoop() {
         impl_->start_cv.notify_all();
         XCloseDisplay(display);
         impl_->display = nullptr;
-        impl_->worker_running.store(false);
+        // worker_running stays true: Start's failure path joins this
+        // thread and clears the flag (R28-1).
         return;
     }
     if (g_grab_errors.bad_value) {
@@ -555,7 +568,13 @@ void LinuxHotkeyListener::RunLoop() {
     XSync(display, False);
     XCloseDisplay(display);
     impl_->display = nullptr;
-    impl_->worker_running.store(false);
+    // R28-1: worker_running is deliberately left TRUE here - whether this
+    // exit came from Stop() (which clears the flag after joining us) or
+    // from a lost X connection (the thread object stays joinable until
+    // Stop joins it), the flag must never claim "not running" while the
+    // member is still joinable. A restart therefore goes through Stop()
+    // first, and ~LinuxHotkeyListener's Stop() join prevents the ~thread
+    // std::terminate.
 }
 
 void LinuxHotkeyListener::HandlePendingEvents(void* display_ptr) {

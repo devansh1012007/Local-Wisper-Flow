@@ -25,6 +25,7 @@
 #include <functional>
 #include <memory>
 #include <mutex>
+#include <set>
 #include <string>
 #include <thread>
 #include <vector>
@@ -33,12 +34,30 @@
 // to check only POLLIN, so a dead fd (keyboard unplugged) made poll return
 // instantly forever - a 100% CPU spin. This class owns the polled fd set:
 // dead fds (POLLERR | POLLHUP | POLLNVAL) are closed and dropped from the
-// set, and an empty set re-runs the injected scanner at most once per
-// kEmptyRescanMs. The scanner returns freshly opened fds, so tests inject
-// pipes and the daemon injects the /dev/input scan.
+// set, an empty set re-runs the injected scanner at most once per
+// kEmptyRescanMs, and a NON-empty set also re-runs the scanner periodically
+// (kPeriodicRescanMs, R10-3) so a keyboard hot-plugged while others stay
+// open is picked up without touching the live devices. The scanner is
+// handed the paths currently open and returns freshly opened devices NOT
+// among them (path dedupe: a second open of the same node would duplicate
+// every key event), so tests inject pipes and the daemon injects the
+// /dev/input scan.
 class EvdevDevicePoller {
 public:
-    using ScanFn = std::function<std::vector<int>()>;
+    // R10-3: one open device - its fd plus the /dev/input path it was opened
+    // from. The path is the hot-add dedupe key. Tests may leave it empty (a
+    // pathless device is never reported as open); the daemon always sets it.
+    struct Device {
+        int fd = -1;
+        std::string path;
+    };
+
+    // R10-3: "scan now": open and return every keyboard-capable device whose
+    // path is NOT in open_device_paths (an empty set means "everything is
+    // new", which is what the empty-set rescan passes). The poller takes
+    // ownership of the returned fds.
+    using ScanFn =
+        std::function<std::vector<Device>(const std::set<std::string>& open_device_paths)>;
 
     struct StepResult {
         std::vector<int> readable;  // fds with data ready to drain
@@ -48,9 +67,16 @@ public:
 
     static constexpr int kPollTimeoutMs = 100;        // unchanged loop cadence
     static constexpr std::int64_t kEmptyRescanMs = 1000;  // rescan-when-empty
+    // R10-3: hot-add pickup while devices stay open. No udev monitor exists
+    // (no new deps allowed), so the worker re-scans /dev/input on this
+    // interval; each pass only opens paths not already listened on.
+    static constexpr std::int64_t kPeriodicRescanMs = 5000;
 
-    // Takes ownership of the fds (closed on destruction or when they die).
-    EvdevDevicePoller(std::vector<int> fds, ScanFn scan);
+    // Takes ownership of the devices (fds closed on destruction or when
+    // they die). periodic_rescan_ms is the hot-add interval; tests inject a
+    // short one, the daemon keeps the kPeriodicRescanMs default.
+    EvdevDevicePoller(std::vector<Device> devices, ScanFn scan,
+                      std::int64_t periodic_rescan_ms = kPeriodicRescanMs);
     ~EvdevDevicePoller();
 
     EvdevDevicePoller(const EvdevDevicePoller&) = delete;
@@ -59,14 +85,18 @@ public:
     // One poll iteration with the kPollTimeoutMs timeout.
     StepResult StepOnce();
 
-    bool IsEmpty() const { return fds_.empty(); }
+    bool IsEmpty() const { return devices_.empty(); }
 
 private:
     void MaybeRescanWhenEmpty();
+    // R10-3: periodic hot-add rescan while the set is non-empty.
+    void MaybeRescanPeriodically();
+    std::set<std::string> OpenDevicePaths() const;
 
-    std::vector<int> fds_;
+    std::vector<Device> devices_;
     ScanFn scan_;
     std::int64_t last_rescan_ms_ = 0;
+    std::int64_t periodic_rescan_ms_ = kPeriodicRescanMs;
 };
 
 // P1-4 (audit H7, +UP-N6): the documented cap on simultaneously polled
@@ -131,6 +161,6 @@ private:
     struct Impl;
     std::unique_ptr<Impl> impl_;
 
-    void RunLoop(std::vector<int> fds);
+    void RunLoop(std::vector<EvdevDevicePoller::Device> devices);
     void PushEvents(const std::vector<EngineEvent>& events);
 };
