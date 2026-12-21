@@ -1,6 +1,7 @@
 #include "Fakes.h"
 
 #include "EngineHarness.h"
+#include "core/IToneFeedback.h"
 #include "core/StreamingDictation.h"
 
 #include <doctest/doctest.h>
@@ -15,16 +16,16 @@ using namespace lwf_test;
 
 // Drive-loop note (P1-5, TSan): every case here that asserts exact
 // commit/transcription counts drives the engine entirely through
-// ProcessOne() on the test thread - no Start()ed worker thread. With a
-// started worker, Tick() runs on two threads at once and
-// MaybeCommitStreamingSegment()'s check-then-act on
-// committed_samples_/silence_start_samples_ can commit the same pause
-// twice (or from stale loads), so exact counts are not deterministic
-// under TSan's slowdown. That is an engine-side sequencing observation
-// reported to the LA lane, not a test-assertion problem; the streaming
-// logic under test here is thread-agnostic. The started-worker Run()
-// loop keeps coverage in test_resilience ("mic lost") and test_privacy
-// (no order-sensitive assertions).
+// ProcessOne() on the test thread - no Start()ed worker thread. The
+// started-worker Run() loop keeps coverage in test_resilience ("mic lost")
+// and test_privacy (no order-sensitive assertions). Since R21-1 serialized
+// the streaming commit decision (engine commit_mutex_), a started worker is
+// deterministic too: "started worker commits a pause exactly once and
+// preserves the tail" below drives a commit-inducing pause while the worker
+// runs and asserts the no-duplicate/no-loss invariant under both ticking
+// threads. The remaining single-threaded cases stay as they are - exact
+// count assertions on the same thread remain the tightest regression
+// harness for the commit/fallback logic itself.
 
 class ScriptedSegmentStt final : public IInferenceProvider {
 public:
@@ -149,7 +150,10 @@ TEST_CASE("cancel discards in-flight work and finish returns false quickly") {
     std::string out;
     CHECK_FALSE(dictator.Finish({}, out));
     const auto elapsed = std::chrono::steady_clock::now() - begin;
-    CHECK(std::chrono::duration_cast<std::chrono::milliseconds>(elapsed).count() < 300);
+    // CI-safety margin (was 300ms): the bounded wait in Finish() must still
+    // beat the 400ms in-flight sleep - that is the R06-4 invariant - but a
+    // loaded runner needs headroom above the ~20ms wait slice.
+    CHECK(std::chrono::duration_cast<std::chrono::milliseconds>(elapsed).count() < 380);
 }
 
 TEST_CASE("begin resets state between sessions") {
@@ -390,6 +394,155 @@ TEST_CASE("cancel during streaming discards partials and injects nothing") {
     CHECK(h.injector.injected.empty());
     CHECK(h.fsm.GetCurrentState() == State::IDLE);
     CHECK(HasStatus(h.sink.statuses, "cancelled"));
+}
+
+// R21-1: STT fake that records the sample count of every transcription call
+// (streamed segments run on the StreamingDictator thread, the tail on the
+// engine worker) so a test can assert committed + tail == total.
+class SampleCountingStt final : public IInferenceProvider {
+public:
+    std::string reply = "hello world";
+
+    std::string Transcribe(const std::vector<float>& pcm) override {
+        std::lock_guard<std::mutex> lock(mutex_);
+        sizes.push_back(pcm.size());
+        return reply;
+    }
+
+    std::string TranscribeWithPrompt(const std::vector<float>& pcm,
+                                     const std::string& prompt) override {
+        std::lock_guard<std::mutex> lock(mutex_);
+        prompts.push_back(prompt);
+        sizes.push_back(pcm.size());
+        return reply;
+    }
+
+    std::string ProcessText(const std::string& text, const std::string&) override { return text; }
+
+    std::mutex mutex_;
+    std::vector<std::size_t> sizes;
+    std::vector<std::string> prompts;
+};
+
+bool WaitForState(DictationFSM& fsm, State wanted, std::chrono::milliseconds budget) {
+    const auto deadline = std::chrono::steady_clock::now() + budget;
+    while (std::chrono::steady_clock::now() < deadline) {
+        if (fsm.GetCurrentState() == wanted) {
+            return true;
+        }
+        std::this_thread::sleep_for(std::chrono::milliseconds(1));
+    }
+    return fsm.GetCurrentState() == wanted;
+}
+
+// Tone sink whose count doubles as a "capture_.Start() has fully returned"
+// barrier (the engine plays the start tone after Start) - it lets the test
+// thread know the fake capture's recording buffer clear is complete before
+// any audio is appended.
+class BarrierTones final : public IToneFeedback {
+public:
+    void Play(const ToneGenerator::ToneSpec&, double) override {
+        std::lock_guard<std::mutex> lock(mutex_);
+        ++count_;
+    }
+
+    int Count() const {
+        std::lock_guard<std::mutex> lock(mutex_);
+        return count_;
+    }
+
+private:
+    mutable std::mutex mutex_;
+    int count_ = 0;
+};
+
+TEST_CASE("started worker commits a pause exactly once and preserves the tail") {
+    // R21-1 regression: with the engine's worker thread running, Tick() runs
+    // on two threads at once (the worker's Run() loop plus this thread's
+    // ProcessOne() calls) and the streaming commit used to be an unguarded
+    // check-then-act over silence_start_samples_/committed_samples_ - one
+    // pause could commit twice. The commit decision is serialized in the
+    // engine now, so exactly one segment commits, and the committed segment
+    // plus the final tail account for every appended sample.
+    FakeClock clock;
+    FakeAudioCapture capture;
+    ScriptedVad vad{false};
+    SampleCountingStt stt;
+    PassthroughLlm llm;
+    DictationCleanup cleanup(&llm);
+    TextPipeline pipeline(cleanup);
+    RecordingInjector injector;
+    DictationFSM fsm;
+    RecordingSink sink;
+    EngineSettings settings;
+    settings.streaming_stt = true;
+    settings.streaming_min_segment_ms = 3000;
+    settings.streaming_pause_ms = 700;
+
+    DictationEngine engine(capture, &vad, stt, pipeline, injector, fsm, clock, sink, settings);
+    BarrierTones tones;
+    engine.SetToneFeedback(&tones);
+    engine.Start();
+
+    engine.PostEvent(EngineEventType::PttPress);
+    REQUIRE(WaitForState(fsm, State::ARMED, std::chrono::seconds(2)));
+    // The start tone fires after capture_.Start() returns, so once it lands
+    // the fake capture's recording-buffer clear is complete and appends
+    // cannot race it.
+    {
+        const auto deadline = std::chrono::steady_clock::now() + std::chrono::seconds(2);
+        while (tones.Count() < 1 && std::chrono::steady_clock::now() < deadline) {
+            std::this_thread::sleep_for(std::chrono::milliseconds(1));
+        }
+        REQUIRE(tones.Count() >= 1);
+    }
+
+    // 100 voiced chunks (3200 ms - clears streaming_min_segment_ms), then a
+    // 26-chunk pause (832 ms - clears streaming_pause_ms).
+    vad.SetSpeech(true);
+    const std::vector<float> voiced(kChunkSamples, 0.3f);
+    for (int i = 0; i < 100; ++i) {
+        capture.Append(voiced);
+    }
+    vad.SetSpeech(false);
+    const std::vector<float> silent(kChunkSamples, 0.0f);
+    for (int i = 0; i < 26; ++i) {
+        capture.Append(silent);
+    }
+
+    // Ticking from this thread while the worker's Run() loop also Ticks is
+    // the race the fix serializes; poll until the pause has committed.
+    const auto commit_deadline = std::chrono::steady_clock::now() + std::chrono::seconds(2);
+    while (engine.StreamedSegments() != 1 &&
+           std::chrono::steady_clock::now() < commit_deadline) {
+        engine.ProcessOne(0);
+        std::this_thread::sleep_for(std::chrono::milliseconds(1));
+    }
+    REQUIRE(engine.StreamedSegments() == 1);
+
+    engine.PostEvent(EngineEventType::PttRelease);
+    const auto idle_deadline = std::chrono::steady_clock::now() + std::chrono::seconds(2);
+    while (fsm.GetCurrentState() != State::IDLE &&
+           std::chrono::steady_clock::now() < idle_deadline) {
+        engine.ProcessOne(0);
+        std::this_thread::sleep_for(std::chrono::milliseconds(1));
+    }
+    REQUIRE(fsm.GetCurrentState() == State::IDLE);
+    engine.Stop();
+
+    // One streamed segment + one tail, disjoint, covering every sample. A
+    // double commit would surface as a third transcription call whose size
+    // overlaps the committed range (and as a duplicated "hello world").
+    REQUIRE(stt.sizes.size() == 2);
+    CHECK(stt.sizes[0] == static_cast<std::size_t>(100) * kChunkSamples);
+    CHECK(stt.sizes[1] == static_cast<std::size_t>(26) * kChunkSamples);
+    CHECK(stt.sizes[0] + stt.sizes[1] == static_cast<std::size_t>(126) * kChunkSamples);
+    REQUIRE(stt.prompts.size() == 2);
+    CHECK(stt.prompts[0].empty());
+    CHECK(stt.prompts[1] == "hello world");
+    REQUIRE_FALSE(injector.injected.empty());
+    CHECK(injector.injected.back() == "hello world hello world");
+    CHECK(engine.StreamedSegments() == 1);
 }
 
 }

@@ -2,6 +2,10 @@
 
 #include "EngineHarness.h"
 
+#include "core/DictationEngine.h"
+#include "core/IToneFeedback.h"
+#include "core/ToneGenerator.h"
+
 #include <doctest/doctest.h>
 #include <fstream>
 #include <sstream>
@@ -12,7 +16,16 @@ namespace {
 
 using namespace lwf_test;
 
-#include "EngineHarness.h"
+class RecordingTones final : public IToneFeedback {
+public:
+    void Play(const ToneGenerator::ToneSpec& spec, double volume) override {
+        specs.push_back(spec);
+        volumes.push_back(volume);
+    }
+
+    std::vector<ToneGenerator::ToneSpec> specs;
+    std::vector<double> volumes;
+};
 
 #ifdef __linux__
 int CountThreads() {
@@ -130,6 +143,34 @@ TEST_CASE("max recording timeout stops and transcribes") {
 
     REQUIRE(h.injector.injected.size() == 1);
     CHECK(h.fsm.GetCurrentState() == State::IDLE);
+}
+
+TEST_CASE("armed timeout stops the mic and clears hands-free") {
+    // R01-1: the ARMED-timeout branch used to fire a bare TIMEOUT trigger -
+    // "stopped" - while leaving the capture running and the recording
+    // growing. It now routes through DiscardCapture, which stops the device.
+    // R01-4: the stale hands-free flag must not auto-end the next session.
+    Harness h;
+    h.settings.max_recording_ms = 1000;
+    h.settings.hands_free_silence_ms = 200;
+    auto engine = MakeEngine(h);
+
+    engine->PostEvent(EngineEventType::Toggle);
+    engine->ProcessOne(0);
+    REQUIRE(h.fsm.GetCurrentState() == State::ARMED);
+    h.clock.Advance(1500);
+    engine->ProcessOne(0);
+
+    CHECK(h.fsm.GetCurrentState() == State::IDLE);
+    CHECK(h.capture.capturing.load() == false);  // mic actually stopped
+    CHECK(HasStatus(h.sink.statuses, "no speech detected"));
+
+    engine->PostEvent(EngineEventType::PttPress);
+    engine->ProcessOne(0);
+    h.Speak();
+    h.clock.Advance(250);  // past hands_free_silence_ms
+    engine->ProcessOne(0);
+    CHECK(h.fsm.GetCurrentState() == State::CAPTURING);  // stale flag would auto-stop
 }
 
 TEST_CASE("cancel during capturing discards audio and injects nothing") {
@@ -284,4 +325,42 @@ TEST_CASE("paste last with empty history reports nothing to paste") {
     engine->ProcessOne(0);
     CHECK(h.injector.injected.empty());
     CHECK(HasStatus(h.sink.statuses, "nothing to paste"));
+}
+
+TEST_CASE("set settings applies live without a restart") {
+    // CR-005: SetSettings pushes a settings copy into the live engine. Every
+    // read takes a snapshot, so tone volume and hold timing follow the new
+    // values immediately (the full behavioural pin lives in the
+    // test_tone_volume_live orphan test once it is wired into the build).
+    Harness h;
+    h.settings.sound_enabled = true;
+    h.settings.sound_volume = 0.3;
+    h.settings.min_hold_ms = 250;
+    auto engine = MakeEngine(h);
+    RecordingTones tones;
+    engine->SetToneFeedback(&tones);
+
+    // First dictation: start + stop tones at the startup volume.
+    PressAndSpeak(h, *engine);
+    REQUIRE(tones.volumes.size() == 2);
+    CHECK(tones.volumes[0] == doctest::Approx(0.3));
+    CHECK(tones.volumes[1] == doctest::Approx(0.3));
+
+    EngineSettings updated = h.settings;
+    updated.sound_volume = 0.95;
+    updated.min_hold_ms = 1000;
+    engine->SetSettings(updated);
+
+    // A 50 ms release is now shorter than the LIVE minimum hold time, so the
+    // session is discarded - and its start tone uses the live volume.
+    engine->PostEvent(EngineEventType::PttPress);
+    engine->ProcessOne(0);
+    h.clock.Advance(50);
+    engine->PostEvent(EngineEventType::PttRelease);
+    engine->ProcessOne(0);
+
+    REQUIRE(tones.volumes.size() == 3);
+    CHECK(tones.volumes[2] == doctest::Approx(0.95));
+    CHECK(HasStatus(h.sink.statuses, "tap shorter than the minimum hold time"));
+    CHECK(h.injector.injected.size() == 1);  // only the first dictation
 }

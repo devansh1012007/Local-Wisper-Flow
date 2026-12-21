@@ -2,6 +2,7 @@
 
 #include <algorithm>
 #include <cctype>
+#include <chrono>
 #include <utility>
 
 namespace {
@@ -86,8 +87,26 @@ void StreamingDictator::CommitSegment(std::vector<float> pcm) {
 bool StreamingDictator::Finish(const std::vector<float>& tail_pcm, std::string& out_text) {
     {
         std::unique_lock<std::mutex> lock(mutex_);
-        ready_.wait(lock, [this] { return queue_.empty() && !busy_; });
-        if (canceled_ || failed_) {
+        // R06-4/R21-1: `busy_` only clears once the in-flight transcription
+        // returns, so an unbounded wait here would hold the caller - and the
+        // engine's Stop()/destructor behind it - hostage to a hung provider.
+        // Loop with a timeout, leave as soon as a cancel/stop is flagged, and
+        // prod the provider with RequestCancel() so an abortable backend
+        // wakes up promptly. Without a cancel the wait stays open: slow but
+        // legitimate work must still drain before the tail is joined.
+        for (;;) {
+            if (canceled_ || stopped_) {
+                lock.unlock();
+                stt_.RequestCancel();
+                lock.lock();
+                return false;
+            }
+            if (ready_.wait_for(lock, std::chrono::milliseconds(20),
+                                [this] { return queue_.empty() && !busy_; })) {
+                break;
+            }
+        }
+        if (canceled_ || stopped_ || failed_) {
             return false;
         }
         out_text = partial_;

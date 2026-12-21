@@ -26,6 +26,17 @@ public:
         condition_.notify_all();
     }
 
+    // R01-6: Close() is permanent for the queue's lifetime unless this is
+    // called, so a Stop()ed owner can be Start()ed again without PopFor()
+    // busy-spinning on the closed flag. Pending events are kept.
+    void Reopen() {
+        {
+            std::lock_guard<std::mutex> lock(mutex_);
+            closed_ = false;
+        }
+        condition_.notify_all();
+    }
+
     bool Closed() const {
         std::lock_guard<std::mutex> lock(mutex_);
         return closed_;
