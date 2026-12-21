@@ -5,6 +5,7 @@
 #include <algorithm>
 #include <cmath>
 #include <cstdio>
+#include <cstring>
 #include <fstream>
 
 namespace {
@@ -104,7 +105,14 @@ void SettingsMenuModel::BuildGroups() {
                 continue;  // reserved, not wired (R17-3): never listed
             }
             for (std::size_t i = 0; i < schema.size(); ++i) {
-                if (schema[i].key == key && !claimed[i]) {
+                // FR-1 (wave 4, 2026-12-21): both sides are const char*
+                // literals from different translation units (the schema in
+                // SettingsStore.cpp vs kGroupSpecs above), so pointer ==
+                // only matches when the linker pools identical literals
+                // (.rodata.str1.1 merging in Release); at -O0 nothing
+                // matched and every key fell into "Advanced". Content
+                // compare so every build groups the menu the same way.
+                if (std::strcmp(schema[i].key, key) == 0 && !claimed[i]) {
                     claimed[i] = true;
                     def.keys.push_back(key);
                 }
