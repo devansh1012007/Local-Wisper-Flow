@@ -17,6 +17,8 @@
 #include <fstream>
 #include <string>
 #include <sys/stat.h>
+#include <sys/types.h>
+#include <unistd.h>
 #include <vector>
 
 namespace {
@@ -49,6 +51,43 @@ private:
 };
 
 int TempHome::counter_ = 0;
+
+// Scoped environment override (same pattern as tests/test_singleinstance.cpp):
+// the two-argument form sets the variable, the one-argument form unsets it;
+// both restore the previous state in the destructor.
+class EnvOverride {
+public:
+    EnvOverride(const std::string& name, const std::string& value) : name_(name) {
+        SavePrevious();
+        lwf_test::SetEnv(name_.c_str(), value.c_str());
+    }
+    explicit EnvOverride(const std::string& name) : name_(name) {
+        SavePrevious();
+        lwf_test::UnsetEnv(name_.c_str());
+    }
+    ~EnvOverride() {
+        if (had_previous_) {
+            lwf_test::SetEnv(name_.c_str(), previous_.c_str());
+        } else {
+            lwf_test::UnsetEnv(name_.c_str());
+        }
+    }
+    EnvOverride(const EnvOverride&) = delete;
+    EnvOverride& operator=(const EnvOverride&) = delete;
+
+private:
+    void SavePrevious() {
+        const char* previous = std::getenv(name_.c_str());
+        if (previous != nullptr) {
+            previous_ = previous;
+            had_previous_ = true;
+        }
+    }
+
+    std::string name_;
+    std::string previous_;
+    bool had_previous_ = false;
+};
 
 // A fake systemctl that records its argv and answers per the env contract.
 void WriteFakeSystemctl(const std::string& dir, int exit_code) {
@@ -366,4 +405,85 @@ TEST_CASE("systemd reachability treats a degraded manager as reachable") {
     } else {
         lwf_test::SetEnv("XDG_RUNTIME_DIR", old_xdg_runtime);
     }
+}
+
+// N-4 (2026-12-21 review): $XDG_RUNTIME_DIR is a derive site - the manager
+// socket dir (<runtime>/systemd) must not be trusted blind. SingleInstance
+// honors the variable only as an absolute directory owned by the effective
+// user (R12-2); SystemdUserReachable now refuses anything else before the
+// probe, answering "unreachable" exactly like an unset variable.
+TEST_CASE("SystemdUserReachable validates $XDG_RUNTIME_DIR before probing (N-4)") {
+    TempHome home;
+    // The fake records every invocation; an empty ctl.log after the
+    // rejections proves the runtime dir was refused BEFORE any systemctl
+    // probe ran.
+    WriteFakeSystemctlState(home.home(), "running", 0);
+    ScopedPath path_scope(home.home() + "/bin");
+    std::error_code ec;
+    std::filesystem::create_directories(home.home() + "/run/systemd", ec);
+    {
+        std::ofstream not_a_dir(home.home() + "/not-a-dir");
+        not_a_dir << "x";
+    }
+
+    // A relative path is refused (probe placement must not depend on cwd).
+    {
+        EnvOverride relative_env("XDG_RUNTIME_DIR", "lwf-relative-runtime");
+        CHECK_FALSE(lwf::cli::autostart::SystemdUserReachable());
+        CHECK(CtlLog(home.home()).empty());
+    }
+    // A missing directory is refused without probing.
+    {
+        EnvOverride missing_env("XDG_RUNTIME_DIR", home.home() + "/run-missing");
+        CHECK_FALSE(lwf::cli::autostart::SystemdUserReachable());
+        CHECK(CtlLog(home.home()).empty());
+    }
+    // A regular FILE is not a runtime dir: refused, no probe.
+    {
+        EnvOverride file_env("XDG_RUNTIME_DIR", home.home() + "/not-a-dir");
+        CHECK_FALSE(lwf::cli::autostart::SystemdUserReachable());
+        CHECK(CtlLog(home.home()).empty());
+    }
+    // A trusted dir WITHOUT the manager socket dir stays unreachable
+    // (pre-existing contract, regression-guarded here next to the new
+    // rejections).
+    std::filesystem::create_directories(home.home() + "/run-empty", ec);
+    {
+        EnvOverride empty_env("XDG_RUNTIME_DIR", home.home() + "/run-empty");
+        CHECK_FALSE(lwf::cli::autostart::SystemdUserReachable());
+        CHECK(CtlLog(home.home()).empty());
+    }
+    // The positive control: a trusted dir WITH the manager socket dir and a
+    // live-manager answer is reachable (same setup as the degraded/running
+    // test above).
+    {
+        EnvOverride valid_env("XDG_RUNTIME_DIR", home.home() + "/run");
+        CHECK(lwf::cli::autostart::SystemdUserReachable());
+    }
+    const auto log = CtlLog(home.home());
+    REQUIRE(log.size() == 1);
+    CHECK(log[0] == "--user is-system-running");
+}
+
+// N-4: the trust contract itself, factored pure so the wrong-owner branch is
+// testable with a fabricated stat (a foreign-owned directory needs root to
+// chown).
+TEST_CASE("autostart RuntimeDirUsable pins the SingleInstance contract (N-4)") {
+    const uid_t self = ::geteuid();
+    struct stat st {};
+    // A directory owned by the effective user is trusted.
+    st.st_mode = S_IFDIR | 0700;
+    st.st_uid = self;
+    CHECK(lwf::cli::autostart::RuntimeDirUsable("/run/user/1000", st, self));
+    // A regular file (fabricated stat mode) is not.
+    st.st_mode = S_IFREG | 0600;
+    CHECK_FALSE(lwf::cli::autostart::RuntimeDirUsable("/run/user/1000", st, self));
+    // A foreign owner (the `sudo -E` case) is not.
+    st.st_mode = S_IFDIR | 0700;
+    st.st_uid = self + 1;
+    CHECK_FALSE(lwf::cli::autostart::RuntimeDirUsable("/run/user/1000", st, self));
+    // A relative path is never trusted, whatever the stat says.
+    st.st_uid = self;
+    CHECK_FALSE(lwf::cli::autostart::RuntimeDirUsable("relative/runtime", st, self));
+    CHECK_FALSE(lwf::cli::autostart::RuntimeDirUsable("", st, self));
 }

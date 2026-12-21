@@ -78,10 +78,36 @@ const char* CommandName(Command command) {
     return "unknown";
 }
 
+// N-4 (2026-12-21 review): mirrors SingleInstance's ResolveLockDir check
+// (R12-2) - stat() (not lstat: SingleInstance follows a symlinked runtime
+// dir and so does this), directory mode, effective-user owner, absolute
+// path. Keep in sync with lwf::cli::autostart::RuntimeDirUsable; the two
+// cli modules share no header, so the twin is intentional.
+bool RuntimeDirUsable(const std::string& path, const struct stat& st, uid_t uid_self) {
+    return !path.empty() && path.front() == '/' && S_ISDIR(st.st_mode) &&
+           st.st_uid == uid_self;
+}
+
 std::string SocketPath() {
     const char* runtime = std::getenv("XDG_RUNTIME_DIR");
     if (runtime != nullptr && *runtime != '\0') {
-        return std::string(runtime) + "/localwisperflow.sock";
+        const std::string runtime_dir(runtime);
+        struct stat st {};
+        // N-4 (2026-12-21 review): this derive site runs after
+        // SingleInstance and must apply the same trust contract to
+        // $XDG_RUNTIME_DIR, not inherit it blind - a root run under
+        // `sudo -E` (or a planted foreign-owned dir) would otherwise put
+        // the 0600 socket where the effective user holds no ownership.
+        // Untrusted falls back to the data dir exactly like an unset
+        // variable.
+        if (::stat(runtime_dir.c_str(), &st) == 0 &&
+            RuntimeDirUsable(runtime_dir, st, ::geteuid())) {
+            return runtime_dir + "/localwisperflow.sock";
+        }
+        lwf::Log::Warning(
+            "trigger socket: ignoring $XDG_RUNTIME_DIR (" + runtime_dir +
+            "): not an absolute directory owned by this user; using the "
+            "per-user data dir instead");
     }
     return GetDataDir() + "/localwisperflow.sock";
 }

@@ -17,11 +17,13 @@
 #include <cstring>
 #include <fcntl.h>
 #include <filesystem>
+#include <fstream>
 #include <memory>
 #include <poll.h>
 #include <string>
 #include <sys/socket.h>
 #include <sys/stat.h>
+#include <sys/types.h>
 #include <sys/un.h>
 #include <thread>
 #include <unistd.h>
@@ -58,6 +60,43 @@ private:
 };
 
 int ScopedRuntime::counter_ = 0;
+
+// Scoped environment override (same pattern as tests/test_singleinstance.cpp):
+// the two-argument form sets the variable, the one-argument form unsets it;
+// both restore the previous state in the destructor.
+class EnvOverride {
+public:
+    EnvOverride(const std::string& name, const std::string& value) : name_(name) {
+        SavePrevious();
+        lwf_test::SetEnv(name_.c_str(), value.c_str());
+    }
+    explicit EnvOverride(const std::string& name) : name_(name) {
+        SavePrevious();
+        lwf_test::UnsetEnv(name_.c_str());
+    }
+    ~EnvOverride() {
+        if (had_previous_) {
+            lwf_test::SetEnv(name_.c_str(), previous_.c_str());
+        } else {
+            lwf_test::UnsetEnv(name_.c_str());
+        }
+    }
+    EnvOverride(const EnvOverride&) = delete;
+    EnvOverride& operator=(const EnvOverride&) = delete;
+
+private:
+    void SavePrevious() {
+        const char* previous = std::getenv(name_.c_str());
+        if (previous != nullptr) {
+            previous_ = previous;
+            had_previous_ = true;
+        }
+    }
+
+    std::string name_;
+    std::string previous_;
+    bool had_previous_ = false;
+};
 
 // A raw line-based client for driving the server-side queue and buffer
 // contracts: connect, send arbitrary bytes, deadline-bounded reads.
@@ -179,6 +218,91 @@ TEST_CASE("the socket lives in the runtime dir, never /tmp") {
     ScopedRuntime runtime;
     const std::string path = lwf::cli::trigger::SocketPath();
     CHECK(path.find(runtime.dir()) == 0);  // under the per-user runtime dir
+}
+
+// N-4 (2026-12-21 review): the trust contract SingleInstance applies to
+// $XDG_RUNTIME_DIR (R12-2), factored pure so the wrong-owner branch is
+// testable with a fabricated stat (a foreign-owned directory needs root to
+// chown).
+TEST_CASE("trigger RuntimeDirUsable pins the SingleInstance contract (N-4)") {
+    const uid_t self = ::geteuid();
+    struct stat st {};
+    // A directory owned by the effective user is trusted.
+    st.st_mode = S_IFDIR | 0700;
+    st.st_uid = self;
+    CHECK(lwf::cli::trigger::RuntimeDirUsable("/run/user/1000", st, self));
+    // A regular file (fabricated stat mode) is not.
+    st.st_mode = S_IFREG | 0600;
+    CHECK_FALSE(lwf::cli::trigger::RuntimeDirUsable("/run/user/1000", st, self));
+    // A foreign owner (the `sudo -E` case) is not.
+    st.st_mode = S_IFDIR | 0700;
+    st.st_uid = self + 1;
+    CHECK_FALSE(lwf::cli::trigger::RuntimeDirUsable("/run/user/1000", st, self));
+    // A relative path is never trusted, whatever the stat says.
+    st.st_uid = self;
+    CHECK_FALSE(lwf::cli::trigger::RuntimeDirUsable("relative/runtime", st, self));
+    CHECK_FALSE(lwf::cli::trigger::RuntimeDirUsable("", st, self));
+}
+
+// N-4: $XDG_RUNTIME_DIR is a derive site - the socket path must not trust it
+// blind. Anything that is not an absolute directory owned by the effective
+// user is rejected and the documented data-dir fallback is used, exactly
+// like an unset variable (R12-2's `sudo -E` scenario: a root run would
+// otherwise place the 0600 socket in a directory the effective user does
+// not own).
+TEST_CASE("SocketPath validates $XDG_RUNTIME_DIR like SingleInstance (N-4)") {
+    const std::filesystem::path base =
+        std::filesystem::temp_directory_path() /
+        ("lwf_trigger_n4_" + std::to_string(::getpid()));
+    std::error_code ec;
+    std::filesystem::create_directories(base / "home", ec);
+    // A regular FILE at the env value (not a directory).
+    {
+        std::ofstream not_a_dir(base / "not-a-dir");
+        not_a_dir << "x";
+    }
+
+    // The fallback is the data dir; LWF_HOME pins it (GetDataDir uses the
+    // override verbatim, so it must exist - same setup as
+    // tests/test_singleinstance.cpp).
+    EnvOverride home_env("LWF_HOME", (base / "home").string());
+    const std::string fallback = (base / "home").string() + "/localwisperflow.sock";
+
+    // (a) env unset -> fallback.
+    {
+        EnvOverride unset_env("XDG_RUNTIME_DIR");
+        CHECK(lwf::cli::trigger::SocketPath() == fallback);
+    }
+    // Empty counts as unset.
+    {
+        EnvOverride empty_env("XDG_RUNTIME_DIR", "");
+        CHECK(lwf::cli::trigger::SocketPath() == fallback);
+    }
+    // A relative path is rejected (placement must not depend on cwd).
+    {
+        EnvOverride relative_env("XDG_RUNTIME_DIR", "lwf-relative-runtime");
+        CHECK(lwf::cli::trigger::SocketPath() == fallback);
+    }
+    // A missing directory is rejected.
+    {
+        EnvOverride missing_env("XDG_RUNTIME_DIR", (base / "missing").string());
+        CHECK(lwf::cli::trigger::SocketPath() == fallback);
+    }
+    // (b) a regular file is rejected -> fallback.
+    {
+        EnvOverride file_env("XDG_RUNTIME_DIR", (base / "not-a-dir").string());
+        CHECK(lwf::cli::trigger::SocketPath() == fallback);
+    }
+    // (c) a valid directory owned by the current user is used - the positive
+    // control for the rejections above.
+    std::filesystem::create_directories(base / "run", ec);
+    {
+        EnvOverride valid_env("XDG_RUNTIME_DIR", (base / "run").string());
+        CHECK(lwf::cli::trigger::SocketPath() ==
+              (base / "run").string() + "/localwisperflow.sock");
+    }
+
+    std::filesystem::remove_all(base, ec);
 }
 
 TEST_CASE("server binds 0600 and serves a client round-trip") {

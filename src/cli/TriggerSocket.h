@@ -23,6 +23,8 @@
 #include <deque>
 #include <optional>
 #include <string>
+#include <sys/stat.h>
+#include <sys/types.h>
 #include <vector>
 
 namespace lwf::cli::trigger {
@@ -35,8 +37,19 @@ std::optional<Command> ParseCommand(const std::string& text);
 const char* CommandName(Command command);
 
 // $XDG_RUNTIME_DIR/localwisperflow.sock, else <data dir>/localwisperflow.sock
-// (never /tmp - same policy as the single-instance lock, P1-10).
+// (never /tmp - same policy as the single-instance lock, P1-10). N-4: the
+// runtime dir is honored only when it passes SingleInstance's ownership
+// check (absolute path, a directory, owned by the effective user); anything
+// else falls back like an unset variable.
 std::string SocketPath();
+
+// N-4 (2026-12-21 review): the trust contract SingleInstance applies to
+// $XDG_RUNTIME_DIR (R12-2), factored pure so tests can pin the wrong-owner
+// branch with a fabricated stat (a foreign-owned directory needs root to
+// chown). `path` must be the exact string whose stat `st` carries: usable
+// means an ABSOLUTE path to a DIRECTORY OWNED BY `uid_self`. A failed stat
+// is not passed here - callers treat it as unusable directly.
+bool RuntimeDirUsable(const std::string& path, const struct stat& st, uid_t uid_self);
 
 class Server {
 public:

@@ -9,6 +9,8 @@
 // written so it activates with the next graphical session.
 
 #include <string>
+#include <sys/stat.h>
+#include <sys/types.h>
 
 namespace lwf::cli::autostart {
 
@@ -35,9 +37,21 @@ struct Result {
 
 // True when a user systemd manager is reachable (best effort: the runtime
 // socket dir exists AND `systemctl --user` reports a live manager state -
-// running or degraded). Used by doctor's informational row and the enable
+// running or degraded). N-4: the runtime dir is trusted only when it passes
+// SingleInstance's ownership check (absolute path, a directory, owned by
+// the effective user); anything else answers "unreachable" exactly like an
+// unset variable. Used by doctor's informational row and the enable
 // fallback message.
 bool SystemdUserReachable();
+
+// N-4 (2026-12-21 review): the trust contract SingleInstance applies to
+// $XDG_RUNTIME_DIR (R12-2), factored pure so tests can pin the wrong-owner
+// branch with a fabricated stat (a foreign-owned directory needs root to
+// chown). `path` must be the exact string whose stat `st` carries: usable
+// means an ABSOLUTE path to a DIRECTORY OWNED BY `uid_self`. A failed stat
+// is not passed here - callers treat it as unusable directly. Twin of
+// lwf::cli::trigger::RuntimeDirUsable (the two cli modules share no header).
+bool RuntimeDirUsable(const std::string& path, const struct stat& st, uid_t uid_self);
 
 // P2-8/FR-04: the .deb installs a user unit under /usr/lib/systemd/user.
 // When it is present, `enable` activates THAT unit (user-level systemctl,

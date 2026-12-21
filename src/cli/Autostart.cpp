@@ -148,12 +148,35 @@ std::string UnitPath() {
     return UnitDir() + "/" + kUnitName;
 }
 
+// N-4 (2026-12-21 review): mirrors SingleInstance's ResolveLockDir check
+// (R12-2) - stat() (not lstat: SingleInstance follows a symlinked runtime
+// dir and so does this), directory mode, effective-user owner, absolute
+// path. Keep in sync with lwf::cli::trigger::RuntimeDirUsable; the two cli
+// modules share no header, so the twin is intentional.
+bool RuntimeDirUsable(const std::string& path, const struct stat& st, uid_t uid_self) {
+    return !path.empty() && path.front() == '/' && S_ISDIR(st.st_mode) &&
+           st.st_uid == uid_self;
+}
+
 bool SystemdUserReachable() {
     const char* runtime = std::getenv("XDG_RUNTIME_DIR");
     if (runtime == nullptr || *runtime == '\0') {
         return false;
     }
-    if (!std::filesystem::exists(std::string(runtime) + "/systemd")) {
+    const std::string runtime_dir(runtime);
+    struct stat st {};
+    // N-4 (2026-12-21 review): the manager socket dir below is derived
+    // under $XDG_RUNTIME_DIR, which is trusted only after SingleInstance's
+    // ownership check (R12-2 - a root run under `sudo -E` must not target a
+    // runtime dir the effective user does not own). An untrusted dir is
+    // "unreachable", the same contract an unset variable gets; silent by
+    // design - this is a bool probe, its callers surface the state
+    // themselves.
+    if (::stat(runtime_dir.c_str(), &st) != 0 ||
+        !RuntimeDirUsable(runtime_dir, st, ::geteuid())) {
+        return false;
+    }
+    if (!std::filesystem::exists(runtime_dir + "/systemd")) {
         return false;
     }
     // `systemctl --user is-system-running` prints the manager state. A live
