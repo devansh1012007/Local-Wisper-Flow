@@ -3,12 +3,49 @@
 
 #include "os/AppPaths.h"
 
+#ifdef _WIN32
+#ifndef WIN32_LEAN_AND_MEAN
+#define WIN32_LEAN_AND_MEAN
+#endif
+#ifndef NOMINMAX
+#define NOMINMAX
+#endif
+#include <windows.h>
+#endif
+
 #include <cstdlib>
 #include <filesystem>
 #include <fstream>
 #include <string>
+#include <system_error>
 
 namespace {
+
+// V0ConfigFixture (test_config_compat / test_settings / test_transform)
+// seeds a CWD `config.json` when missing, and this binary's cases share one
+// process - on a rerun (e.g. ctest --rerun-failed) that file makes
+// ResolveConfigPath's CWD fallback win over LWF_HOME and this case fails.
+// Stash any CWD config.json for the case's duration and restore it after
+// (R22-1 hardening; the stash name is only visible mid-case).
+class RootConfigStash {
+public:
+    RootConfigStash() {
+        std::error_code ec;
+        std::filesystem::rename("config.json", "config.json.apppaths-stash", ec);
+        stashed_ = !ec;
+    }
+    ~RootConfigStash() {
+        if (stashed_) {
+            std::error_code ec;
+            std::filesystem::rename("config.json.apppaths-stash", "config.json", ec);
+        }
+    }
+    RootConfigStash(const RootConfigStash&) = delete;
+    RootConfigStash& operator=(const RootConfigStash&) = delete;
+
+private:
+    bool stashed_ = false;
+};
 
 class EnvGuard {
 public:
@@ -63,22 +100,60 @@ void WriteFile(const std::string& path, const std::string& body) {
     file << body;
 }
 
+// R22-1: this case used to hardcode the binary name ("lwf-tests") and
+// silently drifted when the lwf_tests target got renamed. Derive the
+// running binary's name from the OS instead so the assertion survives
+// future renames: argv[0] (first NUL-terminated field of /proc/self/cmdline)
+// on Linux, the module path on Windows.
+std::string SelfExeName() {
+#if defined(_WIN32)
+    char buffer[MAX_PATH] = {};
+    const DWORD length = GetModuleFileNameA(nullptr, buffer, MAX_PATH);
+    if (length == 0 || length >= MAX_PATH) {
+        return {};
+    }
+    return std::filesystem::path(std::string(buffer, length)).filename().string();
+#elif defined(__linux__)
+    std::ifstream file("/proc/self/cmdline", std::ios::binary);
+    std::string argv0;
+    if (!file || !std::getline(file, argv0, '\0') || argv0.empty()) {
+        return {};
+    }
+    return std::filesystem::path(argv0).filename().string();
+#else
+    // No portable way to reach argv[0]/the module path here; the exe-dir
+    // case degrades to an explicit no-op instead of guessing a name.
+    return {};
+#endif
+}
+
 }  // namespace
 
 TEST_CASE("exe dir points at the running binary") {
+    const std::string exe_name = SelfExeName();
+    if (exe_name.empty()) {
+        // doctest has no SKIP; a MESSAGE no-op is the honest degradation on
+        // platforms without an argv[0]/module-path source (R23-4 pattern).
+        MESSAGE("no argv[0]/module path available on this platform - nothing to probe");
+        return;
+    }
     const std::string exe_dir = AppPaths::ExeDir();
-    CHECK(AppPaths::FileExists(AppPaths::JoinPath(exe_dir, "lwf-tests")));
+    INFO("exe_dir=", exe_dir, " exe_name=", exe_name);
+    CHECK(AppPaths::FileExists(AppPaths::JoinPath(exe_dir, exe_name)));
 }
 
 TEST_CASE("data dir honors LWF_HOME") {
     EnvGuard guard("LWF_HOME");
-    const std::string temp = (std::filesystem::temp_directory_path() / "lwf-data-test").string();
+    const std::string temp =
+        (std::filesystem::temp_directory_path() / "lwf-data-test").string();
+    std::filesystem::remove_all(temp);
     std::filesystem::create_directories(temp);
     guard.Set(temp);
     CHECK(AppPaths::DataDir() == temp);
 }
 
 TEST_CASE("resolve config prefers LWF_HOME then data dir") {
+    RootConfigStash stash;  // hide any CWD config.json from the fallback chain
     EnvGuard guard("LWF_HOME");
     const std::string base = (std::filesystem::temp_directory_path() / "lwf-cfg-test").string();
     std::filesystem::remove_all(base);
@@ -86,7 +161,14 @@ TEST_CASE("resolve config prefers LWF_HOME then data dir") {
 
     guard.Set(base);
     const std::string resolved = AppPaths::ResolveConfigPath();
-    CHECK(resolved == AppPaths::JoinPath(base, "config.json"));
+    // ResolveConfigPath can also fall back to a config.json in the process
+    // CWD (the repo root when lwf_tests runs under ctest). A stray
+    // untracked root config.json must never make this case write outside
+    // its temp home, so the write leg only runs once the resolution is
+    // proven to sit inside the temp home (R22-1).
+    const std::string expected = AppPaths::JoinPath(base, "config.json");
+    INFO("resolved=", resolved, " expected=", expected);
+    REQUIRE(resolved == expected);
 
     WriteFile(resolved, "{}");
     CHECK(AppPaths::ResolveConfigPath() == resolved);
