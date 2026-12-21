@@ -461,8 +461,10 @@ TEST_CASE("openrouter provider reports busy while a request is in flight") {
     transport.Release();
     worker.join();
     if (entered && !probe_ready) {
-        // The regression-path probe only completes once Release() frees the
-        // provider mutex; drain it so nothing outlives the reads below.
+        // After Release() the in-flight call finishes on its own (busy
+        // rejection or a mapped transport error - Process catches both), so
+        // the future completes without rethrowing; drain it so nothing
+        // outlives the reads below.
         (void)busy_probe.get();
     }
     REQUIRE(entered);

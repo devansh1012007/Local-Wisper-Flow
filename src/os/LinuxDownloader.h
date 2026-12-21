@@ -135,9 +135,10 @@ enum class ResumeRecovery {
 // ignored the Range header fails the transfer with CURLE_RANGE_ERROR
 // (http 200) before any body byte is written, which also routes to
 // kVerifyExistingPart. A successful non-206/416 answer to a range request
-// (not produced by 8.14.1; defensive for other stacks) would leave the
-// appended .part mixing the old prefix with a foreign body, and only a
-// truncated restart is safe.
+// is not produced by a mid-file resume on 8.14.1 (that shape fails with
+// CURLE_RANGE_ERROR); a resume at exactly EOF can answer 200 with no body
+// on 8.14.1 and takes the defensive restart. Other stacks may append a
+// foreign body after the old prefix, and only a truncated restart is safe.
 ResumeRecovery PlanResumeRecovery(bool resume_attempted, bool perform_ok,
                                   long http_code, bool range_rejected);
 

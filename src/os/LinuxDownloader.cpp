@@ -384,13 +384,14 @@ Result Fetch(const std::string& url, const std::string& dest_path,
             PlanResumeRecovery(resumed, code == CURLE_OK, http_code, range_rejected);
 
         if (recovery == ResumeRecovery::kRestartFresh) {
-            // Defensive: on libcurl >= 7.75 a range-ignoring server fails
-            // the transfer with CURLE_RANGE_ERROR before any body byte is
-            // written (verified 2026-12-21), so a successful non-206/416
-            // answer is not produced by that shape. The branch stays for
-            // older/other stacks, where a body appended after the old prefix
-            // can never pass the hash gate: truncate (the next iteration
-            // opens "wb") and restart once.
+            // Defensive. Verified on libcurl 8.14.1 (2026-12-21): a mid-file
+            // resume against a range-ignoring server fails with
+            // CURLE_RANGE_ERROR before any body byte is written, but a
+            // resume at exactly EOF answers CURLE_OK + http 200 with no
+            // body - that shape lands here and costs one truncated
+            // restart. Older/other stacks may instead append a foreign body
+            // after the old prefix, which can never pass the hash gate:
+            // truncate (the next iteration opens "wb") and restart once.
             lwf::Log::Info("server answered a resume request with http " +
                            std::to_string(http_code) +
                            " - restarting the download from byte 0");
