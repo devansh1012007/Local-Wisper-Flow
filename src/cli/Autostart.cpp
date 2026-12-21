@@ -14,6 +14,18 @@
 namespace lwf::cli::autostart {
 namespace {
 
+// RV-FA N2 (post-fix review): systemctl output can be multi-line; a detail
+// string is printed on one line - fold embedded newlines so the Ok/Error
+// messages never wrap mid-blob.
+std::string OneLine(std::string text) {
+    std::string out;
+    out.reserve(text.size());
+    for (char c : text) {
+        out.push_back(c == '\n' || c == '\r' ? ';' : c);
+    }
+    return out;
+}
+
 // Writes the unit with restrictive permissions (P1-9 discipline: 0600, umask
 // already 077 in the CLI main) into dir, creating parents. False + errno text
 // on failure (the command surfaces it verbatim).
@@ -239,7 +251,8 @@ Result Enable(const std::string& exe_path, const std::string& systemctl) {
             if (state.launched && state.exit_code == 0) {
                 result.kind = Kind::Ok;
                 result.detail = "autostart enabled; could not start now (" +
-                                (enable.error.empty() ? enable.output : enable.error) +
+                                OneLine(enable.error.empty() ? enable.output
+                                                             : enable.error) +
                                 ") - it starts with your next graphical session";
                 return result;
             }

@@ -631,8 +631,23 @@ void DictationEngine::StopAndTranscribe(std::int64_t now_ms, bool timeout_fired)
         }
         // W01-2: the command-mode budget comes from EngineSettings (clamped
         // to the schema range 500..60000) instead of the hardcoded 8000.
-        const CommandModeController::Result result =
-            command_->Run(raw, ClampCommandTimeoutMs(settings.command_timeout_ms));
+        // RV-FB N2: the cancel callback lets the controller drop the edit at
+        // the last irreversible step (its own InjectText), while the engine
+        // checkpoint below still owns the status/cleanup on this side.
+        const CommandModeController::Result result = command_->Run(
+            raw, ClampCommandTimeoutMs(settings.command_timeout_ms),
+            [this]() { return cancel_requested_.load(); });
+        // RV-FB N2 (post-fix review): a cancel posted while the command LLM
+        // was editing (Escape / --trigger cancel) must not apply the edit
+        // either - the same post-work checkpoint the transcription path got
+        // in W01-1. ClearCommandMode() restores the user's clipboard, same
+        // as every other command-session exit.
+        if (cancel_requested_.load()) {
+            sink_.OnStatus("cancelled during command, result discarded");
+            ClearCommandMode();
+            FailToIdle(fsm_);
+            return;
+        }
         if (!result.ok) {
             EmitError(result.code, result.error);
             FailToIdle(fsm_);

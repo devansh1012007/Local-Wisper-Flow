@@ -1,5 +1,6 @@
 #include "core/Log.h"
 
+#include <atomic>
 #include <chrono>
 #include <cstdio>
 #include <ctime>
@@ -22,7 +23,10 @@ struct Log::State {
     std::string directory;
     std::string file_path;
     LogLevel level = LogLevel::Info;
-    bool transcript_logging = false;
+    // RV-FB N6 (post-fix review): read by Transcript()/TranscriptLogging()
+    // WITHOUT the state mutex from the engine thread - atomic makes the
+    // unlocked reads defined and tear-free.
+    std::atomic<bool> transcript_logging{false};
     std::size_t max_bytes = 1024 * 1024;
     int max_files = 5;
     bool initialized = false;

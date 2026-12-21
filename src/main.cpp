@@ -67,6 +67,22 @@ namespace {
 
 constexpr std::uint32_t kSampleRate = 16000;
 
+// W03-4 rework (post-fix review, RV-FB N1): the Log singleton's transcript
+// opt-in is the second half of debug_log_transcripts. The engine-side flag
+// alone can never write a transcript (double gate: engine flag + Log
+// opt-in + Debug level), so every surface that builds a ConfigManager must
+// push the setting into Log, or the documented flag stays end-to-end dead.
+void ApplyTranscriptLogSettings(ConfigManager& config) {
+    const bool on = config.Store().GetBool("debug_log_transcripts");
+    lwf::Log::SetTranscriptLogging(on);
+    if (on) {
+        // Transcript lines are written at Debug level (Log::Transcript), so
+        // opting in also lowers the level - the user explicitly asked for
+        // debug transcript logging.
+        lwf::Log::SetLevel(lwf::LogLevel::Debug);
+    }
+}
+
 // Single-slot attention message written by the engine thread and drained by
 // the main loop. Keeps every UI call on the main thread.
 class AttentionBox {
@@ -297,6 +313,7 @@ int main() {
             }
         }
         ConfigManager config(config_path);
+        ApplyTranscriptLogSettings(config);
         for (const std::string& clamped : config.Store().ClampedOnLastLoad()) {
             lwf::Log::Warning(std::string("config value clamped: ") + clamped);
         }
@@ -784,6 +801,23 @@ namespace {
 
 constexpr std::uint32_t kSampleRate = 16000;
 
+// W03-4 rework (post-fix review, RV-FB N1), Linux twin of the helper in the
+// Windows block above: the Log singleton's transcript opt-in is the second
+// half of debug_log_transcripts. The engine-side flag alone can never write
+// a transcript (double gate: engine flag + Log opt-in + Debug level), so
+// every surface that builds a ConfigManager must push the setting into
+// Log, or the documented flag stays end-to-end dead.
+void ApplyTranscriptLogSettings(ConfigManager& config) {
+    const bool on = config.Store().GetBool("debug_log_transcripts");
+    lwf::Log::SetTranscriptLogging(on);
+    if (on) {
+        // Transcript lines are written at Debug level (Log::Transcript), so
+        // opting in also lowers the level - the user explicitly asked for
+        // debug transcript logging.
+        lwf::Log::SetLevel(lwf::LogLevel::Debug);
+    }
+}
+
 // SIGINT/SIGTERM/SIGHUP are converted to flags; everything else stays
 // async-signal-safe.
 volatile std::sig_atomic_t g_quit_requested = 0;
@@ -962,6 +996,7 @@ int RunDaemon() {
     InstallSignalHandlers();
 
     ConfigManager config(ConfigPath(data_dir));
+    ApplyTranscriptLogSettings(config);
     for (const std::string& clamped : config.Store().ClampedOnLastLoad()) {
         lwf::Log::Warning(std::string("config value clamped: ") + clamped);
     }
@@ -1006,9 +1041,10 @@ int RunDaemon() {
         capture_available = false;
         lwf::Log::Error(std::string("audio capture init failed (E-10): ") + e.what() +
                         " - dictation offline until a microphone appears "
-                        "(local-wisper-flow doctor lists devices)");
-        notifier.NotifyError(ErrorCode::MicUnavailable,
-                             "no microphone - dictation offline (E-10)");
+                        "(local-wisper-flow doctor checks the audio hardware)");
+        // RV-FH N3: no toast here - the startup readiness summary below
+        // owns the single user-facing E-10 notification, so a capture failure
+        // does not toast twice.
     }
     IAudioCapture& audio_ref =
         audio != nullptr ? static_cast<IAudioCapture&>(*audio)
@@ -1039,8 +1075,8 @@ int RunDaemon() {
         local_stt ? static_cast<IInferenceProvider&>(*local_stt)
                   : static_cast<IInferenceProvider&>(unavailable_stt);
 #else
-    lwf::Log::Warning("built with LWF_BUILD_FULL=OFF: dictation needs a full build "
-                      "(see docs/UBUNTU_DEPS.md)");
+    lwf::Log::Warning("built with LWF_BUILD_FULL=OFF: dictation and tone "
+                      "feedback need a full build (see docs/UBUNTU_DEPS.md)");
     IInferenceProvider& local_stack = unavailable_stt;
 #endif
 
@@ -1296,18 +1332,17 @@ int RunDaemon() {
                 }
             }
             // Honest scope (FR-16): what a reload does NOT touch. The schema's
-            // hot_apply flag now carries the Linux reload truth (kink 3,
+            // hot_apply flag carries the Linux reload truth (kink 3,
             // 2026-12-19): every restart-only key is hot_apply=false, and the
-            // TUI labels + MarkSaved's restart list read the schema directly
-            // (SettingsMenuModel; the hand-mirrored kLinuxLiveKeys list is
-            // gone). The restart set below matches SettingsStore::Schema(),
-            // with one known drift: FB (2026-12-21) restored
-            // quiet_speech_boost as hot_apply=true (the engine reads it per
-            // decision from its live settings snapshot), but this daemon
-            // block still builds EngineSettings only at startup - a reload
-            // does not push it into the engine. The drift and the two
-            // resolutions (SetSettings-on-reload vs hot_apply=false) are
-            // documented in docs/agent-ops/20261221-postfix-review/fixes/FH.md.
+            // TUI labels + MarkSaved's restart list read the schema directly.
+            // The 2026-12-21 post-fix wave landed the engine-settings keys
+            // (quiet_speech_boost restored with hot_apply=false to match this
+            // restart-only contract; command_timeout_ms / dictionary_fuzzy /
+            // debug_log_transcripts wired at startup and, on Windows, in the
+            // ApplySettings rebuild via engine.SetSettings). A Linux reload
+            // still does not push EngineSettings into the running engine -
+            // that would be the FR-16 follow-up, and the restart list below
+            // states the current truth.
             if (!reload_corrupt) {
                 lwf::Log::Info(
                     "config reloaded (live: hotkey bindings, daemon_toasts, "
@@ -1422,6 +1457,7 @@ int RunInteractive() {
     const std::string data_dir = GetDataDir();
     lwf::Log::Init(data_dir + "/logs");
     ConfigManager config(ConfigPath(data_dir));
+    ApplyTranscriptLogSettings(config);
 
 #ifdef LWF_HAVE_CURSES
     if (::isatty(STDIN_FILENO)) {

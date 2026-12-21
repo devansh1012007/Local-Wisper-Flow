@@ -70,8 +70,9 @@ bool CommandModeController::BeginSelection() {
     return true;
 }
 
-CommandModeController::Result CommandModeController::Run(const std::string& instruction,
-                                                         int timeout_ms) {
+CommandModeController::Result CommandModeController::Run(
+    const std::string& instruction, int timeout_ms,
+    const std::function<bool()>& cancelled) {
     Result result;
 
     if (llm_ == nullptr) {
@@ -140,6 +141,18 @@ CommandModeController::Result CommandModeController::Run(const std::string& inst
         pending_selection_.reset();
         result.code = ErrorCode::LlmFailed;
         result.error = "The model did not return usable edited text";
+        return result;
+    }
+
+    // RV-FB N2 (post-fix review): the injection is the last irreversible
+    // step - a cancel posted while the LLM thread was editing (Escape /
+    // --trigger cancel) must land here, not after the text is in the target
+    // app. Same recovery as every other failure path below.
+    if (cancelled && cancelled()) {
+        capture_.RestoreClipboard();
+        pending_selection_.reset();
+        result.code = ErrorCode::Unknown;
+        result.error = "cancelled during command";
         return result;
     }
 

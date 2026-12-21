@@ -10,6 +10,8 @@
 //   W03-1  hallucination-only transcripts take the empty/no-inject path
 //   W03-4  debug_log_transcripts writes the transcript only when enabled
 //   W03-6  preserve_sentinels knob reaches the cleanup prompt (atomic)
+//   RV-FB N2 (rework)  cancel posted during the command LLM run discards
+//          the edit and restores the clipboard
 //
 // Style follows tests/test_engine.cpp / test_command.cpp / test_log.cpp /
 // test_settings.cpp: doctest, lwf_test fakes, deterministic ProcessOne
@@ -27,6 +29,8 @@
 #include "core/SpokenCommandProcessor.h"
 #include "core/TextPipeline.h"
 #include "core/WhisperText.h"
+
+#include <functional>
 
 #include <doctest/doctest.h>
 
@@ -92,9 +96,15 @@ public:
 class StallLm final : public ILlmProvider {
 public:
     std::atomic<int> calls{0};
+    // RV-FB N2: fired inside Process() so a test can post an engine event
+    // while the command LLM is mid-edit (the W01-1 shape, command path).
+    std::function<void()> on_process;
 
     std::string Process(const std::string&, const std::string&) override {
         calls.fetch_add(1, std::memory_order_relaxed);
+        if (on_process) {
+            on_process();
+        }
         std::this_thread::sleep_for(std::chrono::milliseconds(600));
         return "the edited sentence";
     }
@@ -199,6 +209,28 @@ TEST_CASE("engine command mode uses the command_timeout_ms budget") {
         REQUIRE(h.injector.injected.size() == 1);
         CHECK(h.injector.injected[0] == "the edited sentence");
     }
+}
+
+// ---------------------------------------------------------------------------
+// RV-FB N2 (post-fix review rework): cancel during the command LLM run
+// ---------------------------------------------------------------------------
+
+TEST_CASE("a cancel posted during the command LLM run discards the edit") {
+    // The command-mode sibling of the W01-1 transcription checkpoint: the
+    // cancel is posted from INSIDE the stalled command LLM (the same shape
+    // as h.stt.on_transcribe), so it lands while the worker is busy and
+    // pre-fix queued behind it - the edit was applied anyway.
+    CommandHarness h{EngineSettings{}};
+    h.command_llm.on_process = [&]() {
+        h.engine->PostEvent(EngineEventType::Cancel);
+    };
+    h.Run();
+
+    CHECK(h.fsm.GetCurrentState() == State::IDLE);
+    CHECK(h.command_llm.calls.load() == 1);  // the LLM edit ran...
+    CHECK(h.injector.injected.empty());      // ...but nothing was applied
+    CHECK(HasStatus(h.sink.statuses, "cancelled during command"));
+    CHECK(h.selection.restore_count >= 1);  // the user's clipboard is back
 }
 
 // ---------------------------------------------------------------------------

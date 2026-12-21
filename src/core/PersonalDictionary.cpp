@@ -173,8 +173,13 @@ bool PersonalDictionary::Load(const std::string& path) {
                     }
                 }
             }
-        } else if (json.contains("words") || json.contains("replacements")) {
-            // Legacy map shape.
+        } else if (!json.contains("schema_version") &&
+                   (json.contains("words") || json.contains("replacements"))) {
+            // Legacy map shape. RV-FC N1 (post-fix review): only files with
+            // NO schema_version key may take the legacy branch - a file that
+            // declares a schema_version we do not support (1, 3, corrupt
+            // hybrid) must get DictionaryStore's verdict (unsupported ->
+            // quarantine below), not a silent legacy load.
             if (json.contains("words") && json["words"].is_array()) {
                 for (const auto& element : json["words"]) {
                     if (element.is_string()) {

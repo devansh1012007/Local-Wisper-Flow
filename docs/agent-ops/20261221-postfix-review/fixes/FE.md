@@ -246,8 +246,9 @@ plain preview with no highlighted row / "> " marker; after Enter, the cursor app
   escape-sequence wait; the ESC byte is returned by the following getch, so worst case a
   lone Esc resolves on the next key rather than instantly. Default (25 ms) is unaffected.
 - W06-2: `kLabelCols = 22` means the two longest labels ("Spoken Commands Aggressive",
-  "Streaming Min Segment Ms") display ellipsized at exactly 80 columns (full text on wider
-  terminals); the alternative was a yet narrower value column. Every value fits the schema
+  "Streaming Min Segment Ms") display ellipsized at every width - the label column is
+  fixed at 22 columns, so wider terminals gain value room only; the alternative was a
+  yet narrower value column. Every value fits the schema
   ranges shown (largest realistic value strings ellipsize safely).
 - Local verification tooling (a 1-file ncurses API stub and a scratch row-arithmetic
   harness) lives outside the repo in `/home/z/fe-ncurses-stub` and `/home/z/fe-scratch`;

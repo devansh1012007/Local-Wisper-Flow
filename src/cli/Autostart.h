@@ -9,16 +9,16 @@
 // written so it activates with the next graphical session.
 //
 // Exit-code contract (the dispatcher maps Kind to the process exit code:
-// Ok -> 0, Error -> 1, NotSupported -> 0 as of the 2026-12-21 review):
+// Ok -> 0, everything else -> 1 as of the 2026-12-21 review):
 // - enable succeeded (started now or not): Ok / exit 0. A failed --now is
 //   reported inside the Ok detail ("could not start now - it starts with
 //   your next graphical session"): enabling was the user's ask.
 // - enabling failed: Error / exit 1, detail prefixed with the failing
 //   command.
-// - systemctl missing / user manager unreachable: NotSupported - the unit
-//   file was written and will activate with the next graphical session;
-//   see fixes/FA.md for the dispatcher-side change that maps this to a
-//   distinct nonzero exit code.
+// - systemctl missing / user manager unreachable: NotSupported / exit 1 -
+//   the unit file was written and will activate with the next graphical
+//   session; the detail names the missing prerequisite (fixes/FA.md + the
+//   7c679ff dispatcher change).
 
 #include <string>
 #include <sys/stat.h>

@@ -61,7 +61,8 @@ Only run installers downloaded from this repository's GitHub Releases page.
 
 ## Update channel trust
 
-The in-app update check (Settings > General > Check for updates) reads
+The in-app update check (parked with the Windows GUI, KINK-10; no automatic
+check exists) reads
 `latest.json` from this repository's newest GitHub Release over HTTPS (no
 release publishes `latest.json` while the Windows packaging is parked,
 KINK-10 — until then the check just reports that it cannot fetch a manifest).

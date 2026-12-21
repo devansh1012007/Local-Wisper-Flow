@@ -28,8 +28,9 @@ is redacted before it is stored or shown.
 ## Network traffic summary
 
 With every cloud option off, the app performs no network requests at all -
-except one: an explicit, user-initiated "Check for updates" (Settings >
-General; no automatic check exists). That check fetches a small version
+except one: an explicit, user-initiated "Check for updates" (no automatic
+check exists; the in-app surface is parked with the Windows GUI, KINK-10).
+That check fetches a small version
 file from GitHub; it sends no identifying information and downloads nothing
 by itself. The model download (first run or Settings > Models) fetches the
 weights you choose, verifies them against pinned SHA-256 hashes, and is also

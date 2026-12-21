@@ -59,8 +59,9 @@ written to any file, log, or error message. Do not put it in `config.json`.
    per-clip transcripts are joined with a single space), encodes each clip
    to an in-memory WAV (`WavEncoder`, 16-bit PCM mono), and builds the
    multipart body from `GnaniContract.h` (`MultipartBuilder`, `GnaniRequest`).
-4. `WindowsHttpClient` (`src/stt/cloud/WindowsHttpClient.*`, the only file
-   allowed to touch WinHTTP) performs the HTTPS POST and returns
+4. `WindowsHttpClient` (`src/stt/cloud/WindowsHttpClient.*`, one of the two
+   WinHTTP transports allowed by the privacy gate - the other is
+   `src/os/WindowsDownloader.*`) performs the HTTPS POST and returns
    status/headers/body.
 5. `GnaniResponse` parses success and the three documented error body shapes
    and classifies them into `SttErrorCategory`; the provider aborts remaining
