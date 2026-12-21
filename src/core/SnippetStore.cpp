@@ -1,10 +1,12 @@
 #include "core/SnippetStore.h"
+#include "core/DictionaryStore.h"  // W02-7: lwf::IsWordChar, the shared boundary rule
 #include "core/Log.h"
 
 #include <nlohmann/json.hpp>
 
 #include <algorithm>
 #include <cctype>
+#include <filesystem>
 #include <fstream>
 
 namespace {
@@ -32,10 +34,10 @@ std::string TrimCopy(const std::string& text) {
     return text.substr(begin, end - begin + 1);
 }
 
-bool IsWordChar(char c) {
-    return std::isalnum(static_cast<unsigned char>(c)) != 0 ||
-           static_cast<unsigned char>(c) >= 0x80;
-}
+// W02-7: the old local rule here (byte >= 0x80 counts as a word character)
+// blocked triggers adjacent to CJK/emoji text and disagreed with the
+// dictionary matchers; the shared lwf::IsWordChar in DictionaryStore.h now
+// provides ONE rule for every whole-word matcher.
 
 std::size_t WholeWordFind(const std::string& lowered_text, const std::string& lowered_trigger,
                           std::size_t from) {
@@ -46,14 +48,32 @@ std::size_t WholeWordFind(const std::string& lowered_text, const std::string& lo
             return std::string::npos;
         }
         const bool left_ok =
-            pos == 0 || !IsWordChar(lowered_text[pos - 1]);
+            pos == 0 || !lwf::IsWordChar(lowered_text[pos - 1]);
         const std::size_t after = pos + lowered_trigger.size();
         const bool right_ok =
-            after >= lowered_text.size() || !IsWordChar(lowered_text[after]);
+            after >= lowered_text.size() || !lwf::IsWordChar(lowered_text[after]);
         if (left_ok && right_ok) {
             return pos;
         }
         ++pos;
+    }
+}
+
+// W02-3: quarantine a corrupt/unreadable snippets.json under the repo-wide
+// "<name>.bad" convention - a mirror of MoveToBad in DictionaryStore.cpp
+// (kept local so each store owns its diagnostics; naming and retry logic
+// identical).
+void MoveToBad(const std::string& path) {
+    std::error_code ec;
+    std::filesystem::rename(path, path + ".bad", ec);
+    if (ec) {
+        std::error_code remove_ec;
+        std::filesystem::remove(path + ".bad", remove_ec);
+        ec.clear();
+        std::filesystem::rename(path, path + ".bad", ec);
+    }
+    if (ec) {
+        lwf::Log::Warning("snippets: could not rename corrupt file to .bad: " + ec.message());
     }
 }
 
@@ -79,14 +99,29 @@ bool SnippetStore::Load(const std::string& path) {
     if (!file.is_open()) {
         return false;
     }
+    // W02-3: the corrupt-file contract the sibling stores already follow
+    // (DictionaryStore.cpp) - quarantine to <name>.bad, warn, start empty.
+    // The old silent `return false` meant a corrupt snippets.json silently
+    // disabled snippet expansion and was re-parsed (and re-failed) on every
+    // daemon restart.
+    const auto fail_quarantined = [&](const char* reason) {
+        file.close();
+        MoveToBad(path);
+        warnings_.clear();
+        warnings_.push_back(std::string(reason) + " renamed to .bad: " + path);
+        lwf::Log::Warning("snippets: " + warnings_.back());
+        entries_.clear();
+        loaded_ = false;
+        return false;
+    };
     nlohmann::json json;
     try {
         file >> json;
     } catch (const nlohmann::json::exception&) {
-        return false;
+        return fail_quarantined("corrupt file");
     }
     if (!json.is_array()) {
-        return false;
+        return fail_quarantined("unsupported file");
     }
 
     std::vector<Entry> entries;
