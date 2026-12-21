@@ -13,6 +13,7 @@
 #include <X11/XKBlib.h>
 #include <X11/Xlib.h>
 #include <X11/keysym.h>
+#include <X11/extensions/XKB.h>  // XkbUseCoreKbd (W04-2)
 #include <X11/extensions/XTest.h>
 #endif
 
@@ -88,6 +89,32 @@ lwf::process::Command ClipboardCopyCommand(const std::string& tool) {
         command.args = {"--clipboard", "--input"};
     }
     return command;
+}
+
+// W04-2 (post-fix review): with CapsLock locked, the server delivers a
+// plain letter as its uppercase and a Shift+letter as its lowercase
+// (XKB's ALPHABETIC interpretation on stock layouts - verified against a
+// live X server: state 0x0002/0x0003 on the h key yield H/h). The typed
+// path therefore plans the case-INVERTED letter: planning 'H' taps
+// Shift+h, which the locked CapsLock renders as 'h' in the target app.
+// ASCII and Latin-1 case pairs only; everything else has no case to
+// invert and passes through untouched (x D7/xF7 are signs, xDF has no
+// uppercase in Latin-1, xFF pairs outside it).
+// [[maybe_unused]]: only called from the LWF_HAVE_XTST injection path.
+[[maybe_unused]] std::uint32_t InvertCaseForCapsLock(std::uint32_t codepoint) {
+    if (codepoint >= 'A' && codepoint <= 'Z') {
+        return codepoint + 0x20;
+    }
+    if (codepoint >= 'a' && codepoint <= 'z') {
+        return codepoint - 0x20;
+    }
+    if ((codepoint >= 0xC0 && codepoint <= 0xD6) || (codepoint >= 0xD8 && codepoint <= 0xDE)) {
+        return codepoint + 0x20;
+    }
+    if ((codepoint >= 0xE0 && codepoint <= 0xF6) || (codepoint >= 0xF8 && codepoint <= 0xFE)) {
+        return codepoint - 0x20;
+    }
+    return codepoint;
 }
 
 }  // namespace
@@ -209,10 +236,46 @@ bool LinuxTextInjector::InjectViaTyping(const std::string& text) {
     if (display == nullptr) {
         return false;
     }
+
+    // W04-2 (post-fix review): the typed path is only safe when the server
+    // delivers the plan's keycodes the way the plan was built. The plan
+    // below resolves each keysym against GROUP 0 levels
+    // (XkbKeycodeToKeysym(display, keycode, 0, ...)), but the server
+    // translates synthetic keycodes with the CURRENTLY LOCKED group and
+    // the focused app translates them the same way: with a second layout
+    // group active (e.g. Russian), every Latin keysym still resolves
+    // (XKeysymToKeycode searches the flattened core map over ALL groups),
+    // the group-0 verification still passes - and the app receives the
+    // group-1 glyph. Silent garbage. Read the live XKB state once per
+    // injection (one round trip; the state is server-global, so this
+    // display sees what any other client locked):
+    //   - group != 0: the typed plan cannot be trusted; fall back to the
+    //     clipboard path, which pastes the exact text (layout-independent);
+    //   - CapsLock locked (LockMask): every Shift+letter step comes out
+    //     case-inverted, so cased letters are inverted before planning.
+    // The fast typed path stays for the common case: group 0, no CapsLock
+    // (or CapsLock compensated by InvertCaseForCapsLock).
+    XkbStateRec xkb_state{};
+    if (XkbGetState(display, XkbUseCoreKbd, &xkb_state) != Success) {
+        // No XKB (or the query failed): cannot verify the group; the
+        // clipboard path is the honest fallback rather than typing blind.
+        lwf::Log::Debug("xkb state unavailable; using the clipboard path");
+        return false;
+    }
+    if (xkb_state.group != 0) {
+        lwf::Log::Info("active keyboard group is not the base group; using the "
+                      "clipboard path so the injected text is layout-independent");
+        return false;
+    }
+    const bool caps_lock = (xkb_state.locked_mods & LockMask) != 0;
+
     std::vector<std::pair<KeyCode, unsigned int>> plan;
     std::size_t index = 0;
     while (index < text.size()) {
-        const std::uint32_t codepoint = DecodeUtf8(text, index);
+        std::uint32_t codepoint = DecodeUtf8(text, index);
+        if (caps_lock) {
+            codepoint = InvertCaseForCapsLock(codepoint);
+        }
         const std::uint32_t keysym = CharToKeysym(codepoint);
         if (keysym == 0) {
             return false;  // control characters: fall back to clipboard

@@ -45,19 +45,52 @@ namespace {
 using lwf::linuxkeys::KeysymToCoreVk;
 
 struct X11ErrorState {
-    bool bad_access = false;  // another client already grabbed the key
-    bool bad_value = false;   // keysym has no keycode on this layout
+    // W04-3: atomic so the recorded bits are race-free even if an error ever
+    // arrives on a display this listener does not own (it is delegated and
+    // never recorded, but the flags stay TSan-clean regardless).
+    std::atomic<bool> bad_access{false};  // another client already grabbed the key
+    std::atomic<bool> bad_value{false};   // the server rejected the grab request
+
+    void Reset() {
+        bad_access.store(false);
+        bad_value.store(false);
+    }
 };
 
 X11ErrorState g_grab_errors;
+Display* g_grab_display = nullptr;
+int (*g_grab_previous_handler)(Display*, XErrorEvent*) = nullptr;
 
-int GrabErrorHandler(Display*, XErrorEvent* event) {
-    if (event->error_code == BadAccess) {
-        g_grab_errors.bad_access = true;
-    } else {
-        g_grab_errors.bad_value = true;
+// W04-3 (post-fix review): XSetErrorHandler is PROCESS-global, not
+// per-display, and while the grab burst runs, errors from the OTHER X
+// connections (the injector's typing display, the FR-09 probe's per-call
+// display - both engine-thread owned) used to be misfiled here as grab
+// failures, racing the flags from that thread and logging misleading
+// startup/re-grab warnings. The handler now:
+//   - records only errors on THIS listener's worker-owned display (errors
+//     on that display are dispatched on this worker thread during its own
+//     XSync, so the flags have no cross-thread writer left);
+//   - swallows only the two grab-request outcomes: BadAccess (the chord is
+//     already owned by another client) and BadValue (the server rejected
+//     the grab request itself);
+//   - delegates everything else to the handler installed before the trap
+//     (chained via XSetErrorHandler's return value), so the probe's own
+//     recorder (W04-1, os/ActiveWindow.cpp) still sees its errors when
+//     the traps overlap. A null previous handler means the Xlib default
+//     was installed; swallowing matches what a trap is for - never
+//     exit(1) for another connection's transient error.
+int GrabErrorHandler(Display* display, XErrorEvent* event) {
+    const bool grab_related =
+        event->error_code == BadAccess || event->error_code == BadValue;
+    if (display == g_grab_display && grab_related) {
+        if (event->error_code == BadAccess) {
+            g_grab_errors.bad_access.store(true);
+        } else {
+            g_grab_errors.bad_value.store(true);
+        }
+        return 0;
     }
-    return 0;
+    return g_grab_previous_handler != nullptr ? g_grab_previous_handler(display, event) : 0;
 }
 
 std::int64_t NowMs() {
@@ -206,13 +239,9 @@ struct LinuxHotkeyListener::Impl {
     // other chord participants from the state-mask delta between events.
     X11ModifierStateTracker synthesis;
 
-    // P0-3 (audit C2): worker-side repeat defense. detectable_autorepeat is
-    // the primary fix (the server stops synthesizing fake releases); the
-    // keycode-keyed filter is the fallback for servers without support and
-    // stays inactive while the server guarantee holds, so real fast taps
-    // (<50ms) are never eaten.
-    bool detectable_autorepeat = false;
-    X11AutoRepeatFilter repeat_filter;
+    // (W04-4 removed the worker-side repeat filter members: the fallback
+    // that applied them dropped the REAL release after a repeat streak;
+    // HandlePendingEvents now honors every release - see the event path.)
 
     Display* display = nullptr;  // worker-owned after Start()
     Window root = 0;
@@ -385,16 +414,19 @@ void LinuxHotkeyListener::RunLoop() {
     // P0-3 (audit C2): ask the server to stop synthesizing fake
     // KeyRelease/KeyPress pairs while a grabbed key is held, so a hold ends
     // only on the real release. Check and log the return: False means the
-    // server has no detectable auto-repeat and the 50ms release filter below
-    // carries the defense.
+    // server has no detectable auto-repeat. W04-4 (post-fix review): there
+    // is no release filter anymore - the 50ms heuristic dropped the REAL
+    // release after a repeat streak (every repeat press refreshed the
+    // window) and hung hold-to-talk on the recording cap. On such servers
+    // every release is honored as real (HandlePendingEvents): the residual
+    // is an early-ended dictation, never a stuck one.
     if (XkbSetDetectableAutoRepeat(display, True, nullptr) == True) {
-        impl_->detectable_autorepeat = true;
         lwf::Log::Info("x11 hotkey: detectable auto-repeat enabled (held keys emit no "
                        "synthetic releases)");
     } else {
-        impl_->detectable_autorepeat = false;
         lwf::Log::Warning("x11 hotkey: server has no detectable auto-repeat; "
-                          "falling back to the 50ms synthetic-release filter");
+                          "releases are always honored (a synthetic repeat release "
+                          "may end a hold early; the user re-holds)");
     }
 
     // Grab phase: a non-fatal error handler records BadAccess (key owned by
@@ -402,8 +434,13 @@ void LinuxHotkeyListener::RunLoop() {
     // (keysym without keycode on this layout — chord stays inactive).
     // P1-2 (audit H2, D-6): the cancel binding is excluded while idle
     // (cancel_armed starts false; the engine arms it when recording).
-    g_grab_errors = X11ErrorState{};
-    int (*previous_handler)(Display*, XErrorEvent*) = XSetErrorHandler(&GrabErrorHandler);
+    // W04-3: the trap is installed for the XGrabKey burst only and the
+    // previous handler is restored right after the XSync flush, so no
+    // error from later calls (or other connections' traps) can be
+    // swallowed by GrabErrorHandler outside this window.
+    g_grab_errors.Reset();
+    g_grab_display = display;
+    g_grab_previous_handler = XSetErrorHandler(&GrabErrorHandler);
     const std::vector<HotkeyGrab> grabs =
         ComputeGrabs(display, impl_->bindings, impl_->cancel_armed.load());
     for (const HotkeyGrab& grab : grabs) {
@@ -411,7 +448,7 @@ void LinuxHotkeyListener::RunLoop() {
                  GrabModeAsync);
     }
     XSync(display, False);
-    XSetErrorHandler(previous_handler);
+    XSetErrorHandler(g_grab_previous_handler);
 
     if (g_grab_errors.bad_access) {
         for (const HotkeyGrab& grab : grabs) {
@@ -471,14 +508,15 @@ void LinuxHotkeyListener::RunLoop() {
             for (const HotkeyGrab& grab : impl_->grabs) {
                 XUngrabKey(display, grab.keycode, grab.modifiers, impl_->root);
             }
-            g_grab_errors = X11ErrorState{};
-            int (*previous)(Display*, XErrorEvent*) = XSetErrorHandler(&GrabErrorHandler);
+            g_grab_errors.Reset();
+            g_grab_display = display;
+            g_grab_previous_handler = XSetErrorHandler(&GrabErrorHandler);
             for (const HotkeyGrab& grab : fresh_grabs) {
                 XGrabKey(display, grab.keycode, grab.modifiers, impl_->root, False,
                          GrabModeAsync, GrabModeAsync);
             }
             XSync(display, False);
-            XSetErrorHandler(previous);
+            XSetErrorHandler(g_grab_previous_handler);
             impl_->grabs = fresh_grabs;
             if (g_grab_errors.bad_access) {
                 lwf::Log::Error("hotkey re-grab hit BadAccess; a chord is owned by "
@@ -593,17 +631,17 @@ void LinuxHotkeyListener::HandlePendingEvents(void* display_ptr) {
             HandleLearnEvent(display, &event, keysym);
             continue;
         }
-        // P0-3 (audit C2): keycode-keyed synthetic-release filter, active
-        // only when the server could not enable detectable auto-repeat (a
-        // detectable server already suppresses fake releases; running the
-        // filter there would eat real sub-50ms taps). The filter decides on
-        // the event's own key only: a fake release reports the held state,
-        // so no modifier delta is lost by dropping the whole event.
-        if (!impl_->detectable_autorepeat &&
-            impl_->repeat_filter.ShouldDrop(event.xkey.keycode,
-                                            event.type == KeyPress, NowMs())) {
-            continue;  // synthetic auto-repeat release: drop it
-        }
+        // W04-4 (post-fix review): every KeyRelease is honored as the real
+        // one. The old no-detectable-autorepeat fallback dropped releases
+        // arriving <50ms after the same keycode's last press, but each
+        // repeat press refreshed that window - after a key was held through
+        // one repeat interval the FINAL genuine release was dropped too,
+        // and hold-to-talk recorded to the 30s cap / the 35s stuck-key
+        // guard on exactly the servers the fallback existed for. A
+        // synthetic early release now just ends that dictation early (the
+        // user re-holds); a dropped release could hang the capture.
+        // P0-3 remains the primary fix: XkbSetDetectableAutoRepeat above
+        // makes fake releases never happen at all on every stock server.
 
         // P1-1 (audit H1, +UP-N1/N16): X11 delivered only this key's events;
         // synthesize the other chord participants from the state-mask delta

@@ -109,6 +109,47 @@ long ParseRealUidFromProcStatus(const std::string& proc_status) {
 
 namespace {
 
+// W04-1 (post-fix review): the FR-09 focus probe runs once per dictation,
+// and the window XID it reads from _NET_ACTIVE_WINDOW (or the
+// XGetInputFocus reply) can be destroyed before the _NET_WM_PID read
+// below names it. Xlib reports that BadWindow asynchronously through the
+// PROCESS-WIDE error handler, and the default handler prints to stderr and
+// calls exit(1) - killing the daemon mid-dictation. This is the same shape
+// as the listener's grab-scoped trap (LinuxHotkeyListener.cpp): record
+// and continue for the probe's own connection, delegate everything else to
+// the handler installed before us so overlapping traps keep their own
+// errors (the W04-3 chained handler does the same in the other direction).
+// The engine thread is this probe's only caller, so the state below has a
+// single writer at a time.
+struct ProbeErrorState {
+    bool bad_window = false;  // the focused XID died mid-probe
+    bool other = false;       // anything else the probe triggered
+};
+ProbeErrorState g_probe_errors;
+Display* g_probe_display = nullptr;
+int (*g_probe_previous_handler)(Display*, XErrorEvent*) = nullptr;
+
+int ProbeErrorHandler(Display* display, XErrorEvent* event) {
+    if (display != g_probe_display) {
+        // Not ours: an error from another connection (the listener's grab
+        // burst on its worker thread, the injector's typing display)
+        // arrived while this trap was the globally installed handler.
+        // Hand it to the previous handler so its owner still sees it; a
+        // null previous means the Xlib default was installed, and
+        // swallowing matches what a trap is for (never exit the daemon for
+        // another connection's transient error).
+        return g_probe_previous_handler != nullptr
+                   ? g_probe_previous_handler(display, event)
+                   : 0;
+    }
+    if (event->error_code == BadWindow) {
+        g_probe_errors.bad_window = true;
+    } else {
+        g_probe_errors.other = true;
+    }
+    return 0;
+}
+
 // Reads the first 32-bit item of a window property (AnyPropertyType so both
 // WINDOW-typed _NET_ACTIVE_WINDOW and CARDINAL-typed _NET_WM_PID work).
 bool ReadFirstPropertyItem32(Display* display, Window window, Atom atom, long* value) {
@@ -158,6 +199,22 @@ FocusedWindowOwner ResolveFocusedWindowOwner() {
         return FocusedWindowOwner::Unknown;
     }
 
+    // W04-1: trap errors for the whole probe. Every XID below names a
+    // window this process does not own and cannot keep alive:
+    // _NET_ACTIVE_WINDOW can hold a dead window (the WM updates it
+    // asynchronously; an app that gained focus and died moments before the
+    // dictation ended leaves a stale XID in the property), and the
+    // XGetInputFocus fallback can report a window destroyed after its
+    // reply. A BadWindow then reaches the error handler asynchronously,
+    // and Xlib's default handler would exit(1) the daemon. A recorded
+    // error means "ownership unresolvable" - the documented best-effort
+    // outcome below (Unknown) - never a process exit. XSync flushes the
+    // trap before the previous handler is restored, mirroring the
+    // listener's grab-scoped pattern (LinuxHotkeyListener.cpp).
+    g_probe_errors = ProbeErrorState{};
+    g_probe_display = display;
+    g_probe_previous_handler = XSetErrorHandler(&ProbeErrorHandler);
+
     Window focused = None;
     const Atom net_active_window = XInternAtom(display, "_NET_ACTIVE_WINDOW", False);
     long value = 0;
@@ -186,7 +243,17 @@ FocusedWindowOwner ResolveFocusedWindowOwner() {
             pid = value;
         }
     }
+    XSync(display, False);
+    XSetErrorHandler(g_probe_previous_handler);
     XCloseDisplay(display);
+
+    if (g_probe_errors.bad_window || g_probe_errors.other) {
+        // W04-1: the focused window died mid-probe (or the probe hit another
+        // recoverable error): ownership is unresolvable, and Unknown is
+        // exactly the best-effort answer the callers expect - injection
+        // proceeds, the daemon lives on.
+        return FocusedWindowOwner::Unknown;
+    }
 
     if (pid <= 0) {
         return FocusedWindowOwner::Unknown;  // no _NET_WM_PID: best effort

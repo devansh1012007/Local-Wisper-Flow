@@ -302,9 +302,19 @@ std::optional<std::uint32_t> ParseKeysymName(const std::string& text_in) {
     }
     if (text.size() >= 2 && text[0] == 'f' &&
         text.find_first_not_of("0123456789", 1) == std::string::npos) {
-        const int index = std::stoi(text.substr(1));
-        if (index >= 1 && index <= 24) {
-            return XK_F1 + static_cast<std::uint32_t>(index - 1);
+        // W04-5 (post-fix review): std::stoi throws std::out_of_range for a
+        // digit run that overflows int ("f999999999999999999999"); the
+        // documented contract ("nullopt when not understood") and the 0x
+        // branch below both promise a return instead of an exception. Wrap
+        // it like the 0x branch so a user-pasted F-key name can never crash
+        // a future caller (the TUI hotkey editor seam this parser is for).
+        try {
+            const int index = std::stoi(text.substr(1));
+            if (index >= 1 && index <= 24) {
+                return XK_F1 + static_cast<std::uint32_t>(index - 1);
+            }
+        } catch (const std::exception&) {
+            // out_of_range (overflowed int): not an F-key
         }
         return std::nullopt;
     }

@@ -34,11 +34,19 @@
 // release) one repeat interval (~25ms) after each repeat KeyPress; the fake
 // release ended hold-to-talk and the paired repeat press toggled hands-free
 // inside the double-tap window. The primary fix is
-// XkbSetDetectableAutoRepeat (server suppresses fake releases); this filter
-// is the defense in depth for servers without that support: a KeyRelease
-// arriving less than kFakeReleaseWindowMs after the same keycode's KeyPress
-// is treated as a repeat's fake release and dropped. Header-only and
-// portable so the core test suite drives it directly.
+// XkbSetDetectableAutoRepeat (server suppresses fake releases).
+//
+// W04-4 (post-fix review): the daemon no longer APPLIES this filter on its
+// event path. Each repeat press refreshed the drop window, so once a key
+// was held through one repeat interval the final GENUINE release landed
+// inside the window too and was dropped - hold-to-talk then recorded to the
+// 30s cap on exactly the servers without detectable auto-repeat that this
+// filter was the defense for. LinuxHotkeyListener::HandlePendingEvents now
+// honors every KeyRelease as real: a spurious early release merely ends
+// that dictation (the user re-holds), while a dropped release hangs the
+// capture. The class stays as the pinned pure seam of the classic 50ms
+// heuristic (tests/test_hotkey.cpp) so the trade-off stays documented and
+// testable.
 class X11AutoRepeatFilter {
 public:
     // Real releases follow presses by human timescales (>=50ms even for

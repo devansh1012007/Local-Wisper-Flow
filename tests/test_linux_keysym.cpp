@@ -140,6 +140,10 @@ TEST_CASE("keysym display and parse are inverse for named keys") {
     CHECK(ParseKeysymName("f10") == XK_F1 + 9);
     CHECK(ParseKeysymName("f24") == XK_F1 + 23);
     CHECK_FALSE(ParseKeysymName("f25").has_value());
+    // W04-5 (post-fix review): the f<number> branch must never throw - a
+    // digit run that overflows int is nullopt like every other unparsed
+    // name (contract: "nullopt when not understood").
+    CHECK_FALSE(ParseKeysymName("f999999999999999999999").has_value());
     CHECK_FALSE(ParseKeysymName("nonsense").has_value());
     CHECK(ParseKeysymName("0xffe9") == XK_Alt_L);
     CHECK_FALSE(ParseKeysymName("").has_value());
