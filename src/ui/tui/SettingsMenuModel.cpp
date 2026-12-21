@@ -3,7 +3,9 @@
 #include "os/LinuxKeysym.h"
 
 #include <algorithm>
+#include <cmath>
 #include <cstdio>
+#include <cstring>
 #include <fstream>
 
 namespace {
@@ -16,7 +18,8 @@ namespace {
 
 // Curated grouping of the schema (plan C07: "TUI lists/persists every
 // editable config key"). Keys not listed anywhere land in "Advanced", and a
-// unit test proves group coverage == full schema coverage.
+// unit test proves group coverage == full schema coverage minus the
+// reserved, not-wired keys filtered out below (R17-3).
 const struct {
     const char* group;
     std::vector<const char*> keys;
@@ -38,10 +41,38 @@ const struct {
       "snippet_mode", "command_timeout_ms"}},
     {"History & privacy",
      {"history_enabled", "keep_raw_in_history", "history_max_entries", "history_max_age_days",
-      "debug_log_transcripts", "use_remote", "remote_endpoint"}},
+      "debug_log_transcripts"}},
     {"Linux daemon",
      {"daemon_toasts"}},
 };
+
+// R17-3 (plan D-3, 2026-12-21): use_remote/remote_endpoint are reserved,
+// not wired - the remote gRPC provider is not instantiated anywhere in the
+// daemon (feature deferred), so the menu must not offer them as editable
+// settings. The schema entries stay in SettingsStore for the future wiring.
+bool IsReservedUnwiredKey(const std::string& key) {
+    return key == "use_remote" || key == "remote_endpoint";
+}
+
+// W06-9 (post-fix wave 2026-12-21): Windows-GUI-only keys. reduce_motion /
+// mini_x / mini_y drive the Windows mini badge (MainWindow) and first_run is
+// the Windows wizard flag; nothing in the Linux daemon, CLI or TUI reads
+// them, yet the "Advanced" catch-all listed them with a false [restart]
+// label - a promise that a daemon restart applies them, which never happens
+// on this platform. Hidden from the Linux menu like the R17-3 keys; the
+// SHARED SCHEMA STAYS UNTOUCHED (the Windows GUI keeps its entries, and
+// this predicate is the model's own platform annotation). hotkey_code is
+// deliberately NOT here: it is the cross-platform legacy fallback when
+// hotkey_ptt is empty (HotkeyBinding.cpp), so it stays editable.
+bool IsWindowsOnlyKey(const std::string& key) {
+    return key == "reduce_motion" || key == "mini_x" || key == "mini_y" ||
+           key == "first_run";
+}
+
+// The Linux menu never offers either class of key.
+bool IsHiddenFromLinuxMenu(const std::string& key) {
+    return IsReservedUnwiredKey(key) || IsWindowsOnlyKey(key);
+}
 
 std::string HumanizeKey(const std::string& key) {
     std::string label;
@@ -90,8 +121,18 @@ void SettingsMenuModel::BuildGroups() {
         GroupDef def;
         def.name = spec.group;
         for (const char* key : spec.keys) {
+            if (IsHiddenFromLinuxMenu(key)) {
+                continue;  // reserved/unwired (R17-3) or Windows-only (W06-9)
+            }
             for (std::size_t i = 0; i < schema.size(); ++i) {
-                if (schema[i].key == key && !claimed[i]) {
+                // FR-1 (wave 4, 2026-12-21): both sides are const char*
+                // literals from different translation units (the schema in
+                // SettingsStore.cpp vs kGroupSpecs above), so pointer ==
+                // only matches when the linker pools identical literals
+                // (.rodata.str1.1 merging in Release); at -O0 nothing
+                // matched and every key fell into "Advanced". Content
+                // compare so every build groups the menu the same way.
+                if (std::strcmp(schema[i].key, key) == 0 && !claimed[i]) {
                     claimed[i] = true;
                     def.keys.push_back(key);
                 }
@@ -104,7 +145,7 @@ void SettingsMenuModel::BuildGroups() {
     GroupDef advanced;
     advanced.name = "Advanced";
     for (std::size_t i = 0; i < schema.size(); ++i) {
-        if (!claimed[i]) {
+        if (!claimed[i] && !IsHiddenFromLinuxMenu(schema[i].key)) {
             advanced.keys.push_back(schema[i].key);
         }
     }
@@ -231,7 +272,18 @@ std::optional<std::string> SettingsMenuModel::CommitEditor() {
     try {
         switch (entry->type) {
             case SettingsStore::Type::Int: {
-                const long long parsed = std::stoll(editor_draft_);
+                // W06-3: full-consumption parse. stoll ignores anything
+                // after the number, so "60000xyz" used to commit as 60000
+                // with a plain "set" status - a mid-edit typo silently
+                // became a different value. The pos out-parameter reports
+                // how much was consumed; anything short of the whole draft
+                // is the same invalid-value error as unparsable text, and
+                // the draft stays open.
+                std::size_t parsed_len = 0;
+                const long long parsed = std::stoll(editor_draft_, &parsed_len);
+                if (parsed_len != editor_draft_.size()) {
+                    return std::string("invalid value for " + std::string(entry->key));
+                }
                 const long long min = static_cast<long long>(entry->min_value);
                 const long long max = static_cast<long long>(entry->max_value);
                 const long long clamped = std::clamp(parsed, min, max);
@@ -245,10 +297,34 @@ std::optional<std::string> SettingsMenuModel::CommitEditor() {
                 break;
             }
             case SettingsStore::Type::Double: {
-                const double parsed = std::stod(editor_draft_);
+                // W06-3: same full-consumption rule for doubles ("0.8junk"
+                // must not commit as 0.8).
+                std::size_t parsed_len = 0;
+                const double parsed = std::stod(editor_draft_, &parsed_len);
+                if (parsed_len != editor_draft_.size()) {
+                    return std::string("invalid value for " + std::string(entry->key));
+                }
+                // R09-1: stod happily parses "nan"/"inf" and
+                // std::clamp(NaN) is NaN - SetNumber's range guard misses
+                // it, config.json gets a JSON null, and the next load
+                // silently reverts to the default. Non-finite input is an
+                // invalid value, same as unparsable text (draft untouched).
+                if (!std::isfinite(parsed)) {
+                    return std::string("invalid value for " + std::string(entry->key));
+                }
                 const double clamped = std::clamp(parsed, entry->min_value, entry->max_value);
                 store_.SetDouble(entry->key, clamped);
-                status_ = std::string(entry->key) + " set";
+                if (clamped != parsed) {
+                    // W06-6: identical reporting to the Int branch - a
+                    // silent clamp (5 -> 1.0 for vad_threshold) used to
+                    // show a plain "set", hiding that the value changed.
+                    char range[64];
+                    std::snprintf(range, sizeof(range), "clamped to [%.3f, %.3f]",
+                                  entry->min_value, entry->max_value);
+                    status_ = range;
+                } else {
+                    status_ = std::string(entry->key) + " set";
+                }
                 break;
             }
             case SettingsStore::Type::String:
@@ -306,6 +382,17 @@ std::string SettingsMenuModel::Apply(Action action) {
             // calls MarkSaved; the model only reports.
             return "save";
         case Action::ReloadFromDisk:
+            // W06-5: reloading discards unsaved edits - the same
+            // double-press confirmation Quit uses (FR-17 parity). The
+            // first ReloadFromDisk arms ("confirm-reload" -> the frontend
+            // flashes the prompt); the second goes through and the frontend
+            // performs the actual disk reload + model rebuild.
+            if (dirty_ && !reload_armed_) {
+                reload_armed_ = true;
+                quit_armed_ = false;  // one pending confirmation at a time
+                return "confirm-reload";
+            }
+            reload_armed_ = false;  // the confirmation was consumed
             return "reload";
         case Action::Quit:
             // P2-9 (FR-17): quitting with unsaved changes asks first. The
@@ -313,16 +400,25 @@ std::string SettingsMenuModel::Apply(Action action) {
             // it); the second Quit goes through.
             if (dirty_ && !quit_armed_) {
                 quit_armed_ = true;
+                reload_armed_ = false;  // one pending confirmation at a time
                 return "confirm-quit";
             }
             return "quit";
     }
-    // Any navigation disarms a pending quit confirmation.
+    // Any navigation disarms a pending quit/reload confirmation.
     quit_armed_ = false;
+    reload_armed_ = false;
     return status_;
 }
 
 std::string SettingsMenuModel::MarkSaved(bool saved, bool daemon_reloaded) {
+    // R09-2: any save attempt changes what a pending quit confirmation was
+    // armed for (a failed save keeps the changes unsaved, a successful one
+    // persists them) - disarm it so a later q asks again instead of quitting
+    // blind and discarding changes. The reload confirmation disarms too
+    // (W06-5): the model is clean after a successful save anyway.
+    quit_armed_ = false;
+    reload_armed_ = false;
     if (!saved) {
         // UP-N12: a failed save keeps the unsaved flag and says so.
         status_ = "save failed; changes still unsaved";
@@ -375,9 +471,100 @@ bool SettingsMenuModel::LinuxKeyAppliesOnReload(const std::string& key) {
     return false;
 }
 
+std::string SettingsMenuModel::FitEllipsis(const std::string& text, int columns) {
+    if (columns <= 0) {
+        return std::string();
+    }
+    if (static_cast<int>(text.size()) <= columns) {
+        return text;  // display width <= byte count: already fits
+    }
+    if (columns == 1) {
+        return "\xE2\x80\xA6";  // "…"
+    }
+    // Keep the first columns-1 columns and mark the cut with an ellipsis.
+    // Back up over UTF-8 continuation bytes so no character is split.
+    std::size_t cut = static_cast<std::size_t>(columns) - 1;
+    while (cut > 0 && (static_cast<unsigned char>(text[cut]) & 0xC0) == 0x80) {
+        --cut;
+    }
+    return text.substr(0, cut) + "\xE2\x80\xA6";
+}
+
+std::string SettingsMenuModel::FitEllipsisTail(const std::string& text, int columns) {
+    if (columns <= 0) {
+        return std::string();
+    }
+    if (static_cast<int>(text.size()) <= columns) {
+        return text;
+    }
+    if (columns == 1) {
+        return "\xE2\x80\xA6";
+    }
+    // Keep the LAST columns-1 columns (the end being typed) and mark the
+    // cut with a leading ellipsis. Walk back whole UTF-8 characters while
+    // they fit the budget.
+    const std::size_t budget = static_cast<std::size_t>(columns) - 1;
+    std::size_t start = text.size();
+    std::size_t kept = 0;
+    while (start > 0) {
+        std::size_t lead = start - 1;
+        while (lead > 0 && (static_cast<unsigned char>(text[lead]) & 0xC0) == 0x80) {
+            --lead;
+        }
+        const std::size_t char_bytes = start - lead;
+        if (kept + char_bytes > budget) {
+            break;
+        }
+        start = lead;
+        kept += char_bytes;
+    }
+    return "\xE2\x80\xA6" + text.substr(start);
+}
+
+std::string SettingsMenuModel::ComposeItemRow(const ItemRow& row, bool selected, int width) {
+    // W06-2: composed so every row fits the terminal width. The apply-mode
+    // marker is the fixed, never-truncated part (the README's headline
+    // feature) - the label and value columns flex around it and the value is
+    // ellipsized BEFORE the marker, so at the advertised 80-column minimum
+    // nothing wraps onto the next row (the old fixed-width format needed
+    // 90-91 columns).
+    constexpr int kCursorCols = 2;   // "> " or "  "
+    constexpr int kLabelCols = 22;   // longest label is 26 chars
+    constexpr int kMarkerCols = 13;  // "[applies now]"
+    const int value_cols =
+        width - kItemPaneX - kCursorCols - kLabelCols - 1 - 1 - kMarkerCols;
+    if (value_cols < 1) {
+        return std::string();  // below the composed minimum; the TUI's size
+                               // gate (kMinCols = 80) already replaced the UI
+    }
+    std::string label = FitEllipsis(row.label, kLabelCols);
+    std::string value = row.value.empty() ? std::string("(empty)") : row.value;
+    value = FitEllipsis(value, value_cols);
+    std::string line;
+    line.reserve(static_cast<std::size_t>(kCursorCols + kLabelCols + 1 + value_cols + 1 +
+                                          kMarkerCols));
+    line += selected ? '>' : ' ';
+    line += ' ';
+    line += label;
+    if (const int pad = kLabelCols - static_cast<int>(label.size()); pad > 0) {
+        line.append(static_cast<std::size_t>(pad), ' ');
+    }
+    line += ' ';
+    line += value;
+    if (const int pad = value_cols - static_cast<int>(value.size()); pad > 0) {
+        line.append(static_cast<std::size_t>(pad), ' ');
+    }
+    line += ' ';
+    // The marker is always fully drawn (never the truncated part) and is
+    // not padded - trailing spaces at the right edge would wrap.
+    line += row.linux_applies_now ? "[applies now]" : "[restart]";
+    return line;
+}
+
 void SettingsMenuModel::MarkKeyDirty(const std::string& key) {
     dirty_keys_.insert(key);
     quit_armed_ = false;
+    reload_armed_ = false;
 }
 
 std::string SettingsMenuModel::KeysymHint() const {

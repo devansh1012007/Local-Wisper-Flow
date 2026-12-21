@@ -39,6 +39,11 @@ for f in $(grep -rln 'windows\.h' src 2>/dev/null); do
     case "$f" in
         src/os/*) ;;
         src/stt/cloud/WindowsHttpClient.cpp) ;;
+        # WIN32-only GUI frontend (gated behind LWF_GUI, never compiled on
+        # Linux): R07-1 requires the explicit windows.h include to fix the
+        # MSVC drift (was previously pulled in transitively via GLFW).
+        src/ui/Overlay.cpp) ;;
+        src/ui/MainWindow.cpp) ;;
         *) report "windows.h outside src/os/ and the cloud HTTP client: $f" ;;
     esac
 done
@@ -65,9 +70,9 @@ if [ -n "$violations" ]; then
     status=1
 fi
 
-violations=$(grep -rn --include='*.py' -E 'api\.(vachana\.ai|elevenlabs\.io|meta\.ai)' scripts/ server/ 2>/dev/null | grep -v '^scripts/gnani_smoke\.py' || true)
+violations=$(grep -rn --include='*.py' -E 'api\.(vachana\.ai|elevenlabs\.io|meta\.ai)' scripts/ server/ 2>/dev/null || true)
 if [ -n "$violations" ]; then
-    echo "FAIL: cloud endpoints outside the smoke script:"
+    echo "FAIL: cloud endpoints outside the allowlisted files:"
     echo "$violations"
     status=1
 fi

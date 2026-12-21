@@ -297,7 +297,9 @@ TEST_CASE("engine command mode edits the selection end to end") {
     vad.SetSpeech(true);
     const std::vector<float> chunk(512, 0.3f);
     for (int i = 0; i < 4; ++i) {
-        clock.Advance(30);
+        // W01-3: 4 x 80 ms = 320 ms > the default min_hold_ms (250), so the
+        // spoken instruction is long enough to be treated as dictation.
+        clock.Advance(80);
         capture.Append(chunk);
     }
     engine.PostEvent(EngineEventType::PttRelease);

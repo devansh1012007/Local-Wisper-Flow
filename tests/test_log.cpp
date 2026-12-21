@@ -1,5 +1,6 @@
 #include "core/ErrorCode.h"
 #include "core/Log.h"
+#include "test_env.h"
 
 #include <doctest/doctest.h>
 
@@ -13,9 +14,15 @@ using lwf::LogLevel;
 
 namespace {
 
+// kink 9: derive from std::filesystem::temp_directory_path() - never
+// hardcode "/tmp" (MSVC runners have no such directory). W09-3: the dir is
+// pid-scoped so a concurrent lwf_tests run cannot remove_all this
+// process's log fixture mid-case.
 std::string TempDir(const char* name) {
     const std::string dir =
-        (std::filesystem::path("/tmp") / (std::string("lwf_log_") + name)).string();
+        (std::filesystem::temp_directory_path() /
+         (std::string("lwf_log_") + lwf_test::PidToken() + "_" + name))
+            .string();
     std::filesystem::remove_all(dir);
     std::filesystem::create_directories(dir);
     return dir;
@@ -54,11 +61,19 @@ TEST_CASE("log writes, rotates and honors level") {
     CHECK(ReadAll(dir + "/lwf.log").find("must not appear") == std::string::npos);
     Log::Error("this error must appear");
     CHECK(ReadAll(dir + "/lwf.log").find("must appear") != std::string::npos);
+
+    // R23-5: Log is a process-wide singleton shared by every suite in the
+    // lwf_tests binary - leave the documented defaults (level Info,
+    // rotation 1 MiB / 5 files, per Log::State) instead of the 200-byte
+    // rotation limit and Error-only level this case installed.
+    Log::SetLevel(LogLevel::Info);
+    Log::SetRotationLimits(1024 * 1024, 5);
 }
 
 TEST_CASE("transcript text never lands in the log unless opted in") {
     const std::string dir = TempDir("privacy");
     Log::Init(dir);
+    const bool prior_transcript_logging = Log::TranscriptLogging();
     Log::SetLevel(LogLevel::Debug);
     Log::SetTranscriptLogging(false);
     Log::Transcript("super secret dictated sentence");
@@ -69,6 +84,12 @@ TEST_CASE("transcript text never lands in the log unless opted in") {
     Log::Transcript("opted in sentence");
     CHECK(ReadAll(dir + "/lwf.log").find("opted in sentence") != std::string::npos);
     CHECK_FALSE(Log::TranscriptLogging() == false);
+
+    // R23-5: restore the transcript flag observed on entry and the default
+    // level so the singleton is not left recording transcripts (and at
+    // Debug verbosity) for the rest of the shared binary.
+    Log::SetTranscriptLogging(prior_transcript_logging);
+    Log::SetLevel(LogLevel::Info);
 }
 
 TEST_CASE("every error code has a name and a user message") {

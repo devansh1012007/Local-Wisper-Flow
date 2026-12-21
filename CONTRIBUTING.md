@@ -16,7 +16,7 @@ cmake --build build -j4
 ctest --test-dir build --output-on-failure
 ```
 
-For Windows packaging, follow the build and package procedure in the README and run the portable-package audit.
+For Windows packaging (currently parked with the Windows GUI revival, KINK-10), follow the build and package procedure in the README and run the portable-package audit.
 
 ## Privacy and behavior expectations
 

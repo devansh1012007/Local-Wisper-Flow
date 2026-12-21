@@ -84,7 +84,11 @@ Source: "..\build\Release\{#AppExe}"; DestDir: "{app}"; Flags: ignoreversion
 Source: "..\third_party\onnxruntime\lib\onnxruntime.dll"; DestDir: "{app}"; Flags: ignoreversion skipifdoesntexist
 Source: "..\third_party\onnxruntime\lib\onnxruntime_providers_shared.dll"; DestDir: "{app}"; Flags: ignoreversion skipifdoesntexist
 Source: "..\third_party\silero_vad.onnx"; DestDir: "{app}"; Flags: ignoreversion skipifdoesntexist
-Source: "..\config.json"; DestDir: "{app}"; Flags: ignoreversion
+; R24-3/R27-1 (review 2026-12-21): the repo-root ..\config.json is a
+; runtime-created file (gitignored) - it does not exist on a fresh checkout,
+; which broke ISCC on the release runner. The packaged defaults live in
+; packaging\.
+Source: "..\packaging\config.json"; DestDir: "{app}"; Flags: ignoreversion
 Source: "..\models.json"; DestDir: "{app}"; Flags: ignoreversion
 Source: "..\transforms.json"; DestDir: "{app}"; Flags: ignoreversion
 #ifdef FullBundle

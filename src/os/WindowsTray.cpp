@@ -9,6 +9,7 @@
 
 #include <condition_variable>
 #include <mutex>
+#include <string>
 
 #pragma comment(lib, "shell32.lib")
 #pragma comment(lib, "advapi32.lib")
@@ -27,6 +28,21 @@ constexpr int kMenuQuit = 1006;
 
 constexpr wchar_t kRunKey[] = L"Software\\Microsoft\\Windows\\CurrentVersion\\Run";
 constexpr wchar_t kRunValue[] = L"LocalWisperFlow";
+
+// W05-02: proper UTF-8 -> UTF-16 for the balloon text. The previous
+// byte-per-char std::wstring(begin, end) widened any non-ASCII detail into
+// mojibake.
+std::wstring Utf8ToWide(const std::string& text) {
+    const int length = MultiByteToWideChar(CP_UTF8, 0, text.c_str(),
+                                           static_cast<int>(text.size()), nullptr, 0);
+    if (length <= 0) {
+        return {};
+    }
+    std::wstring wide(static_cast<std::size_t>(length), L'\0');
+    MultiByteToWideChar(CP_UTF8, 0, text.c_str(), static_cast<int>(text.size()),
+                        &wide[0], length);
+    return wide;
+}
 
 }
 
@@ -96,7 +112,12 @@ LRESULT CALLBACK WindowsTray::Impl::WindowProc(HWND window, UINT message, WPARAM
         return 0;
     }
     if (message == WM_DESTROY) {
-        Shell_NotifyIconW(NIM_DELETE, &self->icon_data);
+        // W05-02: icon_data is shared with NotifyError on the engine worker
+        // thread; hold the same mutex while handing the struct to the shell.
+        {
+            std::lock_guard<std::mutex> lock(self->mutex);
+            Shell_NotifyIconW(NIM_DELETE, &self->icon_data);
+        }
         PostQuitMessage(0);
         return 0;
     }
@@ -119,10 +140,23 @@ void WindowsTray::Impl::ShowContextMenu() {
     AppendMenuW(menu, MF_STRING, kMenuQuit, L"Quit");
     SetForegroundWindow(window);
     TrackPopupMenu(menu, TPM_RIGHTBUTTON, point.x, point.y, 0, window, nullptr);
+    // W05-13: the documented TrackPopupMenu dismissal idiom (KB135238):
+    // without the WM_NULL follow-up the menu can fail to dismiss on an
+    // outside click and/or not re-open on the next right-click until focus
+    // is moved elsewhere.
+    PostMessageW(window, WM_NULL, 0, 0);
     DestroyMenu(menu);
 }
 
 void WindowsTray::Impl::ReaddIcon() {
+    // W05-02: after an explorer restart the icon must come back complete -
+    // icon, callback message and tooltip. NotifyError used to permanently
+    // rewrite icon_data.uFlags to NIF_INFO, so this path re-added a
+    // callback-less, icon-less entry; the flags are re-asserted here and
+    // NotifyError no longer mutates the shared struct. The mutex guards
+    // icon_data against the engine-thread balloon copy.
+    std::lock_guard<std::mutex> lock(mutex);
+    icon_data.uFlags = NIF_ICON | NIF_MESSAGE | NIF_TIP;
     Shell_NotifyIconW(NIM_DELETE, &icon_data);
     Shell_NotifyIconW(NIM_ADD, &icon_data);
 }
@@ -148,18 +182,25 @@ bool SetEnabled(bool enabled) {
     if (RegOpenKeyExW(HKEY_CURRENT_USER, kRunKey, 0, KEY_SET_VALUE, &key) != ERROR_SUCCESS) {
         return false;
     }
-    LRESULT result = enabled
-                               ? RegSetValueExW(key, kRunValue, 0, REG_SZ,
-                                                reinterpret_cast<const BYTE*>(L"\""),
-                                                0)
-                               : RegDeleteValueW(key, kRunValue);
-    if (enabled && result == ERROR_SUCCESS) {
+    // W05-14: single write. The previous flow first wrote an empty REG_SZ
+    // and then overwrote it with the command, so a second-write failure (or
+    // a GetModuleFileNameW failure) left an empty-but-"enabled" Run value
+    // that IsEnabled() reports as enabled while Windows executes nothing at
+    // every logon. Build the command first and write it once; a failure
+    // never touches the value.
+    LRESULT result = ERROR_SUCCESS;
+    if (enabled) {
         wchar_t path[MAX_PATH]{};
-        GetModuleFileNameW(nullptr, path, MAX_PATH);
-        std::wstring command = L"\"" + std::wstring(path) + L"\"";
+        if (GetModuleFileNameW(nullptr, path, MAX_PATH) == 0 || path[0] == L'\0') {
+            RegCloseKey(key);
+            return false;
+        }
+        const std::wstring command = L"\"" + std::wstring(path) + L"\"";
         result = RegSetValueExW(key, kRunValue, 0, REG_SZ,
                                 reinterpret_cast<const BYTE*>(command.c_str()),
                                 static_cast<DWORD>((command.size() + 1) * sizeof(wchar_t)));
+    } else {
+        result = RegDeleteValueW(key, kRunValue);
     }
     RegCloseKey(key);
     return result == ERROR_SUCCESS;
@@ -188,36 +229,75 @@ void WindowsTray::Start() {
                                         HWND_MESSAGE, nullptr, window_class.hInstance, nullptr);
         SetWindowLongPtrW(impl_->window, GWLP_USERDATA, reinterpret_cast<LONG_PTR>(impl_.get()));
 
-        NOTIFYICONDATAW& data = impl_->icon_data;
-        data.cbSize = sizeof(data);
-        data.hWnd = impl_->window;
-        data.uID = kIconId;
-        data.uFlags = NIF_ICON | NIF_MESSAGE | NIF_TIP;
-        data.uCallbackMessage = kWmTrayIcon;
-        // Load our exe icon (resource id 1, followups-6) for the tray; fall
-        // back to the stock application icon when the resource is absent.
-        // LoadIconW needs a WIDE MAKEINTRESOURCE: IDI_APPLICATION expands to
-        // MAKEINTRESOURCEA when UNICODE is not defined, which does not
-        // type-match LoadIconW (caught by the G3 zig type-check, 2026-12-19);
-        // MAKEINTRESOURCEW(32512) is IDI_APPLICATION's standard resource id.
-        data.hIcon = LoadIconW(GetModuleHandleW(nullptr), MAKEINTRESOURCEW(1));
-        if (data.hIcon == nullptr) {
-            data.hIcon = LoadIconW(nullptr, MAKEINTRESOURCEW(32512));
+        // W05-02: NotifyError runs on the engine worker thread and copies
+        // icon_data under Impl::mutex; populate and register the icon under
+        // the same lock so the struct is never read half-written.
+        {
+            std::lock_guard<std::mutex> lock(impl_->mutex);
+            NOTIFYICONDATAW& data = impl_->icon_data;
+            data.cbSize = sizeof(data);
+            data.hWnd = impl_->window;
+            data.uID = kIconId;
+            data.uFlags = NIF_ICON | NIF_MESSAGE | NIF_TIP;
+            data.uCallbackMessage = kWmTrayIcon;
+            // Load our exe icon (resource id 1, followups-6) for the tray; fall
+            // back to the stock application icon when the resource is absent.
+            // LoadIconW needs a WIDE MAKEINTRESOURCE: IDI_APPLICATION expands to
+            // MAKEINTRESOURCEA when UNICODE is not defined, which does not
+            // type-match LoadIconW (caught by the G3 zig type-check, 2026-12-19);
+            // MAKEINTRESOURCEW(32512) is IDI_APPLICATION's standard resource id.
+            data.hIcon = LoadIconW(GetModuleHandleW(nullptr), MAKEINTRESOURCEW(1));
+            if (data.hIcon == nullptr) {
+                data.hIcon = LoadIconW(nullptr, MAKEINTRESOURCEW(32512));
+            }
+            wcscpy_s(data.szTip, L"Local WisperFlow");
+            Shell_NotifyIconW(NIM_ADD, &data);
         }
-        wcscpy_s(data.szTip, L"Local WisperFlow");
-        Shell_NotifyIconW(NIM_ADD, &data);
 
         UINT taskbar_created = RegisterWindowMessageW(L"TaskbarCreated");
 
-        MSG message;
-        BOOL has_message = GetMessageW(&message, nullptr, 0, 0);
-        while (has_message > 0 && impl_->running.load()) {
-            if (message.message == taskbar_created) {
-                impl_->ReaddIcon();
+        // W05-12: bounded pump instead of a blocking GetMessageW. When the
+        // tray window failed to create there is no window to deliver a
+        // posted WM_CLOSE to, so a blocking GetMessageW could never be
+        // woken and Stop()'s join() hung forever. The 50 ms
+        // MsgWaitForMultipleObjects timeout (the WindowsHotkeyListener::Start
+        // idiom) lets the loop observe impl_->running flipping false
+        // within 50 ms regardless of whether the window exists.
+        bool quit_posted = false;
+        while (!quit_posted && impl_->running.load()) {
+            MSG message;
+            while (PeekMessageW(&message, nullptr, 0, 0, PM_REMOVE)) {
+                if (message.message == WM_QUIT) {
+                    quit_posted = true;
+                    break;
+                }
+                if (message.message == taskbar_created) {
+                    impl_->ReaddIcon();
+                }
+                TranslateMessage(&message);
+                DispatchMessageW(&message);
             }
-            TranslateMessage(&message);
-            DispatchMessageW(&message);
-            has_message = GetMessageW(&message, nullptr, 0, 0);
+            if (quit_posted || !impl_->running.load()) {
+                break;
+            }
+            MsgWaitForMultipleObjects(0, nullptr, FALSE, 50, QS_ALLINPUT);
+        }
+        if (!quit_posted) {
+            // W05-12: final drain so a WM_CLOSE posted by Stop() still
+            // reaches WM_DESTROY (the NIM_DELETE cleanup) even when the
+            // running flag flipped between the post and the pump above -
+            // the tray window is not left behind on shutdown.
+            MSG message;
+            while (PeekMessageW(&message, nullptr, 0, 0, PM_REMOVE)) {
+                if (message.message == WM_QUIT) {
+                    break;
+                }
+                if (message.message == taskbar_created) {
+                    impl_->ReaddIcon();
+                }
+                TranslateMessage(&message);
+                DispatchMessageW(&message);
+            }
         }
     });
 }
@@ -239,10 +319,19 @@ void WindowsTray::NotifyError(ErrorCode code, const std::string& detail) {
     if (!impl_->notify_limiter.Allow(code, now)) {
         return;
     }
-    NOTIFYICONDATAW& data = impl_->icon_data;
+    // W05-02: the balloon is sent from a LOCAL copy of the shared struct.
+    // The previous code rewrote icon_data.uFlags to NIF_INFO in place, so
+    // after an explorer restart ReaddIcon re-added a callback-less,
+    // icon-less entry (and the engine-thread mutation raced the tray
+    // thread's use of the same struct). The shared icon_data is only copied
+    // here, under Impl::mutex; the balloon flags live on the copy.
+    NOTIFYICONDATAW data;
+    {
+        std::lock_guard<std::mutex> lock(impl_->mutex);
+        data = impl_->icon_data;
+    }
     data.uFlags = NIF_INFO;
-    const std::wstring wide(detail.begin(), detail.end());
-    wcsncpy_s(data.szInfo, wide.c_str(), _TRUNCATE);
+    wcsncpy_s(data.szInfo, Utf8ToWide(detail).c_str(), _TRUNCATE);
     wcsncpy_s(data.szInfoTitle, L"Local WisperFlow", _TRUNCATE);
     data.dwInfoFlags = NIIF_ERROR;
     Shell_NotifyIconW(NIM_MODIFY, &data);

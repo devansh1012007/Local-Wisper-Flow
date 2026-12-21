@@ -20,7 +20,16 @@ cd "$(dirname "$0")/.."
 BUILD=build
 LOG=light-gates-build.log
 LWF_HOME_DIR=$(mktemp -d /tmp/lwf-light-gates-home.XXXXXX)
-trap 'rm -rf "$LWF_HOME_DIR"' EXIT
+DAEMON_PID=""
+# R26-4: the EXIT trap must also kill the smoke daemon - removing the temp
+# home alone leaked the process when a gate failed after the daemon started.
+cleanup() {
+    if [ -n "$DAEMON_PID" ]; then
+        kill "$DAEMON_PID" 2>/dev/null || true
+    fi
+    rm -rf "$LWF_HOME_DIR"
+}
+trap cleanup EXIT
 
 echo "=== G1: configure (core build, platform layer on) ==="
 cmake -S . -B "$BUILD" -DCMAKE_BUILD_TYPE=Release
@@ -61,23 +70,27 @@ esac
 echo "=== daemon headless smoke (start, SIGHUP, SIGTERM) ==="
 LWF_HOME="$LWF_HOME_DIR" ./"$BUILD/local-wisper-flow" --daemon &
 pid=$!
+DAEMON_PID=$pid
 state=0
-for _ in $(seq 1 100); do
+# R25-5 parity with ci.yml (run 50651274956, 2026-12-20): a loaded cold
+# runner missed the old 20s window - poll 300 x 0.2s = 60s instead.
+for _ in $(seq 1 300); do
     if grep -qE "daemon (ready|degraded)" "$LWF_HOME_DIR/logs/lwf.log" 2>/dev/null; then state=1; break; fi
     if ! kill -0 $pid 2>/dev/null; then echo "FAIL: daemon exited early" >&2; exit 1; fi
     sleep 0.2
 done
-if [ "$state" -ne 1 ]; then echo "FAIL: no daemon state line within 20s" >&2; exit 1; fi
+if [ "$state" -ne 1 ]; then echo "FAIL: no daemon state line within 60s" >&2; exit 1; fi
 kill -HUP $pid
 reloaded=0
-for _ in $(seq 1 100); do
+for _ in $(seq 1 300); do
     if grep -q "config reloaded" "$LWF_HOME_DIR/logs/lwf.log" 2>/dev/null; then reloaded=1; break; fi
     if ! kill -0 $pid 2>/dev/null; then echo "FAIL: daemon exited during reload" >&2; exit 1; fi
     sleep 0.2
 done
-if [ "$reloaded" -ne 1 ]; then echo "FAIL: no config reloaded line within 20s" >&2; exit 1; fi
+if [ "$reloaded" -ne 1 ]; then echo "FAIL: no config reloaded line within 60s" >&2; exit 1; fi
 kill -TERM $pid
 wait $pid
+DAEMON_PID=""  # reaped: nothing left for the trap to kill (no recycled-pid kill)
 echo "daemon headless smoke: OK"
 
 echo ""

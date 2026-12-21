@@ -3,9 +3,30 @@
 #include "ui/theme/ThemePalette.h"
 #include "ui/theme/ThemeStyle.h"
 
+// windows.h must precede <GL/gl.h> (which relies on its types) and
+// GLFW/glfw3native.h. The guards mirror the WIN32 files in src/os (see
+// src/os/AppPaths.cpp); NOMINMAX is also defined project-wide on WIN32 by
+// CMakeLists.txt.
+#ifdef _WIN32
+#ifndef WIN32_LEAN_AND_MEAN
+#define WIN32_LEAN_AND_MEAN
+#endif
+#ifndef NOMINMAX
+#define NOMINMAX
+#endif
+#include <windows.h>
+#endif
+
 #include "imgui.h"
 #include "backends/imgui_impl_glfw.h"
 #include "backends/imgui_impl_opengl3.h"
+
+// glfwGetWin32Window lives in glfw3native.h, not glfw3.h, and requires
+// GLFW_EXPOSE_NATIVE_WIN32 to be defined before it is included.
+#ifdef _WIN32
+#define GLFW_EXPOSE_NATIVE_WIN32
+#include <GLFW/glfw3native.h>
+#endif
 
 #include <GL/gl.h>
 
@@ -44,6 +65,59 @@ OverlayModel::Rect PrimaryWorkArea() {
         area.height = 1040;
     }
     return area;
+}
+
+// W05-09: SPI_GETWORKAREA is the PRIMARY monitor's work area, so clamping
+// against it confined the badge to the primary monitor. These helpers
+// derive the work area from the monitor that actually contains the badge
+// (or, while dragging, the cursor - the drag target) via MonitorFromWindow /
+// MonitorFromPoint + GetMonitorInfoW, so the badge can cross onto secondary
+// monitors; the primary fallback covers the pre-window Init read and any
+// monitor-query failure.
+OverlayModel::Rect RectFromMonitor(HMONITOR monitor) {
+    OverlayModel::Rect area;
+#ifdef _WIN32
+    MONITORINFOW info{};
+    info.cbSize = sizeof(info);
+    if (monitor != nullptr && GetMonitorInfoW(monitor, &info)) {
+        area.x = info.rcWork.left;
+        area.y = info.rcWork.top;
+        area.width = info.rcWork.right - info.rcWork.left;
+        area.height = info.rcWork.bottom - info.rcWork.top;
+        return area;
+    }
+#endif
+    return PrimaryWorkArea();
+}
+
+OverlayModel::Rect WorkAreaForWindow(GLFWwindow* window) {
+#ifdef _WIN32
+    if (window != nullptr) {
+        return RectFromMonitor(
+            MonitorFromWindow(glfwGetWin32Window(window), MONITOR_DEFAULTTONEAREST));
+    }
+#else
+    (void)window;  // no native monitor query off Windows: keep the primary read
+#endif
+    return PrimaryWorkArea();
+}
+
+OverlayModel::Rect WorkAreaForPoint(int x, int y) {
+#ifdef _WIN32
+    const POINT point{x, y};
+    return RectFromMonitor(MonitorFromPoint(point, MONITOR_DEFAULTTONEAREST));
+#else
+    (void)x;
+    (void)y;
+    return PrimaryWorkArea();
+#endif
+}
+
+OverlayModel::Rect WorkAreaForCursor() {
+    int cursor_x = 0;
+    int cursor_y = 0;
+    WindowStyles::CursorScreenPoint(cursor_x, cursor_y);
+    return WorkAreaForPoint(cursor_x, cursor_y);
 }
 
 }  // namespace
@@ -153,6 +227,7 @@ void Overlay::SetReduceMotion(bool reduce) {
 
 void Overlay::SetWorkArea(const OverlayModel::Rect& area, double dpi_scale) {
     work_area_ = area;
+    work_area_from_system_ = false;  // explicit area wins over the OS poll
     dpi_scale_ = dpi_scale;
     pending_dpi_scale_ = 0.0f;
     if (window_ != nullptr) {
@@ -192,6 +267,21 @@ bool Overlay::Visible() const {
 void Overlay::ApplyWindowGeometry() {
     if (window_ == nullptr) {
         return;
+    }
+    // Re-read the work area: the area captured at construction can be
+    // larger than the screen after a resolution change, which would strand
+    // the badge outside the clamp and off-screen.
+    if (work_area_from_system_) {
+        // W05-09: clamp into the work area of the monitor that matters for
+        // the position being applied: the monitor the SAVED position is on
+        // (a persisted secondary-monitor position restores there instead
+        // of snapping back to the primary), or the monitor the badge itself
+        // is on for the default anchor / re-anchors.
+        if (has_saved_position_) {
+            work_area_ = WorkAreaForPoint(saved_x_, saved_y_);
+        } else {
+            work_area_ = WorkAreaForWindow(window_);
+        }
     }
     const int window_w = static_cast<int>(metrics::mini_message_w * dpi_scale_);
     const int window_h =
@@ -300,9 +390,21 @@ void Overlay::DrawBadge() {
     int win_x = 0;
     int win_y = 0;
     glfwGetWindowPos(window_, &win_x, &win_y);
-    const bool near_dot = WindowStyles::IsCursorInsideRect(
+    bool near_dot = WindowStyles::IsCursorInsideRect(
         win_x + static_cast<int>(dot_min.x), win_y + static_cast<int>(dot_min.y),
         static_cast<int>(dot), static_cast<int>(dot), static_cast<int>(metrics::mini_hover_inflate * scale));
+    // W05-08: while the attention message is showing, the whole window (the
+    // dot plus the message box below it) is the hover zone. The message used
+    // to vanish as soon as the cursor moved off the dot onto the text it was
+    // trying to read, and clicks passed through the message rect.
+    const bool attention_hover_zone =
+        state_ == OverlayModel::PillState::Attention && !message_.empty();
+    if (attention_hover_zone) {
+        int win_w = 0;
+        int win_h = 0;
+        glfwGetWindowSize(window_, &win_w, &win_h);
+        near_dot = near_dot || WindowStyles::IsCursorInsideRect(win_x, win_y, win_w, win_h, 0);
+    }
     if (dragging_) {
         if (pass_through_) {
             pass_through_ = false;
@@ -316,7 +418,8 @@ void Overlay::DrawBadge() {
     // Input region over the dot. Events only arrive while pass-through is off.
     ImGui::SetCursorScreenPos(dot_min);
     ImGui::InvisibleButton("##dot", ImVec2(dot, dot));
-    hovered_ = ImGui::IsItemHovered() || dragging_;
+    hovered_ = ImGui::IsItemHovered() || dragging_ ||
+               (attention_hover_zone && near_dot);
     UpdateDrag(near_dot);
 
     ImDrawList& draw = *ImGui::GetWindowDrawList();
@@ -451,7 +554,15 @@ void Overlay::UpdateDrag(bool near_dot) {
     }
 
     // Move: track the physical cursor in screen pixels so the badge keeps up
-    // even when the cursor outruns the small window.
+    // even when the cursor outruns the small window. Clamp against the live
+    // work area of the monitor the CURSOR is on (W05-09: not the primary's -
+    // the badge follows the drag onto secondary monitors, and the clamp
+    // switches as the cursor crosses a monitor boundary), not the one
+    // captured at construction: a resolution change between drags must pull
+    // the badge back on-screen either way.
+    if (work_area_from_system_) {
+        work_area_ = WorkAreaForCursor();
+    }
     int cursor_x = drag_cursor_origin_x_;
     int cursor_y = drag_cursor_origin_y_;
     WindowStyles::CursorScreenPoint(cursor_x, cursor_y);

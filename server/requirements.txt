@@ -1,4 +1,12 @@
-grpcio>=1.71.0
-grpcio-tools>=1.71.0
-numpy>=1.26
-faster-whisper>=1.1.0
+# R27-9/D-8: exact pins (formerly >= floats). All four versions verified to
+# exist on PyPI via `pip index versions` (2026-12-21). grpcio/grpcio-tools
+# stay at 1.71.0 to match the app's vendored C++ gRPC v1.71.0 (proto wire
+# parity). numpy is pinned to the last release of the floor's known-good
+# minor, 1.26.4 - a floating ">=1.26" resolve would pull numpy 2.x today,
+# which is untested against this stack. faster-whisper stays at the declared
+# known-good 1.1.0. Bump pins deliberately (with a Docker rebuild), and see
+# the Dockerfile for the D-8 digest-pinning follow-up.
+grpcio==1.71.0
+grpcio-tools==1.71.0
+numpy==1.26.4
+faster-whisper==1.1.0

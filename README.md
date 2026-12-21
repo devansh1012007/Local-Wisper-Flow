@@ -187,7 +187,8 @@ When a cloud request fails - auth, rate limit, timeout, network, malformed respo
 that utterance falls back to local Whisper; local is never upgraded to cloud mid-utterance.
 Audio is encoded in memory and never touches disk; logs carry provider, request id,
 status, error category, byte counts and latency only. Before trusting a cloud path, run
-the S0 smoke check on a machine with a real key (docs/STT_CLOUD.md) - the request shapes
+the first live dictation on a machine with a real key and check it against the
+contract (docs/STT_CLOUD.md) - the request shapes
 are vendor-verified from documentation but not yet exercised against the live endpoints.
 
 ## Troubleshooting

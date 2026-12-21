@@ -68,6 +68,14 @@ download_dir() {
     fi
 }
 
+# R26-6: a mktemp download dir must never leak - an abort path (curl failure
+# under set -e, sha256 mismatch) used to skip the success-path rm -rf.
+DL_TMP=""
+cleanup_dl() {
+    if [ -n "$DL_TMP" ]; then rm -rf "$DL_TMP"; fi
+}
+trap cleanup_dl EXIT
+
 self_test() {
     # P1-7 red/green evidence harness (pattern: scripts/check_licenses.sh):
     # a planted wrong-hash file must abort (exit 1 + delete), a correct pin
@@ -125,14 +133,18 @@ else
         exit 1
     fi
     dl="$(download_dir)"
+    DL_TMP="$dl"
     tarball="$dl/onnxruntime-linux-x64-${ONNXRUNTIME_VERSION}.tgz"
     echo "    downloading ${ONNXRUNTIME_URL}"
-    curl -fSL "${ONNXRUNTIME_URL}" -o "${tarball}"
+    # R26-6: --retry 5 --retry-all-errors rides out transient curl failures
+    # instead of aborting the whole install run.
+    curl -fSL --retry 5 --retry-all-errors "${ONNXRUNTIME_URL}" -o "${tarball}"
     verify_sha256 "${tarball}" "${ONNXRUNTIME_SHA256}" \
         "onnxruntime-linux-x64-${ONNXRUNTIME_VERSION}.tgz"
     mkdir -p "${ONNXRUNTIME_DIR}"
     tar -xzf "${tarball}" -C "${ONNXRUNTIME_DIR}" --strip-components=1
     rm -rf "${dl}"
+    DL_TMP=""
     echo "    installed into ${ONNXRUNTIME_DIR}"
 fi
 
@@ -144,12 +156,14 @@ if [ -f "${MODELS_DIR}/silero_vad.onnx" ]; then
 else
     mkdir -p "${MODELS_DIR}"
     dl="$(download_dir)"
+    DL_TMP="$dl"
     tmp_model="$dl/silero_vad.onnx"
     echo "    downloading ${SILERO_URL}"
-    curl -fSL "${SILERO_URL}" -o "${tmp_model}"
+    curl -fSL --retry 5 --retry-all-errors "${SILERO_URL}" -o "${tmp_model}"
     verify_sha256 "${tmp_model}" "${SILERO_SHA256}" "silero_vad.onnx"
     mv "${tmp_model}" "${MODELS_DIR}/silero_vad.onnx"
     rm -rf "${dl}"
+    DL_TMP=""
     echo "    installed into ${MODELS_DIR}/silero_vad.onnx"
 fi
 

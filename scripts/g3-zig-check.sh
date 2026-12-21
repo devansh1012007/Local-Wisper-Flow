@@ -3,7 +3,7 @@
 #
 # Scope: the WIN32-only TUs that need no vendor closure (no grpc/whisper/
 # llama/imgui headers) - WindowsDownloader, WindowsHotkeyListener,
-# WindowsTextInjector, WindowsTray, WindowsClipboardInjector (un-wired
+# WindowsTextInjector, WindowsTray (un-wired
 # orphan, checked anyway), FileDialogs, WindowStyles, WindowsHttpClient.
 # The studio GUI tree and main.cpp's _WIN32 branch stay G3-red pending the
 # KINK-10 decision (docs/QUESTIONS.md #12; the GUI consumes core APIs the
@@ -14,9 +14,9 @@
 #   3. python3 -m ziglang        (pip install ziglang; 0.17.1 verified)
 #
 # Verdict rules (as in the 2026-12-19 kink-2 evidence):
-#   PASS - zero errors from the checked TU (warnings also counted; the
-#          adapter layer is warning-free - keep it that way)
-#   FAIL - any "error:" attributed to a src/ path
+#   PASS - zero errors AND zero warnings from the checked TU (the adapter
+#          layer is warning-free - keep it that way)
+#   FAIL - any "error:" or "warning:" attributed to a src/ path
 # zig's bundled mingw-w64 libc noise (paths under ziglang/lib) is not a
 # verdict. We use `-c -o /dev/null` (full compile, no link) because zig's
 # clang shim does not honor -fsyntax-only; a link would die in the CRT
@@ -45,7 +45,6 @@ FILES=(
     src/os/WindowsHotkeyListener.cpp
     src/os/WindowsTextInjector.cpp
     src/os/WindowsTray.cpp
-    src/os/WindowsClipboardInjector.cpp
     src/os/FileDialogs.cpp
     src/os/WindowStyles.cpp
     src/stt/cloud/WindowsHttpClient.cpp
@@ -58,9 +57,14 @@ for f in "${FILES[@]}"; do
     rc=$?
     our_errors=$(grep -cE "^src/.*error:" "$err_file" || true)
     our_warns=$(grep -cE "^src/.*warning:" "$err_file" || true)
-    if [ "$rc" -ne 0 ] || [ "$our_errors" -gt 0 ]; then
+    # R26-5: warnings fail the gate too - the header always claimed they
+    # were counted, and the 2026-12-20 G3 recheck documented the adapter
+    # layer warning-free under zig 0.17.1
+    # (docs/agent-ops/20261220-g3-recheck/g3-zig-0.17.1.txt), so the strict
+    # condition stays green on the current tree.
+    if [ "$rc" -ne 0 ] || [ "$our_errors" -gt 0 ] || [ "$our_warns" -gt 0 ]; then
         echo "G3-FAIL: $f (tu errors=$our_errors, tu warnings=$our_warns, rc=$rc)"
-        grep -E "^src/" "$err_file" | grep 'error:' | head -10
+        grep -E "^src/" "$err_file" | grep -E 'error:|warning:' | head -10
         fail=1
     else
         echo "G3-PASS: $f (errors=0, warnings=$our_warns)"
@@ -69,6 +73,6 @@ for f in "${FILES[@]}"; do
 done
 
 if [ "$fail" -eq 0 ]; then
-    echo "G3: all 8 Windows-only adapter TUs compile clean (x86_64-windows-gnu)"
+    echo "G3: all 7 Windows-only adapter TUs compile clean (x86_64-windows-gnu)"
 fi
 exit "$fail"

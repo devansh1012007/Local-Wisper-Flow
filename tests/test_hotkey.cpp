@@ -101,6 +101,46 @@ TEST_CASE("parser accepts known chord names and rejects unknown") {
     CHECK_FALSE(HotkeyBinding::Parse("Ctrl+Ctrl", Role::PushToTalk).has_value());
 }
 
+// R05-2: the parser used to accept fNN only with size==3 (F10-F24), so
+// F1-F9 never parsed - and since CanonicalName/Serialize emit "F5" for
+// vk 0x74, learn-mode round-trips silently dropped the binding after a
+// restart (LoadBindings skips unparseable strings).
+TEST_CASE("f-key bindings parse and round-trip for F1-F24") {
+    struct Case {
+        const char* input;
+        std::uint32_t vk;
+    };
+    const Case cases[] = {
+        {"F1", HotkeyBinding::kF1},          {"f1", HotkeyBinding::kF1},
+        {"F5", HotkeyBinding::kF1 + 4},       {"f5", HotkeyBinding::kF1 + 4},
+        {"F10", HotkeyBinding::kF1 + 9},      {"F13", HotkeyBinding::kF1 + 12},
+        {"F24", HotkeyBinding::kF1 + 23},
+    };
+    for (const Case& c : cases) {
+        CAPTURE(c.input);
+        const auto binding = HotkeyBinding::Parse(c.input, Role::PushToTalk);
+        REQUIRE(binding.has_value());
+        REQUIRE(binding->keys.size() == 1);
+        CHECK(binding->keys[0] == c.vk);
+
+        // Serialize always emits the canonical capital form...
+        const std::string serialized = HotkeyBinding::Serialize(*binding);
+        CHECK(serialized ==
+              "F" + std::to_string(c.vk - HotkeyBinding::kF1 + 1));
+        // ...and that form parses back to the same key (learn-mode round trip).
+        const auto reparsed = HotkeyBinding::Parse(serialized, Role::PushToTalk);
+        REQUIRE(reparsed.has_value());
+        CHECK(reparsed->keys == binding->keys);
+    }
+
+    // Out-of-range and malformed f-tokens stay rejected.
+    CHECK_FALSE(HotkeyBinding::Parse("F0", Role::PushToTalk).has_value());
+    CHECK_FALSE(HotkeyBinding::Parse("F25", Role::PushToTalk).has_value());
+    CHECK_FALSE(HotkeyBinding::Parse("F", Role::PushToTalk).has_value());
+    CHECK_FALSE(HotkeyBinding::Parse("Fx", Role::PushToTalk).has_value());
+    CHECK_FALSE(HotkeyBinding::Parse("f1x", Role::PushToTalk).has_value());
+}
+
 TEST_CASE("chord fires regardless of press order and releases on any key up") {
     SUBCASE("ctrl first") {
         HotkeyTracker tracker = MakeTracker();
@@ -202,6 +242,106 @@ TEST_CASE("double tap fires toggle inside the window and not outside") {
         REQUIRE(second.events.size() == 1);
         CHECK(second.events[0].type == EngineEventType::PttPress);
     }
+}
+
+// R05-1: the second tap's press emits Toggle (hands-free starts), but the
+// second key's RELEASE used to still emit PttRelease - which the engine (in
+// ARMED hands-free) treats as stop-and-discard, killing hands-free before
+// any speech. The release must stay suppressed while the chord still resets
+// (so the next press works). tests/test_engine.cpp:193-244 masked this by
+// never releasing the second tap.
+TEST_CASE("double tap hands-free emits no stray ptt release after the toggle") {
+    HotkeyTracker tracker = MakeTracker();
+    const auto events = FeedSequence(tracker, {{HotkeyBinding::kCtrl, true},
+                                               {HotkeyBinding::kWin, true},
+                                               {HotkeyBinding::kWin, false},
+                                               {HotkeyBinding::kCtrl, false},
+                                               {HotkeyBinding::kCtrl, true},
+                                               {HotkeyBinding::kWin, true},
+                                               {HotkeyBinding::kWin, false},
+                                               {HotkeyBinding::kCtrl, false}});
+    CHECK(JoinTypes(events) == "PttPress,PttRelease,Toggle");
+
+    // The suppressed release still reset the chord: a later tap (outside
+    // the double-tap window) is a fresh PTT cycle again.
+    const auto third = FeedSequence(tracker, {{HotkeyBinding::kCtrl, true},
+                                              {HotkeyBinding::kWin, true},
+                                              {HotkeyBinding::kWin, false},
+                                              {HotkeyBinding::kCtrl, false}},
+                                     1'001'000);
+    CHECK(JoinTypes(third) == "PttPress,PttRelease");
+
+    // And the suppressed release of the toggling chord reports chord_reset
+    // so X11 chord synthesis forgets its previous-state mask.
+    HotkeyTracker reset_tracker = MakeTracker();
+    (void)FeedSequence(reset_tracker, {{HotkeyBinding::kCtrl, true},
+                                        {HotkeyBinding::kWin, true},
+                                        {HotkeyBinding::kWin, false},
+                                        {HotkeyBinding::kCtrl, false}});
+    (void)reset_tracker.Feed({HotkeyBinding::kCtrl, true, false, 1'000'400});
+    const auto toggle = reset_tracker.Feed({HotkeyBinding::kWin, true, false, 1'000'410});
+    REQUIRE(toggle.events.size() == 1);
+    CHECK(toggle.events[0].type == EngineEventType::Toggle);
+    const auto suppressed = reset_tracker.Feed({HotkeyBinding::kWin, false, false, 1'000'450});
+    CHECK(suppressed.events.empty());
+    CHECK(suppressed.swallow);
+    CHECK(suppressed.chord_reset);
+}
+
+// R05-1 (stuck-key guard follow-up): holding the toggling chord past the
+// guard must not fake a PttRelease into the ARMED hands-free session either.
+TEST_CASE("stuck-key guard suppresses the force release after a toggle") {
+    HotkeyTracker tracker = MakeTracker();
+    HotkeyTracker::Options options;
+    options.stuck_key_guard_ms = 1000;
+    tracker.SetOptions(options);
+
+    (void)FeedSequence(tracker, {{HotkeyBinding::kCtrl, true},
+                                 {HotkeyBinding::kWin, true},
+                                 {HotkeyBinding::kWin, false},
+                                 {HotkeyBinding::kCtrl, false},
+                                 {HotkeyBinding::kCtrl, true},
+                                 {HotkeyBinding::kWin, true}});
+    const auto early = tracker.Tick(1000);
+    CHECK(early.events.empty());
+    CHECK_FALSE(early.chord_reset);
+
+    const auto late = tracker.Tick(2'000'000);
+    CHECK(late.events.empty());
+    CHECK(late.chord_reset);
+}
+
+// R05-3: a hotkey_handsfree binding used to map to PttPress (EventForRole)
+// while only PushToTalk emitted a release - starting a PTT capture that ran
+// to the 30s max and could not be stopped. The engine's Toggle handler
+// starts hands-free from IDLE and stops/discards from a capturing-like
+// state, so each press toggles and the release emits nothing.
+TEST_CASE("hands-free binding toggles on each press and emits nothing on release") {
+    HotkeyTracker tracker;
+    const auto handsfree = HotkeyBinding::Parse("F9", Role::HandsFreeToggle);
+    REQUIRE(handsfree.has_value());
+    tracker.SetBindings({*handsfree});
+
+    const auto press = tracker.Feed({HotkeyBinding::kF1 + 8, true, false, 0});
+    REQUIRE(press.events.size() == 1);
+    CHECK(press.events[0].type == EngineEventType::Toggle);
+    const auto release = tracker.Feed({HotkeyBinding::kF1 + 8, false, false, 50});
+    CHECK(release.events.empty());
+    CHECK(release.swallow);
+    CHECK(release.chord_reset);
+
+    // Pressing again toggles the session off (second Toggle, not PttPress).
+    const auto second = tracker.Feed({HotkeyBinding::kF1 + 8, true, false, 100});
+    REQUIRE(second.events.size() == 1);
+    CHECK(second.events[0].type == EngineEventType::Toggle);
+
+    // The stuck-key guard never fakes a PttRelease for a hands-free chord.
+    HotkeyTracker::Options options;
+    options.stuck_key_guard_ms = 1000;
+    tracker.SetOptions(options);
+    const auto late = tracker.Tick(2'000'000);
+    CHECK(late.events.empty());
+    CHECK(late.chord_reset);
 }
 
 TEST_CASE("stuck chord is force released by tick") {
@@ -396,4 +536,19 @@ TEST_CASE("load bindings derives ptt from legacy hotkey code") {
     CHECK(expanded[0].keys.size() == 2);
     CHECK(expanded[1].role == Role::Cancel);
     CHECK(expanded[2].role == Role::CommandMode);
+}
+
+// R05-2: what learn-mode writes via Serialize ("F5") must load back as the
+// same binding after a restart - before the parser fix the stored string
+// was silently dropped and the PTT role came back empty.
+TEST_CASE("load bindings keeps a stored f-key ptt binding across a restart") {
+    SettingsStore store((std::filesystem::path("/tmp") / "lwf_bind_fkey_test.json").string());
+    store.SetString("hotkey_ptt", "F5");
+    const std::vector<Binding> bindings = LoadBindings(store);
+    REQUIRE(bindings.size() == 2);  // F5 PTT + the default Escape cancel
+    CHECK(bindings[0].role == Role::PushToTalk);
+    REQUIRE(bindings[0].keys.size() == 1);
+    CHECK(bindings[0].keys[0] == HotkeyBinding::kF1 + 4);
+    CHECK(HotkeyBinding::Serialize(bindings[0]) == "F5");
+    CHECK(bindings[1].role == Role::Cancel);
 }

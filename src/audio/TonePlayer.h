@@ -15,7 +15,12 @@ struct DeviceState;
 
 class TonePlayer final : public IToneFeedback {
 public:
-    TonePlayer() = default;
+    // W08-1 (post-fix review 2026-12-21): out-of-line. The defaulted ctor
+    // here forced the implicit member destruction of the pimpl (incomplete
+    // DeviceState) into every constructing TU - the header alone could not
+    // compile a user (the class was dead source at HEAD, so nothing caught
+    // it; the daemon wiring is its first consumer since).
+    TonePlayer();
     ~TonePlayer();
 
     TonePlayer(const TonePlayer&) = delete;

@@ -13,18 +13,35 @@ on:
   push:
   pull_request:
 
+# W10-4 (post-fix review 2026-12-21): group by workflow + ref so a
+# superseded run (rapid follow-up pushes to the same branch, or repeated
+# PR syncs) cancels the in-flight one instead of burning three 31-42 min
+# jobs to completion on paid runners. release.yml deliberately has NO
+# cancel-in-progress - a release publication must never be killed
+# mid-publish.
+concurrency:
+  group: ci-${{ github.ref }}
+  cancel-in-progress: true
+
 jobs:
   linux-ubuntu-24:
     name: ubuntu-24.04 (core + linux port)
     runs-on: ubuntu-24.04
+    # W10-5: observed 31-42 min per leg; ~2x headroom instead of the
+    # 360-min GitHub default a hung fetch/build would burn.
+    timeout-minutes: 90
     steps:
       - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
 
       - name: Install platform dependencies
         run: |
           sudo apt-get update -qq
+          # W10-2: libcurl4-openssl-dev matches scripts/install_ubuntu_deps.sh
+          # and the .deb's own Depends (CMakeLists CPACK_DEBIAN_PACKAGE_DEPENDS);
+          # without it CURL_FOUND is false and the model-downloader surface the
+          # release actually ships would never be compiled or gated here.
           sudo apt-get install -y --no-install-recommends \
-            libx11-dev libxtst-dev libxi-dev libncurses-dev libnotify-bin
+            libx11-dev libxtst-dev libxi-dev libncurses-dev libnotify-bin libcurl4-openssl-dev
 
       - name: Configure (core build, platform layer on)
         run: cmake -S . -B build -DCMAKE_BUILD_TYPE=Release
@@ -65,6 +82,9 @@ jobs:
       # P1-14: poll with a deadline instead of fixed sleeps. P0-1: the daemon
       # reports honest state - a light build logs "daemon degraded" (FR-12),
       # so the gate accepts either state line and fails on neither.
+      # R25-5 (review 2026-12-21): same widened window as the TSan leg below
+      # (ef72c68) for the same flake - a loaded cold runner missed the old
+      # 20s window (run 50651274956, 2026-12-20). 300 x 0.2s polls = 60s.
       - name: Daemon headless smoke (start, SIGHUP, SIGTERM)
         env:
           LWF_HOME: /tmp/lwf-ci-home
@@ -73,20 +93,20 @@ jobs:
           ./build/local-wisper-flow --daemon &
           pid=$!
           state=0
-          for _ in $(seq 1 100); do
+          for _ in $(seq 1 300); do
             if grep -qE "daemon (ready|degraded)" "$LWF_HOME/logs/lwf.log" 2>/dev/null; then state=1; break; fi
             if ! kill -0 $pid 2>/dev/null; then echo "::error::daemon exited early"; exit 1; fi
             sleep 0.2
           done
-          if [ "$state" -ne 1 ]; then echo "::error::no daemon state line within 20s"; exit 1; fi
+          if [ "$state" -ne 1 ]; then echo "::error::no daemon state line within 60s"; exit 1; fi
           kill -HUP $pid
           reloaded=0
-          for _ in $(seq 1 100); do
+          for _ in $(seq 1 300); do
             if grep -q "config reloaded" "$LWF_HOME/logs/lwf.log" 2>/dev/null; then reloaded=1; break; fi
             if ! kill -0 $pid 2>/dev/null; then echo "::error::daemon exited during reload"; exit 1; fi
             sleep 0.2
           done
-          if [ "$reloaded" -ne 1 ]; then echo "::error::no config reloaded line within 20s"; exit 1; fi
+          if [ "$reloaded" -ne 1 ]; then echo "::error::no config reloaded line within 60s"; exit 1; fi
           kill -TERM $pid
           wait $pid
           echo "daemon headless smoke: OK"
@@ -119,7 +139,26 @@ jobs:
         shell: bash
         run: |
           cmake -S . -B build-full -DCMAKE_BUILD_TYPE=Release -DLWF_BUILD_FULL=ON
-          cmake --build build-full -j4
+          cmake --build build-full -j4 2>&1 | tee build-full.log
+
+      # W10-7: G1 now covers the FULL build's log too (the gate used to
+      # inspect only the light build's build.log, leaving the full-only
+      # TUs - LocalWhisperProvider, GrpcInferenceProvider,
+      # LocalLlamaProvider, src/audio/* - compiled with -Wall -Wextra
+      # completely ungated). The light gate's "_deps" and "deprecat"
+      # carve-outs carry over; the full log adds two vendor-pattern
+      # exclusions the light log never has: build-full/generated
+      # (protoc-generated .pb.cc) and llama-install (llama's installed
+      # vendor headers). Phase 1 stays ungated - it is the llama_ext
+      # vendor bootstrap with its own expected link failure.
+      - name: Check for warnings (G1, full build)
+        run: |
+          # P1-14: fail on a missing/empty log instead of passing vacuously.
+          test -s build-full.log
+          if grep -iE "warning:" build-full.log | grep -v "_deps" | grep -vi "deprecat" | grep -v "build-full/generated" | grep -v "llama-install"; then
+            echo "::error::new warnings in the full build"
+            exit 1
+          fi
 
       - name: Test full
         run: ctest --test-dir build-full --output-on-failure
@@ -142,6 +181,9 @@ jobs:
   tsan-ubuntu-24:
     name: ubuntu-24.04 (ThreadSanitizer)
     runs-on: ubuntu-24.04
+    # W10-5: observed 31-42 min per leg; ~2x headroom instead of the
+    # 360-min GitHub default a hung fetch/build would burn.
+    timeout-minutes: 90
     env:
       TSAN_OPTIONS: halt_on_error=0 exitcode=0 log_path=${{ github.workspace }}/tsan-reports/suite
     steps:
@@ -150,11 +192,22 @@ jobs:
       - name: Install platform dependencies
         run: |
           sudo apt-get update -qq
+          # W10-2: same libcurl4-openssl-dev addition as the linux-ubuntu-24
+          # job - keep every Linux leg's compiled surface identical to the
+          # shipped .deb so the release build is never the first to compile
+          # the curl-backed downloader path.
           sudo apt-get install -y --no-install-recommends \
-            libx11-dev libxtst-dev libxi-dev libncurses-dev libnotify-bin
+            libx11-dev libxtst-dev libxi-dev libncurses-dev libnotify-bin libcurl4-openssl-dev
 
       - name: Configure (TSan build)
-        run: cmake -S . -B build-tsan -DCMAKE_BUILD_TYPE=RelWithDebInfo -DCMAKE_CXX_FLAGS="-fsanitize=thread -fPIE -g -O1" -DCMAKE_EXE_LINKER_FLAGS="-fsanitize=thread -pie"
+        # W10-9: -O1 must land in CMAKE_CXX_FLAGS_RELWITHDEBINFO, not
+        # CMAKE_CXX_FLAGS - CMake composes ${CMAKE_CXX_FLAGS} BEFORE
+        # ${CMAKE_CXX_FLAGS_<CONFIG>}, so RelWithDebInfo's default
+        # "-O2 -g -DNDEBUG" appended after it and silently won (effective
+        # -O2, not the -O1 TSan's docs recommend). Overriding the per-config
+        # variable makes the effective opt level -O1 while keeping the rest
+        # of the default config semantics.
+        run: cmake -S . -B build-tsan -DCMAKE_BUILD_TYPE=RelWithDebInfo -DCMAKE_CXX_FLAGS="-fsanitize=thread -fPIE -g" -DCMAKE_CXX_FLAGS_RELWITHDEBINFO="-O1 -g -DNDEBUG" -DCMAKE_EXE_LINKER_FLAGS="-fsanitize=thread -pie"
 
       - name: Build
         run: cmake --build build-tsan -j4
@@ -276,6 +329,9 @@ jobs:
   windows-2022:
     name: windows-2022 (MSVC portable core + tests)
     runs-on: windows-2022
+    # W10-5: observed 31-42 min per leg; ~2x headroom instead of the
+    # 360-min GitHub default a hung fetch/build would burn.
+    timeout-minutes: 90
     steps:
       - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
 
@@ -285,7 +341,15 @@ jobs:
           path: |
             build/_deps
             _deps-cache
-          key: windows-deps-${{ runner.os }}-${{ hashFiles('CMakeLists.txt', 'scripts/fetch_deps.ps1') }}
+          # R25-3 (review 2026-12-21): per-workflow prefix - release.yml's
+          # windows job caches DIFFERENT paths under the same old
+          # `windows-deps-` key, so a cache saved here could be restored
+          # there (and vice versa) with paths missing. Prefix by workflow.
+          # W10-6: the whisper patch is hashed for the same reason the
+          # ubuntu key documents (release.yml) - FetchContent applies it at
+          # populate time, so a changed patch with a restored cache would
+          # silently skip re-population of the patched whisper source.
+          key: ci-windows-deps-${{ runner.os }}-${{ hashFiles('CMakeLists.txt', 'scripts/fetch_deps.ps1', 'patches/whisper-v1.9.3-ggml-alias.patch') }}
 
       - name: Fetch dependencies (tarballs + grpc submodules at pinned SHAs)
         run: pwsh scripts/fetch_deps.ps1

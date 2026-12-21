@@ -40,6 +40,8 @@ static void ToneDataCallback(ma_device* device, void* output, const void*, std::
     }
 }
 
+TonePlayer::TonePlayer() = default;
+
 TonePlayer::~TonePlayer() {
     Shutdown();
 }
@@ -109,6 +111,7 @@ void TonePlayer::EnsureDeviceLocked() {
 void TonePlayer::WorkerLoop() {
     for (;;) {
         ToneSpec spec;
+        double volume = 0.3;
         {
             std::unique_lock<std::mutex> lock(mutex_);
             condition_.wait(lock, [this] { return !queue_.empty() || !running_; });
@@ -120,6 +123,10 @@ void TonePlayer::WorkerLoop() {
             }
             spec = queue_.front();
             queue_.pop_front();
+            // W08-1 note (2026-12-21): volume_ is written by Play() under
+            // mutex_; read it here under the same lock instead of racing
+            // the unlocked read the reviewer flagged as latent.
+            volume = volume_;
         }
 
         {
@@ -131,7 +138,7 @@ void TonePlayer::WorkerLoop() {
         }
 
         const std::vector<float> samples =
-            Generate(kToneSampleRate, spec.frequency_hz, spec.duration_ms, 10, volume_);
+            Generate(kToneSampleRate, spec.frequency_hz, spec.duration_ms, 10, volume);
         {
             std::unique_lock<std::mutex> lock(state_->mutex);
             state_->done_cv.wait(lock, [this] { return state_->active.empty(); });

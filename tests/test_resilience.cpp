@@ -2,6 +2,7 @@
 
 #include "EngineHarness.h"
 #include "core/HistoryStore.h"
+#include "test_env.h"
 
 #include <doctest/doctest.h>
 #include <chrono>
@@ -72,8 +73,11 @@ TEST_CASE("mic lost during capturing emits miclost and returns to idle") {
 }
 
 TEST_CASE("history store survives unwritable paths without throwing") {
+    // W09-3: pid-scoped so a concurrent lwf_tests run cannot remove_all
+    // this process's fixture dir mid-case.
     const std::filesystem::path base =
-        std::filesystem::temp_directory_path() / "lwf_hist_unwritable";
+        std::filesystem::temp_directory_path() /
+        ("lwf_hist_unwritable_" + lwf_test::PidToken());
     std::filesystem::remove_all(base);
     std::filesystem::create_directories(base);
     const std::string dir_as_file = (base / "history.jsonl").string();
@@ -153,7 +157,10 @@ TEST_CASE("one thousand dictations with random failures always return to idle") 
             h.vad.SetSpeech(true);
             const std::vector<float> voiced(kChunkSamples, 0.3f);
             for (int i = 0; i < 6; ++i) {
-                clock.Advance(30);
+                // W01-3: 6 x 45 ms = 270 ms > the default min_hold_ms (250),
+                // else the soak's dictations would all be discarded as
+                // too-short holds before reaching the random failure paths.
+                clock.Advance(45);
                 h.capture.Append(voiced);
             }
             if (cancel_early) {

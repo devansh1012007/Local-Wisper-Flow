@@ -3,7 +3,15 @@
 #include "core/TransformManager.h"
 
 #include <doctest/doctest.h>
+
+// R23-4: the case below counts live threads via /proc/self/status, which
+// only exists on Linux. Instead of registering a never-failing `CHECK(true)`
+// placeholder on other platforms (coverage theater), the whole case is only
+// compiled and registered on Linux.
+#ifdef __linux__
+
 #include <atomic>
+#include <chrono>
 #include <fstream>
 #include <sstream>
 #include <string>
@@ -21,7 +29,6 @@ void WriteTransformFile(const char* path) {
     ])";
 }
 
-#ifdef __linux__
 int CountThreads() {
     std::ifstream file("/proc/self/status");
     std::string line;
@@ -35,12 +42,10 @@ int CountThreads() {
     }
     return -1;
 }
-#endif
 
-}
+}  // namespace
 
 TEST_CASE("one thousand transform calls run on a single worker") {
-#ifdef __linux__
     WriteTransformFile("transforms_test_tmp.json");
     PassthroughLlm llm;
     const int threads_before = CountThreads();
@@ -57,11 +62,22 @@ TEST_CASE("one thousand transform calls run on a single worker") {
             std::this_thread::sleep_for(std::chrono::milliseconds(5));
         }
         CHECK(completed.load() == 1000);
+        // One worker at a time: exactly one thread on top of the baseline
+        // serves all thousand calls.
         CHECK(CountThreads() == threads_before + 1);
     }
-    std::this_thread::sleep_for(std::chrono::milliseconds(50));
-    CHECK(CountThreads() == threads_before);
-#else
-    CHECK(true);
-#endif
+    // The manager (and with it its worker thread) is destroyed by now, but
+    // the /proc/self/status census can lag the join on a loaded CI box or
+    // under TSan. Poll briefly instead of asserting on one immediate
+    // sample (R23-3).
+    bool threads_back_to_baseline = false;
+    for (int i = 0; i < 400 && !threads_back_to_baseline; ++i) {
+        threads_back_to_baseline = CountThreads() <= threads_before;
+        if (!threads_back_to_baseline) {
+            std::this_thread::sleep_for(std::chrono::milliseconds(5));
+        }
+    }
+    CHECK(threads_back_to_baseline);
 }
+
+#endif  // __linux__

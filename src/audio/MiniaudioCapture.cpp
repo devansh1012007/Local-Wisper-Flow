@@ -1,5 +1,7 @@
 #include "audio/MiniaudioCapture.h"
 
+#include "core/Log.h"
+
 #include <algorithm>
 #include <cmath>
 #include <stdexcept>
@@ -17,7 +19,8 @@ constexpr float kLevelDecay = 0.8f;
 
 }
 
-MiniaudioCapture::MiniaudioCapture(std::uint32_t sample_rate, std::uint32_t channels)
+MiniaudioCapture::MiniaudioCapture(std::uint32_t sample_rate, std::uint32_t channels,
+                                   const std::string& device_name)
     : sample_rate_(sample_rate), channels_(channels) {
     ma_device_config config = ma_device_config_init(ma_device_type_capture);
     config.capture.format = ma_format_f32;
@@ -26,6 +29,54 @@ MiniaudioCapture::MiniaudioCapture(std::uint32_t sample_rate, std::uint32_t chan
     config.dataCallback = &MiniaudioCapture::DataCallback;
     config.stopCallback = &MiniaudioCapture::StopCallback;
     config.pUserData = this;
+
+    // W08-1: resolve the optional preferred capture device by name (the
+    // `mic_device` setting; empty = session default, the previous behavior).
+    // The enumerated device ids are owned by the temporary ma_context, so
+    // the match is copied into selected_device_, which outlives
+    // ma_device_init below. Every miss path falls back to the default
+    // device WITH a logged warning - an explicit setting must never be a
+    // silent no-op.
+    if (!device_name.empty()) {
+        ma_context context;
+        if (ma_context_init(nullptr, 0, nullptr, &context) != MA_SUCCESS) {
+            lwf::Log::Warning("mic_device '" + device_name + "' could not be resolved "
+                             "(audio context init failed); using the session default");
+        } else {
+            ma_device_info* capture_infos = nullptr;
+            ma_uint32 capture_count = 0;
+            if (ma_context_get_devices(&context, nullptr, nullptr, &capture_infos,
+                                       &capture_count) != MA_SUCCESS) {
+                lwf::Log::Warning("mic_device '" + device_name + "' could not be resolved "
+                                 "(device enumeration failed); using the session default");
+            } else {
+                std::string available;
+                for (ma_uint32 i = 0; i < capture_count; ++i) {
+                    if (device_name == capture_infos[i].name) {
+                        selected_device_ = capture_infos[i].id;
+                        break;
+                    }
+                    if (!available.empty()) {
+                        available += ", ";
+                    }
+                    available += capture_infos[i].name;
+                }
+                if (selected_device_.has_value()) {
+                    lwf::Log::Info("capture device: " + device_name);
+                } else {
+                    lwf::Log::Warning("mic_device '" + device_name +
+                                     "' matched no capture device (" +
+                                     std::to_string(capture_count) + " available: " +
+                                     (available.empty() ? "none" : available) +
+                                     "); using the session default");
+                }
+            }
+            ma_context_uninit(&context);
+        }
+        if (selected_device_.has_value()) {
+            config.capture.pDeviceID = &*selected_device_;
+        }
+    }
 
     const ma_result result = ma_device_init(nullptr, &config, &device_);
     if (result != MA_SUCCESS) {

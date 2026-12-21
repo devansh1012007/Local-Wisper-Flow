@@ -1,10 +1,15 @@
 #include "core/ApiKeyStore.h"
+#include "core/AtomicFile.h"
 
 #include <nlohmann/json.hpp>
 
 #include <filesystem>
 #include <fstream>
 #include <utility>
+
+#ifndef _WIN32
+#include <sys/stat.h>
+#endif
 
 namespace {
 
@@ -123,12 +128,19 @@ bool ApiKeyStore::PersistLocked() {
     for (const auto& [key, value] : keys_) {
         json[key] = value;
     }
-    const std::string tmp_path = path_ + ".tmp";
+    // R03-1/R02-4: unique tmp name (a second process persisting concurrently
+    // must not interleave writes into the same fixed .tmp path).
+    const std::string tmp_path = lwf::UniqueTmpPath(path_);
     {
         std::ofstream tmp(tmp_path, std::ios::trunc);
         if (!tmp.is_open()) {
             return false;
         }
+#ifndef _WIN32
+        // P1-9 / RV-M: the secrets tmp must never sit umask-exposed (typically
+        // 0644) while it is being written - clamp immediately after open.
+        ::chmod(tmp_path.c_str(), 0600);
+#endif
         tmp << json.dump(4) << '\n';
         tmp.flush();
         if (!tmp.good()) {
@@ -138,10 +150,20 @@ bool ApiKeyStore::PersistLocked() {
             return false;
         }
     }
+    if (!lwf::SyncFileToDisk(tmp_path)) {
+        std::error_code cleanup_ec;
+        std::filesystem::remove(tmp_path, cleanup_ec);
+        return false;
+    }
     std::error_code ec;
     if (std::filesystem::exists(path_, ec)) {
         std::filesystem::copy_file(path_, path_ + ".bak",
                                    std::filesystem::copy_options::overwrite_existing, ec);
+#ifndef _WIN32
+        if (!ec) {
+            ::chmod((path_ + ".bak").c_str(), 0600);  // R03-1: secrets stay private
+        }
+#endif
         ec.clear();
     } else {
         ec.clear();
@@ -152,5 +174,10 @@ bool ApiKeyStore::PersistLocked() {
         std::filesystem::remove(tmp_path, cleanup_ec);
         return false;
     }
+#ifndef _WIN32
+    // R03-1: the secrets file must never be world-readable, even when it was
+    // restored/copied in with looser bits (mirror SettingsStore P1-9).
+    ::chmod(path_.c_str(), 0600);
+#endif
     return true;
 }

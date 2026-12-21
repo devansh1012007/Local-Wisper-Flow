@@ -6,6 +6,10 @@
 # banned in the audio/stt/vad/llm code and in all of core except the text
 # stores.
 
+# R26-3: anchor to the repo root so the `src` greps below can never run
+# vacuously green from another directory (mirrors check_licenses.sh).
+cd "$(dirname "$0")/.." || exit 1
+
 status=0
 fail() {
     echo "FAIL: $1"

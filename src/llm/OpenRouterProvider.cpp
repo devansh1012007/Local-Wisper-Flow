@@ -271,6 +271,15 @@ std::string OpenRouterProvider::ParseSuccessBody(const HttpResponse& response,
         outcome.detail = RedactDetail("choice is not a JSON object");
         return {};
     }
+    // R19-5: "length" means the completion was cut off by max_tokens and
+    // "content_filter" means the provider suppressed part of it - both are
+    // truncated output that must not masquerade as a clean success.
+    const std::string finish_reason = StringField(choice, OpenRouterContract::kFinishReasonField);
+    if (finish_reason == "length" || finish_reason == "content_filter") {
+        outcome.error = OpenRouterError::Malformed;
+        outcome.detail = RedactDetail("incomplete completion: finish_reason=" + finish_reason);
+        return {};
+    }
     if (choice.contains(OpenRouterContract::kErrorField) &&
         !choice.at(OpenRouterContract::kErrorField).is_null()) {
         nlohmann::json wrapper;
@@ -355,10 +364,16 @@ std::string OpenRouterProvider::Process(const std::string& text, const std::stri
     const auto started = std::chrono::steady_clock::now();
     HttpResponse response;
     try {
-        response = transport_.Post(request);
+        // R19-2: hand the transport our cancel flag so a RequestCancel that
+        // lands while Post blocks aborts the transfer instead of being
+        // noticed only after completion.
+        response = transport_.Post(request, &cancel_requested_);
     } catch (const HttpTransportError& error) {
-        outcome.error = error.Kind() == HttpTransportErrorKind::Timeout ? OpenRouterError::Timeout
-                                                                         : OpenRouterError::Network;
+        outcome.error = cancel_requested_.load()
+                            ? OpenRouterError::Cancelled
+                            : (error.Kind() == HttpTransportErrorKind::Timeout
+                                   ? OpenRouterError::Timeout
+                                   : OpenRouterError::Network);
         outcome.latency = std::chrono::duration_cast<std::chrono::milliseconds>(
             std::chrono::steady_clock::now() - started);
         outcome.detail = RedactDetail(error.what() != nullptr ? error.what() : "transport failed");

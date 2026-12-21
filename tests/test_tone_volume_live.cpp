@@ -14,6 +14,9 @@
 #include <memory>
 #include <vector>
 
+// The harness helpers live in lwf_test:: (the file predates the namespace).
+using namespace lwf_test;
+
 namespace {
 
 class RecordingTones final : public IToneFeedback {

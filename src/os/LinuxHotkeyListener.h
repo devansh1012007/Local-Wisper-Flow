@@ -34,11 +34,19 @@
 // release) one repeat interval (~25ms) after each repeat KeyPress; the fake
 // release ended hold-to-talk and the paired repeat press toggled hands-free
 // inside the double-tap window. The primary fix is
-// XkbSetDetectableAutoRepeat (server suppresses fake releases); this filter
-// is the defense in depth for servers without that support: a KeyRelease
-// arriving less than kFakeReleaseWindowMs after the same keycode's KeyPress
-// is treated as a repeat's fake release and dropped. Header-only and
-// portable so the core test suite drives it directly.
+// XkbSetDetectableAutoRepeat (server suppresses fake releases).
+//
+// W04-4 (post-fix review): the daemon no longer APPLIES this filter on its
+// event path. Each repeat press refreshed the drop window, so once a key
+// was held through one repeat interval the final GENUINE release landed
+// inside the window too and was dropped - hold-to-talk then recorded to the
+// 30s cap on exactly the servers without detectable auto-repeat that this
+// filter was the defense for. LinuxHotkeyListener::HandlePendingEvents now
+// honors every KeyRelease as real: a spurious early release merely ends
+// that dictation (the user re-holds), while a dropped release hangs the
+// capture. The class stays as the pinned pure seam of the classic 50ms
+// heuristic (tests/test_hotkey.cpp) so the trade-off stays documented and
+// testable.
 class X11AutoRepeatFilter {
 public:
     // Real releases follow presses by human timescales (>=50ms even for
@@ -257,6 +265,23 @@ struct X11KeyGrab {
     std::uint32_t keycode = 0;
     unsigned int modifiers = 0;
 };
+
+// R28-1: Stop()'s join policy, pinned as a pure seam. RunLoop exits on its
+// own when the X connection dies (POLLERR/POLLHUP/POLLNVAL) and used to
+// clear worker_running on the way out, so Stop()'s old early-return guard
+// ("not running -> nothing to join") skipped the join - the joinable
+// std::thread member then invoked std::terminate in ~thread at daemon
+// shutdown, and a Start() restart move-assigned onto the still-joinable
+// thread. The pinned rule: the decision to join comes from the THREAD
+// OBJECT's joinability alone; worker_running only says whether the loop is
+// alive and is cleared by Stop() AFTER the join, never by RunLoop. The
+// worker_running parameter is kept so the old, wrong policy
+// (worker_running && joinable) is spelled out and rejected by the tests.
+inline bool StopShouldJoinWorker(bool worker_running, bool worker_joinable) {
+    (void)worker_running;  // a self-exited worker is still an unjoined
+                           // thread that must be reaped
+    return worker_joinable;
+}
 
 // Resolves a keysym to the server keycode for it (0 when the layout has no
 // such key); the daemon injects XKeysymToKeycode, tests inject fakes, so

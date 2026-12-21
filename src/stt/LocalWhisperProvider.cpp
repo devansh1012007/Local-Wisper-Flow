@@ -58,8 +58,16 @@ void LocalWhisperProvider::SetPromptPrefix(std::string prefix) {
     prompt_prefix_ = std::move(prefix);
 }
 
+void LocalWhisperProvider::SetLanguage(const std::string& language) {
+    const std::lock_guard<std::mutex> lock(language_mutex_);
+    language_ = language;
+}
+
 void LocalWhisperProvider::RequestCancel() {
-    cancel_requested_.store(true);
+    // R17-2: bump the generation. In-flight calls abort on the next poll;
+    // calls that start later snapshot the new generation and run normally,
+    // so nothing needs to be reset inside RunWhisper.
+    cancel_generation_.fetch_add(1, std::memory_order_acq_rel);
 }
 
 std::string LocalWhisperProvider::Transcribe(const std::vector<float>& audio_pcm) {
@@ -79,7 +87,19 @@ std::string LocalWhisperProvider::RunWhisper(const std::vector<float>& audio_pcm
     if (audio_pcm.empty()) {
         return {};
     }
-    cancel_requested_.store(false);
+
+    // R17-2: snapshot the cancel generation *before* acquiring the lock, so a
+    // cancel that lands while this call waits for an in-flight transcription
+    // also aborts this one.
+    struct AbortState {
+        const std::atomic<std::uint64_t>* source;
+        std::uint64_t token;
+    };
+    AbortState abort_state{&cancel_generation_, cancel_generation_.load(std::memory_order_acquire)};
+
+    // R17-2: whisper_full must not run concurrently on the shared ctx_
+    // (one-shot Transcribe and the streaming path both funnel through here).
+    const std::lock_guard<std::mutex> whisper_lock(whisper_mutex_);
 
     whisper_full_params params = whisper_full_default_params(WHISPER_SAMPLING_GREEDY);
     params.translate = false;
@@ -89,10 +109,20 @@ std::string LocalWhisperProvider::RunWhisper(const std::vector<float>& audio_pcm
     params.print_timestamps = false;
     params.no_context = true;
     params.abort_callback = [](void* data) -> bool {
-        auto* flag = static_cast<std::atomic<bool>*>(data);
-        return flag != nullptr && flag->load();
+        const auto* state = static_cast<const AbortState*>(data);
+        return state == nullptr ||
+               state->source->load(std::memory_order_acquire) != state->token;
     };
-    params.abort_callback_user_data = &cancel_requested_;
+    params.abort_callback_user_data = &abort_state;
+
+    // R17-1: forward the configured language ("" / "auto" keep whisper's
+    // auto-detection, which is what params.language == nullptr selects).
+    std::string language;
+    {
+        const std::lock_guard<std::mutex> lock(language_mutex_);
+        language = language_;
+    }
+    params.language = (language.empty() || language == "auto") ? nullptr : language.c_str();
 
     const std::string merged = MergePrompt(prompt_prefix_, prompt);
     if (!merged.empty()) {
@@ -100,7 +130,7 @@ std::string LocalWhisperProvider::RunWhisper(const std::vector<float>& audio_pcm
     }
 
     if (whisper_full(ctx_, params, audio_pcm.data(), static_cast<int>(audio_pcm.size())) != 0) {
-        if (cancel_requested_.load()) {
+        if (cancel_generation_.load(std::memory_order_acquire) != abort_state.token) {
             throw std::runtime_error("LocalWhisperProvider: transcription cancelled");
         }
         throw std::runtime_error("LocalWhisperProvider: whisper_full failed");

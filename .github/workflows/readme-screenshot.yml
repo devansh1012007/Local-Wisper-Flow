@@ -37,7 +37,13 @@ jobs:
             build/llama-install
             build/downloads
             _deps-cache
-          key: lwf-screenshot-deps-${{ runner.os }}-${{ hashFiles('CMakeLists.txt', 'scripts/fetch_deps.ps1') }}
+          # W10-6 (post-fix review 2026-12-21): the whisper patch is hashed
+          # for the same reason the other workflows' keys document - its
+          # FetchContent applies at populate time, so a changed patch with a
+          # restored cache would silently skip re-population. (This workflow
+          # is parked, but the stale-cache mechanism applies the moment it
+          # is revived.)
+          key: lwf-screenshot-deps-${{ runner.os }}-${{ hashFiles('CMakeLists.txt', 'scripts/fetch_deps.ps1', 'patches/whisper-v1.9.3-ggml-alias.patch') }}
       - name: Fetch pinned dependencies
         run: pwsh scripts/fetch_deps.ps1
       - name: Configure phase 1

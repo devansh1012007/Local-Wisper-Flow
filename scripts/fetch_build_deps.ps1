@@ -11,6 +11,16 @@ $Cache = Join-Path $Root '_deps-cache'
 $Src = Join-Path $Root '_deps-src'
 New-Item -ItemType Directory -Force -Path $Cache, $Src | Out-Null
 
+# W10-12 (post-fix review 2026-12-21): these six URLs are MUTABLE tag refs
+# (refs/tags/...) and this script has no sha256 manifest for them, unlike
+# scripts/fetch_deps.ps1 (D-7). A full manifest is deliberately NOT added
+# in this wave: the repo rule (AGENTS.md, per fetch_deps.ps1's own manifest
+# comment) is that every pin must be computed from a REAL download, never
+# estimated - which needs a network session and is recorded as follow-up
+# work (hash the six tarballs exactly like fetch_deps.ps1's $wantSha table,
+# then verify cache hits AND .part downloads against it). What this wave
+# adds instead is the structural integrity half of the discipline: a cache
+# entry or finished .part is no longer accepted on existence+size alone.
 $Items = @(
     @{ Name = 'miniaudio'; Tag = '0.11.25';   Url = 'https://github.com/mackron/miniaudio/archive/refs/tags/0.11.25.tar.gz' },
     @{ Name = 'whisper';   Tag = 'v1.9.3';    Url = 'https://github.com/ggml-org/whisper.cpp/archive/refs/tags/v1.9.3.tar.gz' },
@@ -23,10 +33,27 @@ $Items = @(
 $Attempts = 40
 $Fail = $false
 
+# W10-12: structural integrity check - tar -tzf reads the whole gzip
+# stream, so truncation/gzip-CRC corruption surfaces as a non-zero exit
+# code (Windows tar.exe is bsdtar/libarchive, same -tzf semantics the
+# extract step below already depends on). NO 2>$null redirect: see the
+# WinPS 5.1 ErrorActionPreference note in scripts/fetch_deps.ps1.
+function Test-Tarball($path) {
+    $null = & tar.exe -tzf $path
+    return ($LASTEXITCODE -eq 0)
+}
+
 function Fetch-WithRetry($url, $out) {
-    if ((Test-Path $out) -and ((Get-Item $out).Length -gt 0)) {
-        Write-Host "[have] $(Split-Path -Leaf $out)"
-        return $true
+    # W10-12: existence+size is not trust - a cached tarball left truncated
+    # by an interrupted run is discarded and re-fetched instead of being fed
+    # to the build (same self-healing shape as fetch_deps.ps1's Fetch).
+    if (Test-Path $out) {
+        if ((Get-Item $out).Length -gt 0 -and (Test-Tarball $out)) {
+            Write-Host "[have] $(Split-Path -Leaf $out) (tar -tzf verified)"
+            return $true
+        }
+        Write-Host "[stale] $(Split-Path -Leaf $out) failed the tar -tzf integrity check - discarding; re-fetching"
+        Remove-Item -Force $out
     }
     for ($i = 1; $i -le $Attempts; $i++) {
         Write-Host "[try $i/$Attempts] $url"
@@ -39,9 +66,15 @@ function Fetch-WithRetry($url, $out) {
         } catch { }
         $ErrorActionPreference = $eap
         if ($LASTEXITCODE -eq 0 -and (Test-Path $part) -and ((Get-Item $part).Length -gt 0)) {
-            Move-Item -Force $part $out
-            Write-Host "[ok] $(Split-Path -Leaf $out) ($((Get-Item $out).Length) bytes)"
-            return $true
+            # W10-12: verify the downloaded bytes are a readable gzip tarball
+            # BEFORE promoting them into the cache.
+            if (Test-Tarball $part) {
+                Move-Item -Force $part $out
+                Write-Host "[ok] $(Split-Path -Leaf $out) ($((Get-Item $out).Length) bytes, tar -tzf verified)"
+                return $true
+            }
+            Write-Host "[stale] $(Split-Path -Leaf $out) failed tar -tzf after download - discarding .part"
+            Remove-Item -Force $part
         }
         $delay = [Math]::Min(60, 5 * $i)
         Write-Host "[retry in ${delay}s] exit=$LASTEXITCODE"

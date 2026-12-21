@@ -18,7 +18,18 @@
 namespace lwf::cli::trigger {
 namespace {
 
-constexpr int kBacklog = 4;
+// Deeper than the old 4 so a short burst of `--trigger` invocations does
+// not stall connect() before the daemon's next 50 ms poll; the accepted
+// client count itself is capped by kMaxClients below.
+constexpr int kBacklog = 16;
+// R29-3: idle connections must not accumulate fds in the daemon.
+constexpr std::size_t kMaxClients = 8;
+// R15-1: acks are honest - beyond this many queued commands the server
+// answers "err: busy" instead of a queue it would silently drop from.
+constexpr std::size_t kMaxQueued = 16;
+// R29-3: a connection that sent nothing (or nothing complete) for this
+// long is closed; the `--trigger` client exchanges one line in milliseconds.
+constexpr auto kIdleTimeout = std::chrono::seconds(2);
 
 bool SetNonBlocking(int fd) {
     const int flags = ::fcntl(fd, F_GETFL, 0);
@@ -67,10 +78,37 @@ const char* CommandName(Command command) {
     return "unknown";
 }
 
+// N-4 (2026-12-21 review): mirrors SingleInstance's ResolveLockDir check
+// (R12-2) - stat() (not lstat: SingleInstance follows a symlinked runtime
+// dir and so does this), directory mode, effective-user owner, absolute
+// path. Keep in sync with lwf::cli::autostart::RuntimeDirUsable; the two
+// cli modules share no header, so the twin is intentional.
+bool RuntimeDirUsable(const std::string& path, const struct stat& st, uid_t uid_self) {
+    return !path.empty() && path.front() == '/' && S_ISDIR(st.st_mode) &&
+           st.st_uid == uid_self;
+}
+
 std::string SocketPath() {
     const char* runtime = std::getenv("XDG_RUNTIME_DIR");
     if (runtime != nullptr && *runtime != '\0') {
-        return std::string(runtime) + "/localwisperflow.sock";
+        const std::string runtime_dir(runtime);
+        struct stat st {};
+        // N-4 (2026-12-21 review): this derive site runs after
+        // SingleInstance and must apply the same trust contract to
+        // $XDG_RUNTIME_DIR, not inherit it blind - a root run under
+        // `sudo -E` (or a planted foreign-owned dir) would otherwise put
+        // the 0600 socket where the effective user holds no ownership.
+        // Untrusted falls back to the data dir exactly like an unset
+        // variable.
+        // absolute path first, exactly like SingleInstance's ResolveLockDir.
+        if (runtime_dir.front() == '/' && ::stat(runtime_dir.c_str(), &st) == 0 &&
+            RuntimeDirUsable(runtime_dir, st, ::geteuid())) {
+            return runtime_dir + "/localwisperflow.sock";
+        }
+        lwf::Log::Warning(
+            "trigger socket: ignoring $XDG_RUNTIME_DIR (" + runtime_dir +
+            "): not an absolute directory owned by this user; using the "
+            "per-user data dir instead");
     }
     return GetDataDir() + "/localwisperflow.sock";
 }
@@ -82,7 +120,10 @@ Server::~Server() {
 bool Server::Start() {
     Stop();
     const std::string path = SocketPath();
-    listen_fd_ = ::socket(AF_UNIX, SOCK_STREAM, 0);
+    // SOCK_CLOEXEC (R13-3): the listening fd must not leak into injected
+    // helper children (xdotool/wl-copy) - this TU is Linux-only, so the
+    // extension is used directly like SO_PEERCRED below.
+    listen_fd_ = ::socket(AF_UNIX, SOCK_STREAM | SOCK_CLOEXEC, 0);
     if (listen_fd_ < 0) {
         lwf::Log::Warning(std::string("trigger socket: socket() failed: ") + std::strerror(errno));
         return false;
@@ -127,10 +168,11 @@ bool Server::Start() {
 }
 
 void Server::Stop() {
-    for (const int fd : clients_) {
-        ::close(fd);
+    for (const Client& client : clients_) {
+        ::close(client.fd);
     }
     clients_.clear();
+    queue_.clear();
     if (listen_fd_ >= 0) {
         const std::string path = SocketPath();
         ::close(listen_fd_);
@@ -146,25 +188,61 @@ bool Server::PollCommand(Command& out) {
     if (listen_fd_ < 0) {
         return false;
     }
+    const auto now = std::chrono::steady_clock::now();
+
+    // Ack a parsed line for the client on fd: the command is queued and
+    // acknowledged only when it actually entered the queue (R15-1).
+    const auto ack = [this](int fd, const std::optional<Command>& parsed) {
+        std::string reply;
+        if (!parsed.has_value()) {
+            reply = "err: unknown command\n";
+        } else if (queue_.size() >= kMaxQueued) {
+            reply = "err: busy\n";
+        } else {
+            queue_.push_back(*parsed);
+            reply = "ok: " + std::string(CommandName(*parsed)) + " queued\n";
+        }
+        const ssize_t ignored = ::send(fd, reply.c_str(), reply.size(), MSG_NOSIGNAL);
+        (void)ignored;
+    };
+
     // Accept whatever is queued.
     for (;;) {
-        const int fd = ::accept(listen_fd_, nullptr, nullptr);
+        // accept4 + SOCK_CLOEXEC (R13-3): accepted fds must not leak into
+        // helper children either.
+        const int fd = ::accept4(listen_fd_, nullptr, nullptr, SOCK_CLOEXEC);
         if (fd < 0) {
-            if (errno == EAGAIN || errno == EWOULDBLOCK) {
-                break;
-            }
             if (errno == EINTR) {
                 continue;
             }
             break;
         }
+        // R29-3: cap concurrent clients - idle connections must not
+        // accumulate fds in the daemon.
+        if (clients_.size() >= kMaxClients) {
+            const char busy[] = "err: busy\n";
+            const ssize_t ignored = ::send(fd, busy, sizeof(busy) - 1, MSG_NOSIGNAL);
+            (void)ignored;
+            ::close(fd);
+            continue;
+        }
         // SO_PEERCRED (FR-05): a socket file at 0600 already fences other
         // users, but a shared $XDG_RUNTIME_DIR misconfiguration must not
         // become a control channel - refuse foreign uids explicitly.
+        // R15-3: fail CLOSED - credentials that cannot be read refuse the
+        // connection instead of waving it through.
         ucred creds{};
         socklen_t len = sizeof(creds);
-        if (::getsockopt(fd, SOL_SOCKET, SO_PEERCRED, &creds, &len) == 0 &&
-            creds.uid != ::geteuid()) {
+        if (::getsockopt(fd, SOL_SOCKET, SO_PEERCRED, &creds, &len) != 0) {
+            lwf::Log::Warning(std::string("trigger socket: could not read peer credentials: ") +
+                              std::strerror(errno) + " - connection refused");
+            const char denied[] = "err: refused\n";
+            const ssize_t ignored = ::send(fd, denied, sizeof(denied) - 1, MSG_NOSIGNAL);
+            (void)ignored;
+            ::close(fd);
+            continue;
+        }
+        if (creds.uid != ::geteuid()) {
             lwf::Log::Warning("trigger socket: refused uid " + std::to_string(creds.uid));
             const char denied[] = "err: refused\n";
             const ssize_t ignored = ::send(fd, denied, sizeof(denied) - 1, MSG_NOSIGNAL);
@@ -176,71 +254,88 @@ bool Server::PollCommand(Command& out) {
             ::close(fd);
             continue;
         }
-        clients_.push_back(fd);
+        Client client;
+        client.fd = fd;
+        client.last_active = now;
+        clients_.push_back(std::move(client));
     }
-    // Read one command per ready client; answer and close.
-    bool got = false;
-    std::string pending;
+
+    // Read whatever arrived. Every client keeps its own partial-line
+    // buffer (R15-2), so one client's half-sent line can never contaminate
+    // another client's parse, and a connection survives across polls until
+    // a full line, EOF or the abuse guard - never closed silently mid-line.
     for (std::size_t i = 0; i < clients_.size();) {
+        Client& client = clients_[i];
+        const auto drop = [this, &i]() {
+            ::close(clients_[i].fd);
+            clients_.erase(clients_.begin() + static_cast<std::ptrdiff_t>(i));
+        };
         char buffer[512];
-        const ssize_t n = ::recv(clients_[i], buffer, sizeof(buffer), 0);
+        const ssize_t n = ::recv(client.fd, buffer, sizeof(buffer), 0);
         if (n > 0) {
-            pending.append(buffer, static_cast<std::size_t>(n));
-            const std::size_t newline = pending.find('\n');
-            if (newline != std::string::npos) {
-                const std::optional<Command> parsed = ParseCommand(pending.substr(0, newline));
-                if (parsed.has_value()) {
-                    out = *parsed;
-                    got = true;
-                    const std::string reply = "ok: " + std::string(CommandName(*parsed)) + " queued\n";
-                    const ssize_t ignored =
-                        ::send(clients_[i], reply.c_str(), reply.size(), MSG_NOSIGNAL);
-                    (void)ignored;
-                } else {
-                    const std::string reply = "err: unknown command\n";
-                    const ssize_t ignored =
-                        ::send(clients_[i], reply.c_str(), reply.size(), MSG_NOSIGNAL);
-                    (void)ignored;
+            client.last_active = now;
+            client.pending.append(buffer, static_cast<std::size_t>(n));
+            // Serve every complete line in this chunk (R15-1: none of them
+            // may overwrite another).
+            for (;;) {
+                const std::size_t newline = client.pending.find('\n');
+                if (newline == std::string::npos) {
+                    break;
                 }
-                pending.clear();
-            } else if (pending.size() > 256) {
+                const std::string line = client.pending.substr(0, newline);
+                client.pending.erase(0, newline + 1);
+                ack(client.fd, ParseCommand(line));
+            }
+            if (client.pending.size() > 256) {
                 // Abuse guard: no newline within 256 bytes.
                 const std::string reply = "err: malformed command\n";
-                const ssize_t ignored = ::send(clients_[i], reply.c_str(), reply.size(), MSG_NOSIGNAL);
+                const ssize_t ignored =
+                    ::send(client.fd, reply.c_str(), reply.size(), MSG_NOSIGNAL);
                 (void)ignored;
-                pending.clear();
-                ::close(clients_[i]);
-                clients_.erase(clients_.begin() + static_cast<std::ptrdiff_t>(i));
+                drop();
                 continue;
             }
-            // Keep the client open for its reply read, but close after the
-            // exchange: the protocol is one command per connection.
-            ::shutdown(clients_[i], SHUT_RD);
-            ::close(clients_[i]);
-            clients_.erase(clients_.begin() + static_cast<std::ptrdiff_t>(i));
+            ++i;  // keep the connection open for the rest of its line(s)
             continue;
         }
-        if (n == 0 || errno == EAGAIN || errno == EWOULDBLOCK) {
-            // EAGAIN: no data yet - keep for the next pass; 0: closed.
-            if (n == 0) {
-                ::close(clients_[i]);
-                clients_.erase(clients_.begin() + static_cast<std::ptrdiff_t>(i));
+        if (n == 0) {
+            // EOF: serve any final unterminated line, then close.
+            if (client.pending.find_first_not_of(" \t\r\n") != std::string::npos) {
+                ack(client.fd, ParseCommand(client.pending));
+            }
+            drop();
+            continue;
+        }
+        if (errno == EAGAIN || errno == EWOULDBLOCK) {
+            // No data yet: reap idle connections (R29-3), keep the rest.
+            if (now - client.last_active > kIdleTimeout) {
+                drop();
                 continue;
             }
-        } else if (errno != EINTR) {
-            ::close(clients_[i]);
-            clients_.erase(clients_.begin() + static_cast<std::ptrdiff_t>(i));
+            ++i;
+            continue;
+        }
+        if (errno != EINTR) {
+            drop();
             continue;
         }
         ++i;
     }
-    return got;
+
+    // Drain one queued command per call (R15-1): the engine action happens
+    // in this call's caller, on this thread, in order.
+    if (queue_.empty()) {
+        return false;
+    }
+    out = queue_.front();
+    queue_.pop_front();
+    return true;
 }
 
 ClientResult Send(Command command, int timeout_ms) {
     ClientResult result;
     const std::string path = SocketPath();
-    const int fd = ::socket(AF_UNIX, SOCK_STREAM, 0);
+    const int fd = ::socket(AF_UNIX, SOCK_STREAM | SOCK_CLOEXEC, 0);
     if (fd < 0) {
         result.response = std::string("socket() failed: ") + std::strerror(errno);
         return result;

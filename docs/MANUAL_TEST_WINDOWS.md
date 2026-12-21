@@ -265,12 +265,11 @@ Expected: v0 keys unchanged, new keys added with defaults, `config.json.bak` cre
    restart: log carries a warning that the key env variable is not set, and
    dictation still works through local Whisper (no cloud request). Repeat for
    ELEVENLABS_API_KEY and META_MODEL_API_KEY.
-3. Set GNANI_API_KEY, run `python scripts/gnani_smoke.py --file
-   tests/data/sample.wav --dry-run` (layout check), then without --dry-run:
-   the live response shape must match src/stt/cloud/GnaniContract.h; if field
-   names differ, update the contract constants before trusting cloud mode.
-   For elevenlabs/muse no offline smoke script exists - verify the first live
-   dictation against the contract sections of docs/STT_CLOUD.md.
+3. Set GNANI_API_KEY and dictate a sentence: the live response handling must
+   match src/stt/cloud/GnaniContract.h; if field names differ, update the
+   contract constants before trusting cloud mode. The same first-live-dictation
+   check applies to elevenlabs and muse - verify each against the contract
+   sections of docs/STT_CLOUD.md.
 4. With cloud enabled per provider, dictate: log lines show provider=<name>,
    request_id, status, bytes and latency - never the key, never the
    transcript.

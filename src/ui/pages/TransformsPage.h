@@ -483,12 +483,24 @@ public:
         entry.name = edit_name_;
         entry.prompt = edit_prompt_;
         entry.shortcut = edit_shortcut_;
+        // Keep the pre-edit entry: SetSlot mutates the store before the
+        // conflict check below, so the conflict path must put it back or
+        // the rejected shortcut would silently replace the stored one.
+        TransformStore::Entry prior;
+        for (const TransformStore::Entry& existing : store_.Entries()) {
+            if (existing.slot == editing_slot_) {
+                prior = existing;
+                break;
+            }
+        }
         std::string set_error;
         if (!store_.SetSlot(entry, set_error)) {
             edit_error_ = set_error;
             return false;
         }
         if (store_.Conflicted(editing_slot_)) {
+            std::string restore_error;
+            (void)store_.SetSlot(prior, restore_error);  // best-effort rollback
             edit_error_ = "That shortcut is already in use";
             return false;
         }

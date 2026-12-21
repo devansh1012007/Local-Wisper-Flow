@@ -186,6 +186,26 @@ TEST_CASE("advisory rows can be red without failing doctor") {
     CHECK(red >= 4);
 }
 
+TEST_CASE("the systemd row reports a present unit truthfully (R14-2)") {
+    // The .deb path installs the unit system-wide (/usr/lib/systemd/user)
+    // without writing the user-level unit file - the row must say the unit
+    // is present, not "not configured".
+    lwf::cli::DoctorInputs in = BaseInputs();
+    in.autostart_unit_exists = true;
+    auto rows = lwf::cli::Diagnose(in);
+    const auto* systemd = Find(rows, "systemd user manager");
+    REQUIRE(systemd != nullptr);
+    CHECK(systemd->ok);
+    CHECK(systemd->detail.find("unit present") != std::string::npos);
+    CHECK(systemd->detail.find("not configured") == std::string::npos);
+
+    in.autostart_unit_exists = false;
+    rows = lwf::cli::Diagnose(in);
+    systemd = Find(rows, "systemd user manager");
+    REQUIRE(systemd != nullptr);
+    CHECK(systemd->detail.find("not configured") != std::string::npos);
+}
+
 TEST_CASE("FormatChecks marks failures with a fix line and advisory rows") {
     lwf::cli::DoctorInputs in = BaseInputs();
     in.model_exists = false;

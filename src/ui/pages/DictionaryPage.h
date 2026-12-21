@@ -43,6 +43,15 @@ inline std::string LowerCopy(const std::string& text) {
 inline std::vector<DictionaryStore::Entry> VisibleEntries(const DictionaryStore& store,
                                                           const DictionaryPageState& state) {
     std::vector<DictionaryStore::Entry> rows = store.Search(state.search);
+    // The Personal tab shows only words added by hand here; imported
+    // vocabulary (source == Imported) stays on the All tab.
+    if (state.tab == DictionaryTab::Personal) {
+        rows.erase(std::remove_if(rows.begin(), rows.end(),
+                                  [](const DictionaryStore::Entry& entry) {
+                                      return entry.source != DictionaryStore::Source::Manual;
+                                  }),
+                   rows.end());
+    }
     if (state.pending_delete) {
         const std::int64_t pending_id = state.pending_entry.id;
         rows.erase(std::remove_if(rows.begin(), rows.end(),

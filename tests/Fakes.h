@@ -11,6 +11,8 @@
 //   ScriptedVad::SetSpeech        (atomic speech_)
 //   FakeStt::transcribe_count / fail_transcribe (atomics)
 //   FakeStt::prompts              (pushed on the caller's thread only)
+//   ScriptedHttpTransport::Requests / Release / WaitForEntered / entered
+//     (mutex- or atomic-guarded; the script and steps are set-before-use)
 //
 // SET-BEFORE-START ONLY (plain fields; the engine worker reads them -
 // mutating them mid-run would be a real data race, so don't):
@@ -32,14 +34,18 @@
 #include "core/IInferenceProvider.h"
 #include "core/ITextInjector.h"
 #include "core/IVadProvider.h"
+#include "stt/cloud/IHttpTransport.h"
 
 #include <atomic>
+#include <chrono>
+#include <condition_variable>
 #include <deque>
 #include <functional>
 #include <mutex>
 #include <optional>
 #include <stdexcept>
 #include <string>
+#include <thread>
 #include <vector>
 
 namespace lwf_test {
@@ -70,8 +76,9 @@ public:
     }
 
     void Stop() override {
-        stop_count.fetch_add(1, std::memory_order_relaxed);
-        capturing.store(false, std::memory_order_relaxed);
+        // RV-W7 N-5 nit: capture the flag (release) before the release counter bump.
+        capturing.store(false, std::memory_order_release);
+        stop_count.fetch_add(1, std::memory_order_release);
     }
 
     std::vector<float> GetRecordedAudio() override {
@@ -221,6 +228,147 @@ public:
         }
         return reply;
     }
+};
+
+// R19-2 fake transport for the llm/cloud seams. The cancel-token overload
+// honors the token by throwing the same Network-kind transport error the
+// real client produces when a transfer is aborted, so provider-level cancel
+// classification (which checks its own flag first) can be exercised.
+// next_response / fail_transport are set-before-use only.
+class FakeHttpTransport final : public IHttpTransport {
+public:
+    HttpResponse next_response;
+    bool fail_transport = false;
+    int post_count = 0;
+    HttpRequest last_request;
+
+    HttpResponse Post(const HttpRequest& request) override {
+        ++post_count;
+        last_request = request;
+        if (fail_transport) {
+            throw HttpTransportError(HttpTransportErrorKind::Network, "fake transport failed");
+        }
+        return next_response;
+    }
+
+    HttpResponse Post(const HttpRequest& request, const std::atomic<bool>* cancel) override {
+        if (cancel != nullptr && cancel->load()) {
+            throw HttpTransportError(HttpTransportErrorKind::Network, "fake transport cancelled");
+        }
+        return Post(request);
+    }
+};
+
+// N-3 (Wave-3 burndown, 2026-12-21): scriptable multi-step fake transport
+// for the OpenRouter provider tests (tests/test_openrouter.cpp). The single-
+// shot FakeHttpTransport above cannot express canned sequences, GET, or the
+// cancel/timeout staging those tests need, so this class adds that without
+// touching any existing fake. Strictly additive.
+struct ScriptedHttpStep {
+    int status = 200;
+    std::string body;
+    bool throw_timeout = false;  // raises HttpTransportError(Timeout)
+    bool throw_network = false;  // raises HttpTransportError(Network)
+    // Blocks until the provider's cancel token flips, then aborts the
+    // transfer with the Network-kind error the real client raises for an
+    // aborted transfer (R19-2). The wait is bounded so a broken test fails
+    // instead of hanging.
+    bool abort_on_cancel = false;
+    // Blocks until Release() is called (in-flight / Busy-path staging).
+    bool wait_for_release = false;
+};
+
+class ScriptedHttpTransport final : public IHttpTransport {
+public:
+    explicit ScriptedHttpTransport(std::vector<ScriptedHttpStep> steps)
+        : steps_(std::move(steps)) {}
+
+    HttpResponse Post(const HttpRequest& request) override { return Run(request, nullptr); }
+
+    HttpResponse Post(const HttpRequest& request, const std::atomic<bool>* cancel) override {
+        return Run(request, cancel);
+    }
+
+    HttpResponse Get(const HttpRequest& request) override { return Run(request, nullptr); }
+
+    // Requests recorded in call order (Post and Get share the record).
+    std::vector<HttpRequest> Requests() const {
+        const std::lock_guard<std::mutex> lock(mutex_);
+        return requests_;
+    }
+
+    // Number of scripted calls that have started (Post and Get together).
+    int entered() const { return entered_.load(std::memory_order_acquire); }
+
+    // Resolves once any scripted call has started; bounded so a broken test
+    // fails instead of hanging. Thread-safe: the scripted call runs on the
+    // thread under test.
+    bool WaitForEntered(int max_ms) {
+        for (int waited = 0; waited < max_ms; ++waited) {
+            if (entered_.load(std::memory_order_acquire) > 0) {
+                return true;
+            }
+            std::this_thread::sleep_for(std::chrono::milliseconds(1));
+        }
+        return entered_.load(std::memory_order_acquire) > 0;
+    }
+
+    // Unblocks a step staged with wait_for_release. Thread-safe.
+    void Release() {
+        {
+            const std::lock_guard<std::mutex> lock(release_mutex_);
+            released_ = true;
+        }
+        release_cv_.notify_all();
+    }
+
+private:
+    HttpResponse Run(const HttpRequest& request, const std::atomic<bool>* cancel) {
+        entered_.fetch_add(1, std::memory_order_release);
+        ScriptedHttpStep step;
+        {
+            const std::lock_guard<std::mutex> lock(mutex_);
+            requests_.push_back(request);
+            if (index_ >= steps_.size()) {
+                throw std::runtime_error("ScriptedHttpTransport: script exhausted");
+            }
+            step = steps_[index_++];
+        }
+        if (step.throw_timeout) {
+            throw HttpTransportError(HttpTransportErrorKind::Timeout, "timed out");
+        }
+        if (step.throw_network) {
+            throw HttpTransportError(HttpTransportErrorKind::Network, "connection reset");
+        }
+        if (step.abort_on_cancel) {
+            for (int waited = 0; waited < 10000; ++waited) {
+                if (cancel != nullptr && cancel->load(std::memory_order_acquire)) {
+                    throw HttpTransportError(HttpTransportErrorKind::Network,
+                                             "transfer aborted by cancel");
+                }
+                std::this_thread::sleep_for(std::chrono::milliseconds(1));
+            }
+            throw HttpTransportError(HttpTransportErrorKind::Network,
+                                     "cancel never arrived in ScriptedHttpTransport");
+        }
+        if (step.wait_for_release) {
+            std::unique_lock<std::mutex> lock(release_mutex_);
+            release_cv_.wait(lock, [this] { return released_; });
+        }
+        HttpResponse response;
+        response.status = step.status;
+        response.body.assign(step.body.begin(), step.body.end());
+        return response;
+    }
+
+    mutable std::mutex mutex_;
+    std::vector<ScriptedHttpStep> steps_;
+    std::vector<HttpRequest> requests_;
+    std::size_t index_ = 0;
+    std::mutex release_mutex_;
+    std::condition_variable release_cv_;
+    bool released_ = false;
+    std::atomic<int> entered_{0};
 };
 
 }

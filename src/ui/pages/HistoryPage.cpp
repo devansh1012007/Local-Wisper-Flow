@@ -52,18 +52,7 @@ void HistoryPage::Draw(float scale, const lwf::ui::Palette& palette) {
     ImGui::Dummy(ImVec2(0.0f, studio_metrics::gap_section * scale));
 
     const std::string search(search_buffer_);
-    const std::vector<HistoryEntry> rows = VisibleEntries(store_, search, 200);
-
-    if (store_.Size() == 0) {
-        ImGui::PushFont(nullptr, studio_metrics::font_card_title_px);
-        const ImVec2 pos = ImGui::GetCursorScreenPos();
-        ImDrawList& draw = *ImGui::GetWindowDrawList();
-        const ImVec2 text_size = ImGui::CalcTextSize("No history yet.");
-        draw.AddText(ImVec2(pos.x, pos.y), Pack(palette.muted), "No history yet.");
-        (void)text_size;
-        ImGui::Dummy(ImVec2(0.0f, studio_metrics::row_height * scale));
-        ImGui::PopFont();
-    }
+    const std::vector<HistoryEntry> rows = VisibleEntries(store_, search, kHistoryRowLimit);
 
     if (!export_error_.empty()) {
         ImGui::PushFont(nullptr, studio_metrics::font_helper_px);
@@ -83,6 +72,19 @@ void HistoryPage::Draw(float scale, const lwf::ui::Palette& palette) {
 
     ImDrawList& draw = *ImGui::GetWindowDrawList();
     const float width = ImGui::GetContentRegionAvail().x;
+    if (rows.empty()) {
+        // Mirrors DictionaryPage's empty state: the list always says why
+        // it is empty - nothing recorded yet, or a search with no match.
+        ImGui::PushFont(nullptr, studio_metrics::font_card_title_px);
+        const ImVec2 pos = ImGui::GetCursorScreenPos();
+        const char* empty_text = search.empty() ? "No history yet." : "No matching entries.";
+        const ImVec2 text_size = ImGui::CalcTextSize(empty_text);
+        draw.AddText(ImVec2(pos.x + 16.0f * scale,
+                            pos.y + (studio_metrics::row_height * scale - text_size.y) * 0.5f),
+                     Pack(palette.muted), empty_text);
+        ImGui::Dummy(ImVec2(0.0f, studio_metrics::row_height * scale));
+        ImGui::PopFont();
+    }
     for (std::size_t i = 0; i < rows.size(); ++i) {
         const HistoryEntry& entry = rows[i];
         if (i > 0) {
@@ -112,6 +114,14 @@ void HistoryPage::Draw(float scale, const lwf::ui::Palette& palette) {
             ImGui::PopFont();
         }
         ImGui::Dummy(ImVec2(0.0f, studio_metrics::gap * scale));
+    }
+    if (rows.size() >= kHistoryRowLimit) {
+        // The list is capped; hitting the cap means older matches may
+        // not be shown.
+        ImGui::PushFont(nullptr, studio_metrics::font_helper_px);
+        ImGui::TextDisabled("Showing the first %d entries.",
+                            static_cast<int>(kHistoryRowLimit));
+        ImGui::PopFont();
     }
     ImGui::EndChild();
 

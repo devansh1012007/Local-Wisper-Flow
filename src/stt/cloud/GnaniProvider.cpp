@@ -1,11 +1,11 @@
 #include "stt/cloud/GnaniProvider.h"
 
+#include "core/Log.h"
 #include "core/Redact.h"
 #include "stt/cloud/ClipSplitter.h"
 #include "stt/cloud/GnaniResponse.h"
 
 #include <chrono>
-#include <iostream>
 #include <stdexcept>
 #include <utility>
 
@@ -32,11 +32,17 @@ std::string RequestIdOf(const HttpResponse& response) {
 }
 
 void LogAttempt(const SttAttemptStats& attempt) {
-    std::cerr << "[stt] provider=" << attempt.provider << " request_id="
-              << (attempt.request_id.empty() ? std::string("-") : attempt.request_id)
-              << " status=" << attempt.http_status << " error=" << ToString(attempt.error)
-              << " bytes=" << attempt.bytes_sent << "/" << attempt.bytes_received
-              << " latency_ms=" << attempt.latency.count() << '\n';
+    // W07-5: the attempt stats go to the lwf::Log file sink (rotation, the
+    // tail `report`/doctor read) - stderr is invisible on the Windows GUI
+    // build, the only wiring with cloud STT enabled. Same field set as
+    // always: no key, no transcript.
+    lwf::Log::Info("[stt] provider=" + attempt.provider + " request_id=" +
+                   (attempt.request_id.empty() ? std::string("-") : attempt.request_id) +
+                   " status=" + std::to_string(attempt.http_status) +
+                   " error=" + ToString(attempt.error) +
+                   " bytes=" + std::to_string(attempt.bytes_sent) + "/" +
+                   std::to_string(attempt.bytes_received) +
+                   " latency_ms=" + std::to_string(attempt.latency.count()));
 }
 
 }  // namespace
@@ -81,11 +87,20 @@ SttTranscription GnaniProvider::Transcribe(const std::vector<float>& audio_pcm,
         const auto started = std::chrono::steady_clock::now();
         HttpResponse response;
         try {
-            response = transport_.Post(request);
+            // W07-2: pass the cancel check down so a cancel that lands while
+            // Post blocks aborts the in-flight request (the R19-2 token
+            // seam - see the poll-function Post in IHttpTransport) instead
+            // of being noticed only between clips.
+            response = transport_.Post(request, cancel_check);
         } catch (const HttpTransportError& error) {
-            attempt.error = error.Kind() == HttpTransportErrorKind::Timeout
-                                ? SttErrorCategory::Timeout
-                                : SttErrorCategory::Network;
+            // W07-2: an aborted transfer must surface as Cancelled, not as
+            // a cloud failure (same shape as OpenRouterProvider, R19-2).
+            const bool cancelled = cancel_check && cancel_check();
+            attempt.error = cancelled
+                                ? SttErrorCategory::Cancelled
+                                : (error.Kind() == HttpTransportErrorKind::Timeout
+                                       ? SttErrorCategory::Timeout
+                                       : SttErrorCategory::Network);
             attempt.latency = std::chrono::duration_cast<std::chrono::milliseconds>(
                 std::chrono::steady_clock::now() - started);
             attempt.detail = lwf::RedactSecret(lwf::RedactAuthValues(error.what()),
@@ -93,10 +108,15 @@ SttTranscription GnaniProvider::Transcribe(const std::vector<float>& audio_pcm,
             result.attempts.push_back(attempt);
             LogAttempt(attempt);
             result.error = attempt.error;
+            if (cancelled) {
+                result.cancelled = true;
+            }
             result.text.clear();
             return result;
         } catch (const std::exception& error) {
-            attempt.error = SttErrorCategory::Network;
+            const bool cancelled = cancel_check && cancel_check();
+            attempt.error =
+                cancelled ? SttErrorCategory::Cancelled : SttErrorCategory::Network;
             attempt.latency = std::chrono::duration_cast<std::chrono::milliseconds>(
                 std::chrono::steady_clock::now() - started);
             attempt.detail = lwf::RedactSecret(lwf::RedactAuthValues(error.what()),
@@ -104,6 +124,9 @@ SttTranscription GnaniProvider::Transcribe(const std::vector<float>& audio_pcm,
             result.attempts.push_back(attempt);
             LogAttempt(attempt);
             result.error = attempt.error;
+            if (cancelled) {
+                result.cancelled = true;
+            }
             result.text.clear();
             return result;
         }

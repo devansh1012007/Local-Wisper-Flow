@@ -34,7 +34,11 @@ struct Harness {
         vad.SetSpeech(true);
         const std::vector<float> chunk(kChunkSamples, 0.3f);
         for (int i = 0; i < chunks; ++i) {
-            clock.Advance(30);
+            // W01-3: min_hold_ms (default 250) now gates CAPTURING releases,
+            // so a full Speak() must span more than the default minimum hold
+            // (4 x 80 ms = 320 ms) or every PressAndSpeak session would be
+            // discarded as a too-short hold.
+            clock.Advance(80);
             capture.Append(chunk);
         }
     }

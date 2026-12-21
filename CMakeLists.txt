@@ -36,6 +36,22 @@ if(WIN32)
     set(LWF_BUILD_FULL ON CACHE BOOL "" FORCE)
 endif()
 
+# R24-1 / KINK-10 (review 2026-12-21): the WIN32 GUI frontend (MainWindow,
+# Overlay, pages, theme, widgets) does not compile at HEAD - the Linux port
+# removed 14 store APIs those files still call (AppContextResolver profile
+# editing, SnippetStore editing, PersonalDictionary::Reload, HistoryStore::
+# Path, lwf::EngineSettings, InsightsSummary::total_apps, ...). LWF_GUI gates
+# the GUI sources and their glfw/imgui/OpenGL deps out of the default graph;
+# the revival checklist lives in the KINK-10 PROGRESS row (docs/PROGRESS.md).
+# State at HEAD with LWF_GUI=OFF (default): Windows builds the portable
+# core + tests + benches under MSVC - the ci.yml windows-2022 leg's surface -
+# and there is NO Windows app binary: src/main.cpp's _WIN32 entry is
+# GUI-coupled (it instantiates MainWindow/Overlay and still uses the removed
+# lwf::EngineSettings API), so local-wisper-flow does not build on Windows
+# until the revival. The Windows packaging in .github/workflows/release.yml
+# is parked with the GUI.
+option(LWF_GUI "Build the Windows GUI frontend (KINK-10 revival pending)" OFF)
+
 include(FetchContent)
 
 # Threads for the portable core (engine worker, hotkey threads). No-op on
@@ -60,13 +76,38 @@ FetchContent_Declare(
 set(DOCTEST_NO_INSTALL ON)
 FetchContent_MakeAvailable(doctest)
 
+# D-1 (R24-5, review 2026-12-21): project-wide -Wall -Wextra on OUR targets
+# only. FetchContent deps keep their own warning posture (the G1 gate
+# already excludes _deps lines); MSVC legs are unaffected (GNU/Clang-only).
+function(lwf_enable_warnings tgt)
+    if(CMAKE_CXX_COMPILER_ID MATCHES "GNU|Clang")
+        target_compile_options(${tgt} PRIVATE -Wall -Wextra)
+    endif()
+endfunction()
+
 set(LWF_CORE_SOURCES
     src/core/AppContextResolver.cpp
+    src/core/AtomicFile.cpp
+    # CR (review 2026-12-21, RV-L handoff): DictionaryStore + Utf8 live in
+    # lwf_core so the gated-off WIN32 GUI (LWF_GUI) links when revived - the
+    # pages reference both. They stay in lwf_tests' direct list too (same
+    # pattern as the other D-9 subjects; the direct object wins).
+    src/core/DictionaryStore.cpp
+    src/core/Utf8.cpp
+    # Post-fix wave FB (W03-1): the engine consumes the hallucination filter,
+    # so WhisperText is core now - same dual-list pattern as DictionaryStore.
+    src/core/WhisperText.cpp
     src/core/AudioGain.cpp
     src/core/CommandModeController.cpp
     src/core/ConfigManager.cpp
     src/core/ConsentGate.cpp
     src/core/SttRouter.cpp
+    # CR (review 2026-12-21, R19-1): compile the OpenRouter LLM layer into
+    # lwf_core so it cannot rot unwired again (header-injection only - the
+    # provider is constructed by callers with an IHttpTransport; still not
+    # wired into any main, see plan D-3).
+    src/llm/OpenRouterProvider.cpp
+    src/llm/OpenRouterModels.cpp
     src/stt/cloud/ClipSplitter.cpp
     src/stt/cloud/WavEncoder.cpp
     src/stt/cloud/MultipartBuilder.cpp
@@ -119,9 +160,11 @@ add_library(lwf_core STATIC ${LWF_CORE_SOURCES})
 target_include_directories(lwf_core PUBLIC "${CMAKE_CURRENT_SOURCE_DIR}/src")
 target_compile_definitions(lwf_core PUBLIC LWF_APP_VERSION="${PROJECT_VERSION}")
 target_link_libraries(lwf_core PUBLIC nlohmann_json::nlohmann_json Threads::Threads)
+lwf_enable_warnings(lwf_core)
 
 add_executable(local-wisper-flow src/main.cpp src/os/ActiveWindow.cpp src/os/CrashHandler.cpp src/os/DataDir.cpp src/os/WindowStyles.cpp)
 target_link_libraries(local-wisper-flow PRIVATE lwf_core)
+lwf_enable_warnings(local-wisper-flow)
 # Branding (followups-6): ship as LocalWisperFlow.exe on Windows - the release chain
 # (release.yml, package_windows.ps1, lwf.iss) expects build/Release/LocalWisperFlow.exe.
 # The CMake target keeps the historical local-wisper-flow name - scripts, CI
@@ -224,7 +267,9 @@ add_executable(lwf_tests
     # their recovered orphan tests can link. Full disposition (wired /
     # deleted / left un-wired with reasons) in
     # docs/agent-ops/20261202-ubuntu-prod-ld/d9-orphan-tests.txt.
-    src/core/AtomicFile.cpp
+    # (AtomicFile.cpp moved into lwf_core: the 2026-12-21 review wired its
+    # UniqueTmpPath/fsync helpers into every store writer.)
+    src/core/DictionaryStore.cpp
     src/core/InsightsModel.cpp
     src/core/TextDiff.cpp
     src/core/TransformStore.cpp
@@ -245,6 +290,9 @@ add_executable(lwf_tests
     tests/elevenlabs_provider_test.cpp
     tests/language_map_test.cpp
     tests/muse_provider_test.cpp
+    # N-3 (review 2026-12-21): the OpenRouter provider was compile-clean but
+    # behavior-unpinned - wired test through the IHttpTransport fake seam.
+    tests/test_openrouter.cpp
     tests/test_crash.cpp
     tests/test_engine.cpp
     tests/test_worker.cpp
@@ -271,21 +319,36 @@ add_executable(lwf_tests
     # D-9 (UP-N7): orphan test files wired back into lwf_tests - each
     # compiles against current HEAD and all its cases pass; preroll_test
     # and test_history_page only need header-inline subjects.
+    # CR (review 2026-12-21, R22-1/R23-1/R23-2): three more orphan test
+    # files wired in - apppaths_test needs AppPaths.cpp compiled here
+    # (it was in no target at all).
+    src/os/AppPaths.cpp
+    tests/apppaths_test.cpp
     tests/fsm_test.cpp
     tests/preroll_test.cpp
     tests/router_test.cpp
     tests/test_atomicfile.cpp
+    tests/test_chunked.cpp
     tests/test_history_page.cpp
     tests/test_insights.cpp
     tests/test_textdiff.cpp
+    tests/test_tone_volume_live.cpp
     tests/test_transformstore.cpp
     tests/test_versioncheck.cpp
     tests/utf8_test.cpp
     tests/whisperfilter_test.cpp
+    # FJ (post-fix review 2026-12-21): pinned-name registrations for the
+    # parallel fix agents - FG (src/stt cloud + SttRouter/StreamingDictation)
+    # and FT (tests) create their regression files under these exact names;
+    # portable subjects, so they register unconditionally (every platform
+    # that builds lwf_tests compiles them).
+    tests/test_fix_fg.cpp
+    tests/test_fix_ft.cpp
 )
 target_include_directories(lwf_tests PRIVATE "${CMAKE_CURRENT_SOURCE_DIR}/src" "${CMAKE_CURRENT_SOURCE_DIR}")
 target_compile_definitions(lwf_tests PRIVATE LWF_SOURCE_DIR="${CMAKE_CURRENT_SOURCE_DIR}")
 target_link_libraries(lwf_tests PRIVATE lwf_core doctest::doctest)
+lwf_enable_warnings(lwf_tests)
 add_test(NAME lwf-tests COMMAND lwf_tests WORKING_DIRECTORY "${CMAKE_CURRENT_SOURCE_DIR}")
 
 # Linux platform unit tests (plan 2026-11-21, changes C03-C07): compiled
@@ -295,8 +358,11 @@ add_test(NAME lwf-tests COMMAND lwf_tests WORKING_DIRECTORY "${CMAKE_CURRENT_SOU
 if(CMAKE_SYSTEM_NAME STREQUAL "Linux")
     # Lane LE pure layers (P2-1..P2-10): the doctor diagnosis, status/report
     # rendering + redaction, model catalog state, setup helpers, autostart
-    # unit content and trigger parsing are unit-tested headless. Mains.cpp /
-    # LinuxDownloader.cpp stay app-only (platform + network surfaces).
+    # unit content and trigger parsing are unit-tested headless. Mains.cpp
+    # stays app-only. LinuxDownloader.cpp compiles here WITHOUT LWF_HAVE_CURL
+    # (the app target keeps that define) so its pure resume/preflight
+    # helpers (D-11/R15-6, D-1) are testable without libcurl; the
+    # curl-backed surface stays app-only.
     target_sources(lwf_tests PRIVATE
         src/cli/Autostart.cpp
         src/cli/Doctor.cpp
@@ -308,6 +374,17 @@ if(CMAKE_SYSTEM_NAME STREQUAL "Linux")
         tests/test_doctor.cpp
         tests/test_statsstore.cpp
         tests/test_status_report.cpp
+        # FA (post-fix review 2026-12-21): the P0 regression pin - a
+        # read-only HistoryStore construction must leave history.jsonl
+        # untouched - plus the report redaction wiring and the CLI fixes
+        # (U2-U10, W08-3/W08-4 helpers).
+        tests/test_report_redaction.cpp
+        # FH (post-fix review 2026-12-21): FB/FC cluster regression pins
+        # (engine-settings contract, stores) - registered next to FA's
+        # block above; the parallel fix agents create them under these
+        # pinned names.
+        tests/test_fix_fb.cpp
+        tests/test_fix_fc.cpp
         tests/test_cli_autostart.cpp
         tests/test_model_command.cpp
         tests/test_setup_flow.cpp
@@ -318,6 +395,9 @@ if(CMAKE_SYSTEM_NAME STREQUAL "Linux")
         src/os/LinuxHotkeyEvdev.cpp
         src/os/LinuxTextInjector.cpp
         src/os/SingleInstance.cpp
+        # D-11/D-1 (review 2026-12-21): downloader helpers compiled into the
+        # tests WITHOUT LWF_HAVE_CURL - see the block comment above.
+        src/os/LinuxDownloader.cpp
         src/ui/tui/SettingsMenuModel.cpp
         tests/test_linux_keysym.cpp
         tests/test_linux_process.cpp
@@ -325,6 +405,7 @@ if(CMAKE_SYSTEM_NAME STREQUAL "Linux")
         tests/test_linux_hotkey_x11.cpp
         tests/test_linux_injector.cpp
         tests/test_linux_notifier.cpp
+        tests/test_linux_downloader.cpp
         tests/test_datadir_permissions.cpp
         tests/test_singleinstance.cpp
         tests/test_tui_model.cpp
@@ -333,9 +414,11 @@ endif()
 
 add_executable(lwf-bench bench/lwf_bench.cpp)
 target_link_libraries(lwf-bench PRIVATE lwf_core)
+lwf_enable_warnings(lwf-bench)
 
 add_executable(lwf-cloud-bench bench/lwf_cloud_bench.cpp)
 target_link_libraries(lwf-cloud-bench PRIVATE lwf_core)
+lwf_enable_warnings(lwf-cloud-bench)
 
 if(LWF_BUILD_FULL)
     set(LLAMA_TAG      b10603)
@@ -343,6 +426,24 @@ if(LWF_BUILD_FULL)
     set(LLAMA_INSTALL  "${CMAKE_BINARY_DIR}/llama-install")
     set(LLAMA_URL "https://github.com/ggml-org/llama.cpp/archive/refs/tags/${LLAMA_TAG}.tar.gz"
         CACHE STRING "llama.cpp source tarball (override with file:// for offline builds)")
+    # W10-3 (post-fix review 2026-12-21): the default URL resolves a MUTABLE
+    # tag ref - a moved b10603 tag would silently change the fetched tree
+    # (the same R26-1 concern scripts/fetch_deps.sh documents for grpc). Pin
+    # the sha256 that manifest verified for this exact URL; scripts/
+    # fetch_deps.sh is the source of truth - bumping the tag means
+    # recomputing the hash there AND here. A local LLAMA_URL override
+    # (file:// offline recipe) is exempt: that recipe verifies its own
+    # cache tarball's hash, and the rebuilt bundle is not byte-identical to
+    # the GitHub archive.
+    set(LLAMA_URL_DEFAULT "https://github.com/ggml-org/llama.cpp/archive/refs/tags/${LLAMA_TAG}.tar.gz")
+    set(LLAMA_EP_URL_ARGS
+        URL               ${LLAMA_URL}
+        DOWNLOAD_NAME     llama-${LLAMA_TAG}.tar.gz
+    )
+    if(LLAMA_URL STREQUAL "${LLAMA_URL_DEFAULT}")
+        list(APPEND LLAMA_EP_URL_ARGS
+            URL_HASH SHA256=7a319224f291d4c533e634aa861ed9407f5287d06424212830ff7444db5a578b)
+    endif()
 
     if(WIN32 AND NOT MSVC)
         set(LLAMA_GGML_FLAGS -DGGML_NATIVE=OFF -DGGML_OPENMP=OFF)
@@ -368,8 +469,7 @@ if(LWF_BUILD_FULL)
 
     ExternalProject_Add(
         llama_ext
-        URL               ${LLAMA_URL}
-        DOWNLOAD_NAME     llama-${LLAMA_TAG}.tar.gz
+        ${LLAMA_EP_URL_ARGS}
         PREFIX            "${CMAKE_BINARY_DIR}/llama-ext"
         CMAKE_ARGS        ${LLAMA_CMAKE_ARGS} ${LLAMA_GGML_FLAGS}
             -DCMAKE_INSTALL_PREFIX=${LLAMA_INSTALL}
@@ -451,7 +551,7 @@ if(LWF_BUILD_FULL)
     # as the override for the offline tarball recipe (AGENTS.md): pass
     # -DGRPC_URL=file://... to use the rebuilt cache tarball.
     set(GRPC_URL "" CACHE STRING
-        "Optional gRPC source tarball override; must include vendored third_party sources (see AGENTS.md recipe); pass file:// for offline builds. Empty (default) = clone v1.71.0 from git with submodules")
+        "Optional gRPC source tarball override; must include vendored third_party sources (see AGENTS.md recipe); pass file:// for offline builds. Empty (default) = clone the pinned v1.71.0 commit from git with submodules")
 
     set(BUILD_TESTING            OFF CACHE BOOL "" FORCE)
     set(gRPC_BUILD_TESTS         OFF CACHE BOOL "" FORCE)
@@ -473,10 +573,17 @@ if(LWF_BUILD_FULL)
             DOWNLOAD_EXTRACT_TIMESTAMP TRUE
         )
     else()
+        # W10-3 (post-fix review 2026-12-21): a GIT_TAG of v1.71.0 is a
+        # MUTABLE tag ref - a moved tag would silently change the fetched
+        # tree on the default Linux full-build path (the production .deb).
+        # Clone the exact commit the tag pointed at when pinned, the same
+        # R26-1 commit scripts/fetch_deps.sh pins (the source of truth;
+        # v1.71.0 is a lightweight tag, so the tag ref IS this commit):
+        #   git ls-remote https://github.com/grpc/grpc refs/tags/v1.71.0
         FetchContent_Declare(
             grpc
             GIT_REPOSITORY https://github.com/grpc/grpc.git
-            GIT_TAG         v1.71.0
+            GIT_TAG         4e9357bca1408596663a218c0c608a4c0560a867  # = tag v1.71.0, per scripts/fetch_deps.sh
             GIT_SHALLOW     TRUE
         )
     endif()
@@ -505,10 +612,19 @@ if(LWF_BUILD_FULL)
     )
     target_include_directories(lwf_proto PUBLIC "${GEN_DIR}")
     target_link_libraries(lwf_proto PUBLIC grpc++ protobuf::libprotobuf)
+    lwf_enable_warnings(lwf_proto)
 
     target_sources(local-wisper-flow PRIVATE
         src/audio/miniaudio_impl.cpp
         src/audio/MiniaudioCapture.cpp
+        # W08-1 (post-fix review 2026-12-21): TonePlayer was compiled by no
+        # target at HEAD (dead source) while sound_enabled/sound_volume
+        # stayed advertised - the Linux daemon now wires tone feedback
+        # through the same miniaudio stack (the playback device side).
+        # The light build stays without it: src/main.cpp gates the include
+        # and the wiring behind LWF_BUILD_FULL, the same pattern as the
+        # whisper/llama providers.
+        src/audio/TonePlayer.cpp
         src/stt/LocalWhisperProvider.cpp
         src/stt/GrpcInferenceProvider.cpp
         src/llm/LocalLlamaProvider.cpp
@@ -538,22 +654,34 @@ if(LWF_BUILD_FULL)
             # transport), but this file was never listed => the Windows
             # build failed to link with undefined references. Wired here.
             src/stt/cloud/WindowsHttpClient.cpp
-            src/ui/MainWindow.cpp
-            src/ui/Overlay.cpp
-            src/ui/pages/DictionaryPage.cpp
-            src/ui/pages/InsightsPage.cpp
-            src/ui/pages/TransformsPage.cpp
-            src/ui/pages/SnippetsPage.cpp
-            src/ui/pages/HistoryPage.cpp
-            src/ui/pages/ProfilesPage.cpp
-            src/ui/theme/ThemePalette.cpp
-            src/ui/widgets/Buttons.cpp
-            src/ui/widgets/Display.cpp
-            src/ui/widgets/Overlays.cpp
         )
-        if(EXISTS "${CMAKE_CURRENT_SOURCE_DIR}/source/app.manifest")
-            target_sources(local-wisper-flow PRIVATE source/app.manifest)
+        # R24-1 / KINK-10 (review 2026-12-21): the GUI frontend sources,
+        # gated behind `WIN32 AND LWF_GUI` (this block already sits inside
+        # if(WIN32)) until the KINK-10 revival - the pages reference store
+        # APIs the Linux port removed from core. LWF_GUI=ON re-adds them
+        # together with the glfw/imgui/OpenGL deps below.
+        if(LWF_GUI)
+            target_sources(local-wisper-flow PRIVATE
+                src/ui/MainWindow.cpp
+                src/ui/Overlay.cpp
+                src/ui/pages/DictionaryPage.cpp
+                src/ui/pages/InsightsPage.cpp
+                src/ui/pages/TransformsPage.cpp
+                src/ui/pages/SnippetsPage.cpp
+                src/ui/pages/HistoryPage.cpp
+                src/ui/pages/ProfilesPage.cpp
+                src/ui/theme/ThemePalette.cpp
+                src/ui/widgets/Buttons.cpp
+                src/ui/widgets/Display.cpp
+                src/ui/widgets/Overlays.cpp
+            )
         endif()
+        # D-6 (R24-8, review 2026-12-21): the manifest's assembly version is
+        # templated from project(VERSION) - the single version source
+        # (docs/RELEASE.md) - instead of a hand-synced 0.1.0.0 literal.
+        configure_file("${CMAKE_CURRENT_SOURCE_DIR}/source/app.manifest.in"
+                       "${CMAKE_CURRENT_BINARY_DIR}/app.manifest" @ONLY)
+        target_sources(local-wisper-flow PRIVATE "${CMAKE_CURRENT_BINARY_DIR}/app.manifest")
         # Exe icon + VERSIONINFO (followups-6): Explorer uses the first icon
         # resource for the exe tile; the tray and the window/taskbar (via
         # WindowStyles::ApplyAppIcon -> WM_SETICON) load resource id 1.
@@ -580,46 +708,51 @@ if(LWF_BUILD_FULL)
         endif()
         target_link_libraries(local-wisper-flow PRIVATE user32 wtsapi32 winhttp bcrypt shell32 advapi32 dwmapi)
 
-        find_package(OpenGL REQUIRED)
+        # R24-1 / KINK-10: glfw/imgui/OpenGL are GUI-frontend-only deps -
+        # fetch and link them only when LWF_GUI=ON (see the option comment
+        # at the top of this file).
+        if(LWF_GUI)
+            find_package(OpenGL REQUIRED)
 
-        set(GLFW_BUILD_DOCS     OFF CACHE BOOL "" FORCE)
-        set(GLFW_BUILD_EXAMPLES OFF CACHE BOOL "" FORCE)
-        set(GLFW_BUILD_TESTS    OFF CACHE BOOL "" FORCE)
-        set(GLFW_INSTALL        OFF CACHE BOOL "" FORCE)
+            set(GLFW_BUILD_DOCS     OFF CACHE BOOL "" FORCE)
+            set(GLFW_BUILD_EXAMPLES OFF CACHE BOOL "" FORCE)
+            set(GLFW_BUILD_TESTS    OFF CACHE BOOL "" FORCE)
+            set(GLFW_INSTALL        OFF CACHE BOOL "" FORCE)
 
-        FetchContent_Declare(
-            glfw
-            GIT_REPOSITORY https://github.com/glfw/glfw.git
-            GIT_TAG        3.4
-            GIT_SHALLOW    TRUE
-        )
-        FetchContent_MakeAvailable(glfw)
-
-        FetchContent_Declare(
-            imgui
-            GIT_REPOSITORY https://github.com/ocornut/imgui.git
-            GIT_TAG        v1.92.9b
-            GIT_SHALLOW    TRUE
-        )
-        FetchContent_GetProperties(imgui)
-        if(NOT imgui_POPULATED)
-            FetchContent_Populate(imgui)
-            add_library(imgui STATIC
-                "${imgui_SOURCE_DIR}/imgui.cpp"
-                "${imgui_SOURCE_DIR}/imgui_draw.cpp"
-                "${imgui_SOURCE_DIR}/imgui_tables.cpp"
-                "${imgui_SOURCE_DIR}/imgui_widgets.cpp"
-                "${imgui_SOURCE_DIR}/backends/imgui_impl_glfw.cpp"
-                "${imgui_SOURCE_DIR}/backends/imgui_impl_opengl3.cpp"
+            FetchContent_Declare(
+                glfw
+                GIT_REPOSITORY https://github.com/glfw/glfw.git
+                GIT_TAG        3.4
+                GIT_SHALLOW    TRUE
             )
-            target_include_directories(imgui PUBLIC
-                "${imgui_SOURCE_DIR}"
-                "${imgui_SOURCE_DIR}/backends"
+            FetchContent_MakeAvailable(glfw)
+
+            FetchContent_Declare(
+                imgui
+                GIT_REPOSITORY https://github.com/ocornut/imgui.git
+                GIT_TAG        v1.92.9b
+                GIT_SHALLOW    TRUE
             )
-            target_link_libraries(imgui PUBLIC glfw)
+            FetchContent_GetProperties(imgui)
+            if(NOT imgui_POPULATED)
+                FetchContent_Populate(imgui)
+                add_library(imgui STATIC
+                    "${imgui_SOURCE_DIR}/imgui.cpp"
+                    "${imgui_SOURCE_DIR}/imgui_draw.cpp"
+                    "${imgui_SOURCE_DIR}/imgui_tables.cpp"
+                    "${imgui_SOURCE_DIR}/imgui_widgets.cpp"
+                    "${imgui_SOURCE_DIR}/backends/imgui_impl_glfw.cpp"
+                    "${imgui_SOURCE_DIR}/backends/imgui_impl_opengl3.cpp"
+                )
+                target_include_directories(imgui PUBLIC
+                    "${imgui_SOURCE_DIR}"
+                    "${imgui_SOURCE_DIR}/backends"
+                )
+                target_link_libraries(imgui PUBLIC glfw)
+            endif()
+
+            target_link_libraries(local-wisper-flow PRIVATE imgui OpenGL::GL)
         endif()
-
-        target_link_libraries(local-wisper-flow PRIVATE imgui OpenGL::GL)
     endif()
 
     set(ONNXRUNTIME_DIR "${CMAKE_CURRENT_SOURCE_DIR}/third_party/onnxruntime" CACHE PATH
@@ -653,6 +786,7 @@ if(LWF_BUILD_FULL)
         )
         target_include_directories(vad-selftest PRIVATE ${CMAKE_CURRENT_SOURCE_DIR}/src)
         target_link_libraries(vad-selftest PRIVATE lwf_core onnxruntime)
+        lwf_enable_warnings(vad-selftest)
         if(WIN32)
             add_custom_command(TARGET vad-selftest POST_BUILD
                 COMMAND ${CMAKE_COMMAND} -E copy_if_different
@@ -701,6 +835,9 @@ if(CMAKE_SYSTEM_NAME STREQUAL "Linux")
     install(TARGETS local-wisper-flow
             RUNTIME DESTINATION lib/local-wisper-flow
             COMPONENT lwf)
+    # R24-6 (review 2026-12-21, waiver D-5): transforms.json stays installed
+    # although the transform feature wiring is deferred - dead weight
+    # accepted until D-5 lands.
     install(FILES packaging/config.json models.json transforms.json
             DESTINATION lib/local-wisper-flow
             COMPONENT lwf)
@@ -713,6 +850,12 @@ if(CMAKE_SYSTEM_NAME STREQUAL "Linux")
             COMPONENT lwf)
     install(FILES packaging/local-wisper-flow.desktop
             DESTINATION share/applications
+            COMPONENT lwf)
+    # R27-4 companion (review 2026-12-21): the hicolor icon backs the
+    # .desktop entry above (Icon=local-wisper-flow) - without it the
+    # launcher tile falls back to the generic gear.
+    install(FILES packaging/local-wisper-flow.png
+            DESTINATION share/icons/hicolor/48x48/apps
             COMPONENT lwf)
     install(FILES README.md PRIVACY.md SECURITY.md LICENSE docs/UBUNTU_DEPS.md
                   docs/UBUNTU_TEST_MATRIX.md

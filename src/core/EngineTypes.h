@@ -28,4 +28,32 @@ struct EngineSettings {
     bool streaming_stt = true;
     int streaming_min_segment_ms = 3000;
     int streaming_pause_ms = 700;
+    // W01-2: budget for the command-mode LLM edit, in milliseconds. Default
+    // and clamp range mirror the schema row (SettingsStore.cpp:
+    // command_timeout_ms, Int, default 8000, range 500-60000). The engine
+    // clamps whatever reaches here through ClampCommandTimeoutMs() before
+    // handing it to CommandModeController::Run.
+    int command_timeout_ms = 8000;
+    // W02-2/W03-3: when false, PersonalDictionary::Enforce skips the fuzzy
+    // edit-distance-1 pass and only exact replacements/words apply. Plumbed
+    // per dictation into TextPipeline::Process. Default true = previous
+    // behavior (TextPipeline used to hardcode true).
+    bool dictionary_fuzzy = true;
+    // W03-4: when true, the engine hands the completed transcript to
+    // lwf::Log::Transcript (same text reported to the sink). Text only lands
+    // in lwf.log when Log's own global opt-in (SetTranscriptLogging) is also
+    // on and the log level is Debug - the engine-side flag alone never
+    // writes anything.
+    bool debug_log_transcripts = false;
 };
+
+// W01-2: clamp for EngineSettings.command_timeout_ms, kept next to the field
+// so the schema range (500..60000) and the engine call site cannot drift.
+// Plain comparisons on purpose: EngineTypes.h is included everywhere and
+// should not grow an <algorithm> dependency for two compares.
+inline int ClampCommandTimeoutMs(int ms) {
+    constexpr int kMinCommandTimeoutMs = 500;
+    constexpr int kMaxCommandTimeoutMs = 60000;
+    return ms < kMinCommandTimeoutMs ? kMinCommandTimeoutMs
+                                      : (ms > kMaxCommandTimeoutMs ? kMaxCommandTimeoutMs : ms);
+}

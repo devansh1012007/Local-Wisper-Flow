@@ -3,8 +3,21 @@
 #include "core/CommandModeController.h"
 #include "core/ITextInjector.h"
 
+#include <cstdint>
 #include <functional>
+#include <optional>
 #include <string>
+#include <vector>
+
+// One clipboard format's raw bytes as captured for a later restore. Declared
+// at header scope so WindowsSelectionCapture can hold a full multi-format
+// snapshot (W05-04); the clipboard format id is kept as std::uint32_t so this
+// header does not need windows.h (UINT is unsigned int on every supported
+// toolchain).
+struct SavedClipboardFormat {
+    std::uint32_t format = 0;
+    std::vector<std::uint8_t> data;
+};
 
 class WindowsTextInjector : public ITextInjector {
 public:
@@ -33,4 +46,9 @@ public:
 private:
     std::string saved_clipboard_;
     bool clipboard_saved_ = false;
+    // W05-04: snapshot of every restorable format on the clipboard at
+    // capture time, so the Ctrl+C overwrite cannot destroy non-text content
+    // (images, file lists). Empty when the clipboard was empty or held only
+    // formats that cannot be byte-copied (those abort the capture instead).
+    std::vector<SavedClipboardFormat> saved_formats_;
 };

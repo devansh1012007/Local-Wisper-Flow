@@ -93,4 +93,9 @@ private:
     std::string detected_hotkey_;
     std::string validation_error_;
     char model_path_buffer_[512] = {};
+    // W05-10: true once the user has edited the model-path input (and the
+    // edit has not been saved yet) - stops the buffer snapping back to the
+    // stored path while a cleared/retyped field is in progress; cleared
+    // again after a successful save so external changes land again.
+    bool model_path_dirty_ = false;
 };

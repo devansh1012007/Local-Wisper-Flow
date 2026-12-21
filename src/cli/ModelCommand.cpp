@@ -80,19 +80,29 @@ std::vector<std::string> FormatList(const std::vector<Row>& rows) {
     return lines;
 }
 
+std::string HostOfUrl(const std::string& url) {
+    const std::string scheme = "https://";
+    if (url.rfind(scheme, 0) != 0) {
+        // Not an https URL: show it verbatim rather than guessing a host.
+        return url;
+    }
+    const std::size_t slash = url.find('/', scheme.size());
+    return url.substr(scheme.size(),
+                      slash == std::string::npos ? std::string::npos : slash - scheme.size());
+}
+
 std::string HostFor(const std::string& catalog_path, const std::string& name) {
-    const std::vector<Row> rows =
-        CatalogState(Onboarding::ParseModelsJson(catalog_path), ModelsDir());
-    for (const Row& row : rows) {
-        if (row.name == name) {
-            const std::string scheme = "https://";
-            if (row.url.rfind(scheme, 0) == 0) {
-                const std::size_t slash = row.url.find('/', scheme.size());
-                return row.url.substr(scheme.size(),
-                                      slash == std::string::npos ? std::string::npos
-                                                                 : slash - scheme.size());
-            }
-            return row.url;
+    // Catalog read only (R15-5): this never touches the models dir, so it
+    // cannot re-hash installed models the way a CatalogState round-trip did.
+    const Onboarding::ModelCatalog catalog = Onboarding::ParseModelsJson(catalog_path);
+    for (const Onboarding::ModelDownload& entry : catalog.whisper) {
+        if (entry.name == name) {
+            return HostOfUrl(entry.url);
+        }
+    }
+    for (const Onboarding::ModelDownload& entry : catalog.llm) {
+        if (entry.name == name) {
+            return HostOfUrl(entry.url);
         }
     }
     return "";

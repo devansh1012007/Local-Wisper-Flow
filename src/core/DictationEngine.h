@@ -10,11 +10,13 @@
 #include "core/IVadProvider.h"
 
 #include <atomic>
+#include <cstddef>
 #include <cstdint>
 #include <memory>
 #include <mutex>
 #include <string>
 #include <thread>
+#include <vector>
 
 class IClock;
 class TextPipeline;
@@ -36,6 +38,18 @@ public:
     DictationEngine(const DictationEngine&) = delete;
     DictationEngine& operator=(const DictationEngine&) = delete;
 
+    // Lifecycle (N-5): Start() spawns the worker loop, Stop() joins it and
+    // releases the capture device. Both shutdown paths converge on the same
+    // stopped state: a Quit event (PostEvent) ends the worker's Run() loop
+    // and the worker itself closes the queue, stops the capture and detaches
+    // the chunk sink, so Start() after Quit - like Start() after Stop() - is
+    // a defined restart (Start() joins the leftover worker, reopens the
+    // queue, re-attaches the sink). Neither Stop() nor Quit resets the FSM:
+    // after a mid-session shutdown a restart needs the FSM back in IDLE
+    // first (a Cancel event does that). Start()/Stop() must be serialized by
+    // the caller and must not be called from engine callbacks or the audio
+    // thread. Run() is the worker loop itself; a caller-driven ProcessOne()
+    // engine never spawns it and treats Quit as an inert event.
     void Start();
     void Stop();
     void Run();
@@ -45,6 +59,11 @@ public:
 
     void PostEvent(EngineEventType type);
     void RequestCancel();
+
+    // CR-005: hot-apply settings to a live engine. The copy is mutex-guarded;
+    // the worker snapshots it per decision so ticks, thresholds, timeouts and
+    // tone volume follow the current settings without a restart.
+    void SetSettings(const EngineSettings& settings);
 
     void OnAudioChunk(const float* samples, std::size_t frame_count) override;
     float AudioLevel() const noexcept;
@@ -70,8 +89,16 @@ private:
     void DiscardCapture(const char* reason);
     void ReturnToIdle(const char* status);
     void HandleMicLost();
+    // N-5: the device-side half of an engine shutdown - stop the capture,
+    // then detach the chunk sink, in that order (once the device is stopped
+    // no callback can race the detach). Shared by Stop() and the worker's
+    // Quit teardown in Run().
+    void TeardownCapture();
     void MaybeCommitStreamingSegment();
-    std::vector<float> TakeTail();
+    std::vector<float> TakeTail();  // requires commit_mutex_ held by the caller
+    bool ScoreVadWindows(const float* samples, std::size_t frame_count, bool armed);
+    void ClearCommandMode();
+    EngineSettings SettingsSnapshot() const;
 
     IAudioCapture& capture_;
     IVadProvider* vad_;
@@ -81,7 +108,8 @@ private:
     DictationFSM& fsm_;
     const IClock& clock_;
     IEngineSink& sink_;
-    EngineSettings settings_;
+    EngineSettings settings_;  // guarded by settings_mutex_
+    mutable std::mutex settings_mutex_;
 
     EventQueue<EngineEvent> queue_;
     std::thread worker_;
@@ -95,15 +123,30 @@ private:
     std::atomic<std::int64_t> silence_start_samples_{-1};
     std::atomic<std::int64_t> committed_samples_{0};
     std::atomic<bool> speech_seen_{false};
+    // R06-3/R01-3/R20-3/R28-3: written on the audio thread, read on the
+    // worker/test thread - atomics like the sibling counters above.
+    std::atomic<std::int64_t> last_speech_ms_{0};
+    std::atomic<std::size_t> chunk_count_{0};
+    std::atomic<std::size_t> speech_chunk_count_{0};
     std::unique_ptr<StreamingDictator> streamer_;
     CommandModeController* command_ = nullptr;
     IToneFeedback* tones_ = nullptr;
 
     std::int64_t press_ms_ = 0;
     std::int64_t capture_start_ms_ = 0;
-    std::int64_t last_speech_ms_ = 0;
-    std::size_t chunk_count_ = 0;
-    std::size_t speech_chunk_count_ = 0;
+
+    // R21-1: serializes the streaming-commit check-then-act (worker + any
+    // concurrent Tick thread) with the audio thread's speech/silence marker
+    // updates and with StopAndTranscribe()'s tail claim, so one pause can
+    // never commit twice and segment + tail stay disjoint.
+    std::mutex commit_mutex_;
+    // R20-1: the audio thread delivers arbitrary frame counts; the VAD
+    // contract is fixed-size windows. Frames that do not fill a window yet
+    // wait here (guarded - the worker resets it in BeginCapture()).
+    std::mutex vad_mutex_;
+    std::vector<float> vad_leftover_;
+    static constexpr std::size_t kVadWindowSamples = 512;
+
     mutable std::mutex text_mutex_;
     std::string last_text_;
 };

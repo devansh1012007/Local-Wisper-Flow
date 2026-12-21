@@ -2,10 +2,18 @@
 
 #include "os/LinuxProcess.h"
 
+#include <pthread.h>
+#include <signal.h>
+#include <sys/wait.h>
+#include <unistd.h>
+
+#include <atomic>
 #include <chrono>
 #include <csignal>
 #include <filesystem>
 #include <fstream>
+#include <thread>
+#include <vector>
 
 using lwf::process::Command;
 using lwf::process::RunResult;
@@ -18,6 +26,10 @@ RunResult RunSh(const std::string& script, int timeout_ms = 5000) {
     command.args = {"-c", script};
     return lwf::process::Run(command, "", timeout_ms);
 }
+
+// No-op SIGHUP handler; installed WITHOUT SA_RESTART so blocking calls
+// (waitpid) return EINTR instead of restarting transparently.
+void NoopSignalHandler(int) {}
 
 }  // namespace
 
@@ -145,4 +157,88 @@ TEST_CASE("run observes exit codes even when SIGCHLD is SIG_IGN (P0-2, audit C1)
     REQUIRE(failing.launched);
     CHECK(failing.error.empty());
     CHECK(failing.exit_code == 3);
+}
+
+TEST_CASE("a SIG_IGN'd SIGCHLD never breaks concurrent runs (R28-2, audit R13-4)") {
+    // Run() is called concurrently from three threads (notifier worker,
+    // engine injector, restore thread) while the host keeps SIGCHLD at
+    // SIG_IGN. Per-Run install/restore of the reaping disposition raced:
+    // one thread's destructor restored SIG_IGN while another's child was
+    // still in flight, its waitpid failed with ECHILD and the run reported a
+    // spurious "waitpid failed". The guard is now refcounted and
+    // serialized, so the disposition flips back only after the LAST
+    // concurrent Run finishes. The threads are staggered so one thread's
+    // (old-code) restore lands mid-run of the others; every run must still
+    // observe its own child.
+    const auto previous = ::signal(SIGCHLD, SIG_IGN);
+    std::atomic<int> failures{0};
+    std::vector<std::thread> pool;
+    for (int t = 0; t < 3; ++t) {
+        pool.emplace_back([t, &failures] {
+            std::this_thread::sleep_for(std::chrono::milliseconds(40 * t));
+            for (int i = 0; i < 5; ++i) {
+                const RunResult r = RunSh("sleep 0.1", 5000);
+                if (!r.launched || r.exit_code != 0 || !r.error.empty()) {
+                    ++failures;
+                }
+            }
+        });
+    }
+    for (std::thread& thread : pool) {
+        thread.join();
+    }
+    ::signal(SIGCHLD, previous);
+    CHECK(failures.load() == 0);
+}
+
+TEST_CASE("timeout kill reaps the child even when waitpid is interrupted (R10-4)") {
+    // The blocking waitpid after the timeout SIGKILL used to give up on the
+    // first EINTR (e.g. a SIGHUP landing mid-wait) and leak the killed child
+    // as a zombie. Interrupt the wait: a no-op SIGHUP handler WITHOUT
+    // SA_RESTART, a storm thread firing SIGHUP at the process every 20 us,
+    // and every OTHER thread blocking SIGHUP so the signal always lands in
+    // (and interrupts) the thread inside Run(). Repeated three times: each
+    // run must still report the timeout AND leave no zombie behind.
+    struct sigaction interrupting{};
+    interrupting.sa_handler = NoopSignalHandler;
+    ::sigemptyset(&interrupting.sa_mask);  // no SA_RESTART: waitpid returns EINTR
+    struct sigaction previous{};
+    ::sigaction(SIGHUP, &interrupting, &previous);
+
+    sigset_t hup;
+    ::sigemptyset(&hup);
+    ::sigaddset(&hup, SIGHUP);
+
+    for (int attempt = 0; attempt < 3; ++attempt) {
+        std::atomic<bool> stop_storm{false};
+        std::thread storm([&hup, &stop_storm] {
+            ::pthread_sigmask(SIG_BLOCK, &hup, nullptr);
+            while (!stop_storm.load()) {
+                ::kill(::getpid(), SIGHUP);
+                std::this_thread::sleep_for(std::chrono::microseconds(20));
+            }
+        });
+        // Keep SIGHUP out of the test (main) thread too: only the runner
+        // thread below stays eligible, so every signal interrupts ITS
+        // waitpid.
+        ::pthread_sigmask(SIG_BLOCK, &hup, nullptr);
+
+        RunResult result;
+        std::thread runner([&hup, &result] {
+            ::pthread_sigmask(SIG_UNBLOCK, &hup, nullptr);  // take the storm
+            result = RunSh("sleep 30", 250);
+        });
+        runner.join();
+
+        stop_storm.store(true);
+        storm.join();
+        ::pthread_sigmask(SIG_UNBLOCK, &hup, nullptr);  // drain: no-op handler
+
+        CHECK(result.timed_out);
+        CHECK_FALSE(result.launched);
+        // The killed child must have been reaped: no zombie is left behind.
+        int status = 0;
+        CHECK(::waitpid(-1, &status, WNOHANG) <= 0);
+    }
+    ::sigaction(SIGHUP, &previous, nullptr);
 }

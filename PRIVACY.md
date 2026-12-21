@@ -18,8 +18,8 @@ upload, no account.
 
 | Feature | What is sent | Where | How to enable |
 |---|---|---|---|
-| Cloud speech-to-text (Gnani / ElevenLabs / Muse) | the recorded audio clip, language hint, your API key | the provider you chose | Settings > Cloud: accept the consent notice AND store a key |
-| LLM cleanup via OpenRouter | the dictated text (not audio), your API key | openrouter.ai | Settings > Cleanup: choose OpenRouter, accept consent, store a key |
+| Cloud speech-to-text (Gnani / ElevenLabs / Muse) | the recorded audio clip, language hint, your API key | the provider you chose | Settings > Cloud: accept the consent notice AND set the provider's key in the environment (`GNANI_API_KEY` / `ELEVENLABS_API_KEY` / `META_MODEL_API_KEY` - the app never stores keys) |
+| LLM cleanup via OpenRouter | the dictated text (not audio), your API key | openrouter.ai | Settings > Cleanup: choose OpenRouter, accept consent, set `OPENROUTER_API_KEY` in the environment (never stored) |
 
 Both paths are OFF by default, require two explicit actions (consent + key),
 and fall back to local processing on failure. When they fail, the error text
@@ -28,8 +28,9 @@ is redacted before it is stored or shown.
 ## Network traffic summary
 
 With every cloud option off, the app performs no network requests at all -
-except one: an explicit "Check for updates" (off by default as a daily
-automatic check; see Settings > General). That check fetches a small version
+except one: an explicit, user-initiated "Check for updates" (no automatic
+check exists; the in-app surface is parked with the Windows GUI, KINK-10).
+That check fetches a small version
 file from GitHub; it sends no identifying information and downloads nothing
 by itself. The model download (first run or Settings > Models) fetches the
 weights you choose, verifies them against pinned SHA-256 hashes, and is also

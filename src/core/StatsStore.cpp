@@ -1,4 +1,6 @@
 #include "core/StatsStore.h"
+#include "core/AtomicFile.h"
+#include "core/Log.h"
 
 #include <nlohmann/json.hpp>
 
@@ -69,6 +71,24 @@ std::int64_t JsonNumber(const nlohmann::json& obj, const char* key) {
         return obj[key].get<std::int64_t>();
     }
     return 0;
+}
+
+// R02-7: a corrupt stats.json is preserved for inspection (.bad) instead
+// of being silently wiped by the next persist.
+void MoveCorruptToBad(const std::string& path) {
+    std::error_code ec;
+    std::filesystem::rename(path, path + ".bad", ec);
+    if (ec) {
+        std::error_code remove_ec;
+        std::filesystem::remove(path + ".bad", remove_ec);
+        ec.clear();
+        std::filesystem::rename(path, path + ".bad", ec);
+    }
+    if (ec) {
+        lwf::Log::Warning("stats: could not rename corrupt file to .bad: " + ec.message());
+    } else {
+        lwf::Log::Warning("stats: corrupt file renamed to .bad");
+    }
 }
 
 }
@@ -266,13 +286,19 @@ void StatsStore::LoadLocked() {
     try {
         file >> json;
     } catch (const nlohmann::json::exception&) {
+        file.close();
+        MoveCorruptToBad(path_);
         days_.clear();
         return;
     } catch (const std::exception&) {
+        file.close();
+        MoveCorruptToBad(path_);
         days_.clear();
         return;
     }
     if (!json.is_object()) {
+        file.close();
+        MoveCorruptToBad(path_);
         days_.clear();
         return;
     }
@@ -381,7 +407,7 @@ bool StatsStore::PersistLocked() {
         day_json["apps"] = apps;
         json[entry.first] = day_json;
     }
-    const std::string tmp_path = path_ + ".tmp";
+    const std::string tmp_path = lwf::UniqueTmpPath(path_);
     {
         std::ofstream tmp(tmp_path, std::ios::trunc);
         if (!tmp.is_open()) {
@@ -396,6 +422,12 @@ bool StatsStore::PersistLocked() {
             return false;
         }
     }
+    // R02-5: durable before the rename.
+    if (!lwf::SyncFileToDisk(tmp_path)) {
+        std::error_code cleanup_ec;
+        std::filesystem::remove(tmp_path, cleanup_ec);
+        return false;
+    }
     std::error_code ec;
     std::filesystem::rename(tmp_path, path_, ec);
     if (ec) {
@@ -403,6 +435,7 @@ bool StatsStore::PersistLocked() {
         std::filesystem::remove(tmp_path, cleanup_ec);
         return false;
     }
+    (void)lwf::SyncParentDirectory(path_);
     return true;
 }
 

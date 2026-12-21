@@ -5,6 +5,7 @@
 #include "V0ConfigFixture.h"
 
 #include <doctest/doctest.h>
+#include <algorithm>
 #include <atomic>
 #include <cstdio>
 #include <cstdlib>
@@ -18,7 +19,12 @@
 namespace {
 
 std::string TempDir(const char* name) {
-    const std::string dir = (std::filesystem::temp_directory_path() / (std::string("lwf_test_") + name)).string();
+    // W09-3: pid-scoped so a concurrent lwf_tests run cannot remove_all
+    // this process's config fixture dir mid-case.
+    const std::string dir =
+        (std::filesystem::temp_directory_path() /
+         (std::string("lwf_test_") + lwf_test::PidToken() + "_" + name))
+            .string();
     std::filesystem::remove_all(dir);
     std::filesystem::create_directories(dir);
     return dir;
@@ -101,8 +107,11 @@ TEST_CASE("out of range values are clamped and reported") {
     SettingsStore store(cfg);
     CHECK(store.GetDouble("vad_threshold") == doctest::Approx(1.0));
     CHECK(store.GetInt("min_hold_ms") == 50);
+    // R21-7: assert WHICH keys were clamped, not just how many.
     const std::vector<std::string> clamped = store.ClampedOnLastLoad();
     REQUIRE(clamped.size() == 2);
+    CHECK(std::find(clamped.begin(), clamped.end(), "vad_threshold") != clamped.end());
+    CHECK(std::find(clamped.begin(), clamped.end(), "min_hold_ms") != clamped.end());
 }
 
 TEST_CASE("corrupt config is renamed to .bad and defaults load") {
@@ -116,6 +125,52 @@ TEST_CASE("corrupt config is renamed to .bad and defaults load") {
     CHECK(store.GetInt("min_hold_ms") == 250);
 }
 
+TEST_CASE("corrupt config with a corrupt .bak still loads defaults") {
+    const std::string dir = TempDir("bakcorrupt");
+    const std::string cfg = (std::filesystem::path(dir) / "config.json").string();
+    WriteFile(cfg, "{ this is not json !!!");
+    WriteFile(cfg + ".bak", "also not json");
+
+    SettingsStore store(cfg);
+    CHECK(store.CorruptOnLastLoad());
+    CHECK(std::filesystem::exists(cfg + ".bad"));
+    CHECK(store.GetInt("min_hold_ms") == 250);
+}
+
+TEST_CASE("corrupt config is restored from its .bak when one parses") {
+    const std::string dir = TempDir("bakrestore");
+    const std::string cfg = (std::filesystem::path(dir) / "config.json").string();
+    {
+        SettingsStore store(cfg);
+        store.SetInt("min_hold_ms", 333);
+        store.Save();  // first save: no prior file, so no .bak yet
+        store.SetInt("min_hold_ms", 444);
+        store.Save();  // .bak now holds the previous (333) save
+    }
+    WriteFile(cfg, "{ this is not json !!!");
+
+    // R02-6: the corrupt primary is moved aside and the last good .bak is
+    // restored instead of factory defaults.
+    SettingsStore restored(cfg);
+    CHECK(restored.CorruptOnLastLoad());
+    CHECK(std::filesystem::exists(cfg + ".bad"));
+    CHECK(restored.GetInt("min_hold_ms") == 333);
+}
+
+TEST_CASE("corrupt config that cannot be renamed aside still loads defaults") {
+    const std::string dir = TempDir("badrename");
+    const std::string cfg = (std::filesystem::path(dir) / "config.json").string();
+    WriteFile(cfg, "{ this is not json !!!");
+    // A directory where .bad would go makes the rename fail persistently;
+    // the old code recursed forever in that case (R02-3).
+    std::filesystem::create_directories(cfg + ".bad/occupied");
+
+    SettingsStore store(cfg);
+    CHECK(store.CorruptOnLastLoad());
+    CHECK(store.GetInt("min_hold_ms") == 250);
+    CHECK(std::filesystem::is_regular_file(cfg));  // corrupt file untouched
+}
+
 TEST_CASE("stale tmp file does not break loading and save keeps a backup") {
     const std::string dir = TempDir("powerloss");
     const std::string cfg = (std::filesystem::path(dir) / "config.json").string();
@@ -125,7 +180,7 @@ TEST_CASE("stale tmp file does not break loading and save keeps a backup") {
     CHECK(store.GetInt("hotkey_code") == 10);
     store.SetInt("hotkey_code", 11);
     store.Save();
-    WriteFile(cfg + ".tmp", "garbage from a crash");
+    WriteFile(cfg + ".tmp.999.1", "garbage from a crash");
     store.SetInt("hotkey_code", 12);
     store.Save();
 

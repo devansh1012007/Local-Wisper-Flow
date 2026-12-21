@@ -41,6 +41,8 @@ public:
     void SetState(OverlayModel::PillState state, const std::string& message);
     void PushLevel(float level);
     void SetReduceMotion(bool reduce);
+    // Explicit work area override (e.g. a monitor change signalled by the
+    // host); it wins over the OS-polled work area until further notice.
     void SetWorkArea(const OverlayModel::Rect& area, double dpi_scale);
 
     // Restores a previously persisted top-left position (call before Init).
@@ -73,6 +75,10 @@ private:
     std::string message_;
     OverlayModel::WaveformRing waveform_{64};
     OverlayModel::Rect work_area_;
+    // True while the work area is (re-)read from the OS at each clamp point,
+    // so a resolution change can never strand the badge off-screen. Flipped
+    // off by SetWorkArea: an explicit area then wins until further notice.
+    bool work_area_from_system_ = true;
     double dpi_scale_ = 1.0;
     float pending_dpi_scale_ = 0.0f;  // deferred content-scale callback value
     bool reduce_motion_ = false;

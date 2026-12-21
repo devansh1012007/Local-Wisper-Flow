@@ -6,6 +6,11 @@
 # usage: powershell -ExecutionPolicy Bypass -File scripts\build_retry.ps1
 
 $Root = Split-Path -Parent $PSScriptRoot
+# R27-6: every path derives from the repo root ($PSScriptRoot/..) - the
+# previous version hardcoded C:/Users/devan/... developer-machine paths.
+# cmake -D values use forward slashes (same convention as the ci.yml
+# windows leg, which does $env:GITHUB_WORKSPACE -replace '\\','/').
+$RootFwd = $Root -replace '\\','/'
 $Build = Join-Path $Root 'build'
 $Attempts = 30
 $DelayBase = 10   # seconds, grows per attempt (max 120)
@@ -49,16 +54,24 @@ $ok = Run-WithRetry -Label "phase2-reconfigure" -Cmd @(
     '-G', 'MinGW Makefiles',
     '-DCMAKE_BUILD_TYPE=Release',
     '-DCMAKE_CXX_COMPILER=g++', '-DCMAKE_C_COMPILER=gcc',
-    '-DLLAMA_URL=file://C:/Users/devan/Documents/Local-Wisper-Flow/_deps-cache/llama-b10603.tar.gz',
+    "-DLLAMA_URL=file://$RootFwd/_deps-cache/llama-b10603.tar.gz",
+    # W10-13 (post-fix review 2026-12-21): the old '-DLWF_BUILD_GRPC=OFF'
+    # line is REMOVED - that option has not existed in CMakeLists.txt since
+    # LWF_BUILD_FULL subsumed it, so an unknown -D was silently cached and
+    # ignored while the "offline" reconfigure still cloned grpc from the
+    # network via its default GIT_TAG path. The retry now carries the same
+    # GRPC_URL=file:// override both CI windows legs use, so grpc also comes
+    # from the local cache. Requires scripts/fetch_deps.ps1 to have run once
+    # (it builds _deps-cache/grpc-v1.71.0-full.tar.gz).
+    "-DGRPC_URL=file://$RootFwd/_deps-cache/grpc-v1.71.0-full.tar.gz",
     '-DLLAMA_JOBS=4',
-    '-DFETCHCONTENT_SOURCE_DIR_MINIAUDIO=C:/Users/devan/Documents/Local-Wisper-Flow/_deps-src/miniaudio',
-    '-DFETCHCONTENT_SOURCE_DIR_WHISPER=C:/Users/devan/Documents/Local-Wisper-Flow/_deps-src/whisper',
-    '-DFETCHCONTENT_SOURCE_DIR_JSON=C:/Users/devan/Documents/Local-Wisper-Flow/_deps-src/json',
-    '-DFETCHCONTENT_SOURCE_DIR_DOCTEST=C:/Users/devan/Documents/Local-Wisper-Flow/_deps-src/doctest',
-    '-DFETCHCONTENT_SOURCE_DIR_GLFW=C:/Users/devan/Documents/Local-Wisper-Flow/_deps-src/glfw',
-    '-DFETCHCONTENT_SOURCE_DIR_IMGUI=C:/Users/devan/Documents/Local-Wisper-Flow/_deps-src/imgui',
-    '-DLWF_BUILD_GRPC=OFF',
-    '-DONNXRUNTIME_DIR=C:/Users/devan/Documents/Local-Wisper-Flow/third_party/onnxruntime'
+    "-DFETCHCONTENT_SOURCE_DIR_MINIAUDIO=$RootFwd/_deps-src/miniaudio",
+    "-DFETCHCONTENT_SOURCE_DIR_WHISPER=$RootFwd/_deps-src/whisper",
+    "-DFETCHCONTENT_SOURCE_DIR_JSON=$RootFwd/_deps-src/json",
+    "-DFETCHCONTENT_SOURCE_DIR_DOCTEST=$RootFwd/_deps-src/doctest",
+    "-DFETCHCONTENT_SOURCE_DIR_GLFW=$RootFwd/_deps-src/glfw",
+    "-DFETCHCONTENT_SOURCE_DIR_IMGUI=$RootFwd/_deps-src/imgui",
+    "-DONNXRUNTIME_DIR=$RootFwd/third_party/onnxruntime"
 )
 if (-not $ok) { Write-Host 'BUILD PHASE 2 RECONFIGURE FAILED'; exit 1 }
 

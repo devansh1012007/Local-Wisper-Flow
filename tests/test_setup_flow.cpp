@@ -29,6 +29,23 @@ TEST_CASE("hotkey options map to X11 keysyms matching LinuxKeysym names") {
     CHECK(lwf::cli::setup::HotkeyKeysymFor(99) == 0);
 }
 
+TEST_CASE("hotkey choice 3 without a current key is the default, never keysym 0 (R14-6)") {
+    // "Keep the current key" is only meaningful with a current key; with none
+    // it must fall back to the default option instead of writing 0.
+    CHECK(lwf::cli::setup::EffectiveHotkeyChoice(3, 0) == 1);
+    CHECK(lwf::cli::setup::EffectiveHotkeyChoice(3, -1) == 1);
+    CHECK(lwf::cli::setup::EffectiveHotkeyChoice(3, 0xffea) == 3);
+    CHECK(lwf::cli::setup::EffectiveHotkeyChoice(1, 0) == 1);
+    CHECK(lwf::cli::setup::EffectiveHotkeyChoice(2, 0xffea) == 2);
+    // The effective choice can never map an offered answer to keysym 0.
+    CHECK(lwf::cli::setup::HotkeyKeysymFor(lwf::cli::setup::EffectiveHotkeyChoice(3, 0)) != 0);
+    // "Keep the current key" with a real current key resolves in the CALLER
+    // (Mains.cpp breaks without touching hotkey_keysym), so the pure chain
+    // only has to keep the selection at 3 here.
+    CHECK(lwf::cli::setup::EffectiveHotkeyChoice(3, 0xffe5) == 3);
+    CHECK(lwf::cli::setup::EffectiveHotkeyChoice(2, 0) != 3);
+}
+
 namespace {
 
 std::vector<lwf::cli::model::Row> TwoRows() {
@@ -68,4 +85,15 @@ TEST_CASE("model choice: default 1, explicit skip, invalid asks again") {
     CHECK(lwf::cli::setup::ModelChoiceIndex("3", rows) == -2);
     CHECK(lwf::cli::setup::ModelChoiceIndex("banana", rows) == -2);
     CHECK(lwf::cli::setup::ModelChoiceIndex("0", rows) == -2);
+}
+
+TEST_CASE("model choice over an empty catalog is invalid - never a silent default (R14-3)") {
+    // This is the old setup-spin condition: an empty answer defaults to
+    // option 1, which is out of range when the catalog is empty, so the
+    // choice loop would re-ask forever on a closed stdin. SetupMain now
+    // short-circuits an empty catalog before prompting; this pins why.
+    const std::vector<lwf::cli::model::Row> empty;
+    CHECK(lwf::cli::setup::ModelChoiceIndex("", empty) == -2);
+    CHECK(lwf::cli::setup::ModelChoiceIndex("1", empty) == -2);
+    CHECK(lwf::cli::setup::ModelChoiceIndex("9", empty) == -1);
 }

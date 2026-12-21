@@ -1,6 +1,7 @@
 #include "ui/pages/HistoryPage.h"
 
 #include "core/HistoryStore.h"
+#include "test_env.h"
 
 #include <doctest/doctest.h>
 
@@ -14,8 +15,10 @@
 namespace {
 
 std::string TempPath(const char* name) {
+    // W09-3: pid-scoped so concurrent lwf_tests runs cannot collide on the
+    // same .jsonl fixture.
     return (std::filesystem::temp_directory_path() /
-            (std::string("lwf_histpage_") + name + ".jsonl"))
+            ("lwf_histpage_" + lwf_test::PidToken() + "_" + name + ".jsonl"))
         .string();
 }
 

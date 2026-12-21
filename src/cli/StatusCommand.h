@@ -13,6 +13,7 @@
 // headless; StatusMain/ReportMain only gather real inputs and write.
 
 #include "cli/Doctor.h"
+#include "core/HistoryStore.h"
 #include "core/StatsStore.h"
 
 #include <map>
@@ -35,6 +36,13 @@ struct StatusSnapshot {
     std::int64_t today_words = 0;
     std::map<std::string, std::int64_t> today_by_reason;
     std::string config_path;
+    // U3 (2026-12-21 review): the config load quarantined a corrupt
+    // config.json to config.json.bad and fell back to defaults - status must
+    // say so instead of looking healthy. config_bad_lingers is the same
+    // truth on a LATER run (no config.json, the .bad from the earlier
+    // quarantine still sitting there).
+    bool config_quarantined = false;
+    bool config_bad_lingers = false;
     std::string data_dir;
 };
 
@@ -45,6 +53,14 @@ std::vector<std::string> FormatStatus(const StatusSnapshot& snapshot);
 // (pure; phrases shorter than 3 bytes are ignored as noise). Used by
 // RenderReport on log lines - the FR-14 plant-phrase test pins this.
 std::string RedactLine(std::string line, const std::vector<std::string>& phrases);
+
+// FR-14 (P0 rework 2026-12-21): the redaction phrases for a report, from the
+// last `limit` history entries (text AND raw - both are transcript
+// material). Pure over the store; ReportMain feeds a READ-ONLY HistoryStore
+// (enabled=false) into this, so gathering phrases can never compact or
+// rewrite history.jsonl.
+std::vector<std::string> RedactionPhrasesFromHistory(const HistoryStore& history,
+                                                    std::size_t limit = 50);
 
 struct ReportModel {
     std::string version;
@@ -59,6 +75,17 @@ struct ReportModel {
 // The full report body (pure): header, capability set, per-day counters
 // (delivered/failed/by reason), and the redacted log tail.
 std::string RenderReport(const ReportModel& model);
+
+// Parsed `report` arguments (W08-3, 2026-12-21 review): both "--out FILE"
+// and "--out=FILE" set out_path; anything unexpected fills `error` with a
+// usage message the caller prints before exiting 2 (a stray positional used
+// to be silently dropped and the report went to the default path).
+// Pure - pinned by tests; the dispatcher passes argv[2..] here.
+struct ReportArgs {
+    std::string out_path;  // "" = default (data dir report.txt)
+    std::string error;     // non-empty = print it and exit 2
+};
+ReportArgs ParseReportArgs(const std::vector<std::string>& args);
 
 // CLI entry points. StatusMain prints to stdout; ReportMain writes to
 // --out FILE (default data_dir/report.txt) and prints the path.

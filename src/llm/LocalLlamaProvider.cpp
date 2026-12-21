@@ -15,8 +15,48 @@ constexpr double kTopP = 0.9;
 constexpr const char* kThinkOpen = "<think>";
 constexpr const char* kThinkClose = "</think>";
 
-std::string BuildPrompt(const std::string& text, const std::string& system_prompt) {
+// Legacy fallback: models without a chat template in their GGUF metadata.
+std::string RawPrompt(const std::string& text, const std::string& system_prompt) {
     return system_prompt + "\n\n" + text + "\n\nTransformed text:";
+}
+
+struct ModelPrompt {
+    std::string text;
+    bool templated = false;
+};
+
+// R19-3: instruct models are trained on their chat template; feeding the
+// raw concatenation makes many of them echo the template markers or leak
+// the system prompt into the answer. llama_chat_apply_template renders the
+// model's own template (from its GGUF metadata; available in the pinned
+// llama b10603 include/llama.h). Falls back to the raw concatenation when
+// the model carries no template or rendering fails.
+ModelPrompt BuildModelPrompt(const std::string& text, const std::string& system_prompt,
+                              const llama_model* model) {
+    const char* tmpl = model != nullptr ? llama_model_chat_template(model, nullptr) : nullptr;
+    if (tmpl == nullptr) {
+        return {RawPrompt(text, system_prompt), false};
+    }
+    const std::string system = system_prompt;
+    const std::string user = text;
+    std::vector<llama_chat_message> messages;
+    if (!system.empty()) {
+        messages.push_back(llama_chat_message{"system", system.c_str()});
+    }
+    messages.push_back(llama_chat_message{"user", user.c_str()});
+    const int32_t needed = llama_chat_apply_template(tmpl, messages.data(), messages.size(),
+                                                      /*add_ass=*/true, nullptr, 0);
+    if (needed <= 0) {
+        return {RawPrompt(text, system_prompt), false};
+    }
+    std::string rendered(static_cast<std::size_t>(needed), '\0');
+    const int32_t written = llama_chat_apply_template(tmpl, messages.data(), messages.size(), true,
+                                                       rendered.data(), needed);
+    if (written <= 0 || written > needed) {
+        return {RawPrompt(text, system_prompt), false};
+    }
+    rendered.resize(static_cast<std::size_t>(written));
+    return {std::move(rendered), true};
 }
 
 std::string StripThinkingBlocks(std::string text) {
@@ -95,8 +135,6 @@ std::string LocalLlamaProvider::Process(const std::string& text,
     std::lock_guard<std::mutex> lock(mutex_);
     impl_->abort_requested.store(false);
 
-    const std::string prompt = BuildPrompt(text, system_prompt);
-
     llama_context_params ctx_params = llama_context_default_params();
     ctx_params.n_ctx = static_cast<std::uint32_t>(impl_->context_size);
     ctx_params.n_batch = static_cast<std::uint32_t>(impl_->context_size);
@@ -117,16 +155,21 @@ std::string LocalLlamaProvider::Process(const std::string& text,
     llama_sampler* sampler = nullptr;
 
     try {
-        const bool add_special = true;
-        const bool parse_special = false;
+        // R19-3: the templated prompt already contains the model's special
+        // tokens as text, so tokenization must not re-add specials and must
+        // fold the template markers into single tokens; the raw fallback
+        // keeps the legacy tokenization flags.
+        const ModelPrompt prompt = BuildModelPrompt(text, system_prompt, impl_->model);
+        const bool add_special = !prompt.templated;
+        const bool parse_special = prompt.templated;
         const int n_prompt_tokens =
-            -llama_tokenize(impl_->vocab, prompt.c_str(),
-                            static_cast<std::int32_t>(prompt.size()), nullptr, 0, add_special,
+            -llama_tokenize(impl_->vocab, prompt.text.c_str(),
+                            static_cast<std::int32_t>(prompt.text.size()), nullptr, 0, add_special,
                             parse_special);
 
         std::vector<llama_token> tokens(static_cast<std::size_t>(n_prompt_tokens));
-        if (llama_tokenize(impl_->vocab, prompt.c_str(),
-                           static_cast<std::int32_t>(prompt.size()), tokens.data(),
+        if (llama_tokenize(impl_->vocab, prompt.text.c_str(),
+                           static_cast<std::int32_t>(prompt.text.size()), tokens.data(),
                            n_prompt_tokens, add_special,
                            parse_special) != n_prompt_tokens) {
             throw std::runtime_error("LocalLlamaProvider: tokenization count mismatch");
@@ -157,8 +200,10 @@ std::string LocalLlamaProvider::Process(const std::string& text,
             }
 
             char piece_buffer[256];
+            // special=false: generated output must never render special
+            // tokens (e.g. "<|im_end|>") as text, even on the templated path.
             const int piece_len = llama_token_to_piece(impl_->vocab, next, piece_buffer,
-                                                       sizeof(piece_buffer), 0, parse_special);
+                                                       sizeof(piece_buffer), 0, false);
             if (piece_len < 0) {
                 throw std::runtime_error("LocalLlamaProvider: token to piece failed");
             }

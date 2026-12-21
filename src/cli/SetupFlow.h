@@ -8,7 +8,10 @@
 // and the sizes shown come from models.json - never typed into code.
 //
 // The interactive loop lives in SetupMain(); the pure helpers (choice
-// parsing, hotkey mapping, menu building) are unit-tested headless.
+// parsing, hotkey mapping, menu building) are unit-tested headless. EOF on
+// stdin (closed pipe, non-interactive run) skips the current step instead
+// of silently accepting its default - a skipped step stays skipped, never
+// half-applied (R14-3/R14-7).
 
 #include "cli/ModelCommand.h"
 #include "core/Onboarding.h"
@@ -27,6 +30,12 @@ std::optional<int> ParseChoice(const std::string& answer, int default_choice, in
 // The keysym for a hotkey menu option (1 = Right Alt, 2 = Caps Lock).
 // X11 keysym values, matching src/os/LinuxKeysym.cpp tables. Pure.
 std::uint32_t HotkeyKeysymFor(int option);
+
+// The effective hotkey option for a chosen answer: "keep the current key"
+// (3) without a current key (<= 0) is the default option (1) - the menu only
+// offers 3 when a key exists, and a stale "3" answer must never write
+// keysym 0 (R14-6). Pure.
+int EffectiveHotkeyChoice(int choice, int current_keysym);
 
 // The menu body for the model step (index -> "1) ggml-base.en.bin (141 MiB)").
 // Sizes come from the catalog only. Pure.

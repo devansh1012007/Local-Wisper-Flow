@@ -23,7 +23,13 @@ cd "$(dirname "$0")/.."
 BUILD=build-tsan
 REPORTS=$(mktemp -d /tmp/lwf-tsan-reports.XXXXXX)
 LWF_HOME_DIR=$(mktemp -d /tmp/lwf-tsan-home.XXXXXX)
+DAEMON_PID=""
+# R26-4: the EXIT trap must also kill the smoke daemon - removing the temp
+# dirs alone leaked the process when a step failed after the daemon started.
 cleanup() {
+    if [ -n "$DAEMON_PID" ]; then
+        kill "$DAEMON_PID" 2>/dev/null || true
+    fi
     rm -rf "$REPORTS" "$LWF_HOME_DIR"
 }
 trap cleanup EXIT
@@ -31,8 +37,15 @@ trap cleanup EXIT
 export TSAN_OPTIONS="halt_on_error=0 exitcode=0 log_path=$REPORTS/suite"
 
 echo "=== configure (TSan build) ==="
+# W10-9: -O1 must land in CMAKE_CXX_FLAGS_RELWITHDEBINFO, not
+# CMAKE_CXX_FLAGS - CMake composes ${CMAKE_CXX_FLAGS} BEFORE
+# ${CMAKE_CXX_FLAGS_<CONFIG>}, so RelWithDebInfo's default "-O2 -g -DNDEBUG"
+# appended after it and silently won (final -O2). Overriding the per-config
+# variable makes the effective opt level -O1, TSan's documented
+# recommendation, while keeping the rest of the default config semantics.
 cmake -S . -B "$BUILD" -DCMAKE_BUILD_TYPE=RelWithDebInfo \
-      -DCMAKE_CXX_FLAGS="-fsanitize=thread -fPIE -g -O1" \
+      -DCMAKE_CXX_FLAGS="-fsanitize=thread -fPIE -g" \
+      -DCMAKE_CXX_FLAGS_RELWITHDEBINFO="-O1 -g -DNDEBUG" \
       -DCMAKE_EXE_LINKER_FLAGS="-fsanitize=thread -pie"
 
 echo "=== build ==="
@@ -50,23 +63,28 @@ TSAN_OPTIONS="halt_on_error=0 exitcode=0 log_path=$REPORTS/daemon" \
     LWF_HOME="$LWF_HOME_DIR" \
     ./"$BUILD/local-wisper-flow" --daemon > "$LWF_HOME_DIR/console.log" 2>&1 &
 pid=$!
+DAEMON_PID=$pid
 state=0
-for _ in $(seq 1 100); do
+# R25-5 parity with ci.yml (run 50651274956, 2026-12-20) + the TSan 5-15x
+# startup slowdown noted in this script's header: poll 300 x 0.2s = 60s
+# instead of the old 20s window.
+for _ in $(seq 1 300); do
     if grep -qE "daemon (ready|degraded)" "$LWF_HOME_DIR/logs/lwf.log" 2>/dev/null; then state=1; break; fi
     if ! kill -0 $pid 2>/dev/null; then echo "FAIL: daemon exited early" >&2; exit 1; fi
     sleep 0.2
 done
-if [ "$state" -ne 1 ]; then echo "FAIL: no daemon state line within 20s" >&2; exit 1; fi
+if [ "$state" -ne 1 ]; then echo "FAIL: no daemon state line within 60s" >&2; exit 1; fi
 kill -HUP $pid
 reloaded=0
-for _ in $(seq 1 100); do
+for _ in $(seq 1 300); do
     if grep -q "config reloaded" "$LWF_HOME_DIR/logs/lwf.log" 2>/dev/null; then reloaded=1; break; fi
     if ! kill -0 $pid 2>/dev/null; then echo "FAIL: daemon exited during reload" >&2; exit 1; fi
     sleep 0.2
 done
-if [ "$reloaded" -ne 1 ]; then echo "FAIL: no config reloaded line within 20s" >&2; exit 1; fi
+if [ "$reloaded" -ne 1 ]; then echo "FAIL: no config reloaded line within 60s" >&2; exit 1; fi
 kill -TERM $pid
 wait $pid
+DAEMON_PID=""  # reaped: nothing left for the trap to kill (no recycled-pid kill)
 echo "daemon headless smoke (TSan): OK"
 
 echo "=== TSan findings (fail on any race) ==="

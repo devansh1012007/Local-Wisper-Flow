@@ -2,6 +2,7 @@
 
 #include <algorithm>
 #include <cctype>
+#include <chrono>
 #include <utility>
 
 namespace {
@@ -42,6 +43,10 @@ bool OpensWithPunctuation(const std::string& text) {
 }
 
 StreamingDictator::StreamingDictator(IInferenceProvider& stt) : stt_(stt) {
+    // W03-5: discover the optional per-utterance hook once, before the
+    // worker thread starts; a provider that does not keep utterance state
+    // casts to null and every behavior below stays exactly as before.
+    utterance_listener_ = dynamic_cast<IUtteranceListener*>(&stt);
     thread_ = std::thread([this] { Loop(); });
 }
 
@@ -60,15 +65,24 @@ StreamingDictator::~StreamingDictator() {
 }
 
 void StreamingDictator::Begin() {
-    std::lock_guard<std::mutex> lock(mutex_);
-    queue_.clear();
-    partial_.clear();
-    context_.clear();
-    busy_ = false;
-    failed_ = false;
-    canceled_ = false;
-    ++generation_;
-    committed_ = 0;
+    {
+        std::lock_guard<std::mutex> lock(mutex_);
+        queue_.clear();
+        partial_.clear();
+        context_.clear();
+        busy_ = false;
+        failed_ = false;
+        canceled_ = false;
+        ++generation_;
+        committed_ = 0;
+    }
+    // W03-5: flag the fresh utterance so the provider can reset its
+    // per-utterance routing state (SttRouter's cloud latch). Outside the
+    // lock: the listener may take its own locks, and SttRouter's is a plain
+    // atomic store that needs none.
+    if (utterance_listener_ != nullptr) {
+        utterance_listener_->OnUtteranceBegin();
+    }
 }
 
 void StreamingDictator::CommitSegment(std::vector<float> pcm) {
@@ -86,8 +100,26 @@ void StreamingDictator::CommitSegment(std::vector<float> pcm) {
 bool StreamingDictator::Finish(const std::vector<float>& tail_pcm, std::string& out_text) {
     {
         std::unique_lock<std::mutex> lock(mutex_);
-        ready_.wait(lock, [this] { return queue_.empty() && !busy_; });
-        if (canceled_ || failed_) {
+        // R06-4/R21-1: `busy_` only clears once the in-flight transcription
+        // returns, so an unbounded wait here would hold the caller - and the
+        // engine's Stop()/destructor behind it - hostage to a hung provider.
+        // Loop with a timeout, leave as soon as a cancel/stop is flagged, and
+        // prod the provider with RequestCancel() so an abortable backend
+        // wakes up promptly. Without a cancel the wait stays open: slow but
+        // legitimate work must still drain before the tail is joined.
+        for (;;) {
+            if (canceled_ || stopped_) {
+                lock.unlock();
+                stt_.RequestCancel();
+                lock.lock();
+                return false;
+            }
+            if (ready_.wait_for(lock, std::chrono::milliseconds(20),
+                                [this] { return queue_.empty() && !busy_; })) {
+                break;
+            }
+        }
+        if (canceled_ || stopped_ || failed_) {
             return false;
         }
         out_text = partial_;

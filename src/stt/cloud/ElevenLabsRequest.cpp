@@ -36,12 +36,30 @@ bool SafeKeyterm(const std::string& term) {
     return words <= ElevenLabsContract::kKeytermMaxWords;
 }
 
+// W07-4: mirrors GnaniRequest's R18-4 guard - config-controlled values
+// must never smuggle CR/LF into header composition (header injection);
+// single-line values are rejected outright.
+bool SafeSingleLine(const std::string& value) {
+    for (const char c : value) {
+        if (c == '\r' || c == '\n') {
+            return false;
+        }
+    }
+    return true;
+}
+
 }  // namespace
 
 HttpRequest BuildElevenLabsRequest(const std::vector<float>& audio_pcm, std::uint32_t sample_rate,
                                    const ElevenLabsRequestOptions& options) {
     if (options.api_key.empty()) {
         throw std::runtime_error("ElevenLabsRequest: api key is required");
+    }
+    // W07-4: the api key lands verbatim in the xi-api-key header - a value
+    // with CR/LF would allow header injection, so it is rejected outright
+    // (same guard Gnani's key id got in R18-4).
+    if (!SafeSingleLine(options.api_key)) {
+        throw std::runtime_error("ElevenLabsRequest: api key is invalid");
     }
     if (options.model.empty()) {
         throw std::runtime_error("ElevenLabsRequest: model is required");

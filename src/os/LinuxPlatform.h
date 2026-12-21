@@ -64,9 +64,15 @@ std::unique_ptr<LinuxTextInjector> CreateTextInjector();
 // XDG_RUNTIME_DIR (or the per-user lwf data dir, never /tmp) carries the
 // daemon pid; SIGHUP is the reload handshake.
 std::string DaemonLockFile();
-int ReadDaemonPid();              // 0 when no daemon is running
-bool IsProcessAlive(int pid);     // false for 0/negative/dead pids
-bool SendReloadToDaemon(int pid); // SIGHUP; false when it failed
+// 0 when no daemon is running. The pid must still identify as the daemon
+// binary (/proc/<pid>/exe basename, comm fallback - R12-1/R12-4): a live but
+// unrelated process holding a recycled pid reads as 0, so status/doctor
+// never report a phantom daemon and the TUI never SIGHUPs a stranger.
+int ReadDaemonPid();
+bool IsProcessAlive(int pid);     // false for 0/negative/dead pids (liveness only, no identity)
+// SIGHUP; false when it failed or the pid no longer identifies as the
+// daemon (re-verified at signal time).
+bool SendReloadToDaemon(int pid);
 
 // Loads bindings exactly like the Windows path, plus the Linux-only
 // hotkey_keysym single-key binding (plan C09).

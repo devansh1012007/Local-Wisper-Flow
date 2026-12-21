@@ -10,6 +10,7 @@
 #include <cerrno>
 #include <fcntl.h>
 #include <sys/file.h>
+#include <sys/stat.h>
 #include <unistd.h>
 
 #include <cstdint>
@@ -50,13 +51,31 @@ std::string SanitizedLockName(std::string name) {
 // user pre-create or symlink the lock path. $XDG_RUNTIME_DIR (per-login,
 // tmpfs) or the per-user lwf data dir are the only fallbacks. An empty
 // lock_dir means "resolve the default"; tests inject an explicit dir.
+// R12-2: $XDG_RUNTIME_DIR is only honored when it is an ABSOLUTE path to a
+// DIRECTORY OWNED BY THE EFFECTIVE USER. `sudo -E` preserves the user's
+// environment, so a root run can see the user's runtime dir (or an
+// attacker can plant a foreign-owned one): a root-owned 0600 lock created
+// there then blocks the user's daemon until root intervenes. Anything
+// else (relative, missing, not a directory, foreign owner) falls back to
+// the per-user data dir, exactly like an unset variable.
 std::string ResolveLockDir(const std::string& lock_dir) {
     if (!lock_dir.empty()) {
         return lock_dir;
     }
     const char* runtime = std::getenv("XDG_RUNTIME_DIR");
     if (runtime != nullptr && *runtime != '\0') {
-        return std::string(runtime);
+        const std::string runtime_dir(runtime);
+        struct stat st {};
+        const bool trusted = runtime_dir.front() == '/' &&
+                             ::stat(runtime_dir.c_str(), &st) == 0 &&
+                             S_ISDIR(st.st_mode) && st.st_uid == ::geteuid();
+        if (trusted) {
+            return runtime_dir;
+        }
+        lwf::Log::Warning(
+            "single-instance: ignoring $XDG_RUNTIME_DIR (" + runtime_dir +
+            "): not an absolute directory owned by this user; using the "
+            "per-user data dir instead");
     }
     return GetDataDir();
 }

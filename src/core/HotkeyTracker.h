@@ -47,6 +47,12 @@ private:
     struct ChordState {
         bool in_progress = false;
         bool fully_matched = false;
+        // R05-1: the last fully-matched press of this chord emitted Toggle
+        // (double-tap hands-free). The chord's release (and the stuck-key
+        // guard) must not emit PttRelease for it - the engine treats release
+        // in ARMED hands-free as stop-and-discard, killing hands-free before
+        // any speech.
+        bool last_press_toggled = false;
         std::set<std::uint32_t> down_keys;
         std::set<std::uint32_t> swallowed_keys;
         std::int64_t started_ms = 0;

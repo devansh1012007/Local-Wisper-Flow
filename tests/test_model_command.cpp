@@ -6,6 +6,7 @@
 #include "cli/ModelCommand.h"
 #include "core/Onboarding.h"
 #include "core/Sha256.h"
+#include "test_env.h"
 
 #include <doctest/doctest.h>
 
@@ -18,8 +19,12 @@ namespace {
 
 struct TempModels {
     std::string dir;
+    // W09-3: the counter alone is process-local, so two concurrent lwf_tests
+    // runs shared /tmp/lwf_models_1... - pid-scope like test_cli_autostart's
+    // TempHome so concurrent runs stay isolated.
     TempModels() : dir((std::filesystem::temp_directory_path() /
-                        ("lwf_models_" + std::to_string(++counter)))
+                        ("lwf_models_" + lwf_test::PidToken() + "_" +
+                         std::to_string(++counter)))
                            .string()) {
         std::filesystem::create_directories(dir);
     }
@@ -123,4 +128,17 @@ TEST_CASE("host for a model names the download host for the consent prompt") {
     CHECK(lwf::cli::model::HostFor(catalog, "ggml-base.en.bin") == "huggingface.co");
     CHECK(lwf::cli::model::HostFor(catalog, "ggml-small.bin") == "huggingface.co");
     CHECK(lwf::cli::model::HostFor(catalog, "definitely-not-a-model.bin").empty());
+}
+
+TEST_CASE("host extraction is a pure URL operation (R15-5)") {
+    // The consent prompt derives the host from the row URL it already
+    // holds - no catalog re-read, no re-hash of installed models.
+    CHECK(lwf::cli::model::HostOfUrl(
+              "https://huggingface.co/ggerganov/whisper.cpp/resolve/PIN/ggml-base.en.bin") ==
+          "huggingface.co");
+    CHECK(lwf::cli::model::HostOfUrl("https://example.com/model.bin") == "example.com");
+    CHECK(lwf::cli::model::HostOfUrl("https://no-path.example") == "no-path.example");
+    // Not an https URL: shown verbatim, never guessed at.
+    CHECK(lwf::cli::model::HostOfUrl("http://insecure.example/x") == "http://insecure.example/x");
+    CHECK(lwf::cli::model::HostOfUrl("").empty());
 }

@@ -143,5 +143,62 @@ TEST_CASE("single-instance lock is tri-state and per-user (P1-10, audit M9)") {
         }
     }
 
+    SUBCASE("an untrusted XDG_RUNTIME_DIR falls back to the data dir (R12-2)") {
+        // `sudo -E` preserves the user's XDG_RUNTIME_DIR into a root run,
+        // and a foreign-owned dir can be planted the same way: a root-owned
+        // 0600 lock created there blocks the user's daemon. Anything that
+        // is not an ABSOLUTE path to a DIRECTORY OWNED BY THE EFFECTIVE
+        // USER must be ignored exactly like an unset variable.
+        std::filesystem::create_directories(base / "home", ec);
+        const std::string home = (base / "home").string();
+        EnvOverride home_env("LWF_HOME", home);
+        const auto lock_in_home = [&](const std::string& suffix) {
+            return std::filesystem::exists(home + "/" + name + suffix + ".lock");
+        };
+
+        // A relative path is rejected (lock placement must never depend on
+        // the caller's working directory).
+        {
+            EnvOverride xdg("XDG_RUNTIME_DIR", "lwf-relative-runtime");
+            SingleInstance rel(name + "-rel");
+            CHECK(rel.Result() == SingleInstanceResult::Ok);
+            CHECK(lock_in_home("-rel"));
+            CHECK_FALSE(std::filesystem::exists("lwf-relative-runtime/" + name + "-rel.lock"));
+        }
+        // A directory that does not exist is rejected.
+        {
+            EnvOverride xdg("XDG_RUNTIME_DIR", (base / "missing-runtime").string());
+            SingleInstance missing(name + "-missing");
+            CHECK(missing.Result() == SingleInstanceResult::Ok);
+            CHECK(lock_in_home("-missing"));
+        }
+        // A non-directory is rejected.
+        {
+            std::ofstream not_a_dir(base / "not-a-dir");
+            not_a_dir << "x";
+            EnvOverride xdg("XDG_RUNTIME_DIR", (base / "not-a-dir").string());
+            SingleInstance file_path(name + "-file");
+            CHECK(file_path.Result() == SingleInstanceResult::Ok);
+            CHECK(lock_in_home("-file"));
+        }
+        // A foreign-OWNED directory is the sudo -E case itself. Chowning to
+        // another uid needs root; unprivileged runs cover the ownership
+        // branch's siblings above (the owner check is the same stat() the
+        // rejections use).
+        if (::geteuid() == 0) {
+            const std::string foreign = (base / "foreign-runtime").string();
+            std::filesystem::create_directories(foreign, ec);
+            REQUIRE(::chown(foreign.c_str(), 1, -1) == 0);
+            EnvOverride xdg("XDG_RUNTIME_DIR", foreign);
+            SingleInstance foreign_owned(name + "-foreign");
+            CHECK(foreign_owned.Result() == SingleInstanceResult::Ok);
+            CHECK(lock_in_home("-foreign"));
+            CHECK_FALSE(std::filesystem::exists(foreign + "/" + name + "-foreign.lock"));
+        } else {
+            MESSAGE("R12-2 foreign-owner rejection needs root to chown; the "
+                    "relative/missing/non-dir rejections cover the same check");
+        }
+    }
+
     std::filesystem::remove_all(base, ec);
 }
