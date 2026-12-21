@@ -312,6 +312,9 @@ int main() {
         try {
             local_stt = std::make_unique<LocalWhisperProvider>(
                 ResolveModelPath(config.WhisperModelPath()));
+            // R17-1: apply the configured whisper language (""/"auto" leaves
+            // the provider on auto-detect, matching the schema default).
+            local_stt->SetLanguage(config.Store().GetString("whisper_language"));
         } catch (const std::bad_alloc&) {
             lwf::Log::Error("whisper model load ran out of memory");
             startup_errors.emplace_back(
@@ -560,19 +563,35 @@ int main() {
                     case UiCommandType::StartLearnHotkey:
                         hotkey.BeginLearnMode();
                         break;
-                    case UiCommandType::ApplySettings:
+                    case UiCommandType::ApplySettings: {
                         config.Save();
                         hotkey.UpdateBindings(LoadBindings(config.Store()));
-                        settings.min_hold_ms = config.Store().GetInt("min_hold_ms");
-                        settings.quiet_speech_boost = config.Store().GetBool("quiet_speech_boost");
-                        settings.sound_enabled = config.Store().GetBool("sound_enabled");
-                        settings.streaming_stt = config.Store().GetBool("streaming_stt");
-                        settings.streaming_min_segment_ms = config.Store().GetInt("streaming_min_segment_ms");
-                        settings.streaming_pause_ms = config.Store().GetInt("streaming_pause_ms");
-                        spoken.SetAggressive(config.Store().GetBool("spoken_commands_aggressive"));
+                        // CR-005: the engine copied `settings` at construction,
+                        // so mutating that local never reached the live engine.
+                        // Rebuild the complete set - every field the startup
+                        // builder reads - and push it in with SetSettings.
+                        EngineSettings new_settings;
+                        new_settings.min_hold_ms = config.Store().GetInt("min_hold_ms");
+                        new_settings.max_recording_ms =
+                            config.Store().GetInt("max_recording_ms");
+                        new_settings.hands_free_silence_ms =
+                            config.Store().GetInt("hands_free_silence_ms");
+                        new_settings.quiet_speech_boost =
+                            config.Store().GetBool("quiet_speech_boost");
+                        new_settings.sound_enabled = config.Store().GetBool("sound_enabled");
+                        new_settings.sound_volume = config.Store().GetDouble("sound_volume");
+                        new_settings.streaming_stt = config.Store().GetBool("streaming_stt");
+                        new_settings.streaming_min_segment_ms =
+                            config.Store().GetInt("streaming_min_segment_ms");
+                        new_settings.streaming_pause_ms =
+                            config.Store().GetInt("streaming_pause_ms");
+                        engine.SetSettings(new_settings);
+                        spoken.SetAggressive(
+                            config.Store().GetBool("spoken_commands_aggressive"));
                         snippets.SetMode(config.Store().GetString("snippet_mode"));
                         overlay.SetReduceMotion(config.Store().GetBool("reduce_motion"));
                         break;
+                    }
                     case UiCommandType::ToggleAutostart:
                         Autostart::SetEnabled(!Autostart::IsEnabled());
                         break;
@@ -942,6 +961,9 @@ int RunDaemon() {
     try {
         local_stt = std::make_unique<LocalWhisperProvider>(
             ResolveModelPath(config.WhisperModelPath()));
+        // R17-1: apply the configured whisper language (""/"auto" leaves the
+        // provider on auto-detect, matching the schema default).
+        local_stt->SetLanguage(config.Store().GetString("whisper_language"));
     } catch (const std::bad_alloc&) {
         lwf::Log::Error("whisper model load ran out of memory");
         notifier.NotifyError(ErrorCode::ModelLoadFailed,
@@ -1109,6 +1131,21 @@ int RunDaemon() {
         if (g_reload_requested) {
             g_reload_requested = 0;
             config.Reload();
+            // R16-2: Reload() silently renames a corrupt file to .bad and
+            // reverts every setting to defaults. Surface it the same way the
+            // startup path does - per-key clamp warnings plus a corrupt
+            // notice - so a revert to defaults never looks like a clean
+            // reload.
+            for (const std::string& clamped : config.Store().ClampedOnLastLoad()) {
+                lwf::Log::Warning(std::string("config value clamped: ") + clamped);
+            }
+            const bool reload_corrupt = config.Store().CorruptOnLastLoad();
+            if (reload_corrupt) {
+                lwf::Log::Error("config reload: file was corrupt; moved aside and "
+                                "defaults loaded");
+                notifier.NotifyError(ErrorCode::ConfigCorrupt,
+                                     "config.json was corrupt; defaults loaded");
+            }
             // P1-5 (audit M2): this block runs on the main thread while the
             // engine thread reads the same knobs inside TextPipeline /
             // LinuxTextInjector. Every setter below is now race-safe:
@@ -1133,6 +1170,20 @@ int RunDaemon() {
                 hotkey->UpdateBindings(reloaded);
                 lwf::Log::Info("hotkey bindings reloaded (" +
                                std::to_string(reloaded.size()) + " active)");
+            } else {
+                // R13-1: a daemon started before the graphical session
+                // (systemd unit race) used to keep its null hotkey forever.
+                // Retry the exact startup construction - the factory
+                // re-probes the session and applies the same caps and
+                // enable conditions, and it starts the listener itself.
+                // Another miss stays silent here (the factory logs its
+                // own reasons).
+                hotkey = lwf::linuxplatform::CreateHotkeyListener(config.Store());
+                if (hotkey != nullptr) {
+                    notifier.Notify("Dictation daemon",
+                                    "hotkey now available - press it and speak", 3000,
+                                    LinuxNotifier::Urgency::Low);
+                }
             }
             // Honest scope (FR-16): what a reload does NOT touch. The schema's
             // hot_apply flag now carries the Linux reload truth (kink 3,
@@ -1140,14 +1191,16 @@ int RunDaemon() {
             // TUI labels + MarkSaved's restart list read the schema directly
             // (SettingsMenuModel; the hand-mirrored kLinuxLiveKeys list is
             // gone). The restart set below matches SettingsStore::Schema().
-            lwf::Log::Info(
-                "config reloaded (live: hotkey bindings, daemon_toasts, "
-                "inject_delay_ms, spoken_commands_aggressive, snippet_mode, "
-                "cleanup_enabled, dictation_enabled); restart-only keys NOT "
-                "applied: engine settings (min_hold_ms, max_recording_ms, "
-                "hands_free_silence_ms, streaming_*), sound_*, history_*, "
-                "cleanup_min_words, cleanup_timeout_ms, vad_threshold, "
-                "model/stt paths");
+            if (!reload_corrupt) {
+                lwf::Log::Info(
+                    "config reloaded (live: hotkey bindings, daemon_toasts, "
+                    "inject_delay_ms, spoken_commands_aggressive, snippet_mode, "
+                    "cleanup_enabled, dictation_enabled); restart-only keys NOT "
+                    "applied: engine settings (min_hold_ms, max_recording_ms, "
+                    "hands_free_silence_ms, streaming_*), sound_*, history_*, "
+                    "cleanup_min_words, cleanup_timeout_ms, vad_threshold, "
+                    "model/stt paths");
+            }
         }
 
         EngineEvent event;
@@ -1167,6 +1220,14 @@ int RunDaemon() {
             const State state = fsm.GetCurrentState();
             switch (trigger_command) {
                 case lwf::cli::trigger::Command::Toggle:
+                    // R16-1: the trigger socket drives the daemon from a
+                    // desktop shortcut and must honor the same
+                    // dictation_enabled gate as the hotkey path above - a
+                    // paused daemon must not capture.
+                    if (!config.Store().GetBool("dictation_enabled")) {
+                        lwf::Log::Info("trigger: toggle ignored (dictation paused)");
+                        break;
+                    }
                     if (state == State::CAPTURING || state == State::ARMED) {
                         engine.PostEvent(EngineEventType::PttRelease);
                         lwf::Log::Info("trigger: toggle -> stop and transcribe");
@@ -1176,10 +1237,16 @@ int RunDaemon() {
                     }
                     break;
                 case lwf::cli::trigger::Command::Cancel:
+                    // Cancel stays ungated (R16-1): it can only stop a
+                    // capture in flight, never start one.
                     engine.PostEvent(EngineEventType::Cancel);
                     lwf::Log::Info("trigger: cancel");
                     break;
                 case lwf::cli::trigger::Command::PasteLast:
+                    if (!config.Store().GetBool("dictation_enabled")) {
+                        lwf::Log::Info("trigger: paste-last ignored (dictation paused)");
+                        break;
+                    }
                     engine.PostEvent(EngineEventType::PasteLast);
                     lwf::Log::Info("trigger: paste-last");
                     break;
@@ -1204,6 +1271,19 @@ int RunDaemon() {
     }
 
     engine.Stop();
+    // R06-1 (defense in depth): the engine worker is joined above, so
+    // nothing can restart the device - stop audio explicitly before the
+    // engine object is torn down. The engine is declared after audio, so
+    // ~DictationEngine runs first; a capture still running must not feed
+    // chunks into a dying engine. Stop() is part of the IAudioCapture
+    // contract (the light build's NullAudioCapture::Stop is a no-op), so
+    // this holds in every build. CL-A's engine-dtor fix is the primary
+    // guard.
+    try {
+        audio_ref.Stop();
+    } catch (const std::exception& e) {
+        lwf::Log::Warning(std::string("audio stop on shutdown failed: ") + e.what());
+    }
     if (hotkey != nullptr) {
         hotkey->Stop();
     }
@@ -1263,13 +1343,22 @@ int main(int argc, char** argv) {
                         out_path = argv[i + 1];
                     }
                 }
+                // R16-3: a trailing --out has no value; the i + 1 guard used
+                // to skip it silently and the report went to the default path.
+                if (argc >= 3 && std::string(argv[argc - 1]) == "--out") {
+                    std::cerr << "usage: local-wisper-flow report [--out FILE]"
+                              << std::endl;
+                    return 2;
+                }
                 return lwf::cli::ReportMain(out_path);
             }
             if (first == "setup") {
                 return lwf::cli::setup::SetupMain();
             }
-            if (first == "model" && argc >= 3) {
-                const std::string action = argv[2];
+            if (first == "model") {
+                // R16-4: a bare `model` used to fall into the flag loop and
+                // die as "unknown flag: model"; route it to the usage error.
+                const std::string action = argc >= 3 ? argv[2] : "";
                 if (action == "list") {
                     return lwf::cli::model::ListMain();
                 }
@@ -1319,9 +1408,16 @@ int main(int argc, char** argv) {
                 daemon = true;
             } else if (flag == "--smoke") {
                 smoke = true;
-            } else if (flag == "--trigger" && i + 1 < argc) {
+            } else if (flag == "--trigger") {
                 // P2-7 (FR-05 fallback 3): send a command to the running
                 // daemon over its $XDG_RUNTIME_DIR socket.
+                if (i + 1 >= argc) {
+                    // R16-4: a valueless --trigger used to fall through to
+                    // the unknown-flag message; name the real problem.
+                    std::cerr << "usage: local-wisper-flow --trigger toggle|cancel|paste-last"
+                              << std::endl;
+                    return 2;
+                }
                 const auto command = lwf::cli::trigger::ParseCommand(argv[i + 1]);
                 ++i;
                 if (!command.has_value()) {
