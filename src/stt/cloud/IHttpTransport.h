@@ -1,9 +1,12 @@
 #pragma once
 
 #include <atomic>
+#include <chrono>
 #include <cstdint>
+#include <functional>
 #include <stdexcept>
 #include <string>
+#include <thread>
 #include <utility>
 #include <vector>
 
@@ -79,6 +82,52 @@ public:
     virtual HttpResponse Post(const HttpRequest& request, const std::atomic<bool>* cancel) {
         (void)cancel;
         return Post(request);
+    }
+
+    // W07-2: poll-function-aware POST for callers that hold a polled cancel
+    // check (SttCancelCheck, i.e. std::function<bool()> - the STT providers)
+    // instead of a token. While Post blocks the caller thread nobody can
+    // evaluate the check, so the default bridges it onto a token with a
+    // short-lived poller thread (same 20 ms cadence as WindowsHttpClient's
+    // CancelWatcher) and delegates to the token-aware overload above:
+    // transports that abort in-flight transfers on the token (the Windows
+    // client, R19-2) then cancel mid-request, and plain fakes keep behaving
+    // exactly as before - the poller is created and joined inside this call,
+    // so every check access stays ordered between two main-thread polls.
+    // A null or throwing check disables the polling (the caller-thread
+    // between-requests poll still runs and reports).
+    virtual HttpResponse Post(const HttpRequest& request, const std::function<bool()>& cancel) {
+        if (!cancel) {
+            return Post(request);
+        }
+        std::atomic<bool> token{false};
+        std::atomic<bool> stop{false};
+        std::thread poller([&cancel, &token, &stop] {
+            while (!stop.load(std::memory_order_relaxed)) {
+                bool requested = false;
+                try {
+                    requested = cancel();
+                } catch (...) {
+                    return;  // the caller-thread poll re-raises the failure
+                }
+                if (requested) {
+                    token.store(true, std::memory_order_relaxed);
+                    return;
+                }
+                std::this_thread::sleep_for(std::chrono::milliseconds(20));
+            }
+        });
+        HttpResponse response;
+        try {
+            response = Post(request, &token);
+        } catch (...) {
+            stop.store(true, std::memory_order_relaxed);
+            poller.join();
+            throw;
+        }
+        stop.store(true, std::memory_order_relaxed);
+        poller.join();
+        return response;
     }
 
     // R19-1: GET with the same shape as Post (used by the OpenRouter model

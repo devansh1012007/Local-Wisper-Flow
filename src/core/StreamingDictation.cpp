@@ -43,6 +43,10 @@ bool OpensWithPunctuation(const std::string& text) {
 }
 
 StreamingDictator::StreamingDictator(IInferenceProvider& stt) : stt_(stt) {
+    // W03-5: discover the optional per-utterance hook once, before the
+    // worker thread starts; a provider that does not keep utterance state
+    // casts to null and every behavior below stays exactly as before.
+    utterance_listener_ = dynamic_cast<IUtteranceListener*>(&stt);
     thread_ = std::thread([this] { Loop(); });
 }
 
@@ -61,15 +65,24 @@ StreamingDictator::~StreamingDictator() {
 }
 
 void StreamingDictator::Begin() {
-    std::lock_guard<std::mutex> lock(mutex_);
-    queue_.clear();
-    partial_.clear();
-    context_.clear();
-    busy_ = false;
-    failed_ = false;
-    canceled_ = false;
-    ++generation_;
-    committed_ = 0;
+    {
+        std::lock_guard<std::mutex> lock(mutex_);
+        queue_.clear();
+        partial_.clear();
+        context_.clear();
+        busy_ = false;
+        failed_ = false;
+        canceled_ = false;
+        ++generation_;
+        committed_ = 0;
+    }
+    // W03-5: flag the fresh utterance so the provider can reset its
+    // per-utterance routing state (SttRouter's cloud latch). Outside the
+    // lock: the listener may take its own locks, and SttRouter's is a plain
+    // atomic store that needs none.
+    if (utterance_listener_ != nullptr) {
+        utterance_listener_->OnUtteranceBegin();
+    }
 }
 
 void StreamingDictator::CommitSegment(std::vector<float> pcm) {
