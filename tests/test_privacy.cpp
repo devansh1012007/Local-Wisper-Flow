@@ -1,6 +1,7 @@
 #include "Fakes.h"
 
 #include "EngineHarness.h"
+#include "test_env.h"
 
 #include <doctest/doctest.h>
 #include <filesystem>
@@ -12,7 +13,12 @@ namespace {
 using namespace lwf_test;
 
 TEST_CASE("audio pcm leaves no file trace in the working directory during dictations") {
-    const std::filesystem::path base = std::filesystem::temp_directory_path() / "lwf_no_audio_dump";
+    // W09-3: pid-scoped so a concurrent lwf_tests run cannot remove_all (or
+    // chdir into) the same base dir; the file-count check below scans this
+    // process's own dir only.
+    const std::filesystem::path base =
+        std::filesystem::temp_directory_path() /
+        ("lwf_no_audio_dump_" + lwf_test::PidToken());
     std::filesystem::remove_all(base);
     std::filesystem::create_directories(base);
     const std::filesystem::path original = std::filesystem::current_path();

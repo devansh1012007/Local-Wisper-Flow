@@ -6,6 +6,7 @@
 #include "cli/ModelCommand.h"
 #include "core/Onboarding.h"
 #include "core/Sha256.h"
+#include "test_env.h"
 
 #include <doctest/doctest.h>
 
@@ -18,8 +19,12 @@ namespace {
 
 struct TempModels {
     std::string dir;
+    // W09-3: the counter alone is process-local, so two concurrent lwf_tests
+    // runs shared /tmp/lwf_models_1... - pid-scope like test_cli_autostart's
+    // TempHome so concurrent runs stay isolated.
     TempModels() : dir((std::filesystem::temp_directory_path() /
-                        ("lwf_models_" + std::to_string(++counter)))
+                        ("lwf_models_" + lwf_test::PidToken() + "_" +
+                         std::to_string(++counter)))
                            .string()) {
         std::filesystem::create_directories(dir);
     }

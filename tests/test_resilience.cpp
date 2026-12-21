@@ -2,6 +2,7 @@
 
 #include "EngineHarness.h"
 #include "core/HistoryStore.h"
+#include "test_env.h"
 
 #include <doctest/doctest.h>
 #include <chrono>
@@ -72,8 +73,11 @@ TEST_CASE("mic lost during capturing emits miclost and returns to idle") {
 }
 
 TEST_CASE("history store survives unwritable paths without throwing") {
+    // W09-3: pid-scoped so a concurrent lwf_tests run cannot remove_all
+    // this process's fixture dir mid-case.
     const std::filesystem::path base =
-        std::filesystem::temp_directory_path() / "lwf_hist_unwritable";
+        std::filesystem::temp_directory_path() /
+        ("lwf_hist_unwritable_" + lwf_test::PidToken());
     std::filesystem::remove_all(base);
     std::filesystem::create_directories(base);
     const std::string dir_as_file = (base / "history.jsonl").string();

@@ -26,8 +26,14 @@ namespace {
 class TempHome {
 public:
     TempHome() {
+        // W09-3: the counter alone is process-local, so two concurrent
+        // lwf_tests runs both created /tmp/lwf_autostart_0... and appended to
+        // the same fake-systemctl ctl.log (asserted on below). Pid-scope the
+        // dir like tests/test_linux_notifier.cpp's FakePath so concurrent
+        // runs stay isolated.
         home_ = (std::filesystem::temp_directory_path() /
-                ("lwf_autostart_" + std::to_string(counter_++)))
+                ("lwf_autostart_" + lwf_test::PidToken() + "_" +
+                 std::to_string(counter_++)))
                    .string();
         std::filesystem::create_directories(home_ + "/bin");
         old_xdg_ = std::getenv("XDG_CONFIG_HOME");

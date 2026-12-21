@@ -6,6 +6,7 @@
 // cases are gone with that API.
 
 #include "core/StatsStore.h"
+#include "test_env.h"
 
 #include <doctest/doctest.h>
 #include <nlohmann/json.hpp>
@@ -20,8 +21,10 @@
 namespace {
 
 std::string TempPath(const char* name) {
+    // W09-3: pid-scoped so concurrent lwf_tests runs cannot collide on the
+    // same stats.json fixture.
     return (std::filesystem::temp_directory_path() /
-            (std::string("lwf_stats_p24_") + name + ".json"))
+            ("lwf_stats_p24_" + lwf_test::PidToken() + "_" + name + ".json"))
         .string();
 }
 
@@ -382,7 +385,9 @@ TEST_CASE("stats record with empty process attributes to unknown app") {
 
 TEST_CASE("stats generation does not advance when persistence fails") {
     const std::string dir =
-        (std::filesystem::temp_directory_path() / "lwf_stats_p24_absent_dir").string();
+        (std::filesystem::temp_directory_path() /
+         ("lwf_stats_p24_absent_dir_" + lwf_test::PidToken()))
+            .string();
     std::filesystem::remove_all(dir);
     const std::string path = dir + "/stats.json";
     StatsStore store(path);

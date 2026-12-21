@@ -40,8 +40,10 @@
 namespace {
 
 std::string TempPath(const char* name) {
+    // W09-3: pid-scoped so concurrent lwf_tests runs cannot collide on the
+    // same .jsonl fixture (matches the pid-scoped fake-asset dirs below).
     return (std::filesystem::temp_directory_path() /
-            (std::string("lwf_report_") + name + ".jsonl"))
+            ("lwf_report_" + lwf_test::PidToken() + "_" + name + ".jsonl"))
         .string();
 }
 

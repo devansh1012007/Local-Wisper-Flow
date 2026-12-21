@@ -71,8 +71,12 @@ TEST_CASE("dictionary with non-string replacement fields skips them without thro
 
 TEST_CASE("dictionary store file is restored from its .bak when corrupt") {
     // R02-6 regression: a parseable .bak beats an empty store.
+    // W09-3: pid-scoped so a concurrent lwf_tests run cannot remove_all
+    // this process's dictionary fixture dir mid-case.
     const std::string dir =
-        (std::filesystem::path(lwf_test::TempDirRoot()) / "lwf_dictstore_bak").string();
+        (std::filesystem::path(lwf_test::TempDirRoot()) /
+         ("lwf_dictstore_bak_" + lwf_test::PidToken()))
+            .string();
     std::filesystem::remove_all(dir);
     std::filesystem::create_directories(dir);
     const std::string path = dir + "/dictionary.json";
@@ -92,7 +96,9 @@ TEST_CASE("dictionary store file is restored from its .bak when corrupt") {
 
     // Without a .bak the corrupt load still fails cleanly (empty store).
     const std::string nobak_dir =
-        (std::filesystem::path(lwf_test::TempDirRoot()) / "lwf_dictstore_nobak").string();
+        (std::filesystem::path(lwf_test::TempDirRoot()) /
+         ("lwf_dictstore_nobak_" + lwf_test::PidToken()))
+            .string();
     std::filesystem::remove_all(nobak_dir);
     std::filesystem::create_directories(nobak_dir);
     const std::string nobak_path = nobak_dir + "/dictionary.json";

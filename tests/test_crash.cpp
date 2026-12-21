@@ -1,6 +1,7 @@
 #include "core/AppVersion.h"
 #include "core/CrashReporter.h"
 #include "core/Log.h"
+#include "test_env.h"
 
 #ifndef _WIN32
 #include "os/CrashHandler.h"
@@ -54,8 +55,12 @@ std::size_t CountCrashFiles(const std::string& logs_dir) {
 }
 
 TEST_CASE("crash report contains version exception code fsm state and log tail") {
+    // W09-3: pid-scoped so a concurrent lwf_tests run cannot remove_all
+    // this process's crash-log fixture mid-case.
     const std::string base =
-        (std::filesystem::temp_directory_path() / "lwf_crash_test").string();
+        (std::filesystem::temp_directory_path() /
+         ("lwf_crash_test_" + lwf_test::PidToken()))
+            .string();
     std::filesystem::remove_all(base);
     const std::string logs = base + "/logs";
 
@@ -86,8 +91,11 @@ TEST_CASE("crash report contains version exception code fsm state and log tail")
 }
 
 TEST_CASE("recent log lines returns the tail in order up to the cap") {
+    // W09-3: pid-scoped (same reason as the crash-report case above).
     const std::string base =
-        (std::filesystem::temp_directory_path() / "lwf_ring_test").string();
+        (std::filesystem::temp_directory_path() /
+         ("lwf_ring_test_" + lwf_test::PidToken()))
+            .string();
     std::filesystem::remove_all(base);
     lwf::Log::Init(base + "/logs");
     for (int i = 0; i < 20; ++i) {
@@ -110,7 +118,9 @@ TEST_CASE("app version constant is populated by the build") {
 
 TEST_CASE("old crash reports and seen markers are pruned by the startup scan") {
     const std::string base =
-        (std::filesystem::temp_directory_path() / "lwf_crash_prune_test").string();
+        (std::filesystem::temp_directory_path() /
+         ("lwf_crash_prune_test_" + lwf_test::PidToken()))
+            .string();
     std::filesystem::remove_all(base);
     const std::string logs = base + "/logs";
     std::filesystem::create_directories(logs);
@@ -136,7 +146,9 @@ TEST_CASE("old crash reports and seen markers are pruned by the startup scan") {
 
 TEST_CASE("crash report files are capped when too many accumulate") {
     const std::string base =
-        (std::filesystem::temp_directory_path() / "lwf_crash_cap_test").string();
+        (std::filesystem::temp_directory_path() /
+         ("lwf_crash_cap_test_" + lwf_test::PidToken()))
+            .string();
     std::filesystem::remove_all(base);
     const std::string logs = base + "/logs";
     std::filesystem::create_directories(logs);
@@ -157,7 +169,9 @@ TEST_CASE("crash report files are capped when too many accumulate") {
 
 TEST_CASE("crash report write failure returns an empty path") {
     const std::string base =
-        (std::filesystem::temp_directory_path() / "lwf_crash_openfail_test").string();
+        (std::filesystem::temp_directory_path() /
+         ("lwf_crash_openfail_test_" + lwf_test::PidToken()))
+            .string();
     std::filesystem::remove_all(base);
     std::filesystem::create_directories(base);
     const std::string blocker = base + "/blocker.txt";
@@ -177,7 +191,9 @@ TEST_CASE("linux crash handler writes a complete marker on a fatal signal (P0-4,
     // unbounded, and the path was never NUL-terminated, so open() read
     // stack garbage.
     const std::string base =
-        (std::filesystem::temp_directory_path() / "lwf_crash_marker_test").string();
+        (std::filesystem::temp_directory_path() /
+         ("lwf_crash_marker_test_" + lwf_test::PidToken()))
+            .string();
     std::filesystem::remove_all(base);
     const std::string logs = base + "/logs";
     std::filesystem::create_directories(logs);

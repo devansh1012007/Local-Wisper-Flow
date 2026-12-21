@@ -1,4 +1,5 @@
 #include "core/TransformStore.h"
+#include "test_env.h"
 
 #include <doctest/doctest.h>
 #include <filesystem>
@@ -8,8 +9,10 @@
 namespace {
 
 std::filesystem::path TestDir(const char* name) {
-    const std::filesystem::path dir =
-        std::filesystem::temp_directory_path() / (std::string("lwf_transformstore_") + name);
+    // W09-3: pid-scoped so a concurrent lwf_tests run cannot remove_all
+    // this process's transforms fixture dir mid-case.
+    const std::filesystem::path dir = std::filesystem::temp_directory_path() /
+        ("lwf_transformstore_" + lwf_test::PidToken() + "_" + name);
     std::error_code ec;
     std::filesystem::remove_all(dir, ec);
     std::filesystem::create_directories(dir, ec);

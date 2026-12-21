@@ -1,4 +1,5 @@
 #include "core/AtomicFile.h"
+#include "test_env.h"
 
 #include <doctest/doctest.h>
 #include <filesystem>
@@ -9,8 +10,12 @@
 namespace {
 
 std::string TempDir(const char* name) {
+    // W09-3: pid-scoped so a concurrent lwf_tests run cannot remove_all
+    // this process's fixture dir mid-case.
     const std::string dir =
-        (std::filesystem::temp_directory_path() / (std::string("lwf_test_atomic_") + name)).string();
+        (std::filesystem::temp_directory_path() /
+         (std::string("lwf_test_atomic_") + lwf_test::PidToken() + "_" + name))
+            .string();
     std::filesystem::remove_all(dir);
     std::filesystem::create_directories(dir);
     return dir;

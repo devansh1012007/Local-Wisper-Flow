@@ -1,4 +1,5 @@
 #include "core/HistoryStore.h"
+#include "test_env.h"
 
 #include <doctest/doctest.h>
 #include <chrono>
@@ -15,7 +16,12 @@
 namespace {
 
 std::string TempPath(const char* name) {
-    return (std::filesystem::path("/tmp") / (std::string("lwf_hist_") + name + ".jsonl")).string();
+    // kink 9 (derive from temp_directory_path, never a hardcoded "/tmp")
+    // and W09-3 (pid-scope the name so concurrent lwf_tests runs cannot
+    // collide on the same .jsonl fixture).
+    return (std::filesystem::temp_directory_path() /
+            ("lwf_hist_" + lwf_test::PidToken() + "_" + name + ".jsonl"))
+        .string();
 }
 
 std::string ReadAll(const std::string& path) {
@@ -176,7 +182,9 @@ TEST_CASE("compaction write failure keeps the existing history file") {
     // read-only directory; ENOSPC in the field) the old history.jsonl must
     // survive intact instead of being renamed over with a partial file.
     const std::string dir =
-        (std::filesystem::temp_directory_path() / "lwf_hist_fail").string();
+        (std::filesystem::temp_directory_path() /
+         ("lwf_hist_fail_" + lwf_test::PidToken()))
+            .string();
     std::filesystem::remove_all(dir);
     std::filesystem::create_directories(dir);
     const std::string path = dir + "/history.jsonl";

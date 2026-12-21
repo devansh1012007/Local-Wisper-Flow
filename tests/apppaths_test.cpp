@@ -149,8 +149,12 @@ TEST_CASE("exe dir points at the running binary") {
 
 TEST_CASE("data dir honors LWF_HOME") {
     EnvGuard guard("LWF_HOME");
+    // W09-3: pid-scoped so a concurrent lwf_tests run cannot remove_all
+    // this process's fixture mid-case.
     const std::string temp =
-        (std::filesystem::temp_directory_path() / "lwf-data-test").string();
+        (std::filesystem::temp_directory_path() /
+         ("lwf-data-test-" + lwf_test::PidToken()))
+            .string();
     std::filesystem::remove_all(temp);
     std::filesystem::create_directories(temp);
     guard.Set(temp);
@@ -163,7 +167,11 @@ TEST_CASE("resolve config prefers LWF_HOME then data dir") {
     ConfigStash cwd_stash("config.json");
     ConfigStash exe_stash(AppPaths::JoinPath(AppPaths::ExeDir(), "config.json"));
     EnvGuard guard("LWF_HOME");
-    const std::string base = (std::filesystem::temp_directory_path() / "lwf-cfg-test").string();
+    // W09-3: pid-scoped (same reason as the LWF_HOME data-dir case above).
+    const std::string base =
+        (std::filesystem::temp_directory_path() /
+         ("lwf-cfg-test-" + lwf_test::PidToken()))
+            .string();
     std::filesystem::remove_all(base);
     std::filesystem::create_directories(base);
 
@@ -205,7 +213,11 @@ TEST_CASE("resolve asset keeps absolute paths untouched") {
 
 TEST_CASE("resolve asset honors LWF_HOME for relative paths") {
     EnvGuard guard("LWF_HOME");
-    const std::string base = (std::filesystem::temp_directory_path() / "lwf-asset-test").string();
+    // W09-3: pid-scoped (same reason as the LWF_HOME data-dir case above).
+    const std::string base =
+        (std::filesystem::temp_directory_path() /
+         ("lwf-asset-test-" + lwf_test::PidToken()))
+            .string();
     std::filesystem::remove_all(base);
     std::filesystem::create_directories(base);
     guard.Set(base);

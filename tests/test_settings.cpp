@@ -19,7 +19,12 @@
 namespace {
 
 std::string TempDir(const char* name) {
-    const std::string dir = (std::filesystem::temp_directory_path() / (std::string("lwf_test_") + name)).string();
+    // W09-3: pid-scoped so a concurrent lwf_tests run cannot remove_all
+    // this process's config fixture dir mid-case.
+    const std::string dir =
+        (std::filesystem::temp_directory_path() /
+         (std::string("lwf_test_") + lwf_test::PidToken() + "_" + name))
+            .string();
     std::filesystem::remove_all(dir);
     std::filesystem::create_directories(dir);
     return dir;

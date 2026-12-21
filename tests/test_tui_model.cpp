@@ -6,8 +6,10 @@
 
 #include <cstdio>
 #include <fstream>
+#include <map>
 #include <set>
 #include <string>
+#include <vector>
 
 namespace {
 
@@ -75,6 +77,95 @@ TEST_CASE("the model groups cover every schema key exactly once") {
         }
     }
     CHECK(rows.size() == SettingsStore::Schema().size() - hidden.size());
+    std::remove(path.c_str());
+}
+
+TEST_CASE("per-key group membership is pinned (W09-1)") {
+    // The coverage case above proves every non-hidden key is listed exactly
+    // once - but not WHERE. A typo in one kGroupSpecs row (or a re-introduced
+    // literal-pointer compare like FR-1 at -O0) silently relocates keys to
+    // the "Advanced" catch-all, and every CI leg builds optimized, so nothing
+    // catches a partial mis-grouping. Pin the group list itself plus a
+    // representative of every group, the whole Advanced catch-all and every
+    // hidden key, all against the groups the menu build actually produced.
+    const std::string path = TempConfigPath("groups");
+    std::remove(path.c_str());
+    SettingsStore store(path);
+    SettingsMenuModel model(store);
+
+    // (a) The group list itself, in build order (spec rows, then Advanced).
+    const std::vector<std::string> pinned_names = {
+        "Hotkeys",           "Speech & STT",      "Dictation behavior",
+        "Cleanup & commands", "History & privacy", "Linux daemon",
+        "Advanced"};
+    REQUIRE(model.group_names() == pinned_names);
+
+    // (b) Walk the menu build and map every listed key to its group.
+    std::map<std::string, std::string> placed;
+    for (int group = 0; group < static_cast<int>(model.group_names().size()); ++group) {
+        SettingsMenuModel walker(store);
+        for (int step = 0; step < group; ++step) {
+            walker.Apply(SettingsMenuModel::Action::Down);
+        }
+        walker.Apply(SettingsMenuModel::Action::Enter);
+        REQUIRE(walker.page() == SettingsMenuModel::Page::Items);
+        for (const auto& row : walker.item_rows()) {
+            INFO("key=", row.key, " group=", pinned_names[group]);
+            REQUIRE(placed.count(row.key) == 0);  // exactly once (coverage case)
+            placed[row.key] = pinned_names[group];
+        }
+    }
+
+    // (c) A representative of every curated group stays in that group -
+    // first and last members included, so an off-by-one in a spec row is
+    // caught at its edges too.
+    const std::map<std::string, std::string> expected = {
+        {"hotkey_ptt", "Hotkeys"},             // first key of the first group
+        {"avoid_altgr_conflict", "Hotkeys"},   // last schema row the spec claims
+        {"whisper_model_path", "Speech & STT"}, // first key of the spec row
+        {"mic_device", "Speech & STT"},         // last key of the spec row
+        {"dictation_enabled", "Dictation behavior"},
+        {"sound_volume", "Dictation behavior"},
+        {"cleanup_enabled", "Cleanup & commands"},
+        {"command_timeout_ms", "Cleanup & commands"},
+        {"history_enabled", "History & privacy"},
+        {"debug_log_transcripts", "History & privacy"},
+        {"daemon_toasts", "Linux daemon"},
+    };
+    for (const auto& [key, group] : expected) {
+        INFO("key=", key);
+        REQUIRE(placed.count(key) == 1);
+        CHECK(placed[key] == group);
+    }
+
+    // (d) The catch-all must hold EXACTLY the keys no spec row claims -
+    // schema_version (the migration bookkeeping key: unlike the hidden
+    // classes below it stays visible on Linux, and its [1,1] schema range
+    // means an edit can never move it), hotkey_code (the cross-platform
+    // legacy fallback, deliberately not hidden per W06-9) and the
+    // quiet_speech_boost row W02-5 re-added after the spec rows were frozen.
+    // A typo in ANY kGroupSpecs row relocates its key here and fails this.
+    std::set<std::string> advanced;
+    for (const auto& [key, group] : placed) {
+        if (group == "Advanced") {
+            advanced.insert(key);
+        }
+    }
+    const std::set<std::string> pinned_advanced = {"schema_version", "hotkey_code",
+                                                   "quiet_speech_boost"};
+    CHECK(advanced == pinned_advanced);
+
+    // (e) The hidden classes stay out of every group while remaining in the
+    // schema (R17-3 reserved/unwired + W06-9 Windows-only; the dedicated
+    // W06-9 case above pins the full contract - this ties them into the
+    // same membership map).
+    const std::set<std::string> hidden_keys = {"use_remote",   "remote_endpoint",
+                                               "reduce_motion", "mini_x",
+                                               "mini_y",       "first_run"};
+    for (const std::string& key : hidden_keys) {
+        INFO("key=", key);
+        CHECK(placed.count(key) == 0);
+    }
     std::remove(path.c_str());
 }
 

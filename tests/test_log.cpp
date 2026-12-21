@@ -1,5 +1,6 @@
 #include "core/ErrorCode.h"
 #include "core/Log.h"
+#include "test_env.h"
 
 #include <doctest/doctest.h>
 
@@ -14,10 +15,13 @@ using lwf::LogLevel;
 namespace {
 
 // kink 9: derive from std::filesystem::temp_directory_path() - never
-// hardcode "/tmp" (MSVC runners have no such directory).
+// hardcode "/tmp" (MSVC runners have no such directory). W09-3: the dir is
+// pid-scoped so a concurrent lwf_tests run cannot remove_all this
+// process's log fixture mid-case.
 std::string TempDir(const char* name) {
     const std::string dir =
-        (std::filesystem::temp_directory_path() / (std::string("lwf_log_") + name))
+        (std::filesystem::temp_directory_path() /
+         (std::string("lwf_log_") + lwf_test::PidToken() + "_" + name))
             .string();
     std::filesystem::remove_all(dir);
     std::filesystem::create_directories(dir);
