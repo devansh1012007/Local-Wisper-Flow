@@ -1,5 +1,6 @@
 #pragma once
 
+#include <atomic>
 #include <cstdint>
 #include <stdexcept>
 #include <string>
@@ -67,4 +68,25 @@ public:
     virtual ~IHttpTransport() = default;
 
     virtual HttpResponse Post(const HttpRequest& request) = 0;
+
+    // R19-2: cancel-token-aware POST. Transports that can abort an
+    // in-flight transfer override this; the default implementation ignores
+    // the token and forwards to the single-argument Post above, so every
+    // existing fake and caller keeps compiling and behaving as before.
+    // (Deliberately an overload, not a defaulted pure virtual: existing
+    // fakes declare `Post(const HttpRequest&) override` and would stop
+    // overriding a re-shaped pure virtual.)
+    virtual HttpResponse Post(const HttpRequest& request, const std::atomic<bool>* cancel) {
+        (void)cancel;
+        return Post(request);
+    }
+
+    // R19-1: GET with the same shape as Post (used by the OpenRouter model
+    // list). Default implementation throws so transports without GET stay
+    // source-compatible; the real client overrides it.
+    virtual HttpResponse Get(const HttpRequest& request) {
+        (void)request;
+        throw HttpTransportError(HttpTransportErrorKind::Network,
+                                 "IHttpTransport::Get is not implemented by this transport");
+    }
 };

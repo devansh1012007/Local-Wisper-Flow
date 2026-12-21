@@ -32,6 +32,7 @@
 #include "core/IInferenceProvider.h"
 #include "core/ITextInjector.h"
 #include "core/IVadProvider.h"
+#include "stt/cloud/IHttpTransport.h"
 
 #include <atomic>
 #include <deque>
@@ -220,6 +221,35 @@ public:
             throw std::runtime_error("llm exploded");
         }
         return reply;
+    }
+};
+
+// R19-2 fake transport for the llm/cloud seams. The cancel-token overload
+// honors the token by throwing the same Network-kind transport error the
+// real client produces when a transfer is aborted, so provider-level cancel
+// classification (which checks its own flag first) can be exercised.
+// next_response / fail_transport are set-before-use only.
+class FakeHttpTransport final : public IHttpTransport {
+public:
+    HttpResponse next_response;
+    bool fail_transport = false;
+    int post_count = 0;
+    HttpRequest last_request;
+
+    HttpResponse Post(const HttpRequest& request) override {
+        ++post_count;
+        last_request = request;
+        if (fail_transport) {
+            throw HttpTransportError(HttpTransportErrorKind::Network, "fake transport failed");
+        }
+        return next_response;
+    }
+
+    HttpResponse Post(const HttpRequest& request, const std::atomic<bool>* cancel) override {
+        if (cancel != nullptr && cancel->load()) {
+            throw HttpTransportError(HttpTransportErrorKind::Network, "fake transport cancelled");
+        }
+        return Post(request);
     }
 };
 

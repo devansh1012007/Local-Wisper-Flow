@@ -4,12 +4,34 @@
 #include "stt/cloud/ClipSplitter.h"
 #include "stt/cloud/MuseResponse.h"
 
+#include <algorithm>
 #include <chrono>
 #include <iostream>
 #include <stdexcept>
 #include <utility>
 
 namespace {
+
+// R18-2: the stt_timeout_ms setting (default 15s, schema-capped at 60s) is
+// a *floor*, not a ceiling: Muse clips run up to kMaxClipMs = 595s, so a
+// fixed 15s timeout is a guaranteed Timeout for any long clip. Effective
+// per-request timeout = max(configured, 10s base + 0.5s per second of audio
+// - transcription of a clip should finish in well under its own duration
+// once uploaded - capped at 10 minutes so a runaway clip cannot pin the
+// engine forever).
+constexpr int kTimeoutBaseMs = 10000;
+constexpr double kTimeoutPerAudioSecondMs = 500.0;
+constexpr int kTimeoutMaxMs = 600000;
+
+int EffectiveTimeoutMs(int configured_ms, std::size_t clip_frames, std::uint32_t sample_rate) {
+    const double audio_seconds =
+        sample_rate > 0 ? static_cast<double>(clip_frames) / static_cast<double>(sample_rate) : 0.0;
+    double needed = kTimeoutBaseMs + kTimeoutPerAudioSecondMs * audio_seconds;
+    if (needed > kTimeoutMaxMs) {
+        needed = kTimeoutMaxMs;
+    }
+    return std::max(configured_ms, static_cast<int>(needed));
+}
 
 void AppendText(std::string& target, const std::string& addition) {
     if (addition.empty()) {
@@ -64,7 +86,8 @@ SttTranscription MuseProvider::Transcribe(const std::vector<float>& audio_pcm,
                                           audio_pcm.begin() +
                                               static_cast<std::ptrdiff_t>(clip.begin + clip.frames));
         HttpRequest request = BuildMuseRequest(clip_pcm, settings_.sample_rate, options);
-        request.timeout_ms = settings_.timeout_ms;
+        request.timeout_ms = EffectiveTimeoutMs(settings_.timeout_ms, clip.frames,
+                                                settings_.sample_rate);
         SttAttemptStats attempt;
         attempt.provider = "muse";
         attempt.bytes_sent = request.body.size();

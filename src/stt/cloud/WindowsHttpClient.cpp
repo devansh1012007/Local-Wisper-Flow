@@ -3,15 +3,77 @@
 #include <windows.h>
 #include <winhttp.h>
 
+#include <atomic>
+#include <chrono>
+#include <mutex>
 #include <stdexcept>
+#include <thread>
 #include <utility>
 
 namespace {
 
-std::string LastMessage(const char* context) {
-    return std::string(context) + " failed (WinHttp error " +
-           std::to_string(GetLastError()) + ")";
-}
+// R19-2: WinHTTP's synchronous API has no in-band cancellation, but closing
+// the request handle from another thread aborts the blocked call with
+// ERROR_WINHTTP_OPERATION_CANCELLED. The watcher polls the cancel token and
+// performs that close at most once; Stop() joins the thread first, so the
+// close can never race this side's own cleanup.
+class CancelWatcher {
+public:
+    explicit CancelWatcher(const std::atomic<bool>* cancel) : cancel_(cancel) {}
+
+    ~CancelWatcher() { Stop(); }
+
+    CancelWatcher(const CancelWatcher&) = delete;
+    CancelWatcher& operator=(const CancelWatcher&) = delete;
+
+    void SetHandle(HINTERNET handle) {
+        std::lock_guard<std::mutex> lock(mutex_);
+        handle_ = handle;
+    }
+
+    // Joins the poll thread; true when the watcher already closed the handle
+    // (in which case Execute must not close it again).
+    bool Stop() {
+        done_.store(true, std::memory_order_relaxed);
+        if (thread_.joinable()) {
+            thread_.join();
+        }
+        return closed_by_cancel_.load(std::memory_order_relaxed);
+    }
+
+    void Start() {
+        if (cancel_ != nullptr && !started_) {
+            started_ = true;
+            thread_ = std::thread([this] { Poll(); });
+        }
+    }
+
+private:
+    void Poll() {
+        while (!done_.load(std::memory_order_relaxed)) {
+            if (cancel_->load(std::memory_order_relaxed)) {
+                std::lock_guard<std::mutex> lock(mutex_);
+                if (handle_ != nullptr) {
+                    WinHttpCloseHandle(handle_);
+                    handle_ = nullptr;
+                    closed_by_cancel_.store(true, std::memory_order_relaxed);
+                    return;
+                }
+                // Handle not opened yet - keep polling until it appears so
+                // an early cancel still aborts the transfer.
+            }
+            std::this_thread::sleep_for(std::chrono::milliseconds(20));
+        }
+    }
+
+    const std::atomic<bool>* cancel_ = nullptr;
+    HINTERNET handle_ = nullptr;  // guarded by mutex_
+    std::mutex mutex_;
+    std::atomic<bool> done_{false};
+    std::atomic<bool> closed_by_cancel_{false};
+    bool started_ = false;
+    std::thread thread_;
+};
 
 std::string WideToUtf8(const std::wstring& wide) {
     if (wide.empty()) {
@@ -65,13 +127,30 @@ std::vector<std::pair<std::string, std::string>> ParseResponseHeaders(const std:
 WindowsHttpClient::~WindowsHttpClient() = default;
 
 HttpResponse WindowsHttpClient::Post(const HttpRequest& request) {
+    return Post(request, nullptr);
+}
+
+HttpResponse WindowsHttpClient::Post(const HttpRequest& request, const std::atomic<bool>* cancel) {
+    return Execute(request, L"POST", cancel);
+}
+
+HttpResponse WindowsHttpClient::Get(const HttpRequest& request) {
+    return Execute(request, L"GET", nullptr);
+}
+
+HttpResponse WindowsHttpClient::Execute(const HttpRequest& request, const wchar_t* verb,
+                                        const std::atomic<bool>* cancel) {
     const int timeout_ms = request.timeout_ms > 0 ? request.timeout_ms : 15000;
     HINTERNET session = nullptr;
     HINTERNET connection = nullptr;
     HINTERNET handle = nullptr;
+    CancelWatcher watcher(cancel);
 
     auto fail = [&](HttpTransportErrorKind kind, const char* context) {
-        if (handle != nullptr) {
+        // Capture the error before any close call can clobber it.
+        const DWORD error = GetLastError();
+        const bool cancelled = watcher.Stop();
+        if (!cancelled && handle != nullptr) {
             WinHttpCloseHandle(handle);
         }
         if (connection != nullptr) {
@@ -80,7 +159,13 @@ HttpResponse WindowsHttpClient::Post(const HttpRequest& request) {
         if (session != nullptr) {
             WinHttpCloseHandle(session);
         }
-        throw HttpTransportError(kind, LastMessage(context));
+        // R18-1: a WinHTTP timeout (12002) must surface as Timeout - the
+        // providers branch on the kind to pick their retry/error category.
+        if (kind == HttpTransportErrorKind::Network && error == ERROR_WINHTTP_TIMEOUT) {
+            kind = HttpTransportErrorKind::Timeout;
+        }
+        throw HttpTransportError(kind, std::string(context) + " failed (WinHttp error " +
+                                                 std::to_string(error) + ")");
     };
 
     session = WinHttpOpen(L"LocalWisperFlow", WINHTTP_ACCESS_TYPE_DEFAULT_PROXY,
@@ -93,12 +178,17 @@ HttpResponse WindowsHttpClient::Post(const HttpRequest& request) {
     if (connection == nullptr) {
         fail(HttpTransportErrorKind::Network, "WinHttpConnect");
     }
-    handle = WinHttpOpenRequest(connection, L"POST", Utf8ToWide(request.path).c_str(), nullptr,
+    handle = WinHttpOpenRequest(connection, verb, Utf8ToWide(request.path).c_str(), nullptr,
                                 WINHTTP_NO_REFERER, WINHTTP_DEFAULT_ACCEPT_TYPES,
                                 WINHTTP_FLAG_SECURE);
     if (handle == nullptr) {
         fail(HttpTransportErrorKind::Network, "WinHttpOpenRequest");
     }
+    // R19-2: from here on the watcher may abort the transfer once *cancel
+    // flips; every exit path goes through fail() or the tail below, both of
+    // which Stop() the watcher before closing the handle themselves.
+    watcher.SetHandle(handle);
+    watcher.Start();
 
     const int ms = timeout_ms;
     WinHttpSetTimeouts(handle, ms, ms, ms, ms);
@@ -126,9 +216,13 @@ HttpResponse WindowsHttpClient::Post(const HttpRequest& request) {
     HttpResponse response;
     DWORD status_code = 0;
     DWORD status_size = sizeof(status_code);
-    WinHttpQueryHeaders(handle, WINHTTP_QUERY_STATUS_CODE | WINHTTP_QUERY_FLAG_NUMBER,
-                        WINHTTP_HEADER_NAME_BY_INDEX, &status_code, &status_size,
-                        WINHTTP_NO_HEADER_INDEX);
+    // R18-3: an unchecked failure leaves status_code == 0, which the
+    // providers classify as an opaque Network/Unknown outcome.
+    if (!WinHttpQueryHeaders(handle, WINHTTP_QUERY_STATUS_CODE | WINHTTP_QUERY_FLAG_NUMBER,
+                             WINHTTP_HEADER_NAME_BY_INDEX, &status_code, &status_size,
+                             WINHTTP_NO_HEADER_INDEX)) {
+        fail(HttpTransportErrorKind::Network, "WinHttpQueryHeaders(status)");
+    }
     response.status = static_cast<int>(status_code);
 
     DWORD raw_size = 0;
@@ -160,7 +254,10 @@ HttpResponse WindowsHttpClient::Post(const HttpRequest& request) {
         response.body.insert(response.body.end(), chunk.begin(), chunk.end());
     }
 
-    WinHttpCloseHandle(handle);
+    const bool cancelled = watcher.Stop();
+    if (!cancelled) {
+        WinHttpCloseHandle(handle);
+    }
     WinHttpCloseHandle(connection);
     WinHttpCloseHandle(session);
     return response;

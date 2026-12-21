@@ -34,7 +34,10 @@ constexpr const char* kDocsChecked = "2026-11-07";
 constexpr const char* kDocsApiRef = "openrouter.ai/docs/api-reference/overview";
 constexpr const char* kDocsErrors = "openrouter.ai/docs/api_reference/errors-and-debugging";
 constexpr const char* kDocsQuickstart = "openrouter.ai/docs/quickstart";
-constexpr int kDefaultTimeoutMs = 8000;
+// R19-4: 8s was too short for non-streaming completions (large prompts
+// routinely take 10-25s before the first token of a full response); 30s
+// matches the other provider defaults without a settings-schema change.
+constexpr int kDefaultTimeoutMs = 30000;
 constexpr std::size_t kMaxDetailChars = 500;
 
 }
