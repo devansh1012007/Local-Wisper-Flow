@@ -108,8 +108,12 @@ dictation:
 Cancelling a dictation (Esc while capturing) never reaches the cloud: the
 engine drops the recording before transcription starts. Mid-transcription, the
 router checks its cancel hook between clips — wired to the app quit flag — and
-aborts remaining requests without falling back. A stuck in-flight request is
-bounded by the per-request timeout: `stt_timeout_ms` for Gnani and ElevenLabs,
+aborts remaining requests without falling back. Since the 2026-12-21 wave, an
+in-flight cloud POST is also abortable mid-request: the providers poll the
+R19-2 cancel token (20 ms) and close the transport on cancel, so the request
+unwedges as a `cancelled` outcome instead of parking until the timeout. The
+per-request timeout still bounds a server that ignores the abort:
+`stt_timeout_ms` for Gnani and ElevenLabs,
 while Muse enforces an effective-timeout floor of 10 s + 0.5 s per second of
 clip audio (capped at 10 minutes), so a long Muse clip can outwait the
 configured value (`src/stt/cloud/MuseProvider.cpp`).
@@ -133,7 +137,9 @@ deliberate Settings action.
 Failed cloud attempts keep a redacted error `detail` in their attempt stats
 (server text with the API key masked, auth header values masked by
 `lwf::RedactAuthValues` from `src/core/Redact.h`). Detail values are stored
-in memory for the UI and tests; log lines still carry only provider, request
+in memory for the local report and tests (RV-FG N3: no GUI consumes them on
+this branch — the parked Windows GUI did); log lines still carry only
+provider, request
 id, status, category, byte counts, and latency.
 
 ## Latency and cost model (S6)

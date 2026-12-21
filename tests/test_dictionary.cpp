@@ -26,7 +26,10 @@ const char* kCommonWords[] = {
 }
 
 TEST_CASE("dictionary loads legacy and modern formats") {
-    const std::string dir = (std::filesystem::path("/tmp") / "lwf_dict").string();
+    // W09-3/RV-FT N2: pid-scoped like the rest of this file's fixtures.
+    const std::string dir = (std::filesystem::path(lwf_test::TempDirRoot()) /
+                             ("lwf_dict_" + lwf_test::PidToken()))
+                                .string();
     std::filesystem::create_directories(dir);
 
     PersonalDictionary legacy_array;

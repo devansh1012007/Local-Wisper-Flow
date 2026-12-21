@@ -10,7 +10,7 @@ Win32/ImGui contracts, plus a scratch g++ harness (`-Wall -Wextra`, linked again
 `src/core/Utf8.cpp`) that re-tested the two pure-C++ algorithms verbatim — the W05-06
 chord parser (9 cases) and the W05-11 UTF-8 boundary back-off (4 cases) — all green.
 Win32-only and ImGui-only TUs cannot be compiled in this sandbox (no Windows SDK, no
-imgui vendor tree with `LWF_GUI=OFF`); the MSVC/CI leg remains the compile gate.
+imgui vendor tree with `LWF_GUI=OFF`). RV-FF N6 correction: at HEAD NO CI leg compiles these Windows app/UI TUs (the MSVC leg builds lwf_tests only; the app target waits for the KINK-10 revival) - reading + scratch harnesses are the verification, and the revival should add an LWF_GUI=ON smoke compile.
 
 ## P1
 

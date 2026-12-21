@@ -178,7 +178,6 @@ struct ParsedChord {
     bool shift = false;
     bool alt = false;
     bool insert_key = false;
-    bool letter_v = false;
     bool unknown_token = false;
 };
 
@@ -198,7 +197,8 @@ ParsedChord ParsePasteChord(const std::string& chord) {
         } else if (token == "insert") {
             parsed.insert_key = true;
         } else if (token == "v") {
-            parsed.letter_v = true;
+            // Recognized filler (RV-FF N5: the field was write-only - the
+            // v_key selection at the call site uses insert_key only).
         } else {
             parsed.unknown_token = true;
         }
@@ -379,15 +379,15 @@ void WindowsTextInjector::InjectViaClipboard(const std::string& text,
     HGLOBAL handle = GlobalAlloc(
         GMEM_MOVEABLE, (static_cast<SIZE_T>(wide_length) + 1) * sizeof(wchar_t));
     if (handle == nullptr) {
-        RestoreClipboardFormats(saved);
         CloseClipboard();
+        RestoreClipboardFormats(saved);
         throw InjectionException(ErrorCode::InjectFailed, "clipboard alloc failed");
     }
     void* target = GlobalLock(handle);
     if (target == nullptr) {
         GlobalFree(handle);
-        RestoreClipboardFormats(saved);
         CloseClipboard();
+        RestoreClipboardFormats(saved);
         throw InjectionException(ErrorCode::InjectFailed, "clipboard lock failed");
     }
     MultiByteToWideChar(CP_UTF8, 0, text.c_str(), static_cast<int>(text.size()),
@@ -397,8 +397,8 @@ void WindowsTextInjector::InjectViaClipboard(const std::string& text,
 
     if (SetClipboardData(cf_unicode, handle) == nullptr) {
         GlobalFree(handle);
-        RestoreClipboardFormats(saved);
         CloseClipboard();
+        RestoreClipboardFormats(saved);
         throw InjectionException(ErrorCode::InjectFailed, "clipboard set failed");
     }
     SetClipboardExclusionFormats();

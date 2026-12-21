@@ -181,6 +181,7 @@ public:
         Registry& r = RegistryRef();
         XErrorHandler next = nullptr;
         std::uint64_t next_id = 0;
+        bool foreign = false;
         {
             std::lock_guard<std::mutex> lock(r.mutex);
             const std::size_t idx = FindLayer(r, handler, ExecutingLayerId());
@@ -204,11 +205,19 @@ public:
                     r.layers[0].foreign->store(true);
                     return 0;
                 }
-                // A real foreign handler: its errors are its own.
-                return next(display, event);
+                // A real foreign handler: its errors are its own. Called
+                // AFTER the lock is released below (RV-FD2 NN1: the foreign
+                // handler may itself use the trap guard, so calling it with
+                // the registry mutex held was an inconsistent latent
+                // self-deadlock).
+                foreign = true;
+            } else {
+                next = r.layers[idx - 1].handler;
+                next_id = r.layers[idx - 1].id;
             }
-            next = r.layers[idx - 1].handler;
-            next_id = r.layers[idx - 1].id;
+        }
+        if (foreign) {
+            return next(display, event);
         }
         // Execute the layer below without holding the mutex (its handler
         // may record, log, or delegate back into the registry), pinned to

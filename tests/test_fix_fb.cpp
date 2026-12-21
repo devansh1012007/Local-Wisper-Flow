@@ -18,6 +18,7 @@
 // drive (no started worker unless a case says otherwise).
 
 #include "Fakes.h"
+#include "test_env.h"
 #include "EngineHarness.h"
 
 #include "core/CommandModeController.h"
@@ -50,9 +51,9 @@ namespace {
 using namespace lwf_test;
 
 std::string TempDir(const char* name) {
-    const std::string dir = (std::filesystem::temp_directory_path() /
-                             (std::string("lwf_fix_fb_") + name))
-                                .string();
+    // W09-3/RV-FT N3: pid-scoped via the shared helper (lwf-<pid>- prefix)
+    // so concurrent lwf_tests runs cannot collide.
+    const std::string dir = lwf_test::TempPath(std::string("lwf_fix_fb_dir_") + name);
     std::filesystem::remove_all(dir);
     std::filesystem::create_directories(dir);
     return dir;

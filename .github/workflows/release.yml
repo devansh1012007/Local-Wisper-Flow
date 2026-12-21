@@ -271,7 +271,10 @@ jobs:
           # (The version-drift check above only warns on tag != VERSION, so
           # it cannot catch an -rc suffix on its own.)
           release_flags=(--latest)
-          case "$TAG" in
+          # RV-FJ N2: compare case-insensitively so a v1.0.0-RC1 tag also
+          # publishes as a prerelease, not as latest.
+          tag_lower="${TAG,,}"
+          case "$tag_lower" in
             *-rc*|*-beta*|*-alpha*) release_flags=(--prerelease) ;;
           esac
           echo "publishing $TAG with: ${release_flags[*]}"
