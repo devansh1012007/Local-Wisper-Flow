@@ -3,11 +3,19 @@
 # Layer-caching: requirements are installed BEFORE the source copy so
 # code edits do not invalidate the (heavy) pip layer.
 #
-# D-8 follow-up (R27-9): base tags are mutable - pin this image by digest
-# (`python@sha256:...` recorded from one verified build) once the server
-# image is released; requirements are already version-pinned.
+# D-8 (R27-9 follow-up): base tags are mutable - the FROM below is pinned to
+# the multi-arch manifest-list digest of python:3.11-slim, resolved 2026-12-21
+# from the Docker registry v2 API (library/python): the Docker-Content-Digest
+# of the OCI image index (mediaType application/vnd.oci.image.index.v1+json,
+# covering linux/{amd64,arm64,arm,386,ppc64le,riscv64,s390x}) - NOT a
+# single-platform child manifest. Fetch-by-digest re-check returned 200 with
+# the same media type. Re-resolve (one line, after fetching an anonymous pull
+# token from auth.docker.io):
+#   curl -sI -H "Authorization: Bearer $TOKEN" -H "Accept: application/vnd.oci.image.index.v1+json,application/vnd.docker.distribution.manifest.list.v2+json" https://registry-1.docker.io/v2/library/python/manifests/3.11-slim | grep -i docker-content-digest
+# Bumping the pin = re-resolving the digest and updating FROM + this comment;
+# requirements are already version-pinned.
 
-FROM python:3.11-slim
+FROM python@sha256:d53230baf257e695b3d3096b8bfe47bb24ebde171eb74b9d3c5164cf017849cf
 
 ENV PYTHONDONTWRITEBYTECODE=1 \
     PYTHONUNBUFFERED=1

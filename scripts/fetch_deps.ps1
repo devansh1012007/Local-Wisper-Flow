@@ -24,14 +24,61 @@ $deps = @(
     @{ name = "zlib-09155eaa2f9270dc4ed1fa13e2b4b2613e6e4851.tar.gz"; url = "https://github.com/madler/zlib/archive/09155eaa2f9270dc4ed1fa13e2b4b2613e6e4851.tar.gz"; target = "zlib" }
 )
 
+# D-7: sha256 manifest for every artifact fetched into the cache (same pins
+# as scripts/fetch_deps.sh; hashes computed with Get-FileHash from a real
+# download of the exact URL above on 2026-12-21 - never estimated, AGENTS.md
+# rule). Bumping a tag/SHA requires recomputing the paired hash the same way.
+# NOTE: this script still fetches grpc from the v1.71.0 TAG URL while
+# scripts/fetch_deps.sh fetches the R26-1 commit archive; tag and commit
+# archives embed different top-level dirs (grpc-1.71.0/ vs grpc-<sha>/), so
+# the bytes differ and the grpc entry here pins the TAG archive's hash. A
+# moved tag now fails this check loudly instead of changing the fetched tree
+# silently. Aligning the URL is a follow-up that needs a windows CI run.
+$wantSha = @{
+    "llama-b10603.tar.gz" = "7a319224f291d4c533e634aa861ed9407f5287d06424212830ff7444db5a578b";
+    "grpc-v1.71.0.tar.gz" = "0d631419e54ec5b29def798623ee3bf5520dac77abeab3284ef7027ec2363f91";
+    "abseil-cpp-4447c7562e3bc702ade25105912dce503f0c4010.tar.gz" = "df8b3e0da03567badd9440377810c39a38ab3346fa89df077bb52e68e4d61e74";
+    "boringssl-c64b8fe.tar.gz" = "cea4c77cd69279585ea53efa2bb2ae6eb5f31fb39c214213c5b7cdf3c44d7b52";
+    "cares-6360e96.tar.gz" = "bf26e5b25e259911914a85ae847b6d723488adb5af4f8bdeb9d0871a318476e3";
+    "protobuf-2d4414f384dc499af113b5991ce3eaa9df6dd931.tar.gz" = "cf2db029202bb8eb1471b9bae387cc475d15d9e99c547e6906155033f81249a5";
+    "re2-0c5616df9c0aaa44c9440d87422012423d91c7d1.tar.gz" = "05a1960729d1053f170ba1ac52bd442cd47cdfbb95348f935fa1921439a9b80c";
+    "zlib-09155eaa2f9270dc4ed1fa13e2b4b2613e6e4851.tar.gz" = "18337cdb32562003c39d9f7322b9a166ad4abfb2b909566428e11f96d2385586"
+}
+
+function Get-Sha256([string]$path) {
+    (Get-FileHash -Algorithm SHA256 -Path $path).Hash.ToLowerInvariant()
+}
+
 function Fetch([string]$name, [string]$url) {
-    $path = Join-Path $cache $name
-    if (Test-Path $path) {
-        Write-Host "have $name"
+    $want = $wantSha[$name]
+    if (-not $want) {
+        Write-Error "sha256: no pinned hash for $name - refusing to fetch"
         return
     }
+    $path = Join-Path $cache $name
+    if (Test-Path $path) {
+        # D-7: cache hits are re-verified so a corrupted cache is caught and
+        # self-healed instead of being fed to the build.
+        if ((Get-Sha256 $path) -eq $want) {
+            Write-Host "have $name (sha256 verified)"
+            return
+        }
+        Write-Host "discarding corrupt cached $name; re-downloading"
+        Remove-Item -Force $path
+    }
     Write-Host "downloading $name"
-    Invoke-WebRequest -Uri $url -OutFile $path -MaximumRetryCount 3
+    # D-7: download to .part, verify against the pinned sha256, and only then
+    # promote into the cache; on mismatch delete the .part and abort, naming
+    # the artifact and the expected vs actual hash.
+    $part = "$path.part"
+    Invoke-WebRequest -Uri $url -OutFile $part -MaximumRetryCount 3
+    $have = Get-Sha256 $part
+    if ($have -ne $want) {
+        Remove-Item -Force $part
+        Write-Error ("aborting: sha256 mismatch for {0}`n  expected {1}`n  actual   {2}`n  url      {3}" -f $name, $want, $have, $url)
+        return
+    }
+    Move-Item -Force $part $path
 }
 
 Fetch "llama-$llamaTag.tar.gz" $llamaUrl
