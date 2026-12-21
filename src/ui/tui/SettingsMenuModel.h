@@ -64,6 +64,26 @@ public:
     // Hint for keysym-valued int keys ("0xffe9 = RightAlt"), "" otherwise.
     std::string KeysymHint() const;
 
+    // --- W06-2/W06-4/W06-8 (post-fix wave 2026-12-21): display-fit helpers --
+    // Pure text helpers so every ncurses pane truncates identically and the
+    // arithmetic is unit-testable headless. Byte budgets are display-safe:
+    // a UTF-8 character is never wider than its byte count, so fitting to N
+    // bytes always fits N columns (and never splits a character).
+    // Truncate the HEAD with a trailing ellipsis (item values, status line).
+    static std::string FitEllipsis(const std::string& text, int columns);
+    // Truncate the TAIL with a leading ellipsis (the editor draft - keeps
+    // the end the user is typing visible).
+    static std::string FitEllipsisTail(const std::string& text, int columns);
+
+    // --- W06-2 (post-fix): item-row composition --------------------------------
+    // One items-pane row (cursor, label, value, apply-mode marker) that fits
+    // `width - kItemPaneX` columns: the value is ellipsized BEFORE the
+    // marker so no row ever wraps onto the next line, at 80 (the advertised
+    // minimum) and every wider terminal. Empty when narrower than the
+    // composed minimum (the TUI's size gate already replaced the UI).
+    static constexpr int kItemPaneX = 24;  // left column of the items pane
+    static std::string ComposeItemRow(const ItemRow& row, bool selected, int width);
+
     // --- P2-9 (FR-17, audit L1): UTF-8 editor operations -------------------
     // Appends one raw byte of a (possibly multi-byte) UTF-8 sequence; the
     // frontend feeds ncurses bytes as they arrive.
@@ -125,5 +145,6 @@ private:
     bool dirty_ = false;
     std::string status_;
     std::set<std::string> dirty_keys_;
-    bool quit_armed_ = false;  // P2-9: unsaved-changes quit confirmation
+    bool quit_armed_ = false;   // P2-9: unsaved-changes quit confirmation
+    bool reload_armed_ = false;  // W06-5: unsaved-changes reload confirmation
 };

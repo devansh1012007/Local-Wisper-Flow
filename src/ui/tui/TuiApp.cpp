@@ -8,22 +8,31 @@
 
 #include <algorithm>
 #include <csignal>
+#include <cstdio>
 #include <cstdlib>
 #include <new>
+#include <poll.h>
 #include <string>
+#include <unistd.h>
 #include <vector>
 
 namespace {
 
 // Layout: rows 0..h-3 are the main pane, row h-2 the status line, row h-1
-// the key bar. The right 60% of the main pane shows items once a group is
-// open.
+// the key bar. The items pane starts at SettingsMenuModel::kItemPaneX and
+// shows a group's rows once a group is open; W06-2: every drawn line is
+// fitted to the REAL terminal width - the advertised 80x24 minimum fits.
 constexpr int kKeyBarHeight = 1;
 constexpr int kStatusHeight = 1;
 // P2-9 (FR-17): the minimum usable size - below it the TUI shows a clear
 // message instead of a corrupt layout.
 constexpr int kMinCols = 80;
 constexpr int kMinRows = 24;
+
+// W06-7 (post-fix wave): getch runs in poll mode - it returns ERR after
+// this many idle milliseconds, so the input loop can observe the SIGINT/
+// SIGTERM flag while still blocking (no busy spin) between keys.
+constexpr int kPollMs = 50;
 
 // P2-9 (audit L2): endwin() on EVERY exit path - normal quit, the
 // exception path, and stack unwinding past a throwing draw call. Without
@@ -36,6 +45,29 @@ struct NcursesGuard {
         }
     }
 };
+
+// W06-7: the TUI's own SIGINT/SIGTERM disposition. raw() delivers Ctrl-C
+// from the terminal as a plain byte (mapped to the quit flow in
+// HandleKey), but an EXTERNAL kill -TERM/-INT (second tab, session
+// manager) hit the default disposition: the process died without endwin,
+// leaving the launching shell's terminal raw. The handler only sets an
+// async-signal-safe flag - no ncurses calls; the input loop performs the
+// actual exit so the terminal is restored in an orderly curses state.
+volatile std::sig_atomic_t g_tui_signal_quit = 0;
+
+extern "C" void TuiSignalHandler(int) {
+    g_tui_signal_quit = 1;
+}
+
+void InstallTuiSignalHandlers() {
+    struct sigaction action{};
+    action.sa_handler = &TuiSignalHandler;
+    // No SA_RESTART: a signal must also interrupt a blocking read inside
+    // getch so the flag is observed immediately, not after the next key.
+    ::sigemptyset(&action.sa_mask);
+    ::sigaction(SIGINT, &action, nullptr);
+    ::sigaction(SIGTERM, &action, nullptr);
+}
 
 }  // namespace
 
@@ -84,6 +116,10 @@ int TuiApp::Run() {
     noecho();
     keypad(stdscr, TRUE);
     curs_set(0);
+    // W06-7: poll mode - getch returns ERR after kPollMs when idle
+    // instead of blocking forever, so the loop below can observe the
+    // SIGINT/SIGTERM flag (key delivery itself is unchanged).
+    timeout(kPollMs);
     // P2-9 (FR-17): NO_COLOR is respected - https://no-color.org; color is
     // never the only signal anyway (">" markers, [ok]/[FAIL] text).
     const bool color_ok = has_colors() && std::getenv("NO_COLOR") == nullptr;
@@ -96,22 +132,65 @@ int TuiApp::Run() {
         init_pair(4, COLOR_MAGENTA, -1);  // hot-apply marker
     }
 
+    // W06-7: the handler only flips an async-signal-safe flag; installed
+    // here, before the input loop starts polling it.
+    InstallTuiSignalHandlers();
+
     int exit_code = 0;
     try {
         while (!quit_) {
-            DrawFrame();
-            const int key = getch();
-            // R09-3: no timeout is set, so blocking getch() returns ERR only
-            // when stdin is gone for good (EOF/EIO - the launching terminal
-            // was closed, or we were detached from the daemon). Quitting is
-            // the safer recovery for a daemon-attached TUI: napms()+continue
-            // would just idle forever drawing to a dead terminal, and a spin
-            // burns 100% CPU. Same exit-code contract as a user quit.
-            if (key == ERR) {
-                quit_ = true;
-                exit_code = model_.dirty() ? 2 : 0;
-                break;
+            // W06-7: clean exit on an external SIGINT/SIGTERM. endwin() is
+            // called explicitly here - the guard would run it AFTER this
+            // function's return value is computed, which is too late for
+            // the stderr note (it must land on the restored terminal, not
+            // inside the curses screen, where endwin would wipe it). Exit
+            // 0: the signal is not the user's confirmable quit (FR-17).
+            if (g_tui_signal_quit != 0) {
+                guard.active = false;  // manual endwin() below
+                endwin();
+                if (model_.dirty()) {
+                    std::fprintf(stderr,
+                                 "local-wisper-flow: terminated by signal; unsaved settings "
+                                 "edits were discarded\n");
+                }
+                return 0;
             }
+            DrawFrame();
+            int key = getch();
+            if (key == ERR) {
+                // W06-7 turned ERR into the common idle tick, so R09-3's
+                // stdin-gone detection needs a disambiguation: ERR while
+                // input is instantly available means read() returned 0/EIO
+                // - the launching terminal was closed for good. Quitting is
+                // the safer recovery for a daemon-attached TUI: idling
+                // would draw forever to a dead terminal. Same exit-code
+                // contract as a user quit.
+                struct pollfd probe{};
+                probe.fd = STDIN_FILENO;
+                probe.events = POLLIN;
+                const int ready = ::poll(&probe, 1, 0);
+                if (ready > 0 && (probe.revents & (POLLIN | POLLHUP | POLLERR)) != 0) {
+                    // Input is pending: either it raced in right after the
+                    // tick (pick it up below), or the stream is at EOF and
+                    // a zero-timeout getch returns no data.
+                    nodelay(stdscr, TRUE);
+                    const int pending = getch();
+                    timeout(kPollMs);  // nodelay(FALSE) would block forever
+                    if (pending == ERR) {
+                        // Readable but no data: read() returns 0 - EOF.
+                        quit_ = true;
+                        exit_code = model_.dirty() ? 2 : 0;
+                        break;
+                    }
+                    key = pending;
+                } else {
+                    continue;  // plain poll tick - nothing to do
+                }
+            }
+            // A real key consumes the one-shot status flash (it stays
+            // visible across the idle ticks until the next key, exactly as
+            // it did with the old blocking getch).
+            status_flash_.clear();
             if (key == KEY_RESIZE) {
                 continue;  // redraw at the new size on the next pass
             }
@@ -183,12 +262,38 @@ bool TuiApp::HandleKey(int key) {
         }
         case 'r': {
             const std::string result = model_.Apply(SettingsMenuModel::Action::ReloadFromDisk);
+            if (result == "confirm-reload") {
+                // W06-5: reloading would discard unsaved edits - ask first,
+                // the same double-press rule quitting uses (FR-17 parity).
+                status_flash_ = "unsaved changes - press r again to discard them, or F2 to save";
+                return true;
+            }
             if (result == "reload") {
                 config_.Reload();
                 // Rebuild the model against the reloaded store.
                 model_.~SettingsMenuModel();
                 new (&model_) SettingsMenuModel(config_.Store());
-                status_flash_ = "reloaded from disk";
+                // W06-5: say what actually loaded. SettingsStore::Load moves
+                // a corrupt file aside and reverts to the .bak or factory
+                // defaults (R02-3/R02-6) - the daemon's SIGHUP path surfaces
+                // exactly this (R16-2), so a revert must never look like a
+                // clean reload here either. On the corrupt path
+                // LoadedExistingFile() distinguishes backup-restored from
+                // plain defaults (a clean load never sets
+                // CorruptOnLastLoad).
+                if (config_.Store().CorruptOnLastLoad()) {
+                    status_flash_ = config_.Store().LoadedExistingFile()
+                                        ? "settings file was corrupt - backup restored"
+                                        : "settings file was corrupt - defaults shown";
+                } else {
+                    const std::vector<std::string> clamped =
+                        config_.Store().ClampedOnLastLoad();
+                    status_flash_ = clamped.empty()
+                                        ? "reloaded from disk"
+                                        : "reloaded from disk; " +
+                                              std::to_string(clamped.size()) +
+                                              " values clamped to range";
+                }
             }
             return true;
         }
@@ -203,7 +308,11 @@ bool TuiApp::HandleKey(int key) {
             ShowOverlay(OverlayPage::Help);
             return true;
         case KEY_F(10):
-        case 'q': {
+        case 'q':
+        case 3:  // Ctrl-C - raw() delivers it as a plain byte, so it gets
+                // the same confirm-then-quit flow as q/F10 (W06-7) instead
+                // of being swallowed silently.
+        {
             // P2-9 (FR-17): quitting with unsaved changes asks first - the
             // model returns "confirm-quit" once, the second press quits.
             const std::string result = model_.Apply(SettingsMenuModel::Action::Quit);
@@ -281,7 +390,14 @@ bool TuiApp::HandleOverlayKey(int key) {
         return true;
     }
     if (key == KEY_F(10)) {
-        return false;
+        // W06-1: the overlay's key bar advertises "F10: quit", but returning
+        // false here quit IMMEDIATELY - bypassing the FR-17 unsaved-changes
+        // confirmation every other quit path enforces. Close the overlay and
+        // run the same quit path as the main view: dirty -> "confirm-quit"
+        // flash once (the overlay closes so the user sees it), second press
+        // quits.
+        overlay_ = OverlayPage::None;
+        return HandleKey(KEY_F(10));
     }
     return true;
 }
@@ -327,7 +443,6 @@ void TuiApp::DrawGroupsItems() {
     int width = 0;
     int height = 0;
     getmaxyx(stdscr, height, width);
-    (void)width;
     const int main_height = height - kKeyBarHeight - kStatusHeight;
 
     attron(A_BOLD);
@@ -348,26 +463,28 @@ void TuiApp::DrawGroupsItems() {
         }
     }
 
-    const int item_x = 26;
+    // W06-2: the items pane starts after the groups pane ("> " + longest
+    // group name + margin). Rows are composed from the REAL terminal
+    // width - the old fixed-width format ("%c %-28s %-20s %s" at column
+    // 26) needed 90-91 columns, so at the advertised 80-column minimum
+    // the value tail and the [applies now]/[restart] marker wrapped onto
+    // the next row and corrupted the group pane.
+    const int item_x = SettingsMenuModel::kItemPaneX;
     const auto& items = model_.item_rows();
     int item_first = std::max(0, model_.item_cursor() - visible_rows + 1);
     for (int i = item_first; i < static_cast<int>(items.size()) && i < item_first + visible_rows;
          ++i) {
-        const bool selected = i == model_.item_cursor();
+        // W06-10: no selected-looking cursor before a group is opened - the
+        // group row above guards with page() == Groups, and the item cursor
+        // now gets the same check (the pane still previews the rows).
+        const bool selected = i == model_.item_cursor() &&
+                              model_.page() == SettingsMenuModel::Page::Items;
         const int row = i - item_first + 2;
         if (selected) {
             attron(COLOR_PAIR(1) | A_BOLD);
         }
-        std::string label = items[i].label.substr(0, 28);
-        std::string value = items[i].value;
-        if (value.empty()) {
-            value = "(empty)";
-        }
-        // P2-9 (FR-16): the honest apply-mode label - what the Linux
-        // daemon's reload actually applies, not the Windows schema flag.
-        const char* apply_mode = items[i].linux_applies_now ? "[applies now]" : "[restart]   ";
-        mvprintw(row, item_x, "%c %-28s %-20s %s", selected ? '>' : ' ', label.c_str(),
-                 value.substr(0, 20).c_str(), apply_mode);
+        mvprintw(row, item_x, "%s",
+                 SettingsMenuModel::ComposeItemRow(items[i], selected, width).c_str());
         if (selected) {
             attroff(COLOR_PAIR(1) | A_BOLD);
         }
@@ -391,12 +508,20 @@ void TuiApp::DrawEditor() {
         label = items[model_.item_cursor()].label;
     }
     mvprintw(4, 2, "Key:    %s", label.c_str());
-    mvprintw(5, 2, "Value:  %s_", model_.editor_draft().c_str());
+    // W06-4: the draft is drawn capped to the editor width - uncapped, a
+    // long value wrapped over the hint line and smeared down the pane.
+    // The FULL value stays in the model; only the display is fitted, with
+    // a tail ellipsis so the end being typed stays visible.
+    const int draft_cols = width - 2 /*margin*/ - 8 /*"Value:  "*/ - 1 /*cursor '_'*/;
+    if (draft_cols > 0) {
+        mvprintw(5, 2, "Value:  %s_",
+                 SettingsMenuModel::FitEllipsisTail(model_.editor_draft(), draft_cols)
+                     .c_str());
+    }
     mvprintw(7, 2, "Enter commits, Esc cancels");
     curs_set(1);
-    // D-1: the editor layout is fixed rows - both getmaxyx outputs are
-    // intentionally unused (same suppression as the other panes).
-    (void)width;
+    // D-1: the editor layout is fixed rows - height is intentionally
+    // unused (same suppression as the other panes).
     (void)height;
 }
 
@@ -439,7 +564,7 @@ void TuiApp::DrawOverlay() {
         mvprintw(row++, 2, "Enter           open group / edit value / toggle");
         mvprintw(row++, 2, "h/l or Esc      back / open");
         mvprintw(row++, 2, "F2 or s         save + reload daemon (SIGHUP)");
-        mvprintw(row++, 2, "r               reload from disk (discard edits)");
+        mvprintw(row++, 2, "r               reload from disk (asks when unsaved)");
         mvprintw(row++, 2, "L               log viewer");
         mvprintw(row++, 2, "i               status");
         mvprintw(row++, 2, "q / F10         quit (asks when unsaved)");
@@ -452,7 +577,6 @@ void TuiApp::DrawKeyBar() {
     int width = 0;
     int height = 0;
     getmaxyx(stdscr, height, width);
-    (void)width;
     const int status_row = height - kKeyBarHeight - kStatusHeight;
     const std::string& model_status = model_.status();
     std::string status = !status_flash_.empty() ? status_flash_ : model_status;
@@ -462,11 +586,18 @@ void TuiApp::DrawKeyBar() {
     if (has_colors()) {
         attron(COLOR_PAIR(2));
     }
-    mvprintw(status_row, 1, "%.100s", status.c_str());
+    // W06-8: fit the real terminal width with an explicit ellipsis (was:
+    // "%.100s" - at 80 columns the E-15 restart-key list was silently cut
+    // mid-key with no hint that anything was missing). The full message
+    // stays in the model.
+    mvprintw(status_row, 1, "%s", SettingsMenuModel::FitEllipsis(status, width - 1).c_str());
     if (has_colors()) {
         attroff(COLOR_PAIR(2));
     }
-    status_flash_.clear();
+    // The flash is consumed by the input loop on the next REAL key, not
+    // here: with W06-7's poll ticks this runs ~20x/s and clearing here
+    // would flash messages for a single 50ms tick instead of until the
+    // next keypress.
 
     attron(A_REVERSE);
     const char* bar =
