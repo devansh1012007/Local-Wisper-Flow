@@ -42,7 +42,10 @@ std::string UniqueTmpPath(const std::string& path) {
 
 bool SyncFileToDisk(const std::string& path) {
 #ifdef _WIN32
-    const int fd = ::_open(path.c_str(), _O_RDONLY);
+    // FlushFileBuffers (what _commit maps to) requires a write-capable
+    // handle; a read-only fd fails with ERROR_ACCESS_DENIED, which would make
+    // every store Save() report failure on the MSVC leg (RV-H finding).
+    const int fd = ::_open(path.c_str(), _O_WRONLY);
     if (fd < 0) {
         return false;
     }

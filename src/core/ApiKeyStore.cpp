@@ -136,6 +136,11 @@ bool ApiKeyStore::PersistLocked() {
         if (!tmp.is_open()) {
             return false;
         }
+#ifndef _WIN32
+        // P1-9 / RV-M: the secrets tmp must never sit umask-exposed (typically
+        // 0644) while it is being written - clamp immediately after open.
+        ::chmod(tmp_path.c_str(), 0600);
+#endif
         tmp << json.dump(4) << '\n';
         tmp.flush();
         if (!tmp.good()) {

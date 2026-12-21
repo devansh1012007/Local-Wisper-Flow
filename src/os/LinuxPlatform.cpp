@@ -68,7 +68,7 @@ bool TuiBuildEnabled() {
 // /usr/lib/local-wisper-flow/local-wisper-flow).
 constexpr const char* kDaemonBinaryName = "local-wisper-flow";
 // /proc/<pid>/comm is capped at TASK_COMM_LEN-1 = 15 characters by the
-// kernel, so "local-wisper-flow" (16) surfaces as "local-wisper-fl".
+// kernel, so "local-wisper-flow" (17) surfaces as "local-wisper-fl".
 constexpr std::size_t kCommLengthLimit = 15;
 
 std::string BasenameOf(const std::string& path) {

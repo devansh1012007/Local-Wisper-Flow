@@ -25,25 +25,30 @@ namespace {
 // seeds a CWD `config.json` when missing, and this binary's cases share one
 // process - on a rerun (e.g. ctest --rerun-failed) that file makes
 // ResolveConfigPath's CWD fallback win over LWF_HOME and this case fails.
-// Stash any CWD config.json for the case's duration and restore it after
-// (R22-1 hardening; the stash name is only visible mid-case).
-class RootConfigStash {
+// A stray config.json in the EXE DIR (build/) defeats the case the same way
+// (ResolveConfigPath checks the exe dir before the LWF_HOME fallback).
+// Stash both for the case's duration and restore them after (R22-1
+// hardening; the stash names are only visible mid-case).
+class ConfigStash {
 public:
-    RootConfigStash() {
+    explicit ConfigStash(std::string path)
+        : path_(std::move(path)), stash_(path_ + ".apppaths-stash") {
         std::error_code ec;
-        std::filesystem::rename("config.json", "config.json.apppaths-stash", ec);
+        std::filesystem::rename(path_, stash_, ec);
         stashed_ = !ec;
     }
-    ~RootConfigStash() {
+    ~ConfigStash() {
         if (stashed_) {
             std::error_code ec;
-            std::filesystem::rename("config.json.apppaths-stash", "config.json", ec);
+            std::filesystem::rename(stash_, path_, ec);
         }
     }
-    RootConfigStash(const RootConfigStash&) = delete;
-    RootConfigStash& operator=(const RootConfigStash&) = delete;
+    ConfigStash(const ConfigStash&) = delete;
+    ConfigStash& operator=(const ConfigStash&) = delete;
 
 private:
+    std::string path_;
+    std::string stash_;
     bool stashed_ = false;
 };
 
@@ -153,7 +158,10 @@ TEST_CASE("data dir honors LWF_HOME") {
 }
 
 TEST_CASE("resolve config prefers LWF_HOME then data dir") {
-    RootConfigStash stash;  // hide any CWD config.json from the fallback chain
+    // Hide any stray CWD config.json AND build-dir (exe dir) config.json from
+    // the fallback chain for the duration of this case.
+    ConfigStash cwd_stash("config.json");
+    ConfigStash exe_stash(AppPaths::JoinPath(AppPaths::ExeDir(), "config.json"));
     EnvGuard guard("LWF_HOME");
     const std::string base = (std::filesystem::temp_directory_path() / "lwf-cfg-test").string();
     std::filesystem::remove_all(base);
