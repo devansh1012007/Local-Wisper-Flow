@@ -50,6 +50,40 @@ void WriteJson(const std::string& path, const nlohmann::json& json) {
     file << json.dump(4) << '\n';
 }
 
+// N-2 (2026-12-21 review follow-up): a stats.json whose JSON root is not an
+// object (array, string, number, null) takes the same path as a parse
+// failure: quarantined as .bad (R02-7), the store starts empty and stays
+// usable for fresh records. Shared by the root-type TEST_CASEs below.
+void ExpectNonObjectRootQuarantined(const char* name, const nlohmann::json& root) {
+    const std::string path = TempPath(name);
+    std::filesystem::remove(path);
+    std::filesystem::remove(path + ".bad");
+    WriteJson(path, root);
+
+    StatsStore store(path);
+    CHECK(store.Snapshot().empty());
+    CHECK(store.Generation() == 0);
+    // R02-7: the non-object-root file is preserved for inspection as .bad,
+    // not silently wiped by the next persist.
+    CHECK(std::filesystem::exists(path + ".bad"));
+    CHECK_FALSE(std::filesystem::exists(path));
+
+    // The store recovers on the next record: nothing is merged back from
+    // the quarantined root and the rewritten file has an object root again.
+    store.Record(MakeRecord(NowSeconds(), "fresh start words", "notepad.exe"));
+    CHECK(store.Snapshot().size() == 1);
+    CHECK(store.Generation() == 1);
+    std::ifstream reloaded(path);
+    REQUIRE(reloaded.is_open());
+    nlohmann::json saved;
+    reloaded >> saved;
+    CHECK(saved.is_object());
+    CHECK(saved.size() == 1);
+
+    std::filesystem::remove(path);
+    std::filesystem::remove(path + ".bad");
+}
+
 }  // namespace
 
 TEST_CASE("stats store record and load round trip") {
@@ -271,6 +305,32 @@ TEST_CASE("stats store tolerates corrupt file") {
     CHECK(store.Snapshot().size() == 1);
     std::filesystem::remove(path);
     std::filesystem::remove(path + ".bad");
+}
+
+// N-2: invalid-JSON garbage bytes (parse failure) are pinned by "stats store
+// tolerates corrupt file" above; the cases below cover inputs that parse as
+// valid JSON but whose root is not an object, which LoadLocked rejects after
+// the successful parse (src/core/StatsStore.cpp !json.is_object() branch).
+TEST_CASE("stats store treats a JSON array root like a corrupt file") {
+    nlohmann::json root = nlohmann::json::array();
+    nlohmann::json day;
+    day["words"] = 1;
+    day["dictations"] = 1;
+    root.push_back(day);
+    ExpectNonObjectRootQuarantined("rootarray", root);
+}
+
+TEST_CASE("stats store treats a JSON string root like a corrupt file") {
+    ExpectNonObjectRootQuarantined("rootstring",
+                                   nlohmann::json("not a stats object"));
+}
+
+TEST_CASE("stats store treats a JSON number root like a corrupt file") {
+    ExpectNonObjectRootQuarantined("rootnumber", nlohmann::json(42));
+}
+
+TEST_CASE("stats store treats a JSON null root like a corrupt file") {
+    ExpectNonObjectRootQuarantined("rootnull", nlohmann::json());
 }
 
 TEST_CASE("stats word count splits on unicode whitespace") {
