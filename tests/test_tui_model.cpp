@@ -46,10 +46,18 @@ TEST_CASE("the model groups cover every schema key exactly once") {
         walker.Apply(SettingsMenuModel::Action::Back);
         CHECK(walker.page() == SettingsMenuModel::Page::Groups);
     }
+    // R17-3 (plan D-3): use_remote/remote_endpoint are reserved and not
+    // wired (the remote gRPC provider is not instantiated in the daemon) -
+    // the menu hides them; every OTHER schema key is listed exactly once.
+    const std::set<std::string> hidden = {"use_remote", "remote_endpoint"};
     for (const auto& entry : SettingsStore::Schema()) {
-        CHECK(rows.count(entry.key) == 1);
+        if (hidden.count(entry.key) != 0) {
+            CHECK(rows.count(entry.key) == 0);
+        } else {
+            CHECK(rows.count(entry.key) == 1);
+        }
     }
-    CHECK(rows.size() == SettingsStore::Schema().size());
+    CHECK(rows.size() == SettingsStore::Schema().size() - hidden.size());
     std::remove(path.c_str());
 }
 
@@ -139,6 +147,51 @@ TEST_CASE("int editor clamps to the schema range and rejects garbage") {
                 CHECK(error.has_value());
                 // The invalid draft must not corrupt the store.
                 CHECK(store.GetInt("stt_timeout_ms") == 60000);
+                found = true;
+                break;
+            }
+        }
+    }
+    CHECK(found);
+    std::remove(path.c_str());
+}
+
+TEST_CASE("double editor rejects nan/inf instead of writing a JSON null (R09-1)") {
+    const std::string path = TempConfigPath("nan");
+    std::remove(path.c_str());
+    SettingsStore store(path);
+
+    SettingsMenuModel model(store);
+    bool found = false;
+    for (int group = 0; group < static_cast<int>(model.group_names().size()) && !found;
+         ++group) {
+        SettingsMenuModel walker(store);
+        for (int step = 0; step < group; ++step) {
+            walker.Apply(SettingsMenuModel::Action::Down);
+        }
+        walker.Apply(SettingsMenuModel::Action::Enter);
+        for (int item = 0; item < static_cast<int>(walker.item_rows().size()); ++item) {
+            if (walker.item_rows()[item].key == "vad_threshold") {
+                for (int move = 0; move < item; ++move) {
+                    walker.Apply(SettingsMenuModel::Action::Down);
+                }
+                walker.Apply(SettingsMenuModel::Action::Enter);
+                REQUIRE(walker.page() == SettingsMenuModel::Page::Editor);
+                const double before = store.GetDouble("vad_threshold");
+                // stod() parses both; without the finite check clamp(NaN)
+                // is NaN, config.json gets null, the next load reverts.
+                walker.SetEditorText("nan");
+                auto error = walker.CommitEditor();
+                CHECK(error.has_value());
+                CHECK(walker.page() == SettingsMenuModel::Page::Editor);  // draft kept
+                walker.SetEditorText("inf");
+                error = walker.CommitEditor();
+                CHECK(error.has_value());
+                CHECK(store.GetDouble("vad_threshold") == before);  // store untouched
+                // a finite value still commits and clamps normally.
+                walker.SetEditorText("0.8");
+                REQUIRE_FALSE(walker.CommitEditor().has_value());
+                CHECK(store.GetDouble("vad_threshold") == doctest::Approx(0.8));
                 found = true;
                 break;
             }
@@ -298,6 +351,16 @@ TEST_CASE("quit with unsaved changes asks first, then goes through (FR-17)") {
     CHECK(model.Apply(SettingsMenuModel::Action::Quit) == "confirm-quit");
     (void)model.Apply(SettingsMenuModel::Action::Down);
     CHECK(model.Apply(SettingsMenuModel::Action::Quit) == "confirm-quit");
+    // R09-2: a save attempt also disarms the confirmation - a FAILED save
+    // keeps the changes unsaved, so a later q must ask again, not quit
+    // blind and discard them.
+    model.MarkSaved(false, false);
+    CHECK(model.dirty());
+    CHECK(model.Apply(SettingsMenuModel::Action::Quit) == "confirm-quit");
+    // and a successful save makes the model clean, so Quit goes through.
+    model.MarkSaved(true, false);
+    CHECK_FALSE(model.dirty());
+    CHECK(model.Apply(SettingsMenuModel::Action::Quit) == "quit");
     std::remove(path.c_str());
 }
 

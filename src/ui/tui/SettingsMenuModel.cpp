@@ -3,6 +3,7 @@
 #include "os/LinuxKeysym.h"
 
 #include <algorithm>
+#include <cmath>
 #include <cstdio>
 #include <fstream>
 
@@ -16,7 +17,8 @@ namespace {
 
 // Curated grouping of the schema (plan C07: "TUI lists/persists every
 // editable config key"). Keys not listed anywhere land in "Advanced", and a
-// unit test proves group coverage == full schema coverage.
+// unit test proves group coverage == full schema coverage minus the
+// reserved, not-wired keys filtered out below (R17-3).
 const struct {
     const char* group;
     std::vector<const char*> keys;
@@ -38,10 +40,18 @@ const struct {
       "snippet_mode", "command_timeout_ms"}},
     {"History & privacy",
      {"history_enabled", "keep_raw_in_history", "history_max_entries", "history_max_age_days",
-      "debug_log_transcripts", "use_remote", "remote_endpoint"}},
+      "debug_log_transcripts"}},
     {"Linux daemon",
      {"daemon_toasts"}},
 };
+
+// R17-3 (plan D-3, 2026-12-21): use_remote/remote_endpoint are reserved,
+// not wired - the remote gRPC provider is not instantiated anywhere in the
+// daemon (feature deferred), so the menu must not offer them as editable
+// settings. The schema entries stay in SettingsStore for the future wiring.
+bool IsReservedUnwiredKey(const std::string& key) {
+    return key == "use_remote" || key == "remote_endpoint";
+}
 
 std::string HumanizeKey(const std::string& key) {
     std::string label;
@@ -90,6 +100,9 @@ void SettingsMenuModel::BuildGroups() {
         GroupDef def;
         def.name = spec.group;
         for (const char* key : spec.keys) {
+            if (IsReservedUnwiredKey(key)) {
+                continue;  // reserved, not wired (R17-3): never listed
+            }
             for (std::size_t i = 0; i < schema.size(); ++i) {
                 if (schema[i].key == key && !claimed[i]) {
                     claimed[i] = true;
@@ -104,7 +117,7 @@ void SettingsMenuModel::BuildGroups() {
     GroupDef advanced;
     advanced.name = "Advanced";
     for (std::size_t i = 0; i < schema.size(); ++i) {
-        if (!claimed[i]) {
+        if (!claimed[i] && !IsReservedUnwiredKey(schema[i].key)) {
             advanced.keys.push_back(schema[i].key);
         }
     }
@@ -246,6 +259,14 @@ std::optional<std::string> SettingsMenuModel::CommitEditor() {
             }
             case SettingsStore::Type::Double: {
                 const double parsed = std::stod(editor_draft_);
+                // R09-1: stod happily parses "nan"/"inf" and
+                // std::clamp(NaN) is NaN - SetNumber's range guard misses
+                // it, config.json gets a JSON null, and the next load
+                // silently reverts to the default. Non-finite input is an
+                // invalid value, same as unparsable text (draft untouched).
+                if (!std::isfinite(parsed)) {
+                    return std::string("invalid value for " + std::string(entry->key));
+                }
                 const double clamped = std::clamp(parsed, entry->min_value, entry->max_value);
                 store_.SetDouble(entry->key, clamped);
                 status_ = std::string(entry->key) + " set";
@@ -323,6 +344,11 @@ std::string SettingsMenuModel::Apply(Action action) {
 }
 
 std::string SettingsMenuModel::MarkSaved(bool saved, bool daemon_reloaded) {
+    // R09-2: any save attempt changes what a pending quit confirmation was
+    // armed for (a failed save keeps the changes unsaved, a successful one
+    // persists them) - disarm it so a later q asks again instead of quitting
+    // blind and discarding changes.
+    quit_armed_ = false;
     if (!saved) {
         // UP-N12: a failed save keeps the unsaved flag and says so.
         status_ = "save failed; changes still unsaved";

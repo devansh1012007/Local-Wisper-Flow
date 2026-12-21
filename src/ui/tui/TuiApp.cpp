@@ -71,6 +71,13 @@ bool TuiApp::SaveNow() {
 
 int TuiApp::Run() {
     initscr();
+    // R09-6: ncurses' default ESCDELAY is 1000ms, so every lone Esc (cancel
+    // editor / go back) stalled the UI for a full second. 25ms still catches
+    // real escape sequences (terminals send them in one burst); a user-set
+    // $ESCDELAY (also read by ncurses itself) always wins.
+    if (std::getenv("ESCDELAY") == nullptr) {
+        set_escdelay(25);
+    }
     NcursesGuard guard;
     guard.active = true;
     raw();
@@ -94,6 +101,17 @@ int TuiApp::Run() {
         while (!quit_) {
             DrawFrame();
             const int key = getch();
+            // R09-3: no timeout is set, so blocking getch() returns ERR only
+            // when stdin is gone for good (EOF/EIO - the launching terminal
+            // was closed, or we were detached from the daemon). Quitting is
+            // the safer recovery for a daemon-attached TUI: napms()+continue
+            // would just idle forever drawing to a dead terminal, and a spin
+            // burns 100% CPU. Same exit-code contract as a user quit.
+            if (key == ERR) {
+                quit_ = true;
+                exit_code = model_.dirty() ? 2 : 0;
+                break;
+            }
             if (key == KEY_RESIZE) {
                 continue;  // redraw at the new size on the next pass
             }
@@ -215,6 +233,22 @@ bool TuiApp::HandleEditorKey(int key) {
             curs_set(0);
             return true;
         }
+        case KEY_F(2):
+        case KEY_F(10): {
+            // R09-4: the key bar advertises F2 (save) and F10 (quit) on the
+            // editor page too - honor them: commit the draft first (an
+            // invalid draft blocks with the commit error and keeps the
+            // editor open, same as pressing Enter), then run the normal
+            // save/quit flow on the items page.
+            const bool save = key == KEY_F(2);
+            const auto error = model_.CommitEditor();
+            if (error.has_value()) {
+                status_flash_ = *error;
+                return true;
+            }
+            curs_set(0);
+            return HandleKey(save ? KEY_F(2) : KEY_F(10));
+        }
         case KEY_BACKSPACE:
         case 127:
             // P2-9 (audit L1): one CHARACTER per press, not one byte - the
@@ -260,12 +294,17 @@ void TuiApp::DrawFrame() {
     int height = 0;
     getmaxyx(stdscr, height, width);
     if (height < kMinRows || width < kMinCols) {
+        // R09-5: row 0 for the message, and no key bar below 5 rows - the
+        // key bar's status line (height-2) used to overwrite the message on
+        // terminals <= 4 rows, leaving a corrupted layout with no hint.
         attron(A_BOLD);
-        mvprintw(1, 1, "terminal too small: %dx%d (need %dx%d)", width, height, kMinCols,
+        mvprintw(0, 1, "terminal too small: %dx%d (need %dx%d)", width, height, kMinCols,
                  kMinRows);
+        mvprintw(1, 1, "resize the window to continue");
         attroff(A_BOLD);
-        mvprintw(2, 1, "resize the window to continue");
-        DrawKeyBar();
+        if (height >= 5) {
+            DrawKeyBar();
+        }
         refresh();
         return;
     }
