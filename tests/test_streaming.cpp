@@ -25,7 +25,10 @@ using namespace lwf_test;
 // runs and asserts the no-duplicate/no-loss invariant under both ticking
 // threads. The remaining single-threaded cases stay as they are - exact
 // count assertions on the same thread remain the tightest regression
-// harness for the commit/fallback logic itself.
+// harness for the commit/fallback logic itself. The N-5 quit/restart cases
+// at the bottom of this file also run a started worker; they only poll
+// states and atomic/mutex-guarded counters and read the plain test-fake
+// vectors after engine.Stop() (join happens-before).
 
 class ScriptedSegmentStt final : public IInferenceProvider {
 public:
@@ -543,6 +546,130 @@ TEST_CASE("started worker commits a pause exactly once and preserves the tail") 
     REQUIRE_FALSE(injector.injected.empty());
     CHECK(injector.injected.back() == "hello world hello world");
     CHECK(engine.StreamedSegments() == 1);
+}
+
+// N-5 helpers: bounded polls with the same convention as WaitForState above
+// - deterministic outcome, generous deadline, 1 ms steps. Every counter they
+// observe is atomic or mutex-guarded (Fakes.h concurrency contract).
+bool WaitForToneCount(const BarrierTones& tones, int wanted) {
+    const auto deadline = std::chrono::steady_clock::now() + std::chrono::seconds(2);
+    while (tones.Count() < wanted && std::chrono::steady_clock::now() < deadline) {
+        std::this_thread::sleep_for(std::chrono::milliseconds(1));
+    }
+    return tones.Count() >= wanted;
+}
+
+bool WaitForStopCount(const FakeAudioCapture& capture, int wanted) {
+    const auto deadline = std::chrono::steady_clock::now() + std::chrono::seconds(2);
+    while (capture.stop_count.load(std::memory_order_relaxed) < wanted &&
+           std::chrono::steady_clock::now() < deadline) {
+        std::this_thread::sleep_for(std::chrono::milliseconds(1));
+    }
+    return capture.stop_count.load(std::memory_order_relaxed) >= wanted;
+}
+
+// N-5 regression: a Quit event used to just break the Run() loop - running_
+// stayed true, the worker was left finished-but-unjoined, the queue stayed
+// open and the chunk sink stayed attached - so Start() after Quit
+// early-returned on the running_ exchange and the engine looked alive while
+// being dead (no worker, posted events never processed). The Quit path now
+// performs the Stop()-equivalent teardown, which makes Quit-then-Start a
+// defined restart: Start() joins the leftover worker, reopens the queue,
+// re-attaches the sink and a full dictation works again.
+TEST_CASE("quit stops the engine and start after quit restarts it") {
+    Harness h;
+    auto engine = MakeEngine(h);
+    BarrierTones tones;
+    engine->SetToneFeedback(&tones);
+    engine->Start();
+
+    // A full dictation first, so Quit arrives with the FSM idle - the state
+    // callers quit from.
+    engine->PostEvent(EngineEventType::PttPress);
+    REQUIRE(WaitForState(h.fsm, State::ARMED, std::chrono::seconds(2)));
+    REQUIRE(WaitForToneCount(tones, 1));
+    h.Speak();
+    REQUIRE(WaitForState(h.fsm, State::CAPTURING, std::chrono::seconds(2)));
+    engine->PostEvent(EngineEventType::PttRelease);
+    REQUIRE(WaitForState(h.fsm, State::IDLE, std::chrono::seconds(2)));
+
+    engine->PostEvent(EngineEventType::Quit);
+    // The release path already stopped the device once; the Quit teardown
+    // adds the second Stop() - the observable proof that the worker tore the
+    // device down in-band instead of just exiting.
+    REQUIRE(WaitForStopCount(h.capture, 2));
+
+    // Restart with no intervening Stop(): Start() must join the finished
+    // worker (a thread move-assign onto a joinable one would terminate),
+    // reopen the queue and re-attach the chunk sink.
+    engine->Start();
+
+    engine->PostEvent(EngineEventType::PttPress);
+    REQUIRE(WaitForState(h.fsm, State::ARMED, std::chrono::seconds(2)));
+    REQUIRE(WaitForToneCount(tones, 2));
+    h.Speak();
+    REQUIRE(WaitForState(h.fsm, State::CAPTURING, std::chrono::seconds(2)));
+    engine->PostEvent(EngineEventType::PttRelease);
+    REQUIRE(WaitForState(h.fsm, State::IDLE, std::chrono::seconds(2)));
+
+    engine->Stop();  // joins the restarted worker; Fakes.h read barrier
+    REQUIRE(h.injector.injected.size() == 2);
+    CHECK(h.injector.injected[0] == "hello world");
+    CHECK(h.injector.injected[1] == "hello world");
+    CHECK(h.capture.start_count.load() == 2);
+    CHECK_FALSE(h.capture.capturing.load());
+
+    engine->Stop();  // a repeated Stop() after the restart cycle stays safe
+    CHECK_FALSE(h.capture.capturing.load());
+}
+
+TEST_CASE("quit during capture releases the mic like stop does and stays restartable") {
+    Harness h;
+    auto engine = MakeEngine(h);
+    BarrierTones tones;
+    engine->SetToneFeedback(&tones);
+    engine->Start();
+
+    engine->PostEvent(EngineEventType::PttPress);
+    REQUIRE(WaitForState(h.fsm, State::ARMED, std::chrono::seconds(2)));
+    REQUIRE(WaitForToneCount(tones, 1));
+    h.Speak();
+    REQUIRE(WaitForState(h.fsm, State::CAPTURING, std::chrono::seconds(2)));
+
+    engine->PostEvent(EngineEventType::Quit);
+    // No release ran, so the ONLY capture stop so far is the Quit teardown's
+    // own - pre-fix the mic stayed hot after an in-band quit.
+    REQUIRE(WaitForStopCount(h.capture, 1));
+    CHECK_FALSE(h.capture.capturing.load());
+    // Same as Stop(): Quit does not unwind the FSM mid-session.
+    CHECK(h.fsm.GetCurrentState() == State::CAPTURING);
+
+    // Stop() directly after Quit joins the finished worker (skipping that
+    // join would leave a joinable thread object behind and terminate on
+    // destruction - the pre-fix destructor path).
+    engine->Stop();
+
+    // The documented restart recipe for a warm FSM: a Cancel event returns
+    // it to IDLE (ProcessOne still yields the pending event after Stop()
+    // closed the queue), then the engine restarts cleanly.
+    engine->PostEvent(EngineEventType::Cancel);
+    engine->ProcessOne(0);
+    REQUIRE(h.fsm.GetCurrentState() == State::IDLE);
+
+    engine->Start();
+    engine->PostEvent(EngineEventType::PttPress);
+    REQUIRE(WaitForState(h.fsm, State::ARMED, std::chrono::seconds(2)));
+    REQUIRE(WaitForToneCount(tones, 2));
+    h.Speak();
+    REQUIRE(WaitForState(h.fsm, State::CAPTURING, std::chrono::seconds(2)));
+    engine->PostEvent(EngineEventType::PttRelease);
+    REQUIRE(WaitForState(h.fsm, State::IDLE, std::chrono::seconds(2)));
+    engine->Stop();
+
+    REQUIRE(h.injector.injected.size() == 1);
+    CHECK(h.injector.injected[0] == "hello world");
+    CHECK(h.capture.start_count.load() == 2);
+    CHECK_FALSE(h.capture.capturing.load());
 }
 
 }

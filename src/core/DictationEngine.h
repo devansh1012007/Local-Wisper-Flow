@@ -38,6 +38,18 @@ public:
     DictationEngine(const DictationEngine&) = delete;
     DictationEngine& operator=(const DictationEngine&) = delete;
 
+    // Lifecycle (N-5): Start() spawns the worker loop, Stop() joins it and
+    // releases the capture device. Both shutdown paths converge on the same
+    // stopped state: a Quit event (PostEvent) ends the worker's Run() loop
+    // and the worker itself closes the queue, stops the capture and detaches
+    // the chunk sink, so Start() after Quit - like Start() after Stop() - is
+    // a defined restart (Start() joins the leftover worker, reopens the
+    // queue, re-attaches the sink). Neither Stop() nor Quit resets the FSM:
+    // after a mid-session shutdown a restart needs the FSM back in IDLE
+    // first (a Cancel event does that). Start()/Stop() must be serialized by
+    // the caller and must not be called from engine callbacks or the audio
+    // thread. Run() is the worker loop itself; a caller-driven ProcessOne()
+    // engine never spawns it and treats Quit as an inert event.
     void Start();
     void Stop();
     void Run();
@@ -77,6 +89,11 @@ private:
     void DiscardCapture(const char* reason);
     void ReturnToIdle(const char* status);
     void HandleMicLost();
+    // N-5: the device-side half of an engine shutdown - stop the capture,
+    // then detach the chunk sink, in that order (once the device is stopped
+    // no callback can race the detach). Shared by Stop() and the worker's
+    // Quit teardown in Run().
+    void TeardownCapture();
     void MaybeCommitStreamingSegment();
     std::vector<float> TakeTail();  // requires commit_mutex_ held by the caller
     bool ScoreVadWindows(const float* samples, std::size_t frame_count, bool armed);

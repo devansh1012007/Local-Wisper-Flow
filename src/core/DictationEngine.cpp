@@ -64,6 +64,15 @@ void DictationEngine::Start() {
     if (running_.exchange(true)) {
         return;
     }
+    // N-5: a Quit event ends the worker without anyone joining it (the worker
+    // cannot join itself), so a leftover finished thread object may be
+    // pending here. Join it before the move-assign below - assigning a new
+    // thread onto a joinable one is std::terminate - and so the queue reopen
+    // and sink re-attach happen after the old worker's Quit teardown. After
+    // a plain Stop() the thread is already joined and this is a no-op.
+    if (worker_.joinable()) {
+        worker_.join();
+    }
     // R01-6: a previous Stop() closed the queue; without reopening it here
     // PopFor() would satisfy its predicate on the closed flag alone and the
     // Run() loop would busy-spin.
@@ -75,16 +84,28 @@ void DictationEngine::Start() {
 }
 
 void DictationEngine::Stop() {
-    const bool was_running = running_.exchange(false);
+    running_.store(false);
     queue_.Close();
-    if (was_running && worker_.joinable()) {
+    // N-5: join on joinable, not on "was running" - a Quit event leaves a
+    // finished worker behind (the worker cannot join itself) with running_
+    // already false, and destroying a joinable thread object would call
+    // std::terminate. Once joined the object is no longer joinable, which
+    // keeps repeated Stop() calls idempotent.
+    if (worker_.joinable()) {
         worker_.join();
     }
-    // R06-1: whether or not a worker ever ran, a dying engine must not leave
-    // the capture device hot or keep the chunk sink pointed at itself -
-    // miniaudio would keep calling OnAudioChunk() on a destroyed object
-    // (use-after-free). Best effort and idempotent, so Stop()-dtor-Stop and
-    // destruction while ARMED/CAPTURING are all safe.
+    TeardownCapture();
+}
+
+// N-5: the device-side half of an engine shutdown, shared by Stop() and the
+// worker's Quit teardown in Run(). R06-1: whether or not a worker ever ran,
+// a dying engine must not leave the capture device hot or keep the chunk
+// sink pointed at itself - miniaudio would keep calling OnAudioChunk() on a
+// destroyed object (use-after-free). Best effort and idempotent, so
+// Stop()-dtor-Stop and destruction while ARMED/CAPTURING are all safe. The
+// capture stops before the sink detaches, so once this returns no audio
+// callback can observe the engine.
+void DictationEngine::TeardownCapture() {
     try {
         capture_.Stop();
     } catch (const std::exception& e) {
@@ -99,6 +120,16 @@ void DictationEngine::Run() {
         if (event) {
             HandleEvent(*event);
             if (event->type == EngineEventType::Quit) {
+                // N-5: an in-band Quit is a shutdown like Stop() - leave the
+                // same stopped state (not running, queue closed, capture
+                // stopped, sink detached, in that order so no audio callback
+                // can race the detach) instead of silently dying with
+                // running_ still true, a possibly hot mic and a dead loop.
+                // Joining this thread stays with Start()/Stop(), which also
+                // keeps Start() after Quit a defined restart.
+                running_.store(false);
+                queue_.Close();
+                TeardownCapture();
                 break;
             }
         }
