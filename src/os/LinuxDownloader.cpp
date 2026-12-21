@@ -44,8 +44,10 @@ namespace {
 
 struct FetchContext {
     FILE* file = nullptr;
+    CURL* curl = nullptr;  // R10-6: the easy handle, for Content-Length queries
     std::function<void(const Progress&)> progress;
     std::uint64_t downloaded = 0;
+    std::uint64_t total = 0;  // R10-6: Content-Length once known; 0 = unknown
 };
 
 std::size_t WriteCallback(char* ptr, std::size_t size, std::size_t nmemb, void* userdata) {
@@ -58,6 +60,7 @@ std::size_t WriteCallback(char* ptr, std::size_t size, std::size_t nmemb, void* 
     if (ctx->progress) {
         Progress p;
         p.downloaded_bytes = ctx->downloaded;
+        p.total_bytes = ctx->total;
         ctx->progress(p);
     }
     return bytes;
@@ -65,7 +68,18 @@ std::size_t WriteCallback(char* ptr, std::size_t size, std::size_t nmemb, void* 
 
 int ProgressCallback(void* userdata, curl_off_t, curl_off_t, curl_off_t, curl_off_t) {
     // Cancellation is not part of the v1 surface; keep the transfer moving.
-    (void)userdata;
+    // R10-6: this is where the transfer size is learned. The xferinfo totals
+    // are 0 for every transfer whose size is unknown (chunked), so ask the
+    // easy handle for the header's Content-Length; anything positive is
+    // cached in ctx->total and surfaced by WriteCallback's progress reports.
+    FetchContext* ctx = static_cast<FetchContext*>(userdata);
+    double content_length = -1.0;
+    if (ctx->curl != nullptr &&
+        ::curl_easy_getinfo(ctx->curl, CURLINFO_CONTENT_LENGTH_DOWNLOAD,
+                            &content_length) == CURLE_OK &&
+        content_length > 0.0) {
+        ctx->total = static_cast<std::uint64_t>(content_length);
+    }
     return 0;
 }
 
@@ -111,13 +125,22 @@ Result Fetch(const std::string& url, const std::string& dest_path,
     ::curl_easy_setopt(curl, CURLOPT_WRITEDATA, &ctx);
     ::curl_easy_setopt(curl, CURLOPT_NOPROGRESS, 0L);
     ::curl_easy_setopt(curl, CURLOPT_XFERINFOFUNCTION, ProgressCallback);
+    ::curl_easy_setopt(curl, CURLOPT_XFERINFODATA, &ctx);
     ::curl_easy_setopt(curl, CURLOPT_FOLLOWLOCATION, 1L);
+    // R10-1: a stalled server must not hang `model install` forever. The
+    // connect phase gets a hard cap, and a transfer that keeps delivering
+    // less than 1 KiB/s for 30 s aborts (CURLE_OPERATION_TIMEDOUT) into the
+    // existing failure path - partial .part removed, honest error.
+    ::curl_easy_setopt(curl, CURLOPT_CONNECTTIMEOUT, 10L);
+    ::curl_easy_setopt(curl, CURLOPT_LOW_SPEED_LIMIT, 1024L);
+    ::curl_easy_setopt(curl, CURLOPT_LOW_SPEED_TIME, 30L);
     // Pinned TLS expectations: no downgrade, no silent retries, no
     // credentials - a plain anonymous HTTPS GET of a public model file.
     ::curl_easy_setopt(curl, CURLOPT_PROTOCOLS_STR, "https");
     ::curl_easy_setopt(curl, CURLOPT_REDIR_PROTOCOLS_STR, "https");
     ::curl_easy_setopt(curl, CURLOPT_USERAGENT, "local-wisper-flow");
     ::curl_easy_setopt(curl, CURLOPT_FAILONERROR, 1L);
+    ctx.curl = curl;  // R10-6: ProgressCallback reads Content-Length from it
     const CURLcode code = ::curl_easy_perform(curl);
     char error_buffer[CURL_ERROR_SIZE] = {};
     (void)error_buffer;

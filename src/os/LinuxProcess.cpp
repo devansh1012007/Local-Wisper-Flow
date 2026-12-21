@@ -12,6 +12,7 @@
 #include <cstdlib>
 #include <cstring>
 #include <filesystem>
+#include <mutex>
 #include <thread>
 
 namespace lwf::process {
@@ -34,6 +35,25 @@ void ClosePipes(Pipes& pipes) {
     CloseEnd(pipes.in[1]);
     CloseEnd(pipes.out[0]);
     CloseEnd(pipes.out[1]);
+}
+
+// R13-3: both ends must be close-on-exec from birth. A plain pipe() leaves a
+// window in which a fork() from another thread's Run() - the notifier
+// worker, the engine injector, the restore thread - inherits this run's
+// pipe fds and leaks them into wl-copy/notify-send children (they then stay
+// open for the child's whole lifetime). pipe2(..., O_CLOEXEC) closes that
+// window; the fallback sets FD_CLOEXEC by hand where pipe2 is unavailable.
+bool CreatePipe(int fds[2]) {
+#if defined(__GLIBC__)
+    return ::pipe2(fds, O_CLOEXEC) == 0;
+#else
+    if (::pipe(fds) != 0) {
+        return false;
+    }
+    ::fcntl(fds[0], F_SETFD, FD_CLOEXEC);
+    ::fcntl(fds[1], F_SETFD, FD_CLOEXEC);
+    return true;
+#endif
 }
 
 void SetNonBlocking(int fd) {
@@ -159,33 +179,56 @@ namespace {
 // every completing child - every notify-send toast, every wl-copy/xclip
 // clipboard write - reports failure. Hold a reaping disposition over Run's
 // own fork+wait window and restore the host's choice afterwards.
+//
+// R28-2 (audit R13-4): the disposition is PROCESS-WIDE and Run() is called
+// concurrently from three threads (notifier worker, engine injector,
+// restore thread). Per-Run install/restore raced: one thread's destructor
+// restored SIG_IGN while another's child was still in flight, its waitpid
+// returned ECHILD and the run reported a spurious "waitpid failed". The
+// install/restore pair is now serialized by a process-wide mutex and
+// refcounted: only the FIRST concurrent Run swaps the disposition in, and
+// only the LAST one out restores it. Children are always reaped inside the
+// guard's lifetime (every Run path waits before returning), so no child is
+// ever exposed to a foreign disposition.
+std::mutex& SigchldMutex() {
+    static std::mutex mutex;
+    return mutex;
+}
+int sigchld_reaping_refs = 0;        // guarded by SigchldMutex()
+bool sigchld_saved_valid = false;    // saved disposition valid while refs > 0
+struct sigaction sigchld_saved{};    // the host's disposition to restore
+
 class SigchldReapingGuard {
 public:
     SigchldReapingGuard() {
-        struct sigaction current{};
-        if (::sigaction(SIGCHLD, nullptr, &current) == 0 &&
-            (current.sa_handler == SIG_IGN ||
-             (current.sa_flags & SA_NOCLDWAIT) != 0)) {
-            struct sigaction reaping{};
-            reaping.sa_handler = SIG_DFL;
-            ::sigemptyset(&reaping.sa_mask);
-            if (::sigaction(SIGCHLD, &reaping, nullptr) == 0) {
-                restore_ = current;
-                active_ = true;
+        std::lock_guard<std::mutex> lock(SigchldMutex());
+        if (sigchld_reaping_refs == 0) {
+            struct sigaction current{};
+            if (::sigaction(SIGCHLD, nullptr, &current) == 0 &&
+                (current.sa_handler == SIG_IGN ||
+                 (current.sa_flags & SA_NOCLDWAIT) != 0)) {
+                struct sigaction reaping{};
+                reaping.sa_handler = SIG_DFL;
+                ::sigemptyset(&reaping.sa_mask);
+                if (::sigaction(SIGCHLD, &reaping, nullptr) == 0) {
+                    sigchld_saved = current;
+                    sigchld_saved_valid = true;
+                }
+            } else {
+                sigchld_saved_valid = false;  // nothing to hold/restore
             }
         }
+        ++sigchld_reaping_refs;
     }
     ~SigchldReapingGuard() {
-        if (active_) {
-            ::sigaction(SIGCHLD, &restore_, nullptr);
+        std::lock_guard<std::mutex> lock(SigchldMutex());
+        if (--sigchld_reaping_refs == 0 && sigchld_saved_valid) {
+            ::sigaction(SIGCHLD, &sigchld_saved, nullptr);
+            sigchld_saved_valid = false;
         }
     }
     SigchldReapingGuard(const SigchldReapingGuard&) = delete;
     SigchldReapingGuard& operator=(const SigchldReapingGuard&) = delete;
-
-private:
-    struct sigaction restore_{};
-    bool active_ = false;
 };
 
 }  // namespace
@@ -200,11 +243,11 @@ RunResult Run(const Command& command, const std::string& stdin_data, int timeout
     SigchldReapingGuard sigchld_guard;
 
     Pipes pipes;
-    if (::pipe(pipes.in) != 0) {
+    if (!CreatePipe(pipes.in)) {
         result.error = "pipe failed";
         return result;
     }
-    if (::pipe(pipes.out) != 0) {
+    if (!CreatePipe(pipes.out)) {
         ClosePipes(pipes);
         result.error = "pipe failed";
         return result;
@@ -265,10 +308,13 @@ RunResult Run(const Command& command, const std::string& stdin_data, int timeout
         if (!delivered.error.empty()) {
             // The tool never accepted its input: the run failed whatever the
             // child's exit status says. Kill and reap it so no process leaks,
-            // then report the transport failure with the byte count.
+            // then report the transport failure with the byte count. R10-4:
+            // the blocking wait can be interrupted (e.g. by SIGHUP); retry
+            // instead of leaving a zombie behind.
             ::kill(pid, SIGKILL);
             int kill_status = 0;
-            ::waitpid(pid, &kill_status, 0);
+            while (::waitpid(pid, &kill_status, 0) < 0 && errno == EINTR) {
+            }
             DrainPipe(pipes.out[0], result.output);
             result.timed_out = delivered.timed_out;
             result.error = "stdin write failed after " +
@@ -299,8 +345,11 @@ RunResult Run(const Command& command, const std::string& stdin_data, int timeout
         }
         if (timeout_ms > 0 && std::chrono::steady_clock::now() >= deadline) {
             ::kill(pid, SIGKILL);
+            // R10-4: the blocking wait can be interrupted (e.g. by SIGHUP);
+            // retry instead of leaving a zombie behind.
             int kill_status = 0;
-            ::waitpid(pid, &kill_status, 0);
+            while (::waitpid(pid, &kill_status, 0) < 0 && errno == EINTR) {
+            }
             result.timed_out = true;
             result.error = "timed out";
             DrainPipe(pipes.out[0], result.output);
