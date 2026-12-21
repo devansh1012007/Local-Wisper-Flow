@@ -394,7 +394,10 @@ void TuiApp::DrawEditor() {
     mvprintw(5, 2, "Value:  %s_", model_.editor_draft().c_str());
     mvprintw(7, 2, "Enter commits, Esc cancels");
     curs_set(1);
+    // D-1: the editor layout is fixed rows - both getmaxyx outputs are
+    // intentionally unused (same suppression as the other panes).
     (void)width;
+    (void)height;
 }
 
 void TuiApp::DrawOverlay() {
