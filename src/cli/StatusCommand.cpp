@@ -1,5 +1,7 @@
 #include "cli/StatusCommand.h"
 
+#include "core/MessageCatalog.h"
+
 namespace lwf::cli {
 
 std::vector<std::string> FormatStatus(const StatusSnapshot& s) {
@@ -31,8 +33,52 @@ std::vector<std::string> FormatStatus(const StatusSnapshot& s) {
             lines.push_back("          " + kv.first + " x" + std::to_string(kv.second));
         }
     }
-    lines.push_back("config:   " + s.config_path);
+    // U3 (2026-12-21 review): a quarantined config must not read as healthy.
+    // The load already renamed the file; the honest line names both facts.
+    // A lingering .bad from an earlier run gets the same honesty.
+    std::string config_note;
+    if (s.config_quarantined) {
+        config_note = " (corrupt - quarantined to config.json.bad, using defaults)";
+    } else if (s.config_bad_lingers) {
+        config_note = " (no config - the corrupt one was quarantined to "
+                      "config.json.bad)";
+    }
+    lines.push_back("config:   " + s.config_path + config_note);
     lines.push_back("data:     " + s.data_dir);
+
+    // U7 (2026-12-21 review): decode the E-codes this screen printed, once
+    // per code, straight from the message catalog - a code with no lookup
+    // path is noise. Only the codes status itself can surface (E-01 engine,
+    // E-02/E-03 model state) are collected, so the screen stays one page.
+    {
+        std::vector<std::string> codes;
+        if (!s.build_has_engine) {
+            codes.push_back("E-01");
+        }
+        for (const char* id : {"E-02", "E-03"}) {
+            if (s.model_state.find(id) != std::string::npos) {
+                codes.push_back(id);
+            }
+        }
+        for (const std::string& code : codes) {
+            const std::string decoded = lwf::catalog::DecodeLine(code);
+            if (!decoded.empty()) {
+                lines.push_back("          " + decoded);
+            }
+        }
+    }
+
+    // U4 (2026-12-21 review): a cold start (daemon down, model missing, no
+    // engine) used to list the problems with no pointer to what to do next.
+    // One conditional footer names the guided path and the fix-command
+    // surface; status stays informational (exit 0).
+    const bool model_missing = s.model_state.find("missing") != std::string::npos;
+    const bool problems = s.daemon_pid <= 0 || model_missing || !s.build_has_engine ||
+                          s.config_quarantined || s.config_bad_lingers;
+    if (problems) {
+        lines.push_back("next:     local-wisper-flow setup (guided first run); "
+                        "doctor prints exact fix commands");
+    }
     return lines;
 }
 
@@ -48,6 +94,26 @@ std::string RedactLine(std::string line, const std::vector<std::string>& phrases
         }
     }
     return line;
+}
+
+std::vector<std::string> RedactionPhrasesFromHistory(const HistoryStore& history,
+                                                    std::size_t limit) {
+    // FR-14: the phrases come from history (last `limit` entries, text and
+    // raw). Pure over the store - ReportMain passes a READ-ONLY
+    // (enabled=false) HistoryStore, so this gathering can never compact,
+    // erase or rewrite history.jsonl (the P0 was exactly that).
+    std::vector<std::string> phrases;
+    const std::vector<HistoryEntry> entries = history.Search("", limit);
+    phrases.reserve(entries.size() * 2);
+    for (const HistoryEntry& entry : entries) {
+        if (!entry.text.empty()) {
+            phrases.push_back(entry.text);
+        }
+        if (!entry.raw.empty()) {
+            phrases.push_back(entry.raw);
+        }
+    }
+    return phrases;
 }
 
 std::string RenderReport(const ReportModel& model) {
@@ -86,6 +152,35 @@ std::string RenderReport(const ReportModel& model) {
         out += "  (log empty)\n";
     }
     return out;
+}
+
+ReportArgs ParseReportArgs(const std::vector<std::string>& args) {
+    ReportArgs parsed;
+    const std::string usage = "usage: local-wisper-flow report [--out FILE]";
+    for (std::size_t i = 0; i < args.size(); ++i) {
+        if (args[i] == "--out") {
+            if (i + 1 >= args.size()) {
+                // R16-3: a trailing --out has no value; say so instead of
+                // silently writing the default path.
+                parsed.error = usage;
+                return parsed;
+            }
+            ++i;
+            parsed.out_path = args[i];
+        } else if (args[i].rfind("--out=", 0) == 0) {
+            // W08-3: the common --key=value spelling used to be silently
+            // ignored and the report landed on the default path.
+            parsed.out_path = args[i].substr(6);
+            if (parsed.out_path.empty()) {
+                parsed.error = usage;
+                return parsed;
+            }
+        } else {
+            parsed.error = "unknown argument: " + args[i] + "\n" + usage;
+            return parsed;
+        }
+    }
+    return parsed;
 }
 
 }  // namespace lwf::cli

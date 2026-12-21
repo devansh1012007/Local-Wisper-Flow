@@ -125,4 +125,12 @@ std::string FormatForNotification(ErrorCode code) {
     return std::string(entry->message) + " Next: " + entry->next_step;
 }
 
+std::string DecodeLine(const std::string& id) {
+    const std::optional<Entry> entry = Find(id);
+    if (!entry.has_value()) {
+        return std::string();
+    }
+    return std::string(entry->id) + ": " + entry->message + " Next: " + entry->next_step;
+}
+
 }  // namespace lwf::catalog

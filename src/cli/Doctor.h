@@ -18,6 +18,11 @@ struct CheckResult {
     std::string name;        // "speech model"
     bool ok = false;
     bool required = false;   // gates the exit code
+    // U6 (2026-12-21 review): a row that reports a STATE, not a check
+    // (session, systemd manager, daemon). Informational rows render as
+    // " [info]" and never count as red - a dead daemon printed green
+    // "[ok]" before, exactly the wrong signal.
+    bool informational = false;
     std::string detail;      // "present, sha256 verified (148 MB)"
     std::string fix;         // one exact fix command, empty when ok
     std::string catalog_id;  // "E-02" when a catalog row backs this state
@@ -39,6 +44,12 @@ struct DoctorInputs {
     std::string config_path;
     bool config_ok = false;            // parsed without corruption
     bool config_exists = false;
+    // U3 (2026-12-21 review): a .bad from an EARLIER run's quarantine (the
+    // corrupt config.json renamed aside). With no config.json beside it the
+    // load silently falls back to defaults - the row must still tell the
+    // user their settings sit in the .bad file instead of reading as a
+    // fresh install.
+    bool config_bad_exists = false;
     std::string clipboard_tool;        // "xclip" / "wl-paste" / ""
     bool toasts_available = false;
     bool systemd_user = false;         // user manager reachable
@@ -49,6 +60,15 @@ struct DoctorInputs {
     std::string data_dir_mode;        // "" when the dir does not exist
     std::string config_mode;           // "" when the file does not exist
     bool sound_cards_present = false; // /proc/asound/cards lists hardware
+    // U10 (2026-12-21 review, cheap rows): $TERM ("" when unset) for the
+    // settings-TUI cold-open row.
+    std::string term;
+    // U10 (2026-12-21 review): the autostart enabled-state from
+    // `systemctl --user is-enabled` ("enabled" / "disabled"), "" when not
+    // gathered (the report deliberately skips the probe to stay fast) or
+    // not determinable. Lets the doctor rows report drift: a unit that is
+    // present but disabled, or enabled while the daemon is dead.
+    std::string autostart_state;
 };
 
 // The diagnosis (pure). Order is the printed order.
@@ -57,9 +77,12 @@ std::vector<CheckResult> Diagnose(const DoctorInputs& in);
 // True iff every required check passed - the exit code contract (FR-13).
 bool AllRequiredPass(const std::vector<CheckResult>& results);
 
-// One line per check: " [ok]/[FAIL] name: detail" plus, when failing, the
-// fix line ("   fix: ...") and the catalog id. Advisory rows are marked
-// "(optional)". Pure - pinned by tests.
+// One line per check: " [ok]/[FAIL]/[warn]/[info] name: detail". A failing
+// required row is [FAIL] and gates the exit code; a failing advisory row is
+// [warn] and marked "(optional)"; a state row (session, systemd manager,
+// daemon) is [info]. When a failing row has a fix it gets a "fix:" line,
+// suffixed with the decoded catalog message when the row carries an E-code
+// (U6/U7, 2026-12-21 review). Pure - pinned by tests.
 std::vector<std::string> FormatChecks(const std::vector<CheckResult>& results);
 
 // Collects the real inputs (config, session, models.json pin, hashes) and

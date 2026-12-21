@@ -25,7 +25,17 @@ HistoryStore::HistoryStore(std::string path, bool enabled, bool keep_raw, int ma
       max_age_days_(max_age_days) {
     std::lock_guard<std::mutex> lock(mutex_);
     LoadAllLocked();
-    CompactLocked(NowSeconds());
+    // P0 (2026-12-21 review): a disabled store is READ-ONLY. The ctor used
+    // to compact unconditionally, so a read-only consumer (the `report`
+    // command) constructed with max_entries=0/max_age_days=0, the compaction
+    // erased every entry and rewrote history.jsonl empty on disk - and the
+    // emptied in-memory list also killed the FR-14 redaction phrase
+    // collection. Compaction is a writer's job: only an enabled store (the
+    // daemon, which can Append) compacts at startup. Both app construction
+    // sites (src/main.cpp daemon + Windows) pass config-driven enabled.
+    if (enabled_) {
+        CompactLocked(NowSeconds());
+    }
 }
 
 void HistoryStore::SetEnabled(bool enabled) {
@@ -74,13 +84,22 @@ void HistoryStore::LoadAllLocked() {
 }
 
 void HistoryStore::CompactLocked(std::int64_t now_seconds) {
-    const std::int64_t cutoff = now_seconds - static_cast<std::int64_t>(max_age_days_) * 86400;
-    entries_.erase(std::remove_if(entries_.begin(), entries_.end(),
-                                  [cutoff](const HistoryEntry& entry) {
-                                      return entry.timestamp < cutoff;
-                                  }),
-                   entries_.end());
-    if (static_cast<int>(entries_.size()) > max_entries_) {
+    // P0 (2026-12-21 review), defense in depth: degenerate retention
+    // arguments mean "unlimited", never "wipe everything". A zero or
+    // negative max_age_days_ skips the age erase entirely (the old code
+    // computed cutoff = now - 0 and erased every entry as "expired");
+    // a zero or negative max_entries_ skips the count cap (the old code
+    // kept max_entries_=0 entries, i.e. none).
+    if (max_age_days_ > 0) {
+        const std::int64_t cutoff =
+            now_seconds - static_cast<std::int64_t>(max_age_days_) * 86400;
+        entries_.erase(std::remove_if(entries_.begin(), entries_.end(),
+                                      [cutoff](const HistoryEntry& entry) {
+                                          return entry.timestamp < cutoff;
+                                      }),
+                       entries_.end());
+    }
+    if (max_entries_ > 0 && static_cast<int>(entries_.size()) > max_entries_) {
         const std::size_t keep = static_cast<std::size_t>(max_entries_);
         entries_.erase(entries_.begin(), entries_.end() - keep);
     }

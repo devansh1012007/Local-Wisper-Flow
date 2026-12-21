@@ -7,6 +7,18 @@
 // reachable (containers, non-systemd sessions) every command degrades with
 // an explicit message instead of pretending - the unit file is still
 // written so it activates with the next graphical session.
+//
+// Exit-code contract (the dispatcher maps Kind to the process exit code:
+// Ok -> 0, Error -> 1, NotSupported -> 0 as of the 2026-12-21 review):
+// - enable succeeded (started now or not): Ok / exit 0. A failed --now is
+//   reported inside the Ok detail ("could not start now - it starts with
+//   your next graphical session"): enabling was the user's ask.
+// - enabling failed: Error / exit 1, detail prefixed with the failing
+//   command.
+// - systemctl missing / user manager unreachable: NotSupported - the unit
+//   file was written and will activate with the next graphical session;
+//   see fixes/FA.md for the dispatcher-side change that maps this to a
+//   distinct nonzero exit code.
 
 #include <string>
 #include <sys/stat.h>
@@ -73,6 +85,13 @@ Result Status(const std::string& systemctl = "systemctl");
 // probe the real packaged-unit paths).
 Result Disable(const std::string& systemctl, bool system_unit_installed);
 Result Status(const std::string& systemctl, bool system_unit_installed);
+
+// U10 (2026-12-21 review): tri-state `systemctl --user is-enabled` probe for
+// doctor's drift rows (unit present but disabled / enabled but daemon
+// dead). Unknown = no unit anywhere, systemctl missing or the probe could
+// not run - callers keep their existing wording for that case.
+enum class EnabledState { Enabled, Disabled, Unknown };
+EnabledState ProbeEnabled(const std::string& systemctl = "systemctl");
 
 // File-level state (no systemd needed): the doctor/status surfaces report
 // the unit file's presence even when the manager is unreachable.

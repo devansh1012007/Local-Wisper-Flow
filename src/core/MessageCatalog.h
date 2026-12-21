@@ -40,4 +40,11 @@ std::optional<Entry> For(ErrorCode code);
 // failure bodies) so every surface shows the same text for the same state.
 std::string FormatForNotification(ErrorCode code);
 
+// One-line decode of a stable ID for CLI surfaces (status/footer lines):
+// "E-02: No speech model yet. Dictation is unavailable. Next: local-wisper-flow
+// setup or model install". Empty string for unknown ids, so callers can
+// append blindly. The id is re-stated so the line makes sense without the
+// row that carried it.
+std::string DecodeLine(const std::string& id);
+
 }  // namespace lwf::catalog

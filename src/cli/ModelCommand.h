@@ -49,6 +49,38 @@ std::string HostFor(const std::string& catalog_path, const std::string& name);
 // never a catalog read.
 std::string HostOfUrl(const std::string& url);
 
+// Parsed `model install` arguments (W08-4, 2026-12-21 review): the model
+// NAME is positional, --yes is a flag, and both orders must work (the
+// dispatcher used to take argv[3] as the name, so `model install --yes NAME`
+// arrived as name="--yes" and died as "unknown model: --yes"). Pure -
+// pinned by tests; the dispatcher passes argv[3..] here.
+struct ParsedInstall {
+    std::string name;        // "" = missing -> error
+    bool assume_yes = false;
+    std::string error;       // non-empty = print it and exit 2
+};
+inline ParsedInstall ParseInstallArgs(const std::vector<std::string>& args) {
+    ParsedInstall parsed;
+    const std::string usage = "usage: local-wisper-flow model install [--yes] NAME";
+    for (const std::string& arg : args) {
+        if (arg == "--yes") {
+            parsed.assume_yes = true;
+        } else if (arg.rfind("--", 0) == 0) {
+            parsed.error = "unknown flag: " + arg + "\n" + usage;
+            return parsed;
+        } else if (parsed.name.empty()) {
+            parsed.name = arg;
+        } else {
+            parsed.error = "unexpected argument: " + arg + "\n" + usage;
+            return parsed;
+        }
+    }
+    if (parsed.name.empty()) {
+        parsed.error = usage;
+    }
+    return parsed;
+}
+
 // CLI entry points. InstallMain(name, assume_yes): consent prompt names the
 // host and size, then downloads + verifies into <data>/models and points
 // config.whisper_model_path at it. InstallRow(row, ...) is the same flow for

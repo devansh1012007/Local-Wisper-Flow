@@ -364,6 +364,11 @@ if(CMAKE_SYSTEM_NAME STREQUAL "Linux")
         tests/test_doctor.cpp
         tests/test_statsstore.cpp
         tests/test_status_report.cpp
+        # FA (post-fix review 2026-12-21): the P0 regression pin - a
+        # read-only HistoryStore construction must leave history.jsonl
+        # untouched - plus the report redaction wiring and the CLI fixes
+        # (U2-U10, W08-3/W08-4 helpers).
+        tests/test_report_redaction.cpp
         tests/test_cli_autostart.cpp
         tests/test_model_command.cpp
         tests/test_setup_flow.cpp

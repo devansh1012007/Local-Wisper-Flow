@@ -1,5 +1,7 @@
 #include "cli/Doctor.h"
 
+#include "core/MessageCatalog.h"
+
 #include <cstdio>
 
 namespace lwf::cli {
@@ -34,6 +36,7 @@ std::vector<CheckResult> Diagnose(const DoctorInputs& in) {
     {
         CheckResult row;
         row.name = "session";
+        row.informational = true;
         row.ok = true;
         row.detail = lwf::linuxplatform::ToString(in.session);
         add(row);
@@ -252,13 +255,34 @@ std::vector<CheckResult> Diagnose(const DoctorInputs& in) {
         row.name = "config";
         row.required = true;
         row.ok = in.config_ok;
-        if (in.config_ok) {
-            row.detail = in.config_exists ? "loaded (" + in.config_path + ")"
-                                          : "defaults (no config yet)";
-        } else {
-            row.detail = "corrupt - defaults were loaded";
-            row.fix = "edit " + in.config_path + " (or delete it to regenerate)";
+        if (!in.config_ok) {
+            // U3 (2026-12-21 review): the load itself quarantined the file - a
+            // corrupt config.json is renamed to config.json.bad and defaults
+            // (or the last .bak) are used. The old fix pointed at a file that
+            // no longer exists; name the quarantine and the recovery.
+            row.detail = "corrupt - quarantined to " + in.config_path + ".bad " +
+                         "(defaults or the last backup loaded)";
+            row.fix = "fix the JSON in the .bad file and rename it back (mv '" +
+                      in.config_path + ".bad' '" + in.config_path + "'), or delete " +
+                      "it to start from defaults";
             row.catalog_id = "E-14";
+        } else if (in.config_exists) {
+            row.detail = "loaded (" + in.config_path + ")";
+        } else if (in.config_bad_exists) {
+            // U3: an earlier run quarantined the corrupt config; this run
+            // loads defaults without a word unless the row speaks up. Not ok:
+            // the user's settings were silently discarded and the row's fix
+            // line only prints on a failing row.
+            row.ok = false;
+            row.detail = "defaults (no config.json - the corrupt one was "
+                         "quarantined to " +
+                         in.config_path + ".bad)";
+            row.fix = "fix the JSON in the .bad file and rename it back (mv '" +
+                      in.config_path + ".bad' '" + in.config_path + "'), or delete " +
+                      "it to start from defaults";
+            row.catalog_id = "E-14";
+        } else {
+            row.detail = "defaults (no config yet)";
         }
         add(row);
     }
@@ -267,11 +291,25 @@ std::vector<CheckResult> Diagnose(const DoctorInputs& in) {
     {
         CheckResult row;
         row.name = "systemd user manager";
+        row.informational = true;
         row.ok = true;
         if (in.systemd_user) {
-            row.detail = std::string("reachable; autostart ") +
-                         (in.autostart_unit_exists ? "unit present" : "not configured") +
-                         " (local-wisper-flow autostart status)";
+            // U10 (2026-12-21 review): surface the enabled-state drift when
+            // it is known - "unit present but disabled" used to read as
+            // fine. "" (not gathered / not determinable) keeps the previous
+            // honest wording.
+            std::string state;
+            if (!in.autostart_unit_exists) {
+                state = "autostart not configured";
+            } else if (in.autostart_state == "enabled") {
+                state = "autostart enabled";
+            } else if (in.autostart_state == "disabled") {
+                state = "autostart unit present but not enabled (run: "
+                        "local-wisper-flow autostart enable)";
+            } else {
+                state = "autostart unit present";
+            }
+            row.detail = "reachable; " + state + " (local-wisper-flow autostart status)";
         } else {
             row.detail = "not reachable in this session (autostart unit " +
                          std::string(in.autostart_unit_exists ? "present" : "not configured") +
@@ -284,11 +322,44 @@ std::vector<CheckResult> Diagnose(const DoctorInputs& in) {
     {
         CheckResult row;
         row.name = "daemon";
+        // U6 (2026-12-21 review): "not running" used to render as a green
+        // [ok] - a dead daemon is the most common real-world failure, so
+        // the row is a neutral [info] with the start command, plus the
+        // drift hint when the unit exists (U10).
+        row.informational = true;
         row.ok = true;
         if (in.daemon_pid > 0) {
             row.detail = "running (pid " + std::to_string(in.daemon_pid) + ")";
+        } else if (in.autostart_unit_exists && in.autostart_state == "enabled") {
+            row.detail = "not running - autostart is enabled, so it starts with the "
+                         "next graphical session (or run: local-wisper-flow --daemon)";
+        } else if (in.autostart_unit_exists && in.autostart_state == "disabled") {
+            row.detail = "not running (start: local-wisper-flow --daemon; the "
+                         "autostart unit is present but not enabled)";
         } else {
-            row.detail = "not running (local-wisper-flow --daemon)";
+            row.detail = "not running (start: local-wisper-flow --daemon)";
+        }
+        add(row);
+    }
+
+    // Terminal (TERM) - U10 (2026-12-21 review, cheap row): the settings
+    // TUI dies inside ncurses with a terse "Error opening terminal" when
+    // $TERM is unset or unusable. Advisory: the daemon and the whole CLI
+    // work fine without a terminal.
+    {
+        CheckResult row;
+        row.name = "terminal (TERM)";
+        row.required = false;
+        row.ok = !in.term.empty() && in.term != "dumb" && in.term != "unknown";
+        if (in.term.empty()) {
+            row.detail = "TERM is not set - the settings TUI needs a terminal";
+            row.fix = "run from a real terminal (or set TERM=xterm-256color)";
+        } else if (in.term == "dumb" || in.term == "unknown") {
+            row.detail = "TERM=" + in.term + " has no cursor control - the settings "
+                                                "TUI cannot render";
+            row.fix = "set TERM=xterm-256color (or run from a real terminal)";
+        } else {
+            row.detail = "TERM=" + in.term + " (usable by the settings TUI)";
         }
         add(row);
     }
@@ -308,14 +379,37 @@ bool AllRequiredPass(const std::vector<CheckResult>& results) {
 std::vector<std::string> FormatChecks(const std::vector<CheckResult>& results) {
     std::vector<std::string> lines;
     for (const CheckResult& row : results) {
-        std::string line =
-            std::string(row.ok ? " [ok]   " : " [FAIL] ") + row.name + ": " + row.detail;
-        if (!row.required) {
+        // U6 (2026-12-21 review): "[FAIL] ... (optional)" read as a
+        // contradiction. A failing REQUIRED row is [FAIL]; a failing
+        // advisory row is [warn]; a state row is [info] and never red.
+        std::string line;
+        if (row.informational) {
+            line = " [info] ";
+        } else if (row.ok) {
+            line = " [ok]   ";
+        } else if (row.required) {
+            line = " [FAIL] ";
+        } else {
+            line = " [warn] ";
+        }
+        line += row.name + ": " + row.detail;
+        if (!row.required && !row.informational) {
             line += " (optional)";
         }
         lines.push_back(line);
         if (!row.ok && !row.fix.empty()) {
-            lines.push_back("        fix: " + row.fix);
+            std::string fix_line = "        fix: " + row.fix;
+            // U7 (2026-12-21 review): decode the E-code on the fix line -
+            // the catalog already holds the human text, the fix line
+            // already IS the next step.
+            if (!row.catalog_id.empty()) {
+                const auto entry = lwf::catalog::Find(row.catalog_id);
+                if (entry.has_value()) {
+                    fix_line += " [" + std::string(row.catalog_id) + ": " +
+                                std::string(entry->message) + "]";
+                }
+            }
+            lines.push_back(fix_line);
         }
     }
     return lines;

@@ -25,9 +25,11 @@
 #include "ui/tui/SettingsMenuModel.h"
 
 #include <algorithm>
+#include <cctype>
 #include <chrono>
 #include <cmath>
 #include <cstdio>
+#include <cstdlib>
 #include <filesystem>
 #include <fstream>
 #include <iostream>
@@ -154,12 +156,29 @@ std::optional<std::string> ReadLine() {
     return line;
 }
 
-}  // namespace
+// U9 (2026-12-21 review): interactive answers are compared trimmed and
+// lowercased - "YES ", "Yes" and "yes" are one intent, not three (the
+// prompts used to parse "YES" as a no).
+std::string NormalizeAnswer(const std::string& answer) {
+    std::string normalized;
+    normalized.reserve(answer.size());
+    for (const char c : answer) {
+        if (std::isspace(static_cast<unsigned char>(c)) != 0) {
+            continue;
+        }
+        normalized += static_cast<char>(std::tolower(static_cast<unsigned char>(c)));
+    }
+    return normalized;
+}
 
-int DoctorMain() {
-    const std::string data_dir = GetDataDir();
-    const std::string config_path = ConfigPathWithSeeding(data_dir);
-
+// U2/U3 (2026-12-21 review): the DoctorInputs block DoctorMain and ReportMain
+// share - session, caps, build flags, config load state, permission modes,
+// autostart unit presence. The report's private copy forgot the mode inputs,
+// so EVERY report carried a false required "[FAIL] data dir <missing>" row
+// with a bogus chmod fix; one helper keeps the two surfaces from drifting
+// again.
+DoctorInputs GatherDoctorInputs(const std::string& data_dir,
+                                 const std::string& config_path) {
     DoctorInputs in;
     in.session = lwf::linuxplatform::DetectSession();
     in.caps = lwf::linuxplatform::ProbeCapabilities();
@@ -169,12 +188,39 @@ int DoctorMain() {
 #endif
     in.data_dir = data_dir;
     in.config_path = config_path;
-    in.config_exists = std::filesystem::is_regular_file(config_path);
     {
         ConfigManager config(config_path);
-        in.config_ok = !config.Store().CorruptOnLastLoad();
         in.model_path = ResolveModelPath(config.WhisperModelPath());
+        in.config_ok = !config.Store().CorruptOnLastLoad();
     }
+    // U3: stat AFTER the load - a corrupt config.json is quarantined to
+    // config.json.bad by that very load, so exists/mode describe what is on
+    // disk NOW (the old before/after split made the perms row dangle with
+    // "config " and recommend chmod on a renamed file).
+    in.config_exists = std::filesystem::is_regular_file(config_path);
+    in.config_mode = ModeString(config_path);
+    in.data_dir_mode = ModeString(data_dir);
+    // U3: a .bad with no config.json beside it means an earlier run
+    // quarantined the user's settings - the load silently falls back to
+    // defaults and the surfaces must say so instead of reading as a fresh
+    // install.
+    in.config_bad_exists = !in.config_exists &&
+                           std::filesystem::is_regular_file(config_path + ".bad");
+    // File-level autostart state (R14-2): the .deb's system-wide unit counts
+    // as "unit present". No systemctl probe here - the report stays fast and
+    // doctor adds the probe-driven state itself.
+    in.autostart_unit_exists =
+        autostart::UnitFileExists() || autostart::SystemUnitInstalled();
+    return in;
+}
+
+}  // namespace
+
+int DoctorMain() {
+    const std::string data_dir = GetDataDir();
+    const std::string config_path = ConfigPathWithSeeding(data_dir);
+
+    DoctorInputs in = GatherDoctorInputs(data_dir, config_path);
     in.model_exists = std::filesystem::is_regular_file(in.model_path);
     if (in.model_exists) {
         std::error_code ec;
@@ -196,16 +242,25 @@ int DoctorMain() {
         LinuxTextInjector::DetectSession());
     in.toasts_available = in.caps.toasts;
     in.systemd_user = autostart::SystemdUserReachable();
-    // R14-2: the .deb ships the unit system-wide (/usr/lib/systemd/user) and
-    // enables it there without ever writing the user-level unit file, so a
-    // user-file-only check reports "not configured" on exactly the installs
-    // where autostart IS on. Both file-level states count as "unit present".
-    in.autostart_unit_exists =
-        autostart::UnitFileExists() || autostart::SystemUnitInstalled();
     in.daemon_pid = lwf::linuxplatform::ReadDaemonPid();
-    in.data_dir_mode = ModeString(data_dir);
-    in.config_mode = ModeString(config_path);
     in.sound_cards_present = SoundCardsPresent();
+    // U10 (2026-12-21 review, cheap rows): the TERM the settings TUI would
+    // inherit, and the autostart enabled-state drift probe.
+    if (const char* term = std::getenv("TERM")) {
+        in.term = term;
+    }
+    if (in.autostart_unit_exists) {
+        switch (autostart::ProbeEnabled()) {
+            case autostart::EnabledState::Enabled:
+                in.autostart_state = "enabled";
+                break;
+            case autostart::EnabledState::Disabled:
+                in.autostart_state = "disabled";
+                break;
+            case autostart::EnabledState::Unknown:
+                break;
+        }
+    }
 
     const std::vector<CheckResult> results = Diagnose(in);
     std::cout << "Local WisperFlow doctor\n";
@@ -225,7 +280,19 @@ int DoctorMain() {
         std::cout << "required checks: all pass (" << failed << " advisory row(s) red)\n";
         return 0;
     }
-    std::cout << "required checks: FAILED - fix the rows above\n";
+    // U6 (2026-12-21 review): name the required failures - "fix the rows
+    // above" pointed at every red row while only the required ones gate
+    // the exit code.
+    std::string failed_names;
+    for (const CheckResult& row : results) {
+        if (row.required && !row.ok) {
+            if (!failed_names.empty()) {
+                failed_names += ", ";
+            }
+            failed_names += row.name;
+        }
+    }
+    std::cout << "required checks: FAILED - " << failed_names << "; fix commands above\n";
     return 1;
 }
 
@@ -243,11 +310,21 @@ int StatusMain() {
 #endif
     {
         ConfigManager config(config_path);
+        // U3 (2026-12-21 review): a corrupt config was silently quarantined
+        // by this very load - status used to print the healthy shape while
+        // the user's edits sat renamed in config.json.bad. Say so (and keep
+        // saying so on later runs while the .bad lingers and no config.json
+        // exists).
+        snapshot.config_quarantined = config.Store().CorruptOnLastLoad();
         const std::string model_path = ResolveModelPath(config.WhisperModelPath());
         snapshot.model_name = std::filesystem::path(model_path).filename().string();
         bool exists = false;
         snapshot.model_state = ModelState(model_path, &exists);
     }
+    snapshot.config_bad_lingers =
+        !snapshot.config_quarantined &&
+        !std::filesystem::is_regular_file(config_path) &&
+        std::filesystem::is_regular_file(config_path + ".bad");
     {
         StatsStore stats(data_dir + "/stats.json");
         const std::string today = StatsStore::DateKey(NowSeconds());
@@ -281,31 +358,12 @@ int ReportMain(const std::string& out_path) {
 
     // Capability set: doctor's diagnosis without re-hashing the model
     // (presence only) - the report must stay fast even with a 1.6 GiB model.
+    // U2 (2026-12-21 review): gathered by the same helper doctor uses, so
+    // the permission modes are real and the report can no longer carry a
+    // false "[FAIL] data dir <missing>" row with a bogus chmod fix.
     {
-        DoctorInputs in;
-        in.session = lwf::linuxplatform::DetectSession();
-        in.caps = lwf::linuxplatform::ProbeCapabilities();
-#ifdef LWF_BUILD_FULL
-        in.build_has_engine = true;
-        in.build_has_capture = true;
-#endif
-        {
-            ConfigManager config(config_path);
-            in.model_path = ResolveModelPath(config.WhisperModelPath());
-        }
+        DoctorInputs in = GatherDoctorInputs(data_dir, config_path);
         in.model_exists = std::filesystem::is_regular_file(in.model_path);
-        in.data_dir = data_dir;
-        in.config_path = config_path;
-        in.config_exists = std::filesystem::is_regular_file(config_path);
-        {
-            ConfigManager config(config_path);
-            in.config_ok = !config.Store().CorruptOnLastLoad();
-        }
-        // File-level autostart state (R14-2): the .deb's system-wide unit
-        // counts as "unit present". No systemctl probe - the report stays
-        // fast; the row is informational.
-        in.autostart_unit_exists =
-            autostart::UnitFileExists() || autostart::SystemUnitInstalled();
         model.capability_rows = Diagnose(in);
     }
 
@@ -317,20 +375,14 @@ int ReportMain(const std::string& out_path) {
     model.log_lines = SettingsMenuModel::TailFile(data_dir + "/logs/lwf.log", 100);
 
     // FR-14 redaction: recent transcripts must never reach the report. The
-    // phrases come from history (last 50 entries, text and raw).
+    // phrases come from history (last 50 entries, text and raw), gathered
+    // via the same helper the tests pin. The store is READ-ONLY
+    // (enabled=false): a disabled store never compacts (P0 fix,
+    // 2026-12-21), so gathering phrases can never rewrite history.jsonl.
     {
         HistoryStore history(data_dir + "/history.jsonl", /*enabled=*/false,
                              /*keep_raw=*/false, /*max_entries=*/0, /*max_age_days=*/0);
-        const std::vector<HistoryEntry> entries = history.Search("", 50);
-        model.redaction_phrases.reserve(entries.size() * 2);
-        for (const HistoryEntry& entry : entries) {
-            if (!entry.text.empty()) {
-                model.redaction_phrases.push_back(entry.text);
-            }
-            if (!entry.raw.empty()) {
-                model.redaction_phrases.push_back(entry.raw);
-            }
-        }
+        model.redaction_phrases = RedactionPhrasesFromHistory(history);
     }
 
     const std::string body = RenderReport(model);
@@ -353,12 +405,29 @@ int ReportMain(const std::string& out_path) {
     return 0;
 }
 
+namespace {
+
+// U9 (2026-12-21 review): a source build has the catalog one directory up
+// (the repository root) while CatalogPath() is exe-relative by design - the
+// "no models" dead-end must at least say where models.json comes from.
+void HintMissingCatalog() {
+    if (!std::filesystem::exists(CatalogPath())) {
+        std::cout << "hint: no models.json next to the binary - on a source build, copy it "
+                     "from the repository root next to the binary (or install the .deb)\n";
+    }
+}
+
+}  // namespace
+
 int model::ListMain() {
     const Onboarding::ModelCatalog catalog = Onboarding::ParseModelsJson(CatalogPath());
     for (const std::string& warning : catalog.warnings) {
         std::cout << "warning: " << warning << "\n";
     }
     const std::vector<model::Row> rows = model::CatalogState(catalog, model::ModelsDir());
+    if (rows.empty()) {
+        HintMissingCatalog();
+    }
     for (const std::string& line : model::FormatList(rows)) {
         std::cout << line << "\n";
     }
@@ -366,11 +435,25 @@ int model::ListMain() {
 }
 
 int model::InstallMain(const std::string& name, bool assume_yes) {
+    // W08-4 (2026-12-21 review): the dispatcher takes NAME positionally at
+    // argv[3], so `model install --yes NAME` used to arrive here as
+    // name="--yes" and die as "unknown model: --yes". Refuse a
+    // flag-shaped name with the real usage (which also documents --yes)
+    // instead of printing a bogus model error.
+    if (name.rfind("--", 0) == 0) {
+        std::cerr << "usage: local-wisper-flow model install [--yes] NAME\n";
+        std::cerr << "  (--yes skips the download confirmation; it may come before or "
+                     "after the model name)\n";
+        return 2;
+    }
     const Onboarding::ModelCatalog catalog = Onboarding::ParseModelsJson(CatalogPath());
     for (const std::string& warning : catalog.warnings) {
         std::cout << "warning: " << warning << "\n";
     }
     const std::vector<model::Row> rows = model::CatalogState(catalog, model::ModelsDir());
+    if (rows.empty()) {
+        HintMissingCatalog();
+    }
     for (const model::Row& candidate : rows) {
         if (candidate.name == name) {
             return model::InstallRow(candidate, assume_yes);
@@ -411,7 +494,10 @@ int model::InstallRow(const model::Row& row, bool assume_yes) {
             std::cerr << "input closed - install aborted\n";
             return 1;
         }
-        if (*answer != "y" && *answer != "Y" && *answer != "yes") {
+        // U9 (2026-12-21 review): trimmed + lowercased - "YES" used to be
+        // parsed as a no.
+        const std::string normalized = NormalizeAnswer(*answer);
+        if (normalized != "y" && normalized != "yes") {
             std::cout << "aborted\n";
             return 1;
         }
@@ -529,7 +615,10 @@ int setup::SetupMain() {
             }
             const auto choice = setup::ParseChoice(*answer, 1, 3);
             if (!choice.has_value()) {
-                std::cout << "  enter 1-3: ";
+                // W08-7 (2026-12-21 review): the re-prompt used to say
+                // "1-3" even when the menu offered only 1-2 (no current
+                // key, no "keep" option).
+                std::cout << "  enter 1-" << (current > 0 ? 3 : 2) << ": ";
                 continue;
             }
             const int selection = setup::EffectiveHotkeyChoice(*choice, current);
@@ -663,8 +752,12 @@ int setup::SetupMain() {
             std::cout << "  input closed - autostart skipped (enable later: "
                          "local-wisper-flow autostart enable)\n";
         } else {
-            const bool enable = answer->empty() || *answer == "y" || *answer == "Y" ||
-                                *answer == "yes" || *answer == "Yes";
+            // U9 (2026-12-21 review): trimmed + lowercased - typing "YES"
+            // used to silently skip autostart. Empty stays the documented
+            // default (yes).
+            const std::string normalized = NormalizeAnswer(*answer);
+            const bool enable =
+                normalized.empty() || normalized == "y" || normalized == "yes";
             if (enable) {
                 const autostart::Result result = autostart::Enable("");
                 std::cout << "  autostart: " << result.detail << "\n";

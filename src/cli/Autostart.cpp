@@ -229,8 +229,22 @@ Result Enable(const std::string& exe_path, const std::string& systemctl) {
         const lwf::process::RunResult enable =
             RunUserCtl(systemctl, {"--user", "enable", "--now", kUnitName});
         if (!enable.launched || enable.exit_code != 0) {
-            result.detail = "the user systemd manager could not enable the "
-                            "installed unit: " +
+            // U5 (2026-12-21 review): `enable --now` can half-succeed - the
+            // enable half creates the symlink while the --now start fails
+            // (no systemd user manager in this session). Before declaring
+            // failure, re-check the enable state itself so a real enable is
+            // reported as one.
+            const lwf::process::RunResult state =
+                RunUserCtl(systemctl, {"--user", "is-enabled", kUnitName});
+            if (state.launched && state.exit_code == 0) {
+                result.kind = Kind::Ok;
+                result.detail = "autostart enabled; could not start now (" +
+                                (enable.error.empty() ? enable.output : enable.error) +
+                                ") - it starts with your next graphical session";
+                return result;
+            }
+            result.detail = "enabling failed (systemctl --user enable --now " +
+                            std::string(kUnitName) + "): " +
                             (enable.error.empty() ? enable.output : enable.error);
             return result;
         }
@@ -275,7 +289,23 @@ Result Enable(const std::string& exe_path, const std::string& systemctl) {
     const lwf::process::RunResult enable =
         RunUserCtl(systemctl, {"--user", "enable", "--now", kUnitName});
     if (!enable.launched || enable.exit_code != 0) {
-        result.detail = "unit file written, but enabling failed: " +
+        // U5 (2026-12-21 review): same half-success disambiguation as the
+        // installed-unit branch above - the observed failure mode was
+        // "Created symlink ..." (enable SUCCEEDING) mixed with "--now
+        // cannot be used when systemd is not running" under a single
+        // "enabling failed" prefix, while `autostart status` said enabled.
+        const lwf::process::RunResult state =
+            RunUserCtl(systemctl, {"--user", "is-enabled", kUnitName});
+        if (state.launched && state.exit_code == 0) {
+            result.kind = Kind::Ok;
+            result.detail = "autostart enabled; could not start now (" +
+                            (enable.error.empty() ? enable.output : enable.error) +
+                            ") - it starts with your next graphical session";
+            return result;
+        }
+        result.detail = "unit file written, but enabling failed (systemctl --user "
+                        "enable --now " +
+                        std::string(kUnitName) + "): " +
                         (enable.error.empty() ? enable.output : enable.error);
         return result;
     }
@@ -414,6 +444,26 @@ Result Status(const std::string& systemctl, bool system_unit_installed) {
 Result Status(const std::string& systemctl) {
     // Production entry point; the two-argument form is the test seam.
     return Status(systemctl, SystemUnitInstalled());
+}
+
+EnabledState ProbeEnabled(const std::string& systemctl) {
+    // U10 (2026-12-21 review): the tri-state behind doctor's drift rows -
+    // `systemctl --user is-enabled`, the same probe `autostart status` runs.
+    // No unit anywhere is Unknown (the caller already knows the
+    // "not configured" fact from UnitFileExists/SystemUnitInstalled and
+    // reports that instead).
+    if (!UnitFileExists() && !SystemUnitInstalled()) {
+        return EnabledState::Unknown;
+    }
+    if (!lwf::process::Exists(systemctl)) {
+        return EnabledState::Unknown;
+    }
+    const lwf::process::RunResult is_enabled =
+        RunUserCtl(systemctl, {"--user", "is-enabled", kUnitName});
+    if (!is_enabled.launched) {
+        return EnabledState::Unknown;
+    }
+    return is_enabled.exit_code == 0 ? EnabledState::Enabled : EnabledState::Disabled;
 }
 
 }  // namespace lwf::cli::autostart
