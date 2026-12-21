@@ -11,6 +11,19 @@
 #include "ui/theme/ThemePalette.h"
 #include "ui/theme/ThemeStyle.h"
 
+// windows.h must precede <GL/gl.h> and <shellapi.h> (both rely on its
+// types). The guards mirror the WIN32 files in src/os (see src/os/AppPaths.cpp);
+// NOMINMAX is also defined project-wide on WIN32 by CMakeLists.txt.
+#ifdef _WIN32
+#ifndef WIN32_LEAN_AND_MEAN
+#define WIN32_LEAN_AND_MEAN
+#endif
+#ifndef NOMINMAX
+#define NOMINMAX
+#endif
+#include <windows.h>
+#endif
+
 #include <GLFW/glfw3.h>
 #include <imgui.h>
 #include <backends/imgui_impl_glfw.h>
@@ -368,6 +381,11 @@ void MainWindow::DrawRail(float scale) {
             const float w = ImGui::GetContentRegionAvail().x;
             ImGui::InvisibleButton(item.id, ImVec2(w, item_h));
             if (ImGui::IsItemClicked()) {
+                if (page_ != item.page) {
+                    // A validation error belongs to the page that raised it;
+                    // never render it on a different page.
+                    validation_error_.clear();
+                }
                 page_ = item.page;
             }
             const bool active = page_ == item.page;
@@ -859,10 +877,22 @@ void MainWindow::DrawWelcomePage(float scale) {
         if (welcome_step_ == 1) {
             ImGui::TextWrapped("%s", "Step 1 of 4 - microphone test.");
             ImGui::TextWrapped("%s", "Speak now; the bar should move.");
+            // AudioLevel() is only non-zero while the engine is capturing
+            // (hold the hotkey; the wizard runs before one exists), so the
+            // pass gate can never fire here. The step stays escapable via
+            // Skip instead of being a dead end.
             const float level = audio_.AudioLevel();
             ImGui::ProgressBar(level, ImVec2(-FLT_MIN, 0.0f));
-            if (level > 0.05f && ImGui::Button("Microphone works")) {
+            if (level > 0.05f) {
+                if (ImGui::Button("Microphone works")) {
+                    welcome_step_ = 2;
+                    bus_.PostCommand(UiCommandType::StartLearnHotkey);
+                }
+                ImGui::SameLine();
+            }
+            if (ImGui::Button("Skip")) {
                 welcome_step_ = 2;
+                bus_.PostCommand(UiCommandType::StartLearnHotkey);
             }
             ImGui::SameLine();
             if (ImGui::Button("Open microphone settings")) {
@@ -883,10 +913,13 @@ void MainWindow::DrawWelcomePage(float scale) {
                     welcome_step_ = 3;
                 }
             }
+            if (ImGui::Button("Skip for now")) {
+                welcome_step_ = 3;
+            }
             ImGui::TextDisabled("You can also learn a chord later from the Home page.");
         } else if (welcome_step_ == 3) {
             ImGui::TextWrapped("%s", "Step 3 of 4 - models.");
-            const std::string path = GetExeDir() + "\\models.json";
+            const std::string path = GetExeDir() + "/models.json";
             const Onboarding::ModelCatalog catalog = Onboarding::ParseModelsJson(path);
             for (const std::string& warning : catalog.warnings) {
                 ImGui::TextDisabled("%s", warning.c_str());

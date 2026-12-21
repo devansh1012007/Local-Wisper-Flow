@@ -90,7 +90,15 @@ void SnippetsPage::Draw(float scale, const lwf::ui::Palette& palette) {
     if (state_.pending_delete) {
         if (toast_.TakeAction()) {
             std::string undo_error;
-            (void)UndoPendingDelete(store_, state_, &undo_error);
+            if (!UndoPendingDelete(store_, state_, &undo_error)) {
+                // Surface the failure instead of silently losing the
+                // restore (the entry stays deleted); the toast carries the
+                // reason.
+                if (undo_error.empty()) {
+                    undo_error = "the snippet could not be restored";
+                }
+                toast_.Show("Could not undo: " + undo_error, "");
+            }
         } else if (!toast_.IsVisible()) {
             (void)CommitExpiredPending(state_, ImGui::GetTime());
         }

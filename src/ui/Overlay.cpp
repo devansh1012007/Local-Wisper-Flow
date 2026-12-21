@@ -3,9 +3,30 @@
 #include "ui/theme/ThemePalette.h"
 #include "ui/theme/ThemeStyle.h"
 
+// windows.h must precede <GL/gl.h> (which relies on its types) and
+// GLFW/glfw3native.h. The guards mirror the WIN32 files in src/os (see
+// src/os/AppPaths.cpp); NOMINMAX is also defined project-wide on WIN32 by
+// CMakeLists.txt.
+#ifdef _WIN32
+#ifndef WIN32_LEAN_AND_MEAN
+#define WIN32_LEAN_AND_MEAN
+#endif
+#ifndef NOMINMAX
+#define NOMINMAX
+#endif
+#include <windows.h>
+#endif
+
 #include "imgui.h"
 #include "backends/imgui_impl_glfw.h"
 #include "backends/imgui_impl_opengl3.h"
+
+// glfwGetWin32Window lives in glfw3native.h, not glfw3.h, and requires
+// GLFW_EXPOSE_NATIVE_WIN32 to be defined before it is included.
+#ifdef _WIN32
+#define GLFW_EXPOSE_NATIVE_WIN32
+#include <GLFW/glfw3native.h>
+#endif
 
 #include <GL/gl.h>
 
@@ -153,6 +174,7 @@ void Overlay::SetReduceMotion(bool reduce) {
 
 void Overlay::SetWorkArea(const OverlayModel::Rect& area, double dpi_scale) {
     work_area_ = area;
+    work_area_from_system_ = false;  // explicit area wins over the OS poll
     dpi_scale_ = dpi_scale;
     pending_dpi_scale_ = 0.0f;
     if (window_ != nullptr) {
@@ -192,6 +214,12 @@ bool Overlay::Visible() const {
 void Overlay::ApplyWindowGeometry() {
     if (window_ == nullptr) {
         return;
+    }
+    // Re-read the work area: the area captured at construction can be
+    // larger than the screen after a resolution change, which would strand
+    // the badge outside the clamp and off-screen.
+    if (work_area_from_system_) {
+        work_area_ = PrimaryWorkArea();
     }
     const int window_w = static_cast<int>(metrics::mini_message_w * dpi_scale_);
     const int window_h =
@@ -451,7 +479,12 @@ void Overlay::UpdateDrag(bool near_dot) {
     }
 
     // Move: track the physical cursor in screen pixels so the badge keeps up
-    // even when the cursor outruns the small window.
+    // even when the cursor outruns the small window. Clamp against the live
+    // work area, not the one captured at construction: a resolution change
+    // between drags must pull the badge back on-screen.
+    if (work_area_from_system_) {
+        work_area_ = PrimaryWorkArea();
+    }
     int cursor_x = drag_cursor_origin_x_;
     int cursor_y = drag_cursor_origin_y_;
     WindowStyles::CursorScreenPoint(cursor_x, cursor_y);

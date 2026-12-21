@@ -12,6 +12,10 @@
 
 namespace lwf::ui::pages {
 
+// Row cap for the list; matches the 200-row cap the page has always passed
+// to HistoryStore::Search.
+inline constexpr std::size_t kHistoryRowLimit = 200;
+
 inline std::vector<HistoryEntry> VisibleEntries(const HistoryStore& store,
                                                const std::string& search,
                                                std::size_t limit) {

@@ -1,5 +1,6 @@
 #include "ui/pages/DictionaryPage.h"
 
+#include "core/Utf8.h"
 #include "ui/theme/ThemePalette.h"
 #include "ui/theme/ThemeStyle.h"
 #include "ui/widgets/Widgets.h"
@@ -24,7 +25,11 @@ void CopyToBuffer(char* dest, std::size_t size, const std::string& text) {
     if (dest == nullptr || size == 0) {
         return;
     }
-    const std::size_t count = text.size() < size - 1 ? text.size() : size - 1;
+    std::size_t count = text.size() < size - 1 ? text.size() : size - 1;
+    // A byte cut can split a multi-byte UTF-8 codepoint in half; back the
+    // cut off to the last complete codepoint boundary so the buffer never
+    // ends mid-codepoint.
+    count -= Utf8::TrailingPartialLength(text.substr(0, count));
     for (std::size_t i = 0; i < count; ++i) {
         dest[i] = text[i];
     }
