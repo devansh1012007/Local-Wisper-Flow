@@ -121,7 +121,13 @@ LRESULT WindowsHotkeyListener::Impl::DispatchKey(bool is_down,
     event.vk = static_cast<std::uint32_t>(info->vkCode);
     event.is_down = is_down;
     event.injected = (info->flags & LLKHF_INJECTED) != 0;
-    event.timestamp_ms = static_cast<std::int64_t>(info->time);
+    // W01-5: KBDLLHOOKSTRUCT::time is a GetTickCount DWORD that wraps at
+    // 2^32 ms (~49.7 days of uptime); at each wrap one double-tap was
+    // silently missed because the tracker's raw delta went hugely negative.
+    // GetTickCount64 is monotonic on the same millisecond clock (it is never
+    // compared against Tick() - only Feed ever reads these stamps on
+    // Windows, and every event now carries the same source).
+    event.timestamp_ms = static_cast<std::int64_t>(GetTickCount64());
 
     if (HandleLearnMode(info, is_down)) {
         return 1;
@@ -163,6 +169,13 @@ bool WindowsHotkeyListener::Impl::HandleLearnMode(const KBDLLHOOKSTRUCT* info,
         return false;
     }
     const std::uint32_t vk = static_cast<std::uint32_t>(info->vkCode);
+    // W05-05: learned_keys/learned_binding are shared with BeginLearnMode
+    // (clears learned_keys) and TryTakeLearnedBinding (reads learned_binding)
+    // on other threads, which already take tracker_mutex - take the same
+    // lock around these mutations. The hold is a few instructions on a
+    // keypress path (the DispatchKey caller already locks the same mutex
+    // for tracker.Feed).
+    std::lock_guard<std::mutex> lock(tracker_mutex);
     if (is_down) {
         if (std::find(learned_keys.begin(), learned_keys.end(), vk) == learned_keys.end()) {
             learned_keys.push_back(vk);

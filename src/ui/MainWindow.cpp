@@ -663,18 +663,27 @@ void MainWindow::DrawSpeechPage(float scale) {
         ImGui::TextUnformatted("Model");
         ImGui::SetWindowFontScale(1.0f);
 
-        if (model_path_buffer_[0] == '\0') {
+        // W05-10: load from settings only while the field is UNTOUCHED. The
+        // previous `buffer[0] == '\0'` reload repopulated a cleared field on
+        // the next frame (the edit could never stick) and hid external
+        // changes; the dirty flag tracks the user's in-progress edit and is
+        // cleared on a successful save so the buffer follows settings again.
+        if (!model_path_dirty_) {
             const std::string current = settings_.GetString("whisper_model_path");
             std::snprintf(model_path_buffer_, sizeof(model_path_buffer_), "%s", current.c_str());
         }
         ImGui::SetNextItemWidth(-1.0f);
         ImGui::InputText("##model_path", model_path_buffer_, sizeof(model_path_buffer_));
+        if (ImGui::IsItemEdited()) {
+            model_path_dirty_ = true;  // user typing: stop following settings
+        }
         if (ImGui::IsItemDeactivatedAfterEdit()) {
             validation_error_ = SettingsUiModel::ValidateModelPath(model_path_buffer_);
             if (validation_error_.empty()) {
                 settings_.SetString("whisper_model_path", model_path_buffer_);
                 restart_needed_ = true;
                 ApplyAndSave();
+                model_path_dirty_ = false;  // saved: resume following settings
             }
         }
         if (!validation_error_.empty()) {

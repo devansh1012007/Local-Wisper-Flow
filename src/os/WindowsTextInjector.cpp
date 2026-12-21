@@ -17,10 +17,10 @@ namespace {
 
 constexpr int kClipboardOpenRetries = 8;
 
-struct SavedClipboardFormat {
-    UINT format;
-    std::vector<BYTE> data;
-};
+// SavedClipboardFormat now lives in WindowsTextInjector.h (W05-04: the
+// selection capture keeps a multi-format snapshot, so the struct crossed
+// into the class member); UINT widens/narrows to its std::uint32_t member
+// on every supported toolchain.
 
 bool IsDelayedRenderOrHandleFormat(UINT format) {
     // DSP (delayed-render) formats per winuser.h: TEXT/BITMAP/METAFILEPICT/
@@ -66,6 +66,25 @@ std::vector<SavedClipboardFormat> CaptureClipboardFormats() {
         saved.push_back(std::move(entry));
     }
     return saved;
+}
+
+// W05-04: true when the (open) clipboard holds a format that cannot be
+// byte-copied with GlobalLock (GDI handles, delayed-render formats). The
+// content of such a format would be destroyed by the Ctrl+C overwrite in
+// WindowsSelectionCapture::CaptureSelection, so the capture must refuse to
+// run instead of losing the user's clipboard.
+bool HasUncopyableClipboardFormat() {
+    UINT format = 0;
+    for (;;) {
+        format = EnumClipboardFormats(format);
+        if (format == 0) {
+            break;
+        }
+        if (IsDelayedRenderOrHandleFormat(format)) {
+            return true;
+        }
+    }
+    return false;
 }
 
 void RestoreClipboardFormats(const std::vector<SavedClipboardFormat>& saved) {
@@ -148,6 +167,47 @@ std::string Lower(std::string text) {
         c = static_cast<char>(tolower(static_cast<unsigned char>(c)));
     }
     return text;
+}
+
+// W05-06: the paste-chord vocabulary of app_profiles.json, parsed
+// token-by-token (previously substring finds silently dropped unknown
+// modifiers, so a profile chord like "alt+v" sent a bare 'V' keypress -
+// i.e. it typed "v" into the target app instead of pasting).
+struct ParsedChord {
+    bool ctrl = false;
+    bool shift = false;
+    bool alt = false;
+    bool insert_key = false;
+    bool letter_v = false;
+    bool unknown_token = false;
+};
+
+ParsedChord ParsePasteChord(const std::string& chord) {
+    ParsedChord parsed;
+    std::size_t pos = 0;
+    for (;;) {
+        const std::size_t plus = chord.find('+', pos);
+        const std::string token = chord.substr(
+            pos, plus == std::string::npos ? std::string::npos : plus - pos);
+        if (token == "ctrl") {
+            parsed.ctrl = true;
+        } else if (token == "shift") {
+            parsed.shift = true;
+        } else if (token == "alt") {
+            parsed.alt = true;
+        } else if (token == "insert") {
+            parsed.insert_key = true;
+        } else if (token == "v") {
+            parsed.letter_v = true;
+        } else {
+            parsed.unknown_token = true;
+        }
+        if (plus == std::string::npos) {
+            break;
+        }
+        pos = plus + 1;
+    }
+    return parsed;
 }
 
 }
@@ -233,20 +293,32 @@ bool WindowsTextInjector::InjectViaTyping(const std::string& text) {
 
 void WindowsTextInjector::PasteChord(const std::string& paste_chord) {
     const std::string chord = Lower(paste_chord.empty() ? std::string("ctrl+v") : paste_chord);
-    const bool ctrl = chord.find("ctrl") != std::string::npos;
-    const bool shift = chord.find("shift") != std::string::npos;
-    const bool insert_key = chord.find("insert") != std::string::npos;
+    ParsedChord parsed = ParsePasteChord(chord);
+    if (parsed.unknown_token) {
+        // W05-06: an unrecognized chord ("win+v", a typo, an empty token)
+        // must never fall through to a partial/bare keypress - say so and
+        // use the documented default instead.
+        lwf::Log::Warning("unknown paste chord \"" + paste_chord +
+                         "\" - falling back to ctrl+v");
+        parsed = ParsePasteChord("ctrl+v");
+    }
 
     std::vector<INPUT> inputs;
-    const WORD v_key = insert_key ? VK_INSERT : static_cast<WORD>('V');
+    const WORD v_key = parsed.insert_key ? VK_INSERT : static_cast<WORD>('V');
     INPUT modifier{};
     modifier.type = INPUT_KEYBOARD;
     modifier.ki.wVk = VK_CONTROL;
-    if (ctrl) {
+    if (parsed.ctrl) {
         inputs.push_back(modifier);
     }
-    if (shift) {
-        modifier.ki.wVk = VK_SHIFT;
+    modifier.ki.wVk = VK_SHIFT;
+    if (parsed.shift) {
+        inputs.push_back(modifier);
+    }
+    // W05-06: alt is now part of the vocabulary (e.g. "alt+v" chords in
+    // terminal profiles that do not use ctrl+v).
+    modifier.ki.wVk = VK_MENU;
+    if (parsed.alt) {
         inputs.push_back(modifier);
     }
     INPUT key{};
@@ -259,11 +331,15 @@ void WindowsTextInjector::PasteChord(const std::string& paste_chord) {
     INPUT modifier_up{};
     modifier_up.type = INPUT_KEYBOARD;
     modifier_up.ki.dwFlags = KEYEVENTF_KEYUP;
-    if (shift) {
+    if (parsed.alt) {
+        modifier_up.ki.wVk = VK_MENU;
+        inputs.push_back(modifier_up);
+    }
+    if (parsed.shift) {
         modifier_up.ki.wVk = VK_SHIFT;
         inputs.push_back(modifier_up);
     }
-    if (ctrl) {
+    if (parsed.ctrl) {
         modifier_up.ki.wVk = VK_CONTROL;
         inputs.push_back(modifier_up);
     }
@@ -295,7 +371,13 @@ void WindowsTextInjector::InjectViaClipboard(const std::string& text,
     std::vector<SavedClipboardFormat> saved = CaptureClipboardFormats();
     EmptyClipboard();
 
-    HGLOBAL handle = GlobalAlloc(GMEM_MOVEABLE, static_cast<SIZE_T>(wide_length) * sizeof(wchar_t));
+    // W05-01: CF_UNICODETEXT is a null-terminated UTF-16 string, so the
+    // payload must include the trailing L'\0'. GMEM_MOVEABLE memory is not
+    // zero-initialized, so the terminator is written explicitly (an extra
+    // GlobalSize check would be tautological: GlobalAlloc returns exactly
+    // the requested byte count or fails).
+    HGLOBAL handle = GlobalAlloc(
+        GMEM_MOVEABLE, (static_cast<SIZE_T>(wide_length) + 1) * sizeof(wchar_t));
     if (handle == nullptr) {
         RestoreClipboardFormats(saved);
         CloseClipboard();
@@ -310,6 +392,7 @@ void WindowsTextInjector::InjectViaClipboard(const std::string& text,
     }
     MultiByteToWideChar(CP_UTF8, 0, text.c_str(), static_cast<int>(text.size()),
                         static_cast<wchar_t*>(target), wide_length);
+    static_cast<wchar_t*>(target)[wide_length] = L'\0';
     GlobalUnlock(handle);
 
     if (SetClipboardData(cf_unicode, handle) == nullptr) {
@@ -320,22 +403,26 @@ void WindowsTextInjector::InjectViaClipboard(const std::string& text,
     }
     SetClipboardExclusionFormats();
     CloseClipboard();
+    // W05-07: the sequence number taken after our SetClipboardData calls is
+    // the ownership test for the delayed restore below - any later
+    // modification (the user copying something) bumps it.
+    const DWORD placed_sequence = GetClipboardSequenceNumber();
 
     if (inject_delay_ms_ > 0) {
         std::this_thread::sleep_for(std::chrono::milliseconds(inject_delay_ms_));
     }
     PasteChord(paste_chord);
 
-    std::thread([saved = std::move(saved)]() mutable {
+    std::thread([saved = std::move(saved), placed_sequence]() mutable {
         std::this_thread::sleep_for(std::chrono::milliseconds(120));
-        if (OpenClipboard(nullptr)) {
-            const bool ours_still =
-                GetClipboardData(CF_UNICODETEXT) != nullptr;
-            CloseClipboard();
-            if (ours_still) {
-                RestoreClipboardFormats(saved);
-            }
+        // W05-07: restore only when the clipboard is still exactly what we
+        // placed (same sequence number). The previous "any CF_UNICODETEXT is
+        // ours" heuristic wiped a user copy made inside this 120 ms window;
+        // a mismatch means the user owns the clipboard now - leave it alone.
+        if (GetClipboardSequenceNumber() != placed_sequence) {
+            return;
         }
+        RestoreClipboardFormats(saved);
     }).detach();
 }
 
@@ -370,7 +457,24 @@ std::optional<std::string> WindowsSelectionCapture::CaptureSelection() {
     if (!OpenClipboard(nullptr)) {
         return std::nullopt;
     }
+    // W05-04: a handle/delayed-render format (CF_BITMAP, CF_ENHMETAFILE,
+    // ...) cannot be byte-copied with GlobalLock, so its content would be
+    // destroyed by the Ctrl+C overwrite below. Leave the clipboard
+    // untouched and fail the capture instead of losing the user's data
+    // (command mode surfaces its usual "select some text first" error and
+    // the reason is logged).
+    if (HasUncopyableClipboardFormat()) {
+        CloseClipboard();
+        lwf::Log::Warning(
+            "selection capture skipped: the clipboard holds a format that "
+            "cannot be saved and restored");
+        return std::nullopt;
+    }
     saved_clipboard_.clear();
+    // W05-04: snapshot every restorable format (not just CF_UNICODETEXT) so
+    // the restore can put the user's clipboard fully back (file lists,
+    // custom formats, text with its original bytes).
+    saved_formats_ = CaptureClipboardFormats();
     if (const HANDLE handle = GetClipboardData(CF_UNICODETEXT); handle != nullptr) {
         if (const void* data = GlobalLock(handle); data != nullptr) {
             const int size = WideCharToMultiByte(CP_UTF8, 0, static_cast<const wchar_t*>(data), -1,
@@ -444,30 +548,22 @@ void WindowsSelectionCapture::RestoreClipboard() {
         return;
     }
     clipboard_saved_ = false;
+    if (!saved_formats_.empty()) {
+        // W05-04: restore the full multi-format snapshot (the raw captured
+        // bytes include each format's original terminator, so no
+        // re-encoding is involved). RestoreClipboardFormats logs open and
+        // partial-restore failures.
+        RestoreClipboardFormats(saved_formats_);
+        saved_formats_.clear();
+        return;
+    }
+    // The clipboard was empty at capture time (nothing copyable was on it):
+    // clear whatever the Ctrl+C overwrite left behind so it returns to its
+    // original state.
     if (!OpenClipboard(nullptr)) {
+        lwf::Log::Warning("clipboard restore failed: could not reopen clipboard");
         return;
     }
     EmptyClipboard();
-    const int wide_size = MultiByteToWideChar(CP_UTF8, 0, saved_clipboard_.c_str(),
-                                              static_cast<int>(saved_clipboard_.size()), nullptr,
-                                              0);
-    if (wide_size > 0) {
-        HGLOBAL handle = GlobalAlloc(GMEM_MOVEABLE,
-                                     static_cast<SIZE_T>(wide_size) * sizeof(wchar_t));
-        if (handle != nullptr) {
-            void* target = GlobalLock(handle);
-            if (target != nullptr) {
-                MultiByteToWideChar(CP_UTF8, 0, saved_clipboard_.c_str(),
-                                    static_cast<int>(saved_clipboard_.size()),
-                                    static_cast<wchar_t*>(target), wide_size);
-                GlobalUnlock(handle);
-                if (SetClipboardData(CF_UNICODETEXT, handle) == nullptr) {
-                    GlobalFree(handle);
-                }
-            } else {
-                GlobalFree(handle);
-            }
-        }
-    }
     CloseClipboard();
 }

@@ -1,6 +1,7 @@
 #pragma once
 
 #include "core/SnippetStore.h"
+#include "core/Utf8.h"
 #include "ui/theme/ThemePalette.h"
 #include "ui/widgets/Overlays.h"
 
@@ -94,6 +95,22 @@ inline bool SubmitSnippet(SnippetStore& store, const std::string& trigger,
     return true;
 }
 
+// W05-11 (also-noted in the finding): byte caps can split a multi-byte
+// UTF-8 codepoint; back the cut off to the last complete codepoint boundary
+// so the buffer never ends mid-codepoint (mirrors DictionaryPage.cpp's
+// CopyToBuffer, DictionaryPage.cpp:24-37).
+inline void CopyToSnippetBuffer(char* dest, std::size_t size, const std::string& text) {
+    if (dest == nullptr || size == 0) {
+        return;
+    }
+    std::size_t count = text.size() < size - 1 ? text.size() : size - 1;
+    count -= Utf8::TrailingPartialLength(text.substr(0, count));
+    for (std::size_t i = 0; i < count; ++i) {
+        dest[i] = text[i];
+    }
+    dest[count] = '\0';
+}
+
 inline bool RequestDelete(SnippetStore& store, SnippetsPageState& state, const std::string& id,
                           float now) {
     bool found = false;
@@ -105,6 +122,17 @@ inline bool RequestDelete(SnippetStore& store, SnippetsPageState& state, const s
     }
     if (!found) {
         return false;
+    }
+    // W05-11: mirror DictionaryPage::RequestDelete (DictionaryPage.h:236-245)
+    // - a second pending delete used to overwrite pending_entry, silently
+    // dropping the first row's Undo, and that row is already removed from
+    // the store. The previous pending is committed here (it stays deleted,
+    // its undo window closed) before the new one is armed. Unlike the
+    // dictionary the removal already happened at its own RequestDelete
+    // time, so committing is just dropping the pending state.
+    if (state.pending_delete) {
+        state.pending_delete = false;
+        state.delete_at = -1.0f;
     }
     for (const SnippetStore::Entry& entry : store.Entries()) {
         if (entry.id == id) {
@@ -241,22 +269,11 @@ private:
     bool DeleteEdit();
 
     void SyncBuffers() {
-        const std::size_t trigger_cap = sizeof(trigger_buffer_) - 1;
-        const std::size_t expansion_cap = sizeof(expansion_buffer_) - 1;
-        for (std::size_t i = 0; i < trigger_cap; ++i) {
-            trigger_buffer_[i] = i < edit_trigger_.size() ? edit_trigger_[i] : '\0';
-            if (i >= edit_trigger_.size()) {
-                break;
-            }
-        }
-        trigger_buffer_[sizeof(trigger_buffer_) - 1] = '\0';
-        for (std::size_t i = 0; i < expansion_cap; ++i) {
-            expansion_buffer_[i] = i < edit_expansion_.size() ? edit_expansion_[i] : '\0';
-            if (i >= edit_expansion_.size()) {
-                break;
-            }
-        }
-        expansion_buffer_[sizeof(expansion_buffer_) - 1] = '\0';
+        // W05-11: route through CopyToSnippetBuffer so the byte caps can
+        // never split a multi-byte UTF-8 codepoint (the previous loop
+        // truncated at an arbitrary byte and could save a broken tail).
+        CopyToSnippetBuffer(trigger_buffer_, sizeof(trigger_buffer_), edit_trigger_);
+        CopyToSnippetBuffer(expansion_buffer_, sizeof(expansion_buffer_), edit_expansion_);
     }
 
     void RefreshFromBuffers() {

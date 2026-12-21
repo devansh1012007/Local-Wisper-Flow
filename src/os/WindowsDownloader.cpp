@@ -173,18 +173,55 @@ bool WindowsDownloader::Download(const std::string& url, const std::string& dest
         throw InjectionException(ErrorCode::DownloadFailed, "request failed");
     }
 
-    wchar_t status_code[16];
+    const std::string tmp_path = destination_path + ".part";
+
+    wchar_t status_code[16] = {};
     DWORD status_size = sizeof(status_code);
     DWORD index = 0;
-    WinHttpQueryHeaders(request.get(), WINHTTP_QUERY_STATUS_CODE, WINHTTP_HEADER_NAME_BY_INDEX,
-                        &status_code, &status_size, &index);
+    // W05-15: the query return is now checked (as QueryRemoteSize already
+    // does); the buffer is zero-initialized so no failure path can read
+    // uninitialized stack memory, and the error carries GetLastError.
+    if (!WinHttpQueryHeaders(request.get(), WINHTTP_QUERY_STATUS_CODE,
+                             WINHTTP_HEADER_NAME_BY_INDEX, &status_code, &status_size,
+                             &index)) {
+        throw InjectionException(
+            ErrorCode::DownloadFailed,
+            "status query failed (GetLastError=" + std::to_string(GetLastError()) + ")");
+    }
     const std::wstring status(status_code);
+    if (status == L"416" && existing_bytes > 0) {
+        // W05-03: 416 to a Range request typically means resume-at-EOF - the
+        // prefix at the destination may already be the complete artifact.
+        // Mirror the Linux D-11 416-verify path (LinuxDownloader.cpp:
+        // PlanResumeRecovery): verify the existing file instead of throwing
+        // the generic error.
+        bool hash_ok = false;
+        const std::string actual = lwf_sha256::HexDigestOfFile(destination_path, hash_ok);
+        if (!expected_sha256.empty() && hash_ok && actual == expected_sha256) {
+            std::error_code remove_ec;
+            std::filesystem::remove(tmp_path, remove_ec);
+            return true;
+        }
+        throw InjectionException(ErrorCode::DownloadFailed,
+                                 "server rejected the resume request (http 416)");
+    }
     if (status != L"200" && status != L"206") {
         throw InjectionException(ErrorCode::DownloadFailed,
                                  "unexpected status " + std::string(status.begin(), status.end()));
     }
+    if (existing_bytes > 0 && status == L"200") {
+        // W05-03: a 200 answer after a Range request means the server
+        // ignored the range and is sending the FULL body - appending it to
+        // the existing prefix would corrupt the file (the mirror of the
+        // Linux D-11 200-restart defense, LinuxDownloader.cpp:390-397).
+        // Discard the partial and restart from byte 0: the .part below opens
+        // truncated and the sha256 gate verifies the fresh download.
+        lwf::Log::Warning(
+            "server ignored the Range header (http 200) - restarting the "
+            "download from byte 0");
+        existing_bytes = 0;
+    }
 
-    const std::string tmp_path = destination_path + ".part";
     std::ofstream out(tmp_path, std::ios::binary | (existing_bytes > 0 ? std::ios::app : std::ios::trunc));
     if (!out.is_open()) {
         throw InjectionException(ErrorCode::DownloadFailed, "cannot open " + tmp_path);
