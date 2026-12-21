@@ -1,7 +1,11 @@
 // Autostart tests (P2-5, FR-04): the unit contract (no root anywhere, the
-// ExecStart line, WantedBy, XDG_CONFIG_HOME-aware paths) plus the enable /
-// disable / status state machine exercised against a temp HOME with a fake
-// systemctl on PATH - real systemd behavior stays a manual VM row.
+// quoted ExecStart line, graphical-session ordering, the sandboxing
+// directives, XDG_CONFIG_HOME-aware paths) plus the enable / disable /
+// status state machine exercised against a temp HOME with a fake systemctl
+// on PATH - real systemd behavior stays a manual VM row. Disable/Status are
+// driven through their two-argument seam (the "system unit installed" fact):
+// probing the real /usr/lib/systemd/user tree needs root, so the .deb flows
+// are pinned hermetically instead.
 
 #include "cli/Autostart.h"
 #include "test_env.h"
@@ -57,6 +61,20 @@ void WriteFakeSystemctl(const std::string& dir, int exit_code) {
     ::chmod(path.c_str(), 0755);
 }
 
+// Reachability variant: `is-system-running` answers with the manager state
+// on stdout, so the fake prints `state` instead of its argv.
+void WriteFakeSystemctlState(const std::string& dir, const std::string& state,
+                             int exit_code) {
+    const std::string path = dir + "/bin/systemctl";
+    std::ofstream out(path, std::ios::trunc);
+    out << "#!/bin/sh\n"
+        << "echo \"$@\" >> " << dir << "/ctl.log\n"
+        << "echo \"" << state << "\"\n"
+        << "exit " << exit_code << "\n";
+    out.close();
+    ::chmod(path.c_str(), 0755);
+}
+
 std::vector<std::string> CtlLog(const std::string& dir) {
     std::vector<std::string> lines;
     std::ifstream file(dir + "/ctl.log");
@@ -67,17 +85,54 @@ std::vector<std::string> CtlLog(const std::string& dir) {
     return lines;
 }
 
+// Scoped PATH swap (the fake systemctl lives in a temp dir).
+class ScopedPath {
+public:
+    explicit ScopedPath(const std::string& dir) {
+        old_ = std::getenv("PATH") != nullptr ? std::getenv("PATH") : "";
+        lwf_test::SetEnv("PATH", dir.c_str());
+    }
+    ~ScopedPath() { lwf_test::SetEnv("PATH", old_.c_str()); }
+
+private:
+    std::string old_;
+};
+
 }  // namespace
 
 TEST_CASE("unit content pins the per-user contract") {
     const std::string unit = lwf::cli::autostart::UnitContent("/opt/lwf/local-wisper-flow");
-    CHECK(unit.find("ExecStart=/opt/lwf/local-wisper-flow --daemon") != std::string::npos);
-    CHECK(unit.find("WantedBy=default.target") != std::string::npos);
+    // R14-8: the executable is a quoted single ExecStart word.
+    CHECK(unit.find("ExecStart=\"/opt/lwf/local-wisper-flow\" --daemon") != std::string::npos);
+    CHECK(unit.find("ExecStart=/opt/lwf/local-wisper-flow") == std::string::npos);
+    // R13-1: ordered after - and torn down with - the graphical session, and
+    // pulled in by it instead of default.target.
+    CHECK(unit.find("After=graphical-session.target") != std::string::npos);
+    CHECK(unit.find("PartOf=graphical-session.target") != std::string::npos);
+    CHECK(unit.find("WantedBy=graphical-session.target") != std::string::npos);
+    CHECK(unit.find("WantedBy=default.target") == std::string::npos);
     CHECK(unit.find("Restart=on-failure") != std::string::npos);
+    // R30-3: sandboxing directives.
+    CHECK(unit.find("Environment=PATH=/usr/bin:/bin") != std::string::npos);
+    CHECK(unit.find("NoNewPrivileges=yes") != std::string::npos);
+    CHECK(unit.find("ProtectSystem=full") != std::string::npos);
+    CHECK(unit.find("PrivateTmp=no") != std::string::npos);
+    CHECK(unit.find("RestrictAddressFamilies=AF_UNIX AF_INET AF_INET6") != std::string::npos);
     // FR-04: nothing here may need root - the unit has no User=/Group=
     // directives and no install-time hooks.
     CHECK(unit.find("User=") == std::string::npos);
     CHECK(unit.find("Group=") == std::string::npos);
+}
+
+TEST_CASE("ExecStart quoting survives spaces and percent escapes") {
+    // R14-8: a path with spaces stays one ExecStart word inside quotes ...
+    const std::string spaces =
+        lwf::cli::autostart::UnitContent("/opt/my tools/lwf app");
+    CHECK(spaces.find("ExecStart=\"/opt/my tools/lwf app\" --daemon") != std::string::npos);
+    // ... and a literal % is doubled so systemd does not read it as a
+    // specifier.
+    const std::string percent = lwf::cli::autostart::UnitContent("/opt/100%/lwf");
+    CHECK(percent.find("ExecStart=\"/opt/100%%/lwf\" --daemon") != std::string::npos);
 }
 
 TEST_CASE("unit path resolves XDG_CONFIG_HOME, then HOME/.config") {
@@ -111,10 +166,10 @@ TEST_CASE("enable writes the unit and runs user systemctl enable --now") {
     REQUIRE(log.size() == 2);
     CHECK(log[0] == "--user daemon-reload");
     CHECK(log[1] == "--user enable --now localwisperflow.service");
-    // the unit body carries the requested exe
+    // the unit body carries the requested exe (quoted per R14-8)
     std::ifstream unit(lwf::cli::autostart::UnitPath());
     std::string body((std::istreambuf_iterator<char>(unit)), std::istreambuf_iterator<char>());
-    CHECK(body.find("ExecStart=/usr/bin/local-wisper-flow --daemon") != std::string::npos);
+    CHECK(body.find("ExecStart=\"/usr/bin/local-wisper-flow\" --daemon") != std::string::npos);
 }
 
 TEST_CASE("enable without systemctl degrades to NotSupported with the unit written") {
@@ -137,7 +192,8 @@ TEST_CASE("disable removes the unit and stops it first when systemctl works") {
     const std::string old_path_env = std::getenv("PATH") != nullptr ? std::getenv("PATH") : "";
     lwf_test::SetEnv("PATH", (home.home() + "/bin").c_str());
     (void)lwf::cli::autostart::Enable("/usr/bin/local-wisper-flow");
-    const lwf::cli::autostart::Result result = lwf::cli::autostart::Disable();
+    const lwf::cli::autostart::Result result =
+        lwf::cli::autostart::Disable("systemctl", /*system_unit_installed=*/false);
     lwf_test::SetEnv("PATH", old_path_env.c_str());
 
     REQUIRE(result.kind == lwf::cli::autostart::Kind::Ok);
@@ -149,16 +205,69 @@ TEST_CASE("disable removes the unit and stops it first when systemctl works") {
 
 TEST_CASE("disable without a unit is an OK no-op") {
     TempHome home;
-    const lwf::cli::autostart::Result result = lwf::cli::autostart::Disable();
+    // The seam pins "no system unit either" so machines with the .deb
+    // installed (a real /usr/lib/systemd/user unit) stay hermetic here.
+    const lwf::cli::autostart::Result result =
+        lwf::cli::autostart::Disable("systemctl", /*system_unit_installed=*/false);
     CHECK(result.kind == lwf::cli::autostart::Kind::Ok);
     CHECK(result.detail.find("not configured") != std::string::npos);
 }
 
+TEST_CASE("disable disables the packaged unit when only the system unit exists") {
+    TempHome home;
+    WriteFakeSystemctl(home.home(), 0);
+    const std::string old_path_env = std::getenv("PATH") != nullptr ? std::getenv("PATH") : "";
+    lwf_test::SetEnv("PATH", (home.home() + "/bin").c_str());
+    // R14-1: .deb install - no user-level file, so the old code silently
+    // no-opped while the packaged unit kept autostarting.
+    const lwf::cli::autostart::Result result =
+        lwf::cli::autostart::Disable("systemctl", /*system_unit_installed=*/true);
+    lwf_test::SetEnv("PATH", old_path_env.c_str());
+
+    REQUIRE(result.kind == lwf::cli::autostart::Kind::Ok);
+    CHECK(result.detail.find("disabled") != std::string::npos);
+    const auto log = CtlLog(home.home());
+    REQUIRE(log.size() == 1);
+    CHECK(log[0] == "--user disable --now localwisperflow.service");
+    CHECK_FALSE(std::filesystem::exists(lwf::cli::autostart::UnitPath()));
+}
+
+TEST_CASE("disable surfaces a manager failure for the packaged unit") {
+    TempHome home;
+    WriteFakeSystemctl(home.home(), 1);
+    const std::string old_path_env = std::getenv("PATH") != nullptr ? std::getenv("PATH") : "";
+    lwf_test::SetEnv("PATH", (home.home() + "/bin").c_str());
+    const lwf::cli::autostart::Result result =
+        lwf::cli::autostart::Disable("systemctl", /*system_unit_installed=*/true);
+    lwf_test::SetEnv("PATH", old_path_env.c_str());
+
+    CHECK(result.kind == lwf::cli::autostart::Kind::NotSupported);
+    CHECK(result.detail.find("could not disable") != std::string::npos);
+    const auto log = CtlLog(home.home());
+    REQUIRE(log.size() == 1);
+    CHECK(log[0] == "--user disable --now localwisperflow.service");
+}
+
+TEST_CASE("disable without systemctl degrades for the packaged unit") {
+    TempHome home;
+    // no fake systemctl installed: PATH still points at the temp dir
+    const std::string old_path_env = std::getenv("PATH") != nullptr ? std::getenv("PATH") : "";
+    lwf_test::SetEnv("PATH", (home.home() + "/bin-missing").c_str());
+    const lwf::cli::autostart::Result result =
+        lwf::cli::autostart::Disable("systemctl", /*system_unit_installed=*/true);
+    lwf_test::SetEnv("PATH", old_path_env.c_str());
+
+    CHECK(result.kind == lwf::cli::autostart::Kind::NotSupported);
+    CHECK(result.detail.find("systemctl") != std::string::npos);
+}
+
 TEST_CASE("status distinguishes missing unit, enabled unit and manager state") {
     TempHome home;
-    // no unit file -> disabled
+    // no unit anywhere -> disabled (the seam pins "no system unit" so
+    // machines with the .deb installed stay hermetic here)
     {
-        const lwf::cli::autostart::Result result = lwf::cli::autostart::Status();
+        const lwf::cli::autostart::Result result =
+            lwf::cli::autostart::Status("systemctl", /*system_unit_installed=*/false);
         CHECK(result.kind == lwf::cli::autostart::Kind::Ok);
         CHECK(result.detail.find("no unit file") != std::string::npos);
     }
@@ -169,9 +278,92 @@ TEST_CASE("status distinguishes missing unit, enabled unit and manager state") {
     const std::string old_path_env = std::getenv("PATH") != nullptr ? std::getenv("PATH") : "";
     lwf_test::SetEnv("PATH", (home.home() + "/bin").c_str());
     {
-        const lwf::cli::autostart::Result result = lwf::cli::autostart::Status();
+        const lwf::cli::autostart::Result result =
+            lwf::cli::autostart::Status("systemctl", /*system_unit_installed=*/false);
         CHECK(result.kind == lwf::cli::autostart::Kind::Ok);
         CHECK(result.detail.find("enabled") != std::string::npos);
     }
     lwf_test::SetEnv("PATH", old_path_env.c_str());
+}
+
+TEST_CASE("status reports the enabled packaged unit when only the system unit exists") {
+    TempHome home;
+    // R14-2: a .deb install has no user-level file; status must still tell
+    // the truth about the enabled state.
+    WriteFakeSystemctl(home.home(), 0);  // is-enabled exits 0 -> enabled
+    const std::string old_path_env = std::getenv("PATH") != nullptr ? std::getenv("PATH") : "";
+    lwf_test::SetEnv("PATH", (home.home() + "/bin").c_str());
+    const lwf::cli::autostart::Result result =
+        lwf::cli::autostart::Status("systemctl", /*system_unit_installed=*/true);
+    lwf_test::SetEnv("PATH", old_path_env.c_str());
+
+    CHECK(result.kind == lwf::cli::autostart::Kind::Ok);
+    CHECK(result.detail.find("enabled") != std::string::npos);
+    CHECK(result.detail.find("installed unit") != std::string::npos);
+    const auto log = CtlLog(home.home());
+    REQUIRE(log.size() == 1);
+    CHECK(log[0] == "--user is-enabled localwisperflow.service");
+}
+
+TEST_CASE("status reports the packaged unit as not enabled when disabled") {
+    TempHome home;
+    WriteFakeSystemctl(home.home(), 1);  // is-enabled exits 1 -> not enabled
+    const std::string old_path_env = std::getenv("PATH") != nullptr ? std::getenv("PATH") : "";
+    lwf_test::SetEnv("PATH", (home.home() + "/bin").c_str());
+    const lwf::cli::autostart::Result result =
+        lwf::cli::autostart::Status("systemctl", /*system_unit_installed=*/true);
+    lwf_test::SetEnv("PATH", old_path_env.c_str());
+
+    CHECK(result.kind == lwf::cli::autostart::Kind::Ok);
+    CHECK(result.detail.find("not enabled") != std::string::npos);
+}
+
+TEST_CASE("status without systemctl degrades for the packaged unit") {
+    TempHome home;
+    // no fake systemctl installed: PATH still points at the temp dir
+    const std::string old_path_env = std::getenv("PATH") != nullptr ? std::getenv("PATH") : "";
+    lwf_test::SetEnv("PATH", (home.home() + "/bin-missing").c_str());
+    const lwf::cli::autostart::Result result =
+        lwf::cli::autostart::Status("systemctl", /*system_unit_installed=*/true);
+    lwf_test::SetEnv("PATH", old_path_env.c_str());
+
+    CHECK(result.kind == lwf::cli::autostart::Kind::NotSupported);
+    CHECK(result.detail.find("systemctl") != std::string::npos);
+}
+
+TEST_CASE("systemd reachability treats a degraded manager as reachable") {
+    TempHome home;
+    std::error_code ec;
+    std::filesystem::create_directories(home.home() + "/run/systemd", ec);
+    const char* old_xdg_runtime = std::getenv("XDG_RUNTIME_DIR");
+    lwf_test::SetEnv("XDG_RUNTIME_DIR", (home.home() + "/run").c_str());
+    {
+        ScopedPath path_scope(home.home() + "/bin");
+        // running (exit 0): reachable
+        WriteFakeSystemctlState(home.home(), "running", 0);
+        // without a runtime dir the manager is unreachable by definition
+        lwf_test::UnsetEnv("XDG_RUNTIME_DIR");
+        CHECK_FALSE(lwf::cli::autostart::SystemdUserReachable());
+        lwf_test::SetEnv("XDG_RUNTIME_DIR", (home.home() + "/run").c_str());
+        CHECK(lwf::cli::autostart::SystemdUserReachable());
+        // degraded (exit 1) is a live manager too (R14-4): autostart still
+        // works through one.
+        WriteFakeSystemctlState(home.home(), "degraded", 1);
+        CHECK(lwf::cli::autostart::SystemdUserReachable());
+        // "offline" also answers exit 1 with non-empty output (verified on
+        // systemd 257) but is NOT a reachable manager - the fix must read
+        // the state, not just the exit code.
+        WriteFakeSystemctlState(home.home(), "offline", 1);
+        CHECK_FALSE(lwf::cli::autostart::SystemdUserReachable());
+    }
+    {
+        // no systemctl on PATH at all: unreachable
+        ScopedPath path_scope(home.home() + "/bin-missing");
+        CHECK_FALSE(lwf::cli::autostart::SystemdUserReachable());
+    }
+    if (old_xdg_runtime == nullptr) {
+        lwf_test::UnsetEnv("XDG_RUNTIME_DIR");
+    } else {
+        lwf_test::SetEnv("XDG_RUNTIME_DIR", old_xdg_runtime);
+    }
 }

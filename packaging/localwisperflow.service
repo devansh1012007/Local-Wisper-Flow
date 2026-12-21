@@ -1,13 +1,46 @@
 [Unit]
 Description=Local WisperFlow dictation daemon (installed unit)
 Documentation=https://github.com/devansh1012007/Local-Wisper-Flow
+# Order after - and be torn down with - the graphical session: DISPLAY and
+# WAYLAND_DISPLAY only exist in the user manager once the session has
+# imported them; autostarting earlier leaves the daemon headless (hotkey
+# creation fails, injection dead).
+After=graphical-session.target
+PartOf=graphical-session.target
 
 [Service]
 Type=simple
-ExecStart=/usr/lib/local-wisper-flow/local-wisper-flow --daemon
+# Quoted so a packaging path with spaces stays one ExecStart word.
+ExecStart="/usr/lib/local-wisper-flow/local-wisper-flow" --daemon
+# The daemon spawns helper binaries (wl-copy, xclip, notify-send) found
+# through $PATH, so give it the system default PATH rather than whatever
+# shell exported it.
+Environment=PATH=/usr/bin:/bin
+# The daemon and its helpers never need setuid or privilege elevation.
+NoNewPrivileges=yes
+# /usr, /boot, /efi and /etc stay read-only; the daemon's own state lives
+# under the home directory. No ProtectHome: it legitimately writes ~/.config
+# and ~/.local/share.
+ProtectSystem=full
+# Only the socket families in use: local IPC (X11, Wayland, dbus) and, at
+# most, IPv4/IPv6.
+RestrictAddressFamilies=AF_UNIX AF_INET AF_INET6
+# Deliberately NO private /tmp: the hotkey listener is X11 (XOpenDisplay) and
+# libX11 connects through /tmp/.X11-unix, which a private /tmp would hide -
+# that would recreate the headless-hotkey failure in every session.
+PrivateTmp=no
+# A crashed daemon comes back within the session (crash visibility is
+# separate: the marker + one-time notice).
 Restart=on-failure
 RestartSec=2
+# Dictation never blocks logout: TERM is the documented stop path.
 TimeoutStopSec=5
 
 [Install]
-WantedBy=default.target
+# graphical-session.target instead of default.target so the unit is pulled
+# in only once a session exists (it needs a display). `systemctl --user
+# enable` only creates the graphical-session.target.wants symlink and does
+# not require the target to exist - verified on systemd 257: exit 0 plus an
+# inert symlink - so enabling keeps working on systems without it; the unit
+# then starts whenever a graphical session appears.
+WantedBy=graphical-session.target
