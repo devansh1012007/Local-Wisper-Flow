@@ -18,6 +18,11 @@ public:
     static std::string NormalizeWhitespace(const std::string& text);
     static std::string NormalizeLines(const std::string& text);
 
+    // W02-2/W03-3: dictionary_fuzzy plumbing. The engine passes
+    // EngineSettings.dictionary_fuzzy through the two-argument form on every
+    // dictation; the single-argument form keeps the previous default
+    // (fuzzy on) so existing callers are unchanged.
+    std::string Process(const std::string& raw, bool dictionary_fuzzy);
     std::string Process(const std::string& raw);
 
 private:

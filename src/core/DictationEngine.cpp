@@ -9,6 +9,7 @@
 #include "core/CommandModeController.h"
 #include "core/StreamingDictation.h"
 #include "core/TextPipeline.h"
+#include "core/WhisperText.h"
 
 #include <algorithm>
 #include <cmath>
@@ -149,6 +150,21 @@ bool DictationEngine::ProcessOne(int timeout_ms) {
 }
 
 void DictationEngine::PostEvent(EngineEventType type) {
+    // W01-1: a Cancel must take effect the moment it is posted, not when the
+    // busy worker finally pops it. Every production cancel source (Escape,
+    // --trigger cancel, the GUI) funnels through this method; the worker
+    // spends the whole transcribe->inject window inside the synchronous
+    // StopAndTranscribe(), so a merely-queued Cancel used to run only after
+    // the text was already injected (HandleCancel then saw IDLE and
+    // returned). Flipping the cancel-requested state here makes the
+    // mid-flight checkpoints in StopAndTranscribe observable, cancels the
+    // streamer and prods the provider abort from the posting thread, while
+    // the queued event still performs the state cleanup. BeginCapture()
+    // resets the flag, so a stale posted Cancel cannot leak into a newly
+    // started session (and the queue drains it before any later PttPress).
+    if (type == EngineEventType::Cancel) {
+        RequestCancel();
+    }
     EngineEvent event;
     event.type = type;
     event.timestamp_ms = clock_.NowMs();
@@ -483,7 +499,6 @@ void DictationEngine::BeginCapture(std::int64_t now_ms) {
 }
 
 void DictationEngine::StopAndTranscribe(std::int64_t now_ms, bool timeout_fired) {
-    (void)now_ms;
     (void)timeout_fired;
     // R01-4: every session exit clears hands-free, or a later push-to-talk
     // session would be auto-ended by the stale flag.
@@ -510,6 +525,33 @@ void DictationEngine::StopAndTranscribe(std::int64_t now_ms, bool timeout_fired)
         ClearCommandMode();
         FailToIdle(fsm_);
         return;
+    }
+
+    // W01-3: min_hold_ms now also gates a CAPTURING release - the setting
+    // used to only pick the ARMED discard message, so any hold that caught
+    // a speech window was transcribed no matter how short (the real gate
+    // was the invisible min_tap_samples floor of 100 ms). The effective
+    // hold is the longer of the wall-clock hold and the recorded audio
+    // duration: a capture can never have recorded more audio than the
+    // hold lasted, so in production both measures agree and this is the
+    // plain press-to-release hold; taking the max merely keeps the check
+    // robust against clock anomalies (and against test clocks that do not
+    // tick while long recordings are appended).
+    {
+        int rate = capture_.SampleRate();
+        if (rate <= 0) {
+            rate = 16000;
+        }
+        const std::int64_t wall_hold_ms = now_ms - press_ms_;
+        const std::int64_t recorded_ms =
+            static_cast<std::int64_t>(full.size()) * 1000 / rate;
+        const std::int64_t effective_hold_ms = std::max(wall_hold_ms, recorded_ms);
+        if (effective_hold_ms < static_cast<std::int64_t>(settings.min_hold_ms)) {
+            sink_.OnStatus("tap ignored: shorter than min_hold_ms");
+            ClearCommandMode();
+            FailToIdle(fsm_);
+            return;
+        }
     }
 
     const std::size_t chunks = chunk_count_.load(std::memory_order_relaxed);
@@ -560,17 +602,37 @@ void DictationEngine::StopAndTranscribe(std::int64_t now_ms, bool timeout_fired)
         return;
     }
 
+    // W03-1: apply the hallucination filter to the raw transcript before
+    // the command-mode/pipeline branches, exactly as ab0493b wired it before
+    // the ubuntu port (9fd9e5b) removed the call. A marker-only transcript
+    // ("[BLANK_AUDIO]", "(music)", ...) is dropped to empty here so the
+    // existing empty-transcript paths take over and nothing is injected.
+    raw = WhisperText::FilterHallucinations(raw);
+
     if (CurrentState(fsm_) == State::TRANSCRIBING) {
         fsm_.TriggerEvent(Trigger::SST_COMPLETE);
     }
 
     if (in_command_mode_.load()) {
+        // W03-1: a hallucination-only (or otherwise empty) instruction must
+        // not reach the command LLM. ClearCommandMode() while the flag is
+        // still set also drops the pending selection (clipboard restored)
+        // like every other session exit.
+        if (raw.empty()) {
+            sink_.OnStatus("nothing to inject");
+            ClearCommandMode();
+            FailToIdle(fsm_);
+            return;
+        }
         in_command_mode_.store(false);
         if (command_ == nullptr) {
             FailToIdle(fsm_);
             return;
         }
-        const CommandModeController::Result result = command_->Run(raw, 8000);
+        // W01-2: the command-mode budget comes from EngineSettings (clamped
+        // to the schema range 500..60000) instead of the hardcoded 8000.
+        const CommandModeController::Result result =
+            command_->Run(raw, ClampCommandTimeoutMs(settings.command_timeout_ms));
         if (!result.ok) {
             EmitError(result.code, result.error);
             FailToIdle(fsm_);
@@ -585,7 +647,7 @@ void DictationEngine::StopAndTranscribe(std::int64_t now_ms, bool timeout_fired)
         return;
     }
 
-    const std::string final_text = pipeline_.Process(raw);
+    const std::string final_text = pipeline_.Process(raw, settings.dictionary_fuzzy);
 
     if (cancel_requested_.load()) {
         sink_.OnStatus("cancelled during cleanup, result discarded");
@@ -610,6 +672,13 @@ void DictationEngine::StopAndTranscribe(std::int64_t now_ms, bool timeout_fired)
         entry.text = final_text;
         entry.duration_ms =
             capture_start_ms_ > 0 ? clock_.NowMs() - capture_start_ms_ : 0;
+        // W03-4: debug transcript logging, finally wired. Same text that is
+        // reported to the sink; Log::Transcript itself is double-gated (the
+        // Log singleton's own opt-in + Debug level), so the engine flag
+        // alone can never leak a transcript into lwf.log.
+        if (settings.debug_log_transcripts) {
+            lwf::Log::Transcript(final_text);
+        }
         sink_.OnDictationResult(entry);
     }
 

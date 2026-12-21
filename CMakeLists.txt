@@ -94,6 +94,9 @@ set(LWF_CORE_SOURCES
     # pattern as the other D-9 subjects; the direct object wins).
     src/core/DictionaryStore.cpp
     src/core/Utf8.cpp
+    # Post-fix wave FB (W03-1): the engine consumes the hallucination filter,
+    # so WhisperText is core now - same dual-list pattern as DictionaryStore.
+    src/core/WhisperText.cpp
     src/core/AudioGain.cpp
     src/core/CommandModeController.cpp
     src/core/ConfigManager.cpp
@@ -369,6 +372,12 @@ if(CMAKE_SYSTEM_NAME STREQUAL "Linux")
         # untouched - plus the report redaction wiring and the CLI fixes
         # (U2-U10, W08-3/W08-4 helpers).
         tests/test_report_redaction.cpp
+        # FH (post-fix review 2026-12-21): FB/FC cluster regression pins
+        # (engine-settings contract, stores) - registered next to FA's
+        # block above; the parallel fix agents create them under these
+        # pinned names.
+        tests/test_fix_fb.cpp
+        tests/test_fix_fc.cpp
         tests/test_cli_autostart.cpp
         tests/test_model_command.cpp
         tests/test_setup_flow.cpp
@@ -410,6 +419,24 @@ if(LWF_BUILD_FULL)
     set(LLAMA_INSTALL  "${CMAKE_BINARY_DIR}/llama-install")
     set(LLAMA_URL "https://github.com/ggml-org/llama.cpp/archive/refs/tags/${LLAMA_TAG}.tar.gz"
         CACHE STRING "llama.cpp source tarball (override with file:// for offline builds)")
+    # W10-3 (post-fix review 2026-12-21): the default URL resolves a MUTABLE
+    # tag ref - a moved b10603 tag would silently change the fetched tree
+    # (the same R26-1 concern scripts/fetch_deps.sh documents for grpc). Pin
+    # the sha256 that manifest verified for this exact URL; scripts/
+    # fetch_deps.sh is the source of truth - bumping the tag means
+    # recomputing the hash there AND here. A local LLAMA_URL override
+    # (file:// offline recipe) is exempt: that recipe verifies its own
+    # cache tarball's hash, and the rebuilt bundle is not byte-identical to
+    # the GitHub archive.
+    set(LLAMA_URL_DEFAULT "https://github.com/ggml-org/llama.cpp/archive/refs/tags/${LLAMA_TAG}.tar.gz")
+    set(LLAMA_EP_URL_ARGS
+        URL               ${LLAMA_URL}
+        DOWNLOAD_NAME     llama-${LLAMA_TAG}.tar.gz
+    )
+    if(LLAMA_URL STREQUAL "${LLAMA_URL_DEFAULT}")
+        list(APPEND LLAMA_EP_URL_ARGS
+            URL_HASH SHA256=7a319224f291d4c533e634aa861ed9407f5287d06424212830ff7444db5a578b)
+    endif()
 
     if(WIN32 AND NOT MSVC)
         set(LLAMA_GGML_FLAGS -DGGML_NATIVE=OFF -DGGML_OPENMP=OFF)
@@ -435,8 +462,7 @@ if(LWF_BUILD_FULL)
 
     ExternalProject_Add(
         llama_ext
-        URL               ${LLAMA_URL}
-        DOWNLOAD_NAME     llama-${LLAMA_TAG}.tar.gz
+        ${LLAMA_EP_URL_ARGS}
         PREFIX            "${CMAKE_BINARY_DIR}/llama-ext"
         CMAKE_ARGS        ${LLAMA_CMAKE_ARGS} ${LLAMA_GGML_FLAGS}
             -DCMAKE_INSTALL_PREFIX=${LLAMA_INSTALL}
@@ -518,7 +544,7 @@ if(LWF_BUILD_FULL)
     # as the override for the offline tarball recipe (AGENTS.md): pass
     # -DGRPC_URL=file://... to use the rebuilt cache tarball.
     set(GRPC_URL "" CACHE STRING
-        "Optional gRPC source tarball override; must include vendored third_party sources (see AGENTS.md recipe); pass file:// for offline builds. Empty (default) = clone v1.71.0 from git with submodules")
+        "Optional gRPC source tarball override; must include vendored third_party sources (see AGENTS.md recipe); pass file:// for offline builds. Empty (default) = clone the pinned v1.71.0 commit from git with submodules")
 
     set(BUILD_TESTING            OFF CACHE BOOL "" FORCE)
     set(gRPC_BUILD_TESTS         OFF CACHE BOOL "" FORCE)
@@ -540,10 +566,17 @@ if(LWF_BUILD_FULL)
             DOWNLOAD_EXTRACT_TIMESTAMP TRUE
         )
     else()
+        # W10-3 (post-fix review 2026-12-21): a GIT_TAG of v1.71.0 is a
+        # MUTABLE tag ref - a moved tag would silently change the fetched
+        # tree on the default Linux full-build path (the production .deb).
+        # Clone the exact commit the tag pointed at when pinned, the same
+        # R26-1 commit scripts/fetch_deps.sh pins (the source of truth;
+        # v1.71.0 is a lightweight tag, so the tag ref IS this commit):
+        #   git ls-remote https://github.com/grpc/grpc refs/tags/v1.71.0
         FetchContent_Declare(
             grpc
             GIT_REPOSITORY https://github.com/grpc/grpc.git
-            GIT_TAG         v1.71.0
+            GIT_TAG         4e9357bca1408596663a218c0c608a4c0560a867  # = tag v1.71.0, per scripts/fetch_deps.sh
             GIT_SHALLOW     TRUE
         )
     endif()
@@ -577,6 +610,14 @@ if(LWF_BUILD_FULL)
     target_sources(local-wisper-flow PRIVATE
         src/audio/miniaudio_impl.cpp
         src/audio/MiniaudioCapture.cpp
+        # W08-1 (post-fix review 2026-12-21): TonePlayer was compiled by no
+        # target at HEAD (dead source) while sound_enabled/sound_volume
+        # stayed advertised - the Linux daemon now wires tone feedback
+        # through the same miniaudio stack (the playback device side).
+        # The light build stays without it: src/main.cpp gates the include
+        # and the wiring behind LWF_BUILD_FULL, the same pattern as the
+        # whisper/llama providers.
+        src/audio/TonePlayer.cpp
         src/stt/LocalWhisperProvider.cpp
         src/stt/GrpcInferenceProvider.cpp
         src/llm/LocalLlamaProvider.cpp

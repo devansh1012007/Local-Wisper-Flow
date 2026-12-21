@@ -29,13 +29,18 @@ private:
     ILlmProvider* llm_;
     // P1-5: SetEnabled runs on the main thread (SIGHUP reload) while the
     // engine thread's Process() reads it - atomic so the reload never
-    // tears the read. The other knobs are written only during startup,
-    // before the engine thread exists.
+    // tears the read. W03-6: preserve_sentinels_ is written per utterance
+    // (TextPipeline::Process on the engine thread) while the WorkerQueue
+    // thread's ComposePrompt reads it; on the timeout escape path Process
+    // can return while an older task is still queued/running, so a later
+    // utterance's store can overlap a still-live task's load - atomic for
+    // the same reason enabled_ is. min_words_/timeout_ms_/prompt_addendum_
+    // remain startup-only knobs written before the engine thread exists.
     std::atomic<bool> enabled_{true};
     int min_words_ = 4;
     int timeout_ms_ = 2000;
     std::string prompt_addendum_;
-    bool preserve_sentinels_ = false;
+    std::atomic<bool> preserve_sentinels_{false};
     WorkerQueue worker_;
     std::shared_ptr<std::atomic<std::size_t>> guard_rejections_;
 };

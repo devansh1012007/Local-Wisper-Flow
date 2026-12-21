@@ -6,13 +6,22 @@
 #include <cstddef>
 #include <cstdint>
 #include <mutex>
+#include <optional>
+#include <string>
 #include <vector>
 
 #include "miniaudio.h"
 
 class MiniaudioCapture : public IAudioCapture {
 public:
-    explicit MiniaudioCapture(std::uint32_t sample_rate = 16000, std::uint32_t channels = 1);
+    // W08-1 (post-fix review 2026-12-21): the optional `device_name` selects
+    // the capture device to open (the `mic_device` setting). Empty (default) =
+    // the session default device, the previous behavior - every existing
+    // call site is unaffected. A name that matches no capture device falls
+    // back to the default device with a logged warning naming what was
+    // available, so an explicit setting is never a silent no-op.
+    explicit MiniaudioCapture(std::uint32_t sample_rate = 16000, std::uint32_t channels = 1,
+                              const std::string& device_name = "");
     ~MiniaudioCapture() override;
 
     MiniaudioCapture(const MiniaudioCapture&) = delete;
@@ -37,6 +46,9 @@ private:
     std::uint32_t sample_rate_;
     std::uint32_t channels_;
     ma_device device_{};
+    // W08-1: the resolved device id (by value - the enumerated ids are owned
+    // by the enumeration context) so it outlives ma_device_init.
+    std::optional<ma_device_id> selected_device_;
     bool device_initialized_ = false;
     std::atomic<bool> capturing_{false};
     std::atomic<bool> device_lost_{false};

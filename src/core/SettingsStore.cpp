@@ -89,6 +89,20 @@ const std::vector<SettingsStore::SchemaEntry>& BuildSchema() {
         // toasts can be silenced for silent-background operation.
         {"hotkey_evdev_enabled", SettingsStore::Type::Bool, 0, "", 0, 0, false},
         {"daemon_toasts", SettingsStore::Type::Bool, 1, "", 0, 0, true},
+        // W02-5: this row existed in the STUDIO build (D-OP4 appended it at
+        // the end of the schema) and was dropped in the ubuntu port while
+        // the engine kept consuming EngineSettings.quiet_speech_boost
+        // (DictationEngine's streaming-commit and tail/one-shot gain paths).
+        // README's "keys are additive-only across releases" contract requires
+        // it back; default false mirrors the EngineTypes default. hot_apply
+        // is false (orchestrator integration, 2026-12-21): the LINUX daemon
+        // builds EngineSettings only at startup and the SIGHUP reload block
+        // does not push it into the running engine (main.cpp reload scope
+        // log lists it restart-only), so the schema flag must not promise
+        // "[applies now]" in the TUI. The Windows GUI applies it live via
+        // its own ApplySettings -> SetSettings path, which does not read
+        // this flag.
+        {"quiet_speech_boost", SettingsStore::Type::Bool, 0, "", 0, 0, false},
     };
     return schema;
 }

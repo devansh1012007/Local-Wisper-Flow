@@ -153,7 +153,10 @@ TEST_CASE("one thousand dictations with random failures always return to idle") 
             h.vad.SetSpeech(true);
             const std::vector<float> voiced(kChunkSamples, 0.3f);
             for (int i = 0; i < 6; ++i) {
-                clock.Advance(30);
+                // W01-3: 6 x 45 ms = 270 ms > the default min_hold_ms (250),
+                // else the soak's dictations would all be discarded as
+                // too-short holds before reaching the random failure paths.
+                clock.Advance(45);
                 h.capture.Append(voiced);
             }
             if (cancel_early) {
