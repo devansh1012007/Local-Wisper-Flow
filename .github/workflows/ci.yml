@@ -65,6 +65,9 @@ jobs:
       # P1-14: poll with a deadline instead of fixed sleeps. P0-1: the daemon
       # reports honest state - a light build logs "daemon degraded" (FR-12),
       # so the gate accepts either state line and fails on neither.
+      # R25-5 (review 2026-12-21): same widened window as the TSan leg below
+      # (ef72c68) for the same flake - a loaded cold runner missed the old
+      # 20s window (run 50651274956, 2026-12-20). 300 x 0.2s polls = 60s.
       - name: Daemon headless smoke (start, SIGHUP, SIGTERM)
         env:
           LWF_HOME: /tmp/lwf-ci-home
@@ -73,20 +76,20 @@ jobs:
           ./build/local-wisper-flow --daemon &
           pid=$!
           state=0
-          for _ in $(seq 1 100); do
+          for _ in $(seq 1 300); do
             if grep -qE "daemon (ready|degraded)" "$LWF_HOME/logs/lwf.log" 2>/dev/null; then state=1; break; fi
             if ! kill -0 $pid 2>/dev/null; then echo "::error::daemon exited early"; exit 1; fi
             sleep 0.2
           done
-          if [ "$state" -ne 1 ]; then echo "::error::no daemon state line within 20s"; exit 1; fi
+          if [ "$state" -ne 1 ]; then echo "::error::no daemon state line within 60s"; exit 1; fi
           kill -HUP $pid
           reloaded=0
-          for _ in $(seq 1 100); do
+          for _ in $(seq 1 300); do
             if grep -q "config reloaded" "$LWF_HOME/logs/lwf.log" 2>/dev/null; then reloaded=1; break; fi
             if ! kill -0 $pid 2>/dev/null; then echo "::error::daemon exited during reload"; exit 1; fi
             sleep 0.2
           done
-          if [ "$reloaded" -ne 1 ]; then echo "::error::no config reloaded line within 20s"; exit 1; fi
+          if [ "$reloaded" -ne 1 ]; then echo "::error::no config reloaded line within 60s"; exit 1; fi
           kill -TERM $pid
           wait $pid
           echo "daemon headless smoke: OK"
@@ -285,7 +288,11 @@ jobs:
           path: |
             build/_deps
             _deps-cache
-          key: windows-deps-${{ runner.os }}-${{ hashFiles('CMakeLists.txt', 'scripts/fetch_deps.ps1') }}
+          # R25-3 (review 2026-12-21): per-workflow prefix - release.yml's
+          # windows job caches DIFFERENT paths under the same old
+          # `windows-deps-` key, so a cache saved here could be restored
+          # there (and vice versa) with paths missing. Prefix by workflow.
+          key: ci-windows-deps-${{ runner.os }}-${{ hashFiles('CMakeLists.txt', 'scripts/fetch_deps.ps1') }}
 
       - name: Fetch dependencies (tarballs + grpc submodules at pinned SHAs)
         run: pwsh scripts/fetch_deps.ps1

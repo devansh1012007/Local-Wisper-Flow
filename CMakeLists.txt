@@ -36,6 +36,22 @@ if(WIN32)
     set(LWF_BUILD_FULL ON CACHE BOOL "" FORCE)
 endif()
 
+# R24-1 / KINK-10 (review 2026-12-21): the WIN32 GUI frontend (MainWindow,
+# Overlay, pages, theme, widgets) does not compile at HEAD - the Linux port
+# removed 14 store APIs those files still call (AppContextResolver profile
+# editing, SnippetStore editing, PersonalDictionary::Reload, HistoryStore::
+# Path, lwf::EngineSettings, InsightsSummary::total_apps, ...). LWF_GUI gates
+# the GUI sources and their glfw/imgui/OpenGL deps out of the default graph;
+# the revival checklist lives in the KINK-10 PROGRESS row (docs/PROGRESS.md).
+# State at HEAD with LWF_GUI=OFF (default): Windows builds the portable
+# core + tests + benches under MSVC - the ci.yml windows-2022 leg's surface -
+# and there is NO Windows app binary: src/main.cpp's _WIN32 entry is
+# GUI-coupled (it instantiates MainWindow/Overlay and still uses the removed
+# lwf::EngineSettings API), so local-wisper-flow does not build on Windows
+# until the revival. The Windows packaging in .github/workflows/release.yml
+# is parked with the GUI.
+option(LWF_GUI "Build the Windows GUI frontend (KINK-10 revival pending)" OFF)
+
 include(FetchContent)
 
 # Threads for the portable core (engine worker, hotkey threads). No-op on
@@ -63,6 +79,12 @@ FetchContent_MakeAvailable(doctest)
 set(LWF_CORE_SOURCES
     src/core/AppContextResolver.cpp
     src/core/AtomicFile.cpp
+    # CR (review 2026-12-21, RV-L handoff): DictionaryStore + Utf8 live in
+    # lwf_core so the gated-off WIN32 GUI (LWF_GUI) links when revived - the
+    # pages reference both. They stay in lwf_tests' direct list too (same
+    # pattern as the other D-9 subjects; the direct object wins).
+    src/core/DictionaryStore.cpp
+    src/core/Utf8.cpp
     src/core/AudioGain.cpp
     src/core/CommandModeController.cpp
     src/core/ConfigManager.cpp
@@ -554,19 +576,28 @@ if(LWF_BUILD_FULL)
             # transport), but this file was never listed => the Windows
             # build failed to link with undefined references. Wired here.
             src/stt/cloud/WindowsHttpClient.cpp
-            src/ui/MainWindow.cpp
-            src/ui/Overlay.cpp
-            src/ui/pages/DictionaryPage.cpp
-            src/ui/pages/InsightsPage.cpp
-            src/ui/pages/TransformsPage.cpp
-            src/ui/pages/SnippetsPage.cpp
-            src/ui/pages/HistoryPage.cpp
-            src/ui/pages/ProfilesPage.cpp
-            src/ui/theme/ThemePalette.cpp
-            src/ui/widgets/Buttons.cpp
-            src/ui/widgets/Display.cpp
-            src/ui/widgets/Overlays.cpp
         )
+        # R24-1 / KINK-10 (review 2026-12-21): the GUI frontend sources,
+        # gated behind `WIN32 AND LWF_GUI` (this block already sits inside
+        # if(WIN32)) until the KINK-10 revival - the pages reference store
+        # APIs the Linux port removed from core. LWF_GUI=ON re-adds them
+        # together with the glfw/imgui/OpenGL deps below.
+        if(LWF_GUI)
+            target_sources(local-wisper-flow PRIVATE
+                src/ui/MainWindow.cpp
+                src/ui/Overlay.cpp
+                src/ui/pages/DictionaryPage.cpp
+                src/ui/pages/InsightsPage.cpp
+                src/ui/pages/TransformsPage.cpp
+                src/ui/pages/SnippetsPage.cpp
+                src/ui/pages/HistoryPage.cpp
+                src/ui/pages/ProfilesPage.cpp
+                src/ui/theme/ThemePalette.cpp
+                src/ui/widgets/Buttons.cpp
+                src/ui/widgets/Display.cpp
+                src/ui/widgets/Overlays.cpp
+            )
+        endif()
         if(EXISTS "${CMAKE_CURRENT_SOURCE_DIR}/source/app.manifest")
             target_sources(local-wisper-flow PRIVATE source/app.manifest)
         endif()
@@ -596,46 +627,51 @@ if(LWF_BUILD_FULL)
         endif()
         target_link_libraries(local-wisper-flow PRIVATE user32 wtsapi32 winhttp bcrypt shell32 advapi32 dwmapi)
 
-        find_package(OpenGL REQUIRED)
+        # R24-1 / KINK-10: glfw/imgui/OpenGL are GUI-frontend-only deps -
+        # fetch and link them only when LWF_GUI=ON (see the option comment
+        # at the top of this file).
+        if(LWF_GUI)
+            find_package(OpenGL REQUIRED)
 
-        set(GLFW_BUILD_DOCS     OFF CACHE BOOL "" FORCE)
-        set(GLFW_BUILD_EXAMPLES OFF CACHE BOOL "" FORCE)
-        set(GLFW_BUILD_TESTS    OFF CACHE BOOL "" FORCE)
-        set(GLFW_INSTALL        OFF CACHE BOOL "" FORCE)
+            set(GLFW_BUILD_DOCS     OFF CACHE BOOL "" FORCE)
+            set(GLFW_BUILD_EXAMPLES OFF CACHE BOOL "" FORCE)
+            set(GLFW_BUILD_TESTS    OFF CACHE BOOL "" FORCE)
+            set(GLFW_INSTALL        OFF CACHE BOOL "" FORCE)
 
-        FetchContent_Declare(
-            glfw
-            GIT_REPOSITORY https://github.com/glfw/glfw.git
-            GIT_TAG        3.4
-            GIT_SHALLOW    TRUE
-        )
-        FetchContent_MakeAvailable(glfw)
-
-        FetchContent_Declare(
-            imgui
-            GIT_REPOSITORY https://github.com/ocornut/imgui.git
-            GIT_TAG        v1.92.9b
-            GIT_SHALLOW    TRUE
-        )
-        FetchContent_GetProperties(imgui)
-        if(NOT imgui_POPULATED)
-            FetchContent_Populate(imgui)
-            add_library(imgui STATIC
-                "${imgui_SOURCE_DIR}/imgui.cpp"
-                "${imgui_SOURCE_DIR}/imgui_draw.cpp"
-                "${imgui_SOURCE_DIR}/imgui_tables.cpp"
-                "${imgui_SOURCE_DIR}/imgui_widgets.cpp"
-                "${imgui_SOURCE_DIR}/backends/imgui_impl_glfw.cpp"
-                "${imgui_SOURCE_DIR}/backends/imgui_impl_opengl3.cpp"
+            FetchContent_Declare(
+                glfw
+                GIT_REPOSITORY https://github.com/glfw/glfw.git
+                GIT_TAG        3.4
+                GIT_SHALLOW    TRUE
             )
-            target_include_directories(imgui PUBLIC
-                "${imgui_SOURCE_DIR}"
-                "${imgui_SOURCE_DIR}/backends"
+            FetchContent_MakeAvailable(glfw)
+
+            FetchContent_Declare(
+                imgui
+                GIT_REPOSITORY https://github.com/ocornut/imgui.git
+                GIT_TAG        v1.92.9b
+                GIT_SHALLOW    TRUE
             )
-            target_link_libraries(imgui PUBLIC glfw)
+            FetchContent_GetProperties(imgui)
+            if(NOT imgui_POPULATED)
+                FetchContent_Populate(imgui)
+                add_library(imgui STATIC
+                    "${imgui_SOURCE_DIR}/imgui.cpp"
+                    "${imgui_SOURCE_DIR}/imgui_draw.cpp"
+                    "${imgui_SOURCE_DIR}/imgui_tables.cpp"
+                    "${imgui_SOURCE_DIR}/imgui_widgets.cpp"
+                    "${imgui_SOURCE_DIR}/backends/imgui_impl_glfw.cpp"
+                    "${imgui_SOURCE_DIR}/backends/imgui_impl_opengl3.cpp"
+                )
+                target_include_directories(imgui PUBLIC
+                    "${imgui_SOURCE_DIR}"
+                    "${imgui_SOURCE_DIR}/backends"
+                )
+                target_link_libraries(imgui PUBLIC glfw)
+            endif()
+
+            target_link_libraries(local-wisper-flow PRIVATE imgui OpenGL::GL)
         endif()
-
-        target_link_libraries(local-wisper-flow PRIVATE imgui OpenGL::GL)
     endif()
 
     set(ONNXRUNTIME_DIR "${CMAKE_CURRENT_SOURCE_DIR}/third_party/onnxruntime" CACHE PATH
@@ -717,6 +753,9 @@ if(CMAKE_SYSTEM_NAME STREQUAL "Linux")
     install(TARGETS local-wisper-flow
             RUNTIME DESTINATION lib/local-wisper-flow
             COMPONENT lwf)
+    # R24-6 (review 2026-12-21, waiver D-5): transforms.json stays installed
+    # although the transform feature wiring is deferred - dead weight
+    # accepted until D-5 lands.
     install(FILES packaging/config.json models.json transforms.json
             DESTINATION lib/local-wisper-flow
             COMPONENT lwf)
@@ -729,6 +768,12 @@ if(CMAKE_SYSTEM_NAME STREQUAL "Linux")
             COMPONENT lwf)
     install(FILES packaging/local-wisper-flow.desktop
             DESTINATION share/applications
+            COMPONENT lwf)
+    # R27-4 companion (review 2026-12-21): the hicolor icon backs the
+    # .desktop entry above (Icon=local-wisper-flow) - without it the
+    # launcher tile falls back to the generic gear.
+    install(FILES packaging/local-wisper-flow.png
+            DESTINATION share/icons/hicolor/48x48/apps
             COMPONENT lwf)
     install(FILES README.md PRIVACY.md SECURITY.md LICENSE docs/UBUNTU_DEPS.md
                   docs/UBUNTU_TEST_MATRIX.md

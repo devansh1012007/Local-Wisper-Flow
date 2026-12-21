@@ -35,3 +35,10 @@ build-tsan/
 
 # light-gates.sh local build log (scripts/light-gates.sh)
 /light-gates-build.log
+
+# R25 review wave (2026-12-21): local TUI build dir (companion to
+# build-linux/build-full/build-tsan) + Python bytecode (no committed
+# .pyc/__pycache__ - generated at runtime by the local tooling).
+build-tui/
+__pycache__/
+*.pyc

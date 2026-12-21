@@ -1,25 +1,42 @@
 # Local WisperFlow release workflow (docs/RELEASE.md steps 4-9).
 #
-# Tag-triggered (v*): builds the full Windows app, runs the test suite on
-# the same build, produces the portable zip + the online installer + the
-# full/offline installer, signs everything when signing secrets are
-# present, emits SHA256SUMS.txt + latest.json and publishes a GitHub
-# Release. The in-app update check reads latest.json from that release
-# (redirect-stable /releases/latest/download/latest.json URL).
+# Tag-triggered (v*). R25-1 (review 2026-12-21): the production deliverable
+# is the Ubuntu 24.04 .deb - the ubuntu-release job below builds it from a
+# FULL tree using the proven two-phase llama_ext bootstrap (the same recipe
+# as ci.yml's linux-ubuntu-24 leg), runs the test suite on the same build,
+# packages it with `cpack -G DEB` (the CPACK_DEBIAN_* config lives at the
+# bottom of CMakeLists.txt) and publishes the .deb + SHA256SUMS.txt to the
+# GitHub release.
 #
-# Signing is conditional: with the SIGNING_CERT_B64 (base64 of the PFX) and
-# SIGNING_CERT_PASSWORD secrets present, the exe and both installers are
-# Authenticode-signed (SHA-256, RFC 3161 timestamp). Without them the
-# release ships unsigned and SmartScreen warns - documented, not hidden.
-# The zero-cost path to real signing is the SignPath Foundation OSS
-# program (see docs/RELEASE.md "Code signing without paying").
+# R24-1 / KINK-10 (review 2026-12-21): the Windows GUI frontend does not
+# compile at HEAD - the Linux port removed 14 store APIs the src/ui pages
+# still call, and src/main.cpp's _WIN32 entry is GUI-coupled (see the LWF_GUI
+# option in CMakeLists.txt) - so no LocalWisperFlow.exe can be produced.
+# windows-release is therefore the release-time MSVC validation leg (the
+# same surface as ci.yml's windows-2022 leg: configure the full tree, build
+# lwf_tests, run the suite). The Windows packaging - the portable zip
+# (scripts/package_windows.ps1), the Inno installers, the conditional
+# Authenticode signing and the Windows SHA256SUMS.txt/latest.json emission -
+# is PARKED with the GUI until the KINK-10 revival (checklist: docs/
+# PROGRESS.md KINK-10 row); the proven step sequence lives in this file's
+# history (pre-2026-12-21) and scripts/package_windows.ps1 + installer/lwf.iss
+# are kept ready for it. latest.json is not emitted while there is no
+# Windows app to update.
+#
+# Signing (Windows, dormant while the packaging is parked): with the
+# SIGNING_CERT_B64 (base64 of the PFX) and SIGNING_CERT_PASSWORD secrets
+# present, the exe and both installers were Authenticode-signed (SHA-256,
+# RFC 3161 timestamp). Without them the release shipped unsigned and
+# SmartScreen warned - documented, not hidden. The zero-cost path to real
+# signing is the SignPath Foundation OSS program (see docs/RELEASE.md
+# "Code signing without paying").
 
 name: Release
 
-# Supply-chain rule: every `uses:` is pinned to a commit SHA - this job
-# holds the repo write token and the signing secrets, so a moved tag under
-# `actions/*` must never silently change what runs here. Bump = replace the
-# SHA and the version comment together, in BOTH workflows.
+# Supply-chain rule: every `uses:` is pinned to a commit SHA - these jobs
+# hold the repo write token, so a moved tag under `actions/*` must never
+# silently change what runs here. Bump = replace the SHA and the version
+# comment together, in BOTH workflows.
 
 on:
   push:
@@ -31,133 +48,156 @@ permissions:
 
 jobs:
   windows-release:
+    name: windows-2022 (MSVC core validation; GUI parked, KINK-10/R24-1)
     runs-on: windows-2022
     steps:
       - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
 
-      - name: Cache dependencies
+      # R25-3 (review 2026-12-21): per-workflow key prefix - ci.yml's
+      # windows-2022 leg caches a DIFFERENT path set; the old shared
+      # `windows-deps-` key could restore one job's paths into the other.
+      - name: Cache vendored deps
         uses: actions/cache@55cc8345863c7cc4c66a329aec7e433d2d1c52a9 # v6.1.0
         with:
           path: |
             build/_deps
-            build/llama-ext
-            build/llama-install
-            build/downloads
-          key: windows-deps-${{ runner.os }}-${{ hashFiles('CMakeLists.txt', 'scripts/fetch_deps.ps1') }}
+            _deps-cache
+          key: release-windows-deps-${{ runner.os }}-${{ hashFiles('CMakeLists.txt', 'scripts/fetch_deps.ps1') }}
 
       - name: Fetch dependencies (tarballs + grpc submodules at pinned SHAs)
         run: pwsh scripts/fetch_deps.ps1
 
-      - name: Configure (phase 1)
+      - name: Configure (VS 2022, vendored tarball overrides)
         run: |
           $ws = $env:GITHUB_WORKSPACE -replace '\\','/'
           cmake -S . -B build -G "Visual Studio 17 2022" -A x64 "-DGRPC_URL=file://$ws/_deps-cache/grpc-v1.71.0-full.tar.gz" "-DLLAMA_URL=file://$ws/_deps-cache/llama-b10603.tar.gz"
 
-      - name: Build (phase 1, builds llama)
-        run: cmake --build build --config Release --target llama_ext -j 4
-
-      - name: Configure (phase 2)
+      # R24-1/KINK-10: this job builds ONLY the portable core + test suite
+      # under MSVC (ci.yml's windows-2022 leg's proven surface). The full app
+      # target cannot build on Windows until the GUI revival - see the
+      # workflow header and the LWF_GUI option in CMakeLists.txt.
+      - name: Build lwf_tests (portable core under MSVC)
+        shell: bash
         run: |
-          $ws = $env:GITHUB_WORKSPACE -replace '\\','/'
-          cmake -S . -B build -G "Visual Studio 17 2022" -A x64 "-DGRPC_URL=file://$ws/_deps-cache/grpc-v1.71.0-full.tar.gz" "-DLLAMA_URL=file://$ws/_deps-cache/llama-b10603.tar.gz"
+          set -o pipefail
+          cmake --build build --config Release --target lwf_tests 2>&1 | tee build-msvc-tests.log
 
-      - name: Build (phase 2, full app)
-        run: cmake --build build --config Release -j 4
+      - name: Upload MSVC test build log (failure diagnostics)
+        if: failure()
+        uses: actions/upload-artifact@ea165f8d65b6e75b540449e92b4886f43607fa02 # v4.6.2
+        with:
+          name: build-msvc-release-tests-log
+          path: build-msvc-tests.log
 
-      - name: Test
-        run: ctest --test-dir build -C Release --output-on-failure
+      # -R lwf-tests: the full config also registers the vendored grpc/re2
+      # self-tests, which this tests-only leg deliberately does not build
+      # (they showed up as "Not Run" = failures in the first round).
+      - name: Test (G2 under MSVC)
+        run: ctest --test-dir build -C Release -R lwf-tests --output-on-failure
 
-      - name: Package portable zip (import-table audit included)
-        run: pwsh scripts/package_windows.ps1
+  # R25-1 (review 2026-12-21): the production deliverable. Mirrors ci.yml's
+  # proven linux-ubuntu-24 full-build leg (apt deps, two-phase llama_ext
+  # bootstrap) and packages the result with cpack - the .deb is built from a
+  # FULL tree (D-1: the package ships the speech engine + the settings TUI).
+  ubuntu-release:
+    name: ubuntu-24.04 (production .deb)
+    runs-on: ubuntu-24.04
+    steps:
+      - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
 
-      - name: Stage model weights for the full bundle (hash-verified)
-        run: pwsh scripts/prepare_full_bundle.ps1
-
-      - name: Compile installers (online + full)
+      - name: Install platform dependencies
         run: |
-          $version = $env:GITHUB_REF_NAME -replace '^v', ''
-          $iscc = "${env:ProgramFiles(x86)}\Inno Setup 6\ISCC.exe"
-          if (-not (Test-Path $iscc)) { throw "ISCC.exe not found - Inno Setup 6 missing on the runner image" }
-          & $iscc "/DAppVersion=$version" installer/lwf.iss
-          if ($LASTEXITCODE -ne 0) { throw "online installer compilation failed" }
-          & $iscc "/DAppVersion=$version" "/DFullBundle" installer/lwf.iss
-          if ($LASTEXITCODE -ne 0) { throw "full installer compilation failed" }
+          sudo apt-get update -qq
+          sudo apt-get install -y --no-install-recommends \
+            libx11-dev libxtst-dev libxi-dev libncurses-dev libnotify-bin
 
-      - name: Sign artifacts (skipped when signing secrets are absent)
-        env:
-          SIGNING_CERT_B64: ${{ secrets.SIGNING_CERT_B64 }}
-          SIGNING_CERT_PASSWORD: ${{ secrets.SIGNING_CERT_PASSWORD }}
-        shell: pwsh
-        run: |
-          if (-not $env:SIGNING_CERT_B64 -or -not $env:SIGNING_CERT_PASSWORD) {
-            Write-Host "[sign] signing secrets not set - publishing UNSIGNED artifacts"
-            Write-Host "[sign] SmartScreen will warn ('More info' -> 'Run anyway')"
-            exit 0
-          }
-          $signtool = Get-ChildItem "${env:ProgramFiles(x86)}\Windows Kits\10\bin" -Recurse -Filter signtool.exe |
-            Where-Object { $_.FullName -match 'x64' } |
-            Sort-Object FullName -Descending | Select-Object -First 1
-          if ($null -eq $signtool) { throw "signtool.exe not found in the Windows Kits" }
-          $pfx = Join-Path $env:RUNNER_TEMP "release.pfx"
-          [IO.File]::WriteAllBytes($pfx, [Convert]::FromBase64String($env:SIGNING_CERT_B64))
-          $targets = @(
-            "build/Release/LocalWisperFlow.exe",
-            (Get-ChildItem dist -Filter "LocalWisperFlowSetup-*-full.exe" | Select-Object -First 1).FullName,
-            (Get-ChildItem dist -Filter "LocalWisperFlowSetup-*.exe" | Where-Object { $_.Name -notlike "*-full*" } | Select-Object -First 1).FullName
-          ) | Where-Object { $_ -and (Test-Path $_) }
-          foreach ($target in $targets) {
-            & $signtool.FullName sign /fd SHA256 /tr http://timestamp.digicert.com /td SHA256 `
-              /f $pfx /p $env:SIGNING_CERT_PASSWORD $target
-            if ($LASTEXITCODE -ne 0) { throw "signing failed for $target" }
-            & $signtool.FullName verify /pa $target
-            if ($LASTEXITCODE -ne 0) { throw "signature verification failed for $target" }
-          }
-          Remove-Item -Force $pfx
-          Write-Host "[sign] signed: $($targets -join ', ')"
+      # R25-3: per-workflow key prefix. The whisper patch is hashed because
+      # its FetchContent applies it at populate time - a changed patch with
+      # a restored cache would silently skip re-population.
+      - name: Cache vendored deps
+        uses: actions/cache@55cc8345863c7cc4c66a329aec7e433d2d1c52a9 # v6.1.0
+        with:
+          path: |
+            build-full/_deps
+            build-full/llama-ext
+            build-full/llama-install
+          key: release-ubuntu-deps-${{ runner.os }}-${{ hashFiles('CMakeLists.txt', 'patches/whisper-v1.9.3-ggml-alias.patch') }}
 
-      - name: Generate SHA256SUMS.txt and latest.json
-        shell: pwsh
-        env:
-          REPO: ${{ github.repository }}
-          TAG: ${{ github.ref_name }}
+      - name: Configure full build (whisper/llama/miniaudio/grpc fetch)
+        run: cmake -S . -B build-full -DCMAKE_BUILD_TYPE=Release -DLWF_BUILD_FULL=ON
+
+      # UP-B4: the full build is two-phase by design (phase 1 builds llama
+      # via ExternalProject and the app link fails on the ggml version
+      # closure; phase 2 re-configures so whisper uses llama's ggml and the
+      # app links) - same expected-failure pattern as ci.yml's linux-ubuntu-24
+      # leg. A warm cache short-circuits phase 1 entirely (llama-install is
+      # already there): then the build simply succeeds.
+      - name: Build full phase 1 (llama_ext bootstrap)
+        shell: bash
         run: |
-          $ErrorActionPreference = "Stop"
-          $version = $env:TAG -replace '^v', ''
-          $zip = Get-ChildItem dist -Filter "LocalWisperFlow-$version-win64.zip" | Select-Object -First 1
-          $setupOnline = Get-ChildItem dist -Filter "LocalWisperFlowSetup-$version.exe" | Select-Object -First 1
-          $setupFull = Get-ChildItem dist -Filter "LocalWisperFlowSetup-$version-full.exe" | Select-Object -First 1
-          $base = "https://github.com/$($env:REPO)/releases/download/$($env:TAG)"
-          $lines = @()
-          foreach ($f in @($zip, $setupOnline, $setupFull)) {
-            if ($f) {
-              $hash = (Get-FileHash -Algorithm SHA256 $f.FullName).Hash.ToLowerInvariant()
-              $lines += "$hash  $($f.Name)"
-            }
-          }
-          $lines -join "`n" | Out-File -FilePath dist/SHA256SUMS.txt -Encoding ascii
-          $latest = [ordered]@{
-            version       = $version
-            released_at   = (Get-Date).ToUniversalTime().ToString("yyyy-MM-ddTHH:mm:ssZ")
-            installer_url = if ($setupOnline) { "$base/$($setupOnline.Name)" } else { $null }
-            portable_url  = if ($zip) { "$base/$($zip.Name)" } else { $null }
-            full_installer_url = if ($setupFull) { "$base/$($setupFull.Name)" } else { $null }
-            installer_sha256   = if ($setupOnline) { (Get-FileHash -Algorithm SHA256 $setupOnline.FullName).Hash.ToLowerInvariant() } else { $null }
-            portable_sha256    = if ($zip) { (Get-FileHash -Algorithm SHA256 $zip.FullName).Hash.ToLowerInvariant() } else { $null }
-            notes_url     = "$base/RELEASE_NOTES.md"
-          }
-          $latest | ConvertTo-Json | Out-File -FilePath dist/latest.json -Encoding utf8
-          Write-Host "[release] SHA256SUMS.txt + latest.json generated"
-          Get-Content dist/latest.json
+          set +e
+          cmake --build build-full -j4 2>&1 | tee build-full-phase1.log | tail -5
+          phase1=${PIPESTATUS[0]}
+          set -e
+          if [ "$phase1" -ne 0 ]; then
+            echo "phase 1 exit $phase1 - must be the expected llama-closure link failure"
+            grep -qE "undefined reference to .?ggml_" build-full-phase1.log \
+              || { echo "::error::phase-1 failure is NOT the expected ggml/llama closure failure - inspect build-full-phase1.log"; exit 1; }
+            echo "expected closure failure confirmed; re-configuring for phase 2"
+          fi
+
+      - name: Build full phase 2 (closure re-configure + build)
+        shell: bash
+        run: |
+          cmake -S . -B build-full -DCMAKE_BUILD_TYPE=Release -DLWF_BUILD_FULL=ON
+          cmake --build build-full -j4
+
+      - name: Test full
+        run: ctest --test-dir build-full --output-on-failure
+
+      # CPACK_DEBIAN_* + the lwf-component install rules live at the bottom
+      # of CMakeLists.txt; run cpack from the full build dir so its config
+      # (CPACK_INSTALL_CMAKE_PROJECTS) points at the right tree.
+      - name: Package .deb (cpack -G DEB)
+        shell: bash
+        run: |
+          set -euo pipefail
+          cd build-full
+          cpack -G DEB
+          # R25-2 (review 2026-12-21): throw on a missing/ambiguous package
+          # - never let a green run publish an artifact-less release.
+          shopt -s nullglob
+          debs=(local-wisper-flow_*_amd64.deb)
+          if [ "${#debs[@]}" -ne 1 ]; then
+            echo "::error::expected exactly one local-wisper-flow_*_amd64.deb in build-full, found ${#debs[@]}"
+            exit 1
+          fi
+          # Version drift visibility (R25-2): the package name follows the
+          # CMake project VERSION; if it disagrees with the tag, say so
+          # instead of silently shipping a differently-named artifact.
+          deb_version=$(basename "${debs[0]}" | sed -E 's/^local-wisper-flow_(.+)_amd64\.deb$/\1/')
+          if [ "v$deb_version" != "$GITHUB_REF_NAME" ]; then
+            echo "::warning::deb version ($deb_version) != tag ($GITHUB_REF_NAME) - the .deb is named after the CMake project VERSION"
+          fi
+          sha256sum "${debs[0]}" > SHA256SUMS.txt
+          echo "packaged: ${debs[0]}"
+          cat SHA256SUMS.txt
 
       - name: Publish GitHub Release
         env:
           GH_TOKEN: ${{ github.token }}
           TAG: ${{ github.ref_name }}
+        shell: bash
         run: |
-          $assets = @()
-          $assets += Get-ChildItem dist -Filter "LocalWisperFlow-*.zip" | ForEach-Object { $_.FullName }
-          $assets += Get-ChildItem dist -Filter "LocalWisperFlowSetup-*.exe" | ForEach-Object { $_.FullName }
-          $assets += "dist/SHA256SUMS.txt", "dist/latest.json"
-          gh release create $env:TAG $assets --title "Local WisperFlow $($env:TAG)" `
-            --generate-notes --verify-tag
-        shell: pwsh
+          set -euo pipefail
+          # R25-2: throw on missing artifacts BEFORE creating the release -
+          # a red job is recoverable, an artifact-less green release is not.
+          shopt -s nullglob
+          debs=(build-full/local-wisper-flow_*_amd64.deb)
+          if [ "${#debs[@]}" -ne 1 ]; then
+            echo "::error::expected exactly one local-wisper-flow_*_amd64.deb, found ${#debs[@]}"
+            exit 1
+          fi
+          test -s build-full/SHA256SUMS.txt || { echo "::error::SHA256SUMS.txt is missing or empty"; exit 1; }
+          gh release create "$TAG" "${debs[0]}" build-full/SHA256SUMS.txt \
+            --title "Local WisperFlow $TAG" --generate-notes --verify-tag

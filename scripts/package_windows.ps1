@@ -3,7 +3,10 @@
 #
 # What it does:
 #   1. Builds the local-wisper-flow target (GUI subsystem, statically
-#      linked GCC runtime - see CMakeLists.txt).
+#      linked GCC runtime - see CMakeLists.txt). R24-1/KINK-10: this
+#      packages the LWF_GUI frontend - the tree must be configured with
+#      -DLWF_GUI=ON, and no LocalWisperFlow.exe can be produced until the
+#      KINK-10 revival lands.
 #   2. AUDITS the exe's import table: the package FAILS if the exe still
 #      depends on a non-system DLL (libstdc++-6.dll, libgcc_s_seh-1.dll,
 #      libwinpthread-1.dll, glfw3.dll, whisper.dll, ...) because those do
@@ -34,14 +37,23 @@ $Out = Join-Path $Root $OutDir
 
 # ---------- build ----------
 Write-Host "[package] building local-wisper-flow ..."
-& cmake --build $Build --target local-wisper-flow --parallel 4
+# R24-4 (review 2026-12-21): --config Release selects the Release
+# configuration of multi-config generators (the VS 2022 release runner);
+# single-config generators (MSYS2/MinGW makefiles) ignore it.
+& cmake --build $Build --config Release --target local-wisper-flow --parallel 4
 if ($LASTEXITCODE -ne 0) {
     throw "build failed (exit $LASTEXITCODE). Run scripts/build_retry.ps1 first if the two-phase llama configure is not done yet."
 }
 
+# R24-4: probe both locations - a single-config generator puts the exe in
+# build\ directly, a multi-config one (the VS 2022 release runner) in
+# build\Release\.
 $Exe = Join-Path $Build "LocalWisperFlow.exe"
 if (-not (Test-Path $Exe)) {
-    throw "built exe not found at $Exe (the CMake target is still local-wisper-flow; its OUTPUT_NAME is LocalWisperFlow)"
+    $Exe = Join-Path $Build (Join-Path "Release" "LocalWisperFlow.exe")
+}
+if (-not (Test-Path $Exe)) {
+    throw "built exe not found under '$Build' (probed LocalWisperFlow.exe and Release\LocalWisperFlow.exe - R24-4). The CMake target is still local-wisper-flow; its OUTPUT_NAME is LocalWisperFlow."
 }
 
 # ---------- version ----------
