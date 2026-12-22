@@ -1,0 +1,14 @@
+/* Local WisperFlow GUI — per-page styles aggregator (frozen). */
+@import url('pages/home.css');
+@import url('pages/speech.css');
+@import url('pages/cloud.css');
+@import url('pages/cleanup.css');
+@import url('pages/history.css');
+@import url('pages/dictionary.css');
+@import url('pages/snippets.css');
+@import url('pages/profiles.css');
+@import url('pages/insights.css');
+@import url('pages/privacy.css');
+@import url('pages/about.css');
+@import url('pages/playground.css');
+@import url('pages/gallery.css');

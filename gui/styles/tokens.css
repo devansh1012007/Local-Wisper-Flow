@@ -1,0 +1,93 @@
+/* Local WisperFlow GUI — design tokens (non-color) + default theme colors.
+   Color tokens (--c-*) are owned by themes (src/themes/definitions.ts);
+   they are overridden per-theme via body[data-theme="<id>"] rules generated
+   from the registry. Everything else here is app-owned and theme-neutral. */
+
+:root {
+  /* ---- typography (Windows system stack; themes may swap the family) ---- */
+  --font-body: "Segoe UI Variable Text", "Segoe UI", system-ui, -apple-system,
+    "Noto Sans", sans-serif;
+  --font-display: "Segoe UI Variable Display", "Segoe UI Semibold", "Segoe UI",
+    system-ui, sans-serif;
+  --font-mono: "Cascadia Mono", "Cascadia Code", Consolas, ui-monospace,
+    "DejaVu Sans Mono", monospace;
+  --text-xs: 11px;
+  --text-sm: 12px;
+  --text-body: 13px;
+  --text-md: 14px;
+  --text-lg: 16px;
+  --text-xl: 20px;
+  --text-2xl: 24px;
+  --lh-tight: 1.25;
+  --lh-body: 1.5;
+
+  /* ---- spacing (4pt grid) ---- */
+  --space-1: 4px;
+  --space-2: 8px;
+  --space-3: 12px;
+  --space-4: 16px;
+  --space-5: 20px;
+  --space-6: 24px;
+  --space-7: 32px;
+  --space-8: 40px;
+  --space-9: 48px;
+
+  /* ---- radii ---- */
+  --radius-xs: 4px;
+  --radius-sm: 6px;
+  --radius-md: 10px;
+  --radius-lg: 14px;
+  --radius-pill: 999px;
+
+  /* ---- motion (functional only, 150-240ms ease-out per Hairline spec) ---- */
+  --ease-out: cubic-bezier(0.22, 1, 0.36, 1);
+  --ease-in-out: cubic-bezier(0.65, 0, 0.35, 1);
+  --ease-spring: cubic-bezier(0.34, 1.56, 0.64, 1);
+  --dur-1: 120ms;
+  --dur-2: 180ms;
+  --dur-3: 240ms;
+  --dur-4: 360ms;
+
+  /* ---- layout ---- */
+  --topbar-h: 52px;
+  --content-max: 720px;
+  --page-pad-y: 32px;
+  --gutter: 48px;
+  --row-h: 52px;
+  --control-h: 32px;
+  --status-square: 8px;
+
+  /* ---- elevation ---- */
+  --z-base: 0;
+  --z-sticky: 10;
+  --z-menu: 100;
+  --z-dialog: 200;
+  --z-tooltip: 300;
+
+  /* ---- shadow (strength is theme-tuned: 0 = flat, 1 = strong) ---- */
+  --shadow-strength: 0.35;
+  --shadow-1: 0 1px 2px rgba(0, 0, 0, calc(0.18 * var(--shadow-strength)));
+  --shadow-2: 0 2px 8px rgba(0, 0, 0, calc(0.24 * var(--shadow-strength)));
+  --shadow-3: 0 8px 28px rgba(0, 0, 0, calc(0.32 * var(--shadow-strength)));
+
+  /* =====================================================================
+     THEME COLOR TOKENS — default: "slate-noir" (Graphite + lime signal).
+     A theme overrides ONLY these, never layout/motion tokens.
+     ===================================================================== */
+  --c-bg: #101214;
+  --c-surface: #17191c;
+  --c-surface-alt: #1d2023;
+  --c-hairline: #2a2d31;
+  --c-text: #e8e9ea;
+  --c-muted: #9a9da1;
+  --c-accent: #b8e04a;
+  --c-accent-hover: #c9ef5f;
+  --c-accent-soft: rgba(184, 224, 74, 0.12);
+  --c-on-accent: #101214;
+  --c-ok: #8fd1a0;
+  --c-warn: #e0b35a;
+  --c-err: #f08a8f;
+  --c-err-fill: #c65a61;
+  --c-focus: var(--c-accent);
+  --c-scrim: rgba(0, 0, 0, 0.55);
+}

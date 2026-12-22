@@ -1,0 +1,122 @@
+/** Host bridge + settings model contract.
+ *
+ *  The GUI never touches config.json or the OS: everything flows through a
+ *  HostBridge. In the browser the MockHost serves a localStorage-backed
+ *  settings store plus clearly-labeled demo data; in the Windows app the
+ *  WebView2Host speaks the JSON message protocol below. The protocol is
+ *  documented here so the C++ host side can be written against it later.
+ *
+ *  Settings keys mirror `SettingsStore::BuildSchema()` (README "Settings
+ *  reference"). Additive only; unknown keys preserved.
+ */
+
+export interface SettingsState {
+  // hotkeys / capture
+  hotkey_ptt: string;
+  hotkey_handsfree: string;
+  hotkey_cancel: string;
+  hotkey_command: string;
+  hotkey_paste_last: string;
+  hotkey_code: number;
+  double_tap_window_ms: number;
+  min_hold_ms: number;
+  max_recording_ms: number;
+  hands_free_silence_ms: number;
+  avoid_altgr_conflict: boolean;
+  // speech
+  whisper_model_path: string;
+  whisper_language: string;
+  vad_threshold: number;
+  streaming_stt: boolean;
+  streaming_min_segment_ms: number;
+  streaming_pause_ms: number;
+  // cloud STT (consent-gated)
+  stt_provider: 'local' | 'gnani' | 'elevenlabs' | 'muse';
+  stt_consent_accepted: boolean;
+  stt_language: string;
+  stt_timeout_ms: number;
+  stt_max_clips: number;
+  // cleanup LLM
+  llm_model_path: string;
+  cleanup_enabled: boolean;
+  cleanup_min_words: number;
+  cleanup_timeout_ms: number;
+  spoken_commands_aggressive: boolean;
+  snippet_mode: 'whole' | 'prefix';
+  command_timeout_ms: number;
+  // injection / feedback / privacy
+  inject_delay_ms: number;
+  sound_enabled: boolean;
+  sound_volume: number;
+  history_enabled: boolean;
+  debug_log_transcripts: boolean;
+  // remote (gRPC)
+  use_remote: boolean;
+  remote_endpoint: string;
+  // GUI-only (web front-end)
+  gui_theme: string;
+}
+
+export type HostEvent =
+  | { type: 'dictation'; state: 'idle' | 'listening' | 'thinking' | 'done'; text?: string }
+  | { type: 'level'; level: number } // 0..1 mic level
+  | { type: 'stats'; today: DayStats }
+  | { type: 'history-appended'; entry: HistoryEntry };
+
+export interface DayStats {
+  dictations: number;
+  words: number;
+  corrections: number;
+}
+
+export interface HistoryEntry {
+  id: string;
+  at: string; // ISO timestamp
+  app: string;
+  text: string;
+  words: number;
+  cleanup: boolean;
+}
+
+export interface DictionaryEntry {
+  id: string;
+  spoken: string;
+  written: string;
+}
+
+export interface SnippetEntry {
+  id: string;
+  trigger: string;
+  expands: string;
+}
+
+export interface AppProfile {
+  id: string;
+  match: string;
+  pasteChord: string;
+  toneProfile: 'default' | 'soft' | 'none';
+}
+
+export interface HostBridge {
+  /** full settings snapshot */
+  getSettings(): Promise<SettingsState>;
+  /** partial update; resolves with the merged state; unknown keys rejected */
+  saveSettings(patch: Partial<SettingsState>): Promise<SettingsState>;
+  onEvent(cb: (e: HostEvent) => void): void;
+  getHistory(limit: number): Promise<HistoryEntry[]>;
+  getDictionary(): Promise<DictionaryEntry[]>;
+  getSnippets(): Promise<SnippetEntry[]>;
+  getProfiles(): Promise<AppProfile[]>;
+  /** "not now" — user dismissed onboarding */
+  completeOnboarding(): Promise<void>;
+}
+
+/** WebView2 JSON protocol (for the future C++ host; stable shape):
+ *  guest -> host:  { id, cmd: "getSettings" | "saveSettings" | "getHistory"
+ *                    | "getDictionary" | "getSnippets" | "getProfiles"
+ *                    | "completeOnboarding", patch?, limit? }
+ *  host -> guest:  { id, ok: true, result } | { id, ok: false, error }
+ *  host push:     { event: HostEvent }
+ * The WebView2Host in host-webview.ts implements HostBridge over this
+ * shape via window.chrome.webview.postMessage.
+ */

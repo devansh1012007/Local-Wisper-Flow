@@ -1,0 +1,20 @@
+{
+  "name": "local-wisperflow-gui",
+  "version": "0.1.0",
+  "private": true,
+  "description": "Local WisperFlow Windows GUI - web front-end (HTML/CSS/TS), hosted by WebView2 in the Windows app; runs standalone in any browser for development.",
+  "license": "MIT",
+  "engines": {
+    "node": ">=18"
+  },
+  "scripts": {
+    "build": "tsc -p tsconfig.json",
+    "check": "tsc -p tsconfig.json --noEmit",
+    "themes:check": "node dist/check-themes.js",
+    "verify": "npm run check && npm run build && npm run themes:check",
+    "serve": "python3 -m http.server 8080 --directory ."
+  },
+  "devDependencies": {
+    "typescript": "^5.5.4"
+  }
+}

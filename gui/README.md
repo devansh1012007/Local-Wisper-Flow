@@ -1,0 +1,42 @@
+# Local WisperFlow — Windows GUI (web front-end)
+
+The redesigned Windows GUI: HTML + CSS + TypeScript, zero runtime
+dependencies, themed (20 color themes), built for WebView2 hosting in the
+Windows app and fully usable in any browser for development. The frozen
+Dear ImGui tree (`src/ui/`, QUESTIONS #12) is untouched.
+
+## Quick start
+
+```sh
+cd gui
+npm install          # typescript only (devDependency)
+npm run verify       # typecheck + build + theme contrast check
+npm run serve        # http://localhost:8080
+```
+
+Then open <http://localhost:8080/> (app) and <http://localhost:8080/themes.html>
+(the 20-theme gallery draft). ES modules require http(s) — opening
+`index.html` via `file://` will not execute the app.
+
+## Docs
+
+- `CONVENTIONS.md` — the law: file ownership, data-attribute hooks, BEM,
+  contrast + reduced-motion policy, the nine micro-interactions brief.
+- `docs/design/WEB_GUI.md` — architecture: host bridge, theme engine,
+  WebView2 protocol, migration path.
+
+## Layout
+
+```
+index.html      app shell (top strip + page root)
+themes.html     theme gallery — all 20 theme drafts
+styles/         tokens.css (design tokens) · base.css · components.css ·
+                interactions.css · pages.css
+src/            TypeScript modules (see CONVENTIONS.md file map)
+dist/           committed tsc output — the app runs without a build
+```
+
+## CI
+
+`.github/workflows/gui.yml` runs `npm run verify` on every change under
+`gui/`; a theme that breaks the contrast policy fails the build.

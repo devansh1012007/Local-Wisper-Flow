@@ -1,0 +1,10 @@
+/* Local WisperFlow GUI — micro-interaction styles aggregator (frozen). */
+@import url('interactions/magnetic.css');
+@import url('interactions/tab-pill.css');
+@import url('interactions/skeleton.css');
+@import url('interactions/origin-menu.css');
+@import url('interactions/expand.css');
+@import url('interactions/crossfade-icon.css');
+@import url('interactions/rubber-band.css');
+@import url('interactions/reveal-mask.css');
+@import url('interactions/stage-focus.css');
