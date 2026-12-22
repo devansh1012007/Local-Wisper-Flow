@@ -91,6 +91,10 @@ export function mountThemeSwitcher(container) {
         item.className = 'menu__item';
         item.setAttribute('role', 'menuitemradio');
         item.setAttribute('data-theme-id', theme.id);
+        // W1 finding 2 fix: the accessible name is the theme NAME only — the
+        // visible name + blurb spans would otherwise concatenate into one
+        // string for screen readers and voice control.
+        item.setAttribute('aria-label', theme.name);
         const swatches = document.createElement('span');
         swatches.className = 'theme-switcher__swatches';
         swatches.setAttribute('aria-hidden', 'true');

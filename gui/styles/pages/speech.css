@@ -1,1 +1,20 @@
-/* speech.css — owner: pages agent (WAVE-B). See CONVENTIONS.md. */
+/* speech.css — Speech page (owner: pages agent W2-B3). See CONVENTIONS.md.
+   Ledger rows, sections and the one-accent rule live in components.css;
+   this file adds only what is page-specific: section rhythm and the
+   streaming timing group's live disabled state. */
+
+/* Section rhythm — the first section starts flush with the page padding;
+   the shared .section hairline + margin-block carries the rest. */
+.speech-page .section:first-child {
+  margin-top: 0;
+}
+
+/* Streaming timing rows — live-gated by the streaming_stt toggle (see
+   speech.ts): the group is REBUILT with options.disabled on the sliders,
+   so the controls carry the real disabled semantics (input[disabled] +
+   aria-disabled from c.slider); .is-disabled dims the whole group —
+   labels and helpers included — and stops pointer input. */
+.speech-timing.is-disabled {
+  opacity: 0.5;
+  pointer-events: none;
+}

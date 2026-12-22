@@ -19,6 +19,25 @@ interface ExpandRow {
 const bound = new WeakSet<HTMLElement>(); // init idempotence (re-run per render)
 const rows = new WeakMap<HTMLElement, ExpandRow>();
 
+/** Locate this row's detail container. Two supported shapes:
+ *  1. Ledger rows (components/controls.ts): the detail is a DIRECT child of
+ *     the [data-expand] element — `:scope >` keeps a nested expandable row's
+ *     detail bound to its own row, never captured by the outer row.
+ *  2. Table rows (components/table.ts contract): the detail lives in the
+ *     FOLLOWING sibling `tr.row-detail > td > .row__detail`. The tr still owns
+ *     the expansion; only its detail container is relocated so the table can
+ *     span it across columns. */
+function findDetail(row: HTMLElement): HTMLElement | null {
+  const own = row.querySelector(':scope > .row__detail');
+  if (own instanceof HTMLElement) return own;
+  const sib = row.nextElementSibling;
+  if (sib instanceof HTMLElement && sib.classList.contains('row-detail')) {
+    const inner = sib.querySelector(':scope > td > .row__detail');
+    if (inner instanceof HTMLElement) return inner;
+  }
+  return null;
+}
+
 /** Must mirror --dur-3 and the .row__chevron transition in expand.css. */
 const DURATION_MS = 240;
 
@@ -51,10 +70,9 @@ export function initExpandable(root: ParentNode = document): void {
     if (!(node instanceof HTMLElement)) return;
     const row = node;
     if (bound.has(row)) return; // already bound on a previous pass
-    // :scope > : the detail is a DIRECT child, so a nested expandable row's
-    // detail is never captured by its outer row.
-    const detail = row.querySelector(':scope > .row__detail');
-    if (!(detail instanceof HTMLElement)) return; // no detail → not expandable
+    // Shape 1 (direct child) or shape 2 (sibling table row) — see findDetail.
+    const detail = findDetail(row);
+    if (detail === null) return; // no detail → not expandable
     bound.add(row);
 
     // The row IS the button (disclosure pattern). The builder normally sets

@@ -1,1 +1,22 @@
-/* privacy.css — owner: pages agent (WAVE-B). See CONVENTIONS.md. */
+/* privacy.css — owner: pages agent (W2-B4). See CONVENTIONS.md.
+   Privacy page: quiet group labels inside the single section, and the
+   transcript-logging row's badge-in-label line (the badge swaps in place
+   from src/pages/privacy.ts). Colors only via --c-*; no new components. */
+
+/* Quiet group labels between ledger rows — typographic, no added chrome. */
+.privacy-group {
+  margin: var(--space-6) 0 var(--space-1);
+  font-size: var(--text-xs);
+  font-weight: 600;
+  letter-spacing: 0.06em;
+  text-transform: uppercase;
+  color: var(--c-muted);
+}
+
+/* The logging row's label carries its live status badge inline. */
+.privacy-log-row .row__label {
+  display: flex;
+  align-items: center;
+  flex-wrap: wrap;
+  gap: var(--space-2);
+}

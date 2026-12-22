@@ -1,28 +1,86 @@
-/** About — version, license, repository (working skeleton; Wave B deepens). */
+/** About — version, engine, license, repository and the redesign note.
+ *  Owner: W2-B4. All rows are read-only mirrors; the only action opens the
+ *  theme gallery (themes.html), a real page navigation, not a route. */
 
 import { registerPage } from '../router.js';
 import { c } from '../components/index.js';
 
+const REPO_URL = 'https://github.com/devansh1012007/Local-Wisper-Flow';
+const LICENSE_URL = 'https://github.com/devansh1012007/Local-Wisper-Flow/blob/main/LICENSE';
+
+/** A plain read-only row value. */
 function textValue(text: string): HTMLSpanElement {
-  const s = document.createElement('span');
-  s.textContent = text;
-  return s;
+  const el = document.createElement('span');
+  el.textContent = text;
+  return el;
+}
+
+/** A read-only row value in the mono face (version strings). */
+function monoValue(text: string): HTMLSpanElement {
+  const el = textValue(text);
+  el.className = 'about-value--mono';
+  return el;
+}
+
+/** An external link — accent by default (base.css), underlined on hover
+ *  (about.css); always target=_blank + rel=noopener. */
+function extLink(text: string, href: string): HTMLAnchorElement {
+  const a = document.createElement('a');
+  a.href = href;
+  a.target = '_blank';
+  a.rel = 'noopener';
+  a.textContent = text;
+  return a;
+}
+
+/** Two values sharing one control slot (License: MIT + link). */
+function inline(...els: HTMLElement[]): HTMLElement {
+  const wrap = document.createElement('span');
+  wrap.className = 'about-inline';
+  wrap.append(...els);
+  return wrap;
 }
 
 function render(root: HTMLElement): void {
-  const sec = c.section('About', 'Local-first dictation for Windows.');
-  const repo = document.createElement('a');
-  repo.href = 'https://github.com/devansh1012007/Local-Wisper-Flow';
-  repo.target = '_blank';
-  repo.rel = 'noopener';
-  repo.textContent = 'github.com/devansh1012007/Local-Wisper-Flow';
+  const sec = c.section(
+    'About Local WisperFlow',
+    'Press-to-talk voice dictation. Whisper speech-to-text and an optional local LLM run on this machine; text lands in whatever app you are typing in.',
+  );
+  sec.classList.add('about-page');
+  sec.setAttribute('data-reveal', '');
+
   sec.append(
     c.row('App', textValue('Local WisperFlow')),
-    c.row('Version', textValue('0.1.0 (web preview)')),
-    c.row('License', textValue('MIT')),
-    c.row('Repository', repo),
+    c.row('Version', monoValue('0.1.0 (web preview)')),
+    c.row(
+      'GUI',
+      textValue('Web front-end — HTML, CSS, TypeScript'),
+      'This preview runs in a browser; the Windows app hosts it in WebView2',
+    ),
+    c.row('Engine', textValue('C++17 · whisper.cpp · llama.cpp · gRPC')),
+    c.row('License', inline(textValue('MIT'), extLink('View LICENSE', LICENSE_URL))),
+    c.row('Repository', extLink('github.com/devansh1012007/Local-Wisper-Flow', REPO_URL)),
   );
   root.append(sec);
+
+  const redesign = c.section('The redesign');
+  redesign.classList.add('about-page');
+  redesign.setAttribute('data-reveal', '');
+  redesign.setAttribute('data-reveal-delay', '1');
+  const note = document.createElement('p');
+  note.className = 'about-note';
+  note.textContent =
+    'The GUI moved from Dear ImGui to a web front-end: HTML, CSS and TypeScript ' +
+    'with zero runtime dependencies, 20 color-only themes and nine micro-interactions. ' +
+    'The old Dear ImGui tree stays frozen pending the Windows revival (QUESTIONS #12). ' +
+    'The theme gallery shows every color scheme side by side.';
+  redesign.append(
+    note,
+    c.button('Theme gallery', () => {
+      window.location.href = 'themes.html';
+    }, { variant: 'ghost', icon: 'settings' }),
+  );
+  root.append(redesign);
 }
 
 export function register(): void {

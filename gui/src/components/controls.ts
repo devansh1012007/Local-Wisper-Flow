@@ -46,6 +46,25 @@ export function watchExpandState(trigger: HTMLElement, detail: HTMLElement): voi
 
 /* ================================ row ================================ */
 
+/** Rows built without an explicit RowOptions.id — keeps every generated
+ *  label id unique across re-renders. */
+let rowSeq = 0;
+
+/** The element a row label should name: the control itself when it is the
+ *  interactive element (toggle switch, bare input), otherwise its first
+ *  interactive descendant — the select's trigger button, the slider's
+ *  native range input, the switch inside a control + badge cluster.
+ *  Composite roots (div.select, div.slider) carry no role of their own, so
+ *  the label must land on the inner control, not the wrapper. */
+const NAMEABLE =
+  'button, input, select, textarea, a[href], ' +
+  '[role="switch"], [role="slider"], [role="combobox"]';
+
+function nameableEl(control: HTMLElement): HTMLElement {
+  if (control.matches(NAMEABLE)) return control;
+  return control.querySelector<HTMLElement>(NAMEABLE) ?? control;
+}
+
 export function row(
   label: string,
   control: HTMLElement,
@@ -59,16 +78,24 @@ export function row(
   const labelEl = document.createElement('div');
   labelEl.className = 'row__label';
   labelEl.textContent = label;
+  // W1 finding 1 fix: EVERY row labels its control. The label block is a
+  // div, not a <label>, so <label for> wiring cannot apply — the label
+  // always gets an id and the control gets aria-labelledby pointing at it.
+  // Without this, div-based switches (role=switch) expose an EMPTY
+  // accessible name. An explicit aria-label / aria-labelledby on the
+  // control always wins — never overwritten.
+  labelEl.id = `lwf-row-${opts.id ?? (rowSeq += 1)}`;
+  const nameable = nameableEl(control);
+  if (
+    nameable.getAttribute('aria-label') === null &&
+    nameable.getAttribute('aria-labelledby') === null
+  ) {
+    nameable.setAttribute('aria-labelledby', labelEl.id);
+  }
   root.appendChild(labelEl);
 
   // for/id-style wiring for arbitrary controls (label div is not a <label>)
-  if (opts.id !== undefined) {
-    labelEl.id = `${opts.id}-label`;
-    if (control.id === '') control.id = opts.id;
-    if (control.getAttribute('aria-labelledby') === null) {
-      control.setAttribute('aria-labelledby', labelEl.id);
-    }
-  }
+  if (opts.id !== undefined && control.id === '') control.id = opts.id;
 
   root.appendChild(control);
 
@@ -225,6 +252,9 @@ export function slider(
 }
 
 /* ================================ input =============================== */
+/* A bare <input>: there is no <label> element to pair with, so accessible
+ *  naming is wired by row() post-hoc (aria-labelledby → the row label id);
+ *  an explicit InputOptions.id + a hand-written <label for> also works. */
 
 export function input(
   value: string,

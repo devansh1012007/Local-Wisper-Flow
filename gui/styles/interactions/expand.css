@@ -26,11 +26,13 @@
     visibility 0s linear var(--dur-3);
 }
 
-/* Expanded detail. Direct child (mirrors the :scope > lookup in expand.ts)
-   so a nested expandable row's detail is never opened by its outer row.
-   An inline px height set by expand.ts overrides the class while
-   animating; clearing it hands control back to height:auto. */
-[data-expand].is-expanded > .row__detail {
+/* Expanded detail. Two shapes mirror findDetail() in expand.ts:
+   1. direct child of the [data-expand] row (ledger rows);
+   2. inside the FOLLOWING sibling tr.row-detail (table rows — table.ts
+      contract). An inline px height set by expand.ts overrides the class
+      while animating; clearing it hands control back to height:auto. */
+[data-expand].is-expanded > .row__detail,
+[data-expand].is-expanded + .row-detail .row__detail {
   height: auto;
   opacity: 1;
   visibility: visible;

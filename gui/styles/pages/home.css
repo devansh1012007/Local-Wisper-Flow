@@ -1,8 +1,7 @@
-/* home.css — owner: shell agent (W1-A7).
-   Topbar internals not covered by base.css (tabnav + pill, brand, right
-   cluster, demo badge), Home page styles, and the bootstrap error panel.
-   The other pages/*.css files are Wave-B placeholders — playground demo
-   helpers live inline in src/pages/playground.ts until Wave B takes over. */
+/* home.css — topbar internals, Home page styles and the bootstrap error
+   panel. Topbar blocks + .boot-error are shell-owned (W1-A7); the Home page
+   blocks are pages-owned (Wave B). The playground's .tabnav--demo twin lives
+   in pages/playground.css since Wave B. */
 
 /* ---- topbar: tab navigation (the pill glides via interactions/tab-pill) ---- */
 .tabnav {
@@ -52,11 +51,6 @@
   opacity: 1;
 }
 
-/* playground's mini tabnav twin (not inside the topbar) */
-.tabnav--demo {
-  border-bottom: 1px solid var(--c-hairline);
-}
-
 /* ---- topbar: brand ---- */
 .brand {
   font-family: var(--font-display);
@@ -99,12 +93,43 @@
   white-space: nowrap;
 }
 
-/* ---- Home page ---- */
+/* ---- Home: hero ---- */
 .home-lead {
   color: var(--c-muted);
   margin: 0 0 var(--space-4);
 }
 
+.home-actions {
+  display: flex;
+  flex-wrap: wrap;
+  align-items: center;
+  gap: var(--space-3);
+}
+
+/* The fake level meter (demo dictation): 5 bars, 3px wide, 2px apart, 16px
+   tall, aligned to the bottom edge. Heights are driven inline from JS;
+   reduced motion simply never starts the interval (static bars). */
+.home-wave {
+  display: flex;
+  align-items: flex-end;
+  gap: 2px;
+  height: 16px;
+}
+
+.home-wave__bar {
+  width: 3px;
+  border-radius: 1px;
+  background: var(--c-muted);
+  transition:
+    height var(--dur-1) var(--ease-out),
+    background-color var(--dur-2) var(--ease-out);
+}
+
+.home-wave.is-live .home-wave__bar {
+  background: var(--c-accent);
+}
+
+/* ---- Home: today's stats ---- */
 .home-stats {
   display: grid;
 }
@@ -113,6 +138,84 @@
   font-variant-numeric: tabular-nums;
 }
 
+/* ---- Home: recent dictations — hairline rows, time | app + text ---- */
+.home-recent {
+  display: grid;
+}
+
+.home-recent__row {
+  display: grid;
+  grid-template-columns: auto 1fr; /* mono time | app + one-line text */
+  align-items: center;
+  column-gap: var(--space-4);
+  min-height: 44px;
+  padding-block: var(--space-2);
+  border-top: 1px solid var(--c-hairline);
+}
+
+.home-recent__row:last-child {
+  border-bottom: 1px solid var(--c-hairline);
+}
+
+.home-recent__time {
+  font-family: var(--font-mono);
+  font-size: var(--text-sm);
+  color: var(--c-muted);
+  white-space: nowrap;
+}
+
+.home-recent__body {
+  display: flex;
+  align-items: baseline;
+  column-gap: var(--space-3);
+  min-width: 0; /* the 1fr column — the text may ellipsize inside */
+}
+
+.home-recent__app {
+  flex: none;
+  font-size: var(--text-sm);
+  color: var(--c-text);
+}
+
+.home-recent__text {
+  min-width: 0;
+  overflow: hidden;
+  text-overflow: ellipsis;
+  white-space: nowrap;
+  color: var(--c-muted);
+}
+
+.home-recent__empty {
+  margin: 0;
+  padding-block: var(--space-3);
+  border-top: 1px solid var(--c-hairline);
+  color: var(--c-muted);
+}
+
+/* ---- Home: getting started (until onboarding is dismissed) ---- */
+.home-onboard__steps {
+  display: grid;
+}
+
+.home-onboard__step {
+  display: grid;
+  grid-template-columns: 1fr auto; /* step text | ghost "Open" link */
+  align-items: center;
+  column-gap: var(--space-4);
+  min-height: 44px;
+  padding-block: var(--space-2);
+  border-top: 1px solid var(--c-hairline);
+}
+
+.home-onboard__step:last-child {
+  border-bottom: 1px solid var(--c-hairline);
+}
+
+.home-onboard__text {
+  color: var(--c-text);
+}
+
+/* ---- Home: quick links ---- */
 .home-quick {
   display: flex;
   flex-wrap: wrap;

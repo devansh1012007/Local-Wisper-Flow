@@ -1,1 +1,29 @@
-/* cleanup.css — owner: pages agent (WAVE-B). See CONVENTIONS.md. */
+/* cleanup.css — owner: pages agent (W2-B4). See CONVENTIONS.md.
+   Cleanup page: quiet group labels inside the single section, the Model
+   row's badge-in-label line, and the muted note shown while the rules are
+   gated off (no model path). Colors only via --c-*; no new components. */
+
+/* Quiet group labels between ledger rows — typographic, no added chrome. */
+.cleanup-group {
+  margin: var(--space-6) 0 var(--space-1);
+  font-size: var(--text-xs);
+  font-weight: 600;
+  letter-spacing: 0.06em;
+  text-transform: uppercase;
+  color: var(--c-muted);
+}
+
+/* The Model row's label carries its status badge inline (badge + word). */
+.cleanup-model-row .row__label {
+  display: flex;
+  align-items: center;
+  flex-wrap: wrap;
+  gap: var(--space-2);
+}
+
+/* The one-line muted note while the cleanup rules are disabled. */
+.cleanup-note {
+  margin: 0 0 var(--space-2);
+  font-size: var(--text-sm);
+  color: var(--c-muted);
+}

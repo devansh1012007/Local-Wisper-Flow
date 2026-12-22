@@ -10,7 +10,8 @@ Dear ImGui tree (`src/ui/`, QUESTIONS #12) is untouched.
 ```sh
 cd gui
 npm install          # typescript only (devDependency)
-npm run verify       # typecheck + build + theme contrast check
+npm run verify       # typecheck + build + the theme contrast gate
+                     # (fails the build on a WCAG violation)
 npm run serve        # http://localhost:8080
 ```
 
@@ -38,5 +39,6 @@ dist/           committed tsc output — the app runs without a build
 
 ## CI
 
-`.github/workflows/gui.yml` runs `npm run verify` on every change under
-`gui/`; a theme that breaks the contrast policy fails the build.
+`.github/workflows/gui.yml` typechecks, builds and runs the theme
+contrast gate on every change under `gui/` (pinned SHAs, 10-minute
+timeout); a theme that breaks the contrast policy fails the build.

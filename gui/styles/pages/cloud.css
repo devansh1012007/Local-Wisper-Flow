@@ -1,1 +1,32 @@
-/* cloud.css — owner: pages agent (WAVE-B). See CONVENTIONS.md. */
+/* cloud.css — Cloud page (owner: pages agent W2-B3). See CONVENTIONS.md.
+   Ledger rows and sections come from components.css; this file carries the
+   page-specific bits: the provider cluster (select + consent badge), the
+   local-active muted line and the informational failure rows. */
+
+/* Section rhythm — the first section starts flush with the page padding;
+   the shared .section hairline + margin-block carries the rest. */
+.cloud-page .section:first-child {
+  margin-top: 0;
+}
+
+/* A control + its status badge sharing one row's control column (the
+   provider row: select + "Consent required"). */
+.cloud-cluster {
+  display: flex;
+  align-items: center;
+  gap: var(--space-3);
+}
+
+/* "Local Whisper is active" line under the provider row — quiet, muted,
+   no accent; carries no state on its own. */
+.cloud-muted {
+  margin: var(--space-1) 0 0;
+  font-size: var(--text-sm);
+  color: var(--c-muted);
+}
+
+/* Sentence helpers (failure behavior, request shape) breathe better with a
+   capped measure — the README semantics they mirror are long on purpose. */
+.cloud-page .row__helper {
+  max-width: 56ch;
+}

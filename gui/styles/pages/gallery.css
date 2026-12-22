@@ -1,1 +1,303 @@
-/* gallery.css — owner: pages agent (WAVE-B). See CONVENTIONS.md. */
+/* gallery.css — owner: gallery agent (W2-B1). See CONVENTIONS.md.
+   Theme gallery: twenty draft cards, each a live mini-preview of the real UI
+   with one theme's tokens scoped to the preview element (set inline as a
+   cssText string by src/themes-gallery.ts). Hairline language throughout:
+   1px borders, radius-lg, no card lift, no card shadows. Everything in this
+   file that is NOT inside .theme-card__preview uses the PAGE's theme. */
+
+/* ================================ page frame */
+/* themes.html body > #gallery-root.gallery — standalone page, no app shell */
+.gallery {
+  max-width: 1280px;
+  margin: 0 auto;
+  padding: var(--page-pad-y) var(--gutter) var(--space-9);
+}
+
+/* ================================ header */
+.gallery-header {
+  padding-bottom: var(--space-5);
+  border-bottom: 1px solid var(--c-hairline);
+}
+.gallery-header__lead {
+  margin: var(--space-3) 0 0;
+  max-width: 68ch;
+  font-size: var(--text-lg);
+  color: var(--c-text);
+}
+.gallery-header__note {
+  margin: var(--space-3) 0 0;
+  font-size: var(--text-sm);
+  color: var(--c-muted);
+}
+.gallery-note__icon {
+  display: inline-flex;
+  margin-right: var(--space-1);
+  vertical-align: -2px; /* sit on the text baseline, not the svg box */
+}
+.gallery-note__icon svg {
+  width: 13px;
+  height: 13px;
+}
+
+/* ================================ sections */
+.gallery-section {
+  margin-top: var(--space-7);
+}
+.gallery-section > .section {
+  margin-block: 0; /* vertical rhythm is owned by the section wrapper */
+}
+
+.theme-grid {
+  display: grid;
+  grid-template-columns: repeat(auto-fill, minmax(320px, 1fr));
+  gap: var(--space-6);
+  margin-top: var(--space-5);
+}
+
+/* ================================ theme card */
+/* A hairline card: 1px border, radius-lg, no shadow. Hover shifts the border
+   hairline → muted and tints the preview's primary button (below); the card
+   itself never lifts or scales. */
+.theme-card {
+  display: flex;
+  flex-direction: column;
+  border: 1px solid var(--c-hairline);
+  border-radius: var(--radius-lg);
+  overflow: hidden; /* the preview fill follows the card radius */
+  transition: border-color var(--dur-2) var(--ease-out);
+}
+.theme-card:hover {
+  border-color: var(--c-muted);
+}
+.theme-card.is-current {
+  border-color: var(--c-accent);
+}
+
+/* ---- the live mini-preview (card-theme vars, set inline by TS) ---- */
+.theme-card__preview {
+  display: flex;
+  flex-direction: column;
+  gap: var(--space-3);
+  padding: var(--space-4);
+  background: var(--c-bg);
+  border-bottom: 1px solid var(--c-hairline);
+  color: var(--c-text);
+  font-family: var(--font-body); /* the theme's stack when it supplies one */
+  font-size: var(--text-xs);
+  line-height: var(--lh-tight);
+}
+
+.mini__topbar {
+  display: flex;
+  flex-wrap: wrap;
+  align-items: center;
+  gap: var(--space-2) var(--space-3);
+  padding-bottom: var(--space-2);
+  border-bottom: 1px solid var(--c-hairline);
+}
+.mini__brand {
+  display: inline-flex;
+  align-items: center;
+  gap: var(--space-2);
+  font-family: var(--font-display); /* the theme's display stack shows here */
+  color: var(--c-text);
+  white-space: nowrap;
+}
+.mini__dot {
+  flex: none;
+  width: var(--status-square);
+  height: var(--status-square);
+  border-radius: 2px;
+  background: var(--c-accent);
+}
+.mini__brand-local {
+  color: var(--c-muted);
+}
+
+.mini__tabs {
+  display: inline-flex;
+  gap: 2px;
+  margin-left: auto;
+}
+.mini__tab {
+  padding: 3px var(--space-1);
+  border-radius: var(--radius-pill);
+  color: var(--c-muted);
+  white-space: nowrap;
+}
+.mini__tab--active {
+  /* the mini pill: accent-soft fill, accent text */
+  background: var(--c-accent-soft);
+  color: var(--c-accent);
+}
+
+.mini__row {
+  display: flex;
+  align-items: baseline;
+  justify-content: space-between;
+  gap: var(--space-3);
+  padding-block: var(--space-2);
+  border-top: 1px solid var(--c-hairline);
+}
+.mini__row:last-child {
+  border-bottom: 1px solid var(--c-hairline);
+}
+.mini__label {
+  color: var(--c-text);
+}
+.mini__value {
+  color: var(--c-muted);
+  font-variant-numeric: tabular-nums;
+}
+
+.mini__foot {
+  display: flex;
+  align-items: center;
+  justify-content: space-between;
+  gap: var(--space-3);
+}
+.mini__btn {
+  display: inline-flex;
+  align-items: center;
+  height: 24px;
+  padding-inline: var(--space-4);
+  border-radius: var(--radius-pill);
+  background: var(--c-accent);
+  color: var(--c-on-accent);
+  font-weight: 500;
+  white-space: nowrap;
+  transition: background-color var(--dur-2) var(--ease-out);
+}
+/* the card's hover state tints the preview's primary action */
+.theme-card:hover .mini__btn {
+  background: var(--c-accent-hover);
+}
+
+.mini__status {
+  display: inline-flex;
+  align-items: center;
+  gap: var(--space-2);
+  color: var(--c-text);
+  white-space: nowrap;
+}
+.mini__status-dot {
+  flex: none;
+  width: var(--status-square); /* 8px — the status square, word beside it */
+  height: var(--status-square);
+  border-radius: 2px;
+  background: var(--c-ok);
+}
+
+/* ---- card meta (the PAGE's theme — never the card's) ---- */
+.theme-card__meta {
+  display: flex;
+  flex-direction: column;
+  gap: var(--space-2);
+  padding: var(--space-4);
+  flex: 1;
+  min-width: 0;
+}
+.theme-card__titlebar {
+  display: flex;
+  align-items: center;
+  justify-content: space-between;
+  gap: var(--space-2);
+}
+.theme-card__name {
+  font-size: var(--text-md); /* h3 base supplies display face + weight 600 */
+}
+.theme-card__appearance {
+  flex: none;
+  padding: 1px var(--space-2);
+  border: 1px solid var(--c-hairline);
+  border-radius: var(--radius-pill);
+  font-size: var(--text-xs);
+  color: var(--c-muted);
+  white-space: nowrap;
+}
+.theme-card__blurb {
+  margin: 0;
+  font-size: var(--text-sm);
+  color: var(--c-muted);
+}
+
+.theme-card__swatches {
+  display: flex;
+  flex-wrap: wrap;
+  gap: var(--space-3);
+  margin: var(--space-2) 0 0;
+}
+.theme-card__swatch {
+  display: flex;
+  flex-direction: column;
+  gap: 3px;
+}
+.theme-card__swatch-square {
+  width: 14px;
+  height: 14px;
+  border: 1px solid var(--c-hairline);
+  border-radius: 3px;
+}
+.theme-card__swatch-hex {
+  font-family: var(--font-mono);
+  font-size: var(--text-xs);
+  color: var(--c-muted);
+}
+
+/* ---- card footer: provenance line + action row ---- */
+.theme-card__footer {
+  display: flex;
+  flex-direction: column;
+  gap: var(--space-2);
+  margin-top: auto; /* keep the action row pinned to the card bottom */
+  padding-top: var(--space-3);
+  border-top: 1px solid var(--c-hairline);
+}
+.theme-card__origin {
+  margin: 0;
+  font-size: var(--text-xs);
+  color: var(--c-muted);
+  line-height: var(--lh-body);
+}
+.theme-card__action-row {
+  display: flex;
+  flex-wrap: wrap;
+  align-items: center;
+  justify-content: space-between;
+  gap: var(--space-2) var(--space-3);
+}
+.theme-card__action {
+  display: inline-flex;
+  align-items: center;
+}
+/* .btn and .status both set display — beat the hidden attribute's UA rule so
+   the Active badge / Use button swap works */
+.theme-card__action > [hidden] {
+  display: none;
+}
+.theme-card__ratios {
+  font-family: var(--font-mono);
+  font-size: var(--text-xs);
+  color: var(--c-muted);
+  white-space: nowrap;
+}
+
+/* ================================ "How themes differ" */
+.gallery-differ {
+  display: flex;
+  flex-direction: column;
+  gap: var(--space-3);
+  max-width: 78ch;
+  margin-top: var(--space-4);
+}
+.gallery-differ p {
+  margin: 0;
+}
+.gallery-vars {
+  display: flex;
+  flex-wrap: wrap;
+  gap: var(--space-2);
+}
+.gallery-vars code {
+  font-size: var(--text-xs);
+}

@@ -1,1 +1,138 @@
-/* playground.css — owner: pages agent (WAVE-B). See CONVENTIONS.md. */
+/* playground.css — owner: pages agent (Wave B).
+   The nine micro-interaction demos. Nothing is inline in playground.ts:
+   every demo's layout lives here. House style: 1px hairline separators
+   between demo sections, generous whitespace, no cards, one accent. */
+
+/* ---- the demo list ---- */
+.pg-list {
+  display: grid;
+}
+
+/* One demo = title + note on one grid row, the stage below it. */
+.pg-demo {
+  display: grid;
+  grid-template-columns: 200px 1fr;
+  column-gap: var(--space-6);
+  row-gap: var(--space-4);
+  align-items: baseline;
+  padding-block: var(--space-7);
+  border-top: 1px solid var(--c-hairline); /* one hairline per demo */
+}
+
+.pg-list > .pg-demo:first-child {
+  border-top: 0; /* the page section's own hairline already separates it */
+}
+
+.pg-demo__title {
+  margin: 0;
+  font-size: var(--text-md);
+}
+
+.pg-demo__note {
+  margin: 0;
+  font-size: var(--text-sm);
+  color: var(--c-muted);
+}
+
+.pg-demo__stage {
+  grid-column: 1 / -1;
+  display: flex;
+  flex-wrap: wrap;
+  align-items: center;
+  gap: var(--space-3);
+}
+
+/* stacked demos: button at natural width, the demo block stretched below */
+.pg-demo__stage--col {
+  flex-direction: column;
+  align-items: flex-start;
+  gap: var(--space-3);
+}
+
+/* ---- 2 · tab pill: the mini tabnav twin (base .tabnav/.tab-pill styles
+   live in home.css with the topbar; the twin gets a hairline and a definite
+   height so the pill's percentage height always resolves) ---- */
+.tabnav--demo {
+  height: var(--control-h);
+  border-bottom: 1px solid var(--c-hairline);
+}
+
+/* ---- 3 · skeleton: the "final content" rows (4 of them) ---- */
+.pg-load {
+  align-self: stretch;
+  border-bottom: 1px solid var(--c-hairline);
+}
+
+.pg-load__row {
+  display: grid;
+  grid-template-columns: 1fr auto;
+  align-items: center;
+  min-height: 40px;
+  padding-block: var(--space-2);
+  border-top: 1px solid var(--c-hairline);
+}
+
+.pg-load__value {
+  font-size: var(--text-sm);
+  color: var(--c-muted);
+}
+
+/* ---- 5 · expand: two rows in one group ---- */
+.pg-rows {
+  align-self: stretch;
+  border-bottom: 1px solid var(--c-hairline);
+}
+
+.pg-expand__hint {
+  font-size: var(--text-sm);
+  color: var(--c-muted);
+}
+
+.pg-expand__detail {
+  margin: 0;
+  max-width: 56ch;
+  color: var(--c-muted);
+}
+
+/* ---- 6 · crossfade icon (the module pins the exact size inline) ---- */
+.pg-icon {
+  color: var(--c-text);
+}
+
+/* ---- 7 · rubber band: the scroll box ---- */
+.pg-rubber {
+  width: 100%;
+  max-width: 360px;
+  height: 140px;
+  overflow-y: auto;
+  border: 1px solid var(--c-hairline);
+  border-radius: var(--radius-sm);
+  padding: var(--space-2) var(--space-3);
+}
+
+.pg-rubber li {
+  padding: 2px 0;
+}
+
+/* ---- 8 · reveal mask: the demo block ---- */
+.pg-reveal {
+  flex: 1 1 100%;
+  display: flex;
+  flex-direction: column;
+  gap: var(--space-1);
+  padding: var(--space-4);
+  border: 1px solid var(--c-hairline);
+  border-radius: var(--radius-sm);
+}
+
+.pg-reveal__sub {
+  font-size: var(--text-sm);
+  color: var(--c-muted);
+}
+
+/* ---- 9 · staged focus: copy inside the dialog panel ---- */
+.pg-dialog__note {
+  margin: 0 0 var(--space-4);
+  font-size: var(--text-sm);
+  color: var(--c-muted);
+}

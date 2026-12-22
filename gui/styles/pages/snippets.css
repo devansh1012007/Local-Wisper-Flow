@@ -1,1 +1,159 @@
-/* snippets.css — owner: pages agent (WAVE-B). See CONVENTIONS.md. */
+/* snippets.css — Snippets page. Owner: W2-B6 (Wave B).
+   Toolbar (search + count + add), the list table (clipped Expands column),
+   expand details, and the add-dialog fields — all page-prefixed: other pages
+   own their own dialog/field chrome. Hairline language: no fills, tokens
+   only; colors via --c-*. */
+
+/* ---- snippet_mode note under the section lead --------------------------- */
+
+.snippets-mode {
+  margin: var(--space-2) 0 0;
+  font-size: var(--text-sm);
+}
+
+/* ---- toolbar ------------------------------------------------------------- */
+
+.snippets-toolbar {
+  display: flex;
+  align-items: center;
+  flex-wrap: wrap;
+  gap: var(--space-3);
+  margin-block: var(--space-4) var(--space-5);
+}
+
+.snippets-toolbar__count {
+  font-size: var(--text-sm);
+  white-space: nowrap;
+}
+
+/* the one accent action ends the row, clear of the growing search field */
+.snippets-toolbar .btn--primary {
+  margin-left: auto;
+}
+
+/* search: icon + input in one quiet control */
+.snippets-search {
+  position: relative;
+  display: flex;
+  flex: 1 1 200px;
+  max-width: 320px;
+}
+
+.snippets-search .input {
+  width: 100%;
+  padding-inline-start: var(--space-7); /* clears the 14px icon at 12px */
+}
+
+.snippets-search svg {
+  position: absolute;
+  left: var(--space-3);
+  top: 50%;
+  width: 14px;
+  height: 14px;
+  transform: translateY(-50%);
+  color: var(--c-muted);
+  pointer-events: none;
+}
+
+/* ---- list table ----------------------------------------------------------- */
+
+/* Fixed layout: the Expands column takes the remaining width and clips to
+   one ellipsized line; the full text lives in the expand detail below. */
+.snippets-list .tbl {
+  table-layout: fixed;
+}
+
+.snippets-list tr:not(.row-detail) > td:nth-child(2) {
+  overflow: hidden;
+  text-overflow: ellipsis;
+  white-space: nowrap;
+}
+
+.snippets-nomatch {
+  margin: var(--space-3) 0 0;
+}
+
+/* ---- expand detail --------------------------------------------------------- */
+
+.snippets-detail {
+  display: flex;
+  flex-direction: column;
+  align-items: flex-start;
+  gap: var(--space-3);
+}
+
+/* full expansion text: wrapping, mono, capped at 60ch */
+.snippets-detail__text {
+  margin: 0;
+  max-width: 60ch;
+  font-family: var(--font-mono);
+  font-size: var(--text-sm);
+  white-space: pre-wrap;
+  overflow-wrap: anywhere;
+  color: var(--c-text);
+}
+
+/* ---- add dialog (panel chrome: interactions/stage-focus.css) --------------- */
+
+.snippets-dialog .dialog__panel {
+  max-width: 420px;
+}
+
+.snippets-dialog__title {
+  margin-bottom: var(--space-4);
+}
+
+.snippets-field {
+  display: flex;
+  flex-direction: column;
+  gap: var(--space-2);
+  margin-block: var(--space-3);
+}
+
+.snippets-field__label {
+  font-size: var(--text-sm);
+  color: var(--c-muted);
+}
+
+/* the textarea twin of .input (components.css owns the single-line one):
+   same hairline border, radius and focus ring, taller + resizable */
+.snippets-area {
+  font: inherit;
+  color: var(--c-text);
+  background: transparent;
+  border: 1px solid var(--c-hairline);
+  border-radius: var(--radius-sm);
+  padding: var(--space-2) var(--space-3);
+  min-height: 96px;
+  resize: vertical;
+  width: 100%;
+}
+
+.snippets-area:hover {
+  border-color: var(--c-muted);
+}
+
+.snippets-area::placeholder {
+  color: var(--c-muted);
+}
+
+.snippets-area:focus-visible {
+  outline: none;
+  border-color: var(--c-accent);
+  box-shadow: 0 0 0 1px var(--c-accent);
+  border-radius: var(--radius-sm);
+}
+
+/* validation line: badge-sized space reserved so the panel never jumps */
+.snippets-dialog__err {
+  min-height: 20px;
+  display: flex;
+  align-items: center;
+}
+
+.snippets-dialog__actions {
+  display: flex;
+  justify-content: flex-end;
+  gap: var(--space-2);
+  margin-top: var(--space-2);
+}
