@@ -1,1 +1,64 @@
-/* expand.css — owner: interactions agent (WAVE-A). See CONVENTIONS.md. */
+/* expand.css — interaction 5: expand THE SAME ELEMENT (CONVENTIONS.md).
+   The [data-expand] row keeps its identity; only its inner .row__detail box
+   grows. Height runs in JS (measured pixel tween in expand.ts); CSS owns
+   the fade and the chevron rotate — both 240ms/--ease-out, the same curve
+   the JS twin implements, so all three channels stay in lockstep. */
+
+/* The whole row header toggles; expand.ts filters out clicks that belong
+   to .row__detail or to interactive header children. */
+[data-expand] {
+  cursor: pointer;
+}
+
+/* Collapsed detail: height 0 + overflow hidden (spec). visibility joins the
+   hide so the detail and its focusables leave the tab order — height and
+   opacity alone would keep them keyboard-reachable. The DELAYED visibility
+   flip lets the collapse fade finish before the a11y tree drops it.
+   INVARIANT: .row__detail must carry no vertical padding or margin of its
+   own (both render outside height:0) — pad an inner element instead. */
+.row__detail {
+  height: 0;
+  overflow: hidden;
+  opacity: 0;
+  visibility: hidden;
+  transition:
+    opacity var(--dur-3) var(--ease-out),
+    visibility 0s linear var(--dur-3);
+}
+
+/* Expanded detail. Direct child (mirrors the :scope > lookup in expand.ts)
+   so a nested expandable row's detail is never opened by its outer row.
+   An inline px height set by expand.ts overrides the class while
+   animating; clearing it hands control back to height:auto. */
+[data-expand].is-expanded > .row__detail {
+  height: auto;
+  opacity: 1;
+  visibility: visible;
+  /* reveal instantly (the box grows anyway); hide only after the fade */
+  transition:
+    opacity var(--dur-3) var(--ease-out),
+    visibility 0s;
+}
+
+/* Chevron rotates 0→180deg over the same duration/curve as the JS height
+   tween. Scoped to the row's own header area (direct child, or anything
+   under a direct child that is NOT the detail) — a nested expandable
+   row's chevron must rotate only with its own row. */
+.row__chevron {
+  transition: transform var(--dur-3) var(--ease-out);
+}
+
+[data-expand].is-expanded > .row__chevron,
+[data-expand].is-expanded > :not(.row__detail) .row__chevron {
+  transform: rotate(180deg);
+}
+
+/* Reduced motion: instant states. The global block in base.css kills the
+   transition DURATIONS but not the 240ms visibility delay above — it must
+   go too, or a collapsed detail stays in the a11y tree for 240ms. */
+@media (prefers-reduced-motion: reduce) {
+  .row__detail,
+  [data-expand].is-expanded > .row__detail {
+    transition: none;
+  }
+}

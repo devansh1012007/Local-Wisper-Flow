@@ -1,1 +1,49 @@
-/* origin-menu.css — owner: interactions agent (WAVE-A). See CONVENTIONS.md. */
+/* origin-menu.css — origin-aware menus (micro-interaction 4).
+   Owner: interactions agent. This file is the INTERACTION layer only:
+   show/hide, fixed positioning, origin scale-in/out. Visual chrome (surface,
+   border, item padding) belongs to components.css `.menu` — and components.css
+   must not set `display`, `position` or animations on `.menu`; this stylesheet
+   is imported after it, so ties resolve here. Markup contract: origin-menu.ts. */
+
+.menu {
+  transform-origin: var(--origin-x, 50%) var(--origin-y, 50%);
+}
+
+/* DECISION: :where() keeps specificity at (0,1,0) so an open panel always uses
+   whatever display components.css chose for .menu (block, flex column, …),
+   while a closed panel is hidden regardless of what that base rule says. */
+.menu:where(:not(.is-open, .is-closing)) {
+  display: none;
+}
+
+.menu.is-open,
+.menu.is-closing {
+  position: fixed; /* viewport space; JS computes top/left/max-height */
+  z-index: var(--z-menu);
+  overflow-y: auto; /* a height-clamped menu scrolls inside */
+}
+
+@media (prefers-reduced-motion: no-preference) {
+  /* in: scale(0.96)→1 from the exact pointer origin, 180ms ease-out */
+  .menu.is-open {
+    animation: origin-menu-in var(--dur-2) var(--ease-out);
+  }
+  /* out: back toward the same origin, 140ms (JS drops .is-open after it) */
+  .menu.is-closing {
+    animation: origin-menu-out 140ms var(--ease-out) forwards;
+  }
+}
+
+@keyframes origin-menu-in {
+  from {
+    opacity: 0;
+    transform: scale(0.96);
+  }
+}
+
+@keyframes origin-menu-out {
+  to {
+    opacity: 0;
+    transform: scale(0.96);
+  }
+}

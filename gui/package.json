@@ -2,6 +2,7 @@
   "name": "local-wisperflow-gui",
   "version": "0.1.0",
   "private": true,
+  "type": "module",
   "description": "Local WisperFlow Windows GUI - web front-end (HTML/CSS/TS), hosted by WebView2 in the Windows app; runs standalone in any browser for development.",
   "license": "MIT",
   "engines": {

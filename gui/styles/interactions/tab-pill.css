@@ -1,1 +1,46 @@
-/* tab-pill.css — owner: interactions agent (WAVE-A). See CONVENTIONS.md. */
+/* tab-pill.css — micro-interaction #2: the gliding active-tab indicator.
+   Geometry is JS-owned (inline transform: translateX + scaleX — never
+   width/left); this file owns the pill's visual identity and the glide.
+   Owner: interactions agent (WAVE-A). See CONVENTIONS.md. */
+
+/* The strip is the pill's containing block (the pill is its absolute child). */
+.tabnav {
+  position: relative;
+}
+
+/* Quiet full pill behind the active label. Starts hidden (opacity 0) so it
+   is never visible at x=0 before the first placement lands. */
+.tab-pill {
+  position: absolute;
+  top: var(--space-1);
+  bottom: var(--space-1);
+  left: 0;
+  width: 100px; /* base width — scaleX(tabWidth/100) sizes it to the tab */
+  border-radius: var(--radius-pill);
+  background: var(--c-accent-soft);
+  border: 1px solid transparent;
+  transform-origin: left top; /* matches the translateX+scaleX math in tab-pill.ts */
+  pointer-events: none; /* decoration only — must never eat tab clicks */
+  opacity: 0;
+  z-index: 0; /* behind the labels */
+}
+
+/* Labels paint above the pill (the pill is a positioned later sibling, which
+   would otherwise cover them). Positioning only — no visual properties. */
+.tabnav [data-tab] {
+  position: relative;
+  z-index: 1;
+}
+
+/* Placed at least once: reveal. The transition is scoped to .is-ready so the
+   very first placement (set one rAF BEFORE the class lands) never animates
+   from x=0 — only subsequent moves glide. */
+.tab-pill.is-ready {
+  opacity: 1;
+}
+
+@media (prefers-reduced-motion: no-preference) {
+  .tab-pill.is-ready {
+    transition: transform var(--dur-3) var(--ease-out);
+  }
+}

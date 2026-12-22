@@ -1,1 +1,49 @@
-/* reveal-mask.css — owner: interactions agent (WAVE-A). See CONVENTIONS.md. */
+/* reveal-mask.css — sections reveal on entry through a mask sweep
+   (micro-interaction 8). Owner: interactions agent. Mask ONLY — no opacity
+   fade, no translateY (CONVENTIONS.md #8). Markup contract: reveal-mask.ts. */
+
+@media (prefers-reduced-motion: no-preference) {
+  /* Closed state (spec values): a 30%-tall mask pinned to the top — the top
+     sliver of the section is visible, everything below the mask image is
+     hidden (mask-repeat: no-repeat leaves the uncovered rest transparent). */
+  [data-reveal].reveal-hidden {
+    -webkit-mask-image: linear-gradient(to bottom, transparent 0%, #000 35%, #000 100%);
+    mask-image: linear-gradient(to bottom, transparent 0%, #000 35%, #000 100%);
+    -webkit-mask-size: 100% 30%;
+    mask-size: 100% 30%;
+    -webkit-mask-position: top;
+    mask-position: top;
+    -webkit-mask-repeat: no-repeat;
+    mask-repeat: no-repeat;
+    transition:
+      mask-size 400ms var(--ease-out),
+      -webkit-mask-size 400ms var(--ease-out),
+      mask-position 400ms var(--ease-out),
+      -webkit-mask-position 400ms var(--ease-out);
+  }
+
+  /* DECISION: the end state is size 100% 200% + position bottom, not a
+     literal 100% 100%. This gradient's transparent head is the TOP 35% of the
+     mask image, so while the image is pinned to `top` the head always sits on
+     the section top and a full reveal is impossible. Growing the image while
+     moving it to `bottom` (image spans [-H, +H]) keeps the solid region
+     sweeping down through the section and leaves the fade entirely above the
+     top edge — the section ends fully visible, revealed top to bottom. */
+  [data-reveal].reveal-hidden.is-revealed {
+    -webkit-mask-size: 100% 200%;
+    mask-size: 100% 200%;
+    -webkit-mask-position: bottom;
+    mask-position: bottom;
+  }
+
+  /* data-reveal-delay="0..3" → 0/90/180/270ms stagger */
+  [data-reveal-delay='1'].reveal-hidden {
+    transition-delay: 90ms;
+  }
+  [data-reveal-delay='2'].reveal-hidden {
+    transition-delay: 180ms;
+  }
+  [data-reveal-delay='3'].reveal-hidden {
+    transition-delay: 270ms;
+  }
+}

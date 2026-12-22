@@ -1,1 +1,62 @@
-/* crossfade-icon.css — owner: interactions agent (WAVE-A). See CONVENTIONS.md. */
+/* crossfade-icon.css — interaction 6: crossfade icon with blur
+   (CONVENTIONS.md). Every state layer is a stacked inline svg inside the
+   host; a swap only changes opacity/filter. The choreography classes are
+   set from crossfade-icon.ts (.icon-out / .icon-prep / .icon-instant). */
+
+[data-icon-swap] {
+  position: relative;
+  display: inline-flex;
+  width: 20px; /* default size; initCrossfadeIcons sets inline px from
+                 data-icon-size="16" | "20" | "24" (default 20) */
+  height: 20px;
+}
+
+[data-icon-swap] svg {
+  position: absolute;
+  inset: 0;
+  /* svg is a replaced element — inset alone does not stretch it */
+  width: 100%;
+  height: 100%;
+  transition:
+    opacity var(--dur-2) var(--ease-out),
+    filter var(--dur-2) var(--ease-out);
+}
+
+/* Rest states: on = fully sharp, off = invisible and NOT blurred (no
+   residue — blur(2px) at opacity 0 would still cost a filter pass). */
+[data-icon-swap] svg.icon-on {
+  opacity: 1;
+  filter: blur(0);
+}
+
+[data-icon-swap] svg.icon-off {
+  opacity: 0;
+  filter: blur(0);
+}
+
+/* Swap choreography (timers in crossfade-icon.ts): */
+
+/* Outgoing layer's END state: fades 1→0 while blur(0)→blur(2px). */
+[data-icon-swap] svg.icon-out {
+  opacity: 0;
+  filter: blur(2px);
+}
+
+/* Incoming layer parked pre-blurred at blur(2px), still invisible, with
+   the transition off — it must fade FROM blur(2px), so the park has to
+   commit without animating. It joins 60ms later as .icon-on. */
+[data-icon-swap] svg.icon-prep {
+  opacity: 0;
+  filter: blur(2px);
+  transition: none;
+}
+
+/* Cleanup helper: jump between rest states with no transition. */
+[data-icon-swap] svg.icon-instant {
+  transition: none;
+}
+
+/* Reduced motion: the global block in base.css already flattens the
+   transition durations; crossfade-icon.ts also takes an instant path, so
+   swaps are state changes, never motion. No delays are used here, so no
+   extra guard is needed. */

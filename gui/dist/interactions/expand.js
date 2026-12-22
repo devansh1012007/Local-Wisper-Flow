@@ -1,3 +1,210 @@
-export function initExpandable(root) {
-    void root; // WAVE-A PLACEHOLDER: expand-the-same-element (see interactions/index.ts contract)
+/** expand.ts — interaction 5: expand THE SAME ELEMENT (CONVENTIONS.md).
+ * A [data-expand] ledger row grows in place — no navigation, no new window,
+ * the row keeps its identity. Height runs as a measured pixel tween
+ * (0 → scrollHeight → auto); the fade + chevron rotate run in CSS over the
+ * same 240ms curve so all channels stay in lockstep. Only one row per
+ * [data-expand-group] stays open. */
+import { tween } from './motion.js';
+const bound = new WeakSet(); // init idempotence (re-run per render)
+const rows = new WeakMap();
+/** Must mirror --dur-3 and the .row__chevron transition in expand.css. */
+const DURATION_MS = 240;
+/* --ease-out is cubic-bezier(0.22, 1, 0.36, 1). The height runs in JS while
+ * the chevron/fade run in CSS — this exact bezier twin keeps every channel
+ * on the same curve. Both control points are inside [0,1], so x(u) is
+ * monotonic and binary subdivision solves it exactly (12 steps ≈ 1/4096,
+ * sub-pixel at row heights). */
+function bezier(u, c1, c2) {
+    const v = 1 - u;
+    return 3 * v * v * u * c1 + 3 * v * u * u * c2 + u * u * u;
+}
+function easeOut(t) {
+    if (t <= 0)
+        return 0;
+    if (t >= 1)
+        return 1;
+    let lo = 0;
+    let hi = 1;
+    for (let i = 0; i < 12; i++) {
+        const mid = (lo + hi) / 2;
+        if (bezier(mid, 0.22, 0.36) < t)
+            lo = mid;
+        else
+            hi = mid;
+    }
+    return bezier((lo + hi) / 2, 1, 1);
+}
+export function initExpandable(root = document) {
+    const opened = [];
+    root.querySelectorAll('[data-expand]').forEach((node) => {
+        if (!(node instanceof HTMLElement))
+            return;
+        const row = node;
+        if (bound.has(row))
+            return; // already bound on a previous pass
+        // :scope > : the detail is a DIRECT child, so a nested expandable row's
+        // detail is never captured by its outer row.
+        const detail = row.querySelector(':scope > .row__detail');
+        if (!(detail instanceof HTMLElement))
+            return; // no detail → not expandable
+        bound.add(row);
+        // The row IS the button (disclosure pattern). The builder normally sets
+        // these; we enforce them when missing.
+        if (!row.hasAttribute('role'))
+            row.setAttribute('role', 'button');
+        if (!row.hasAttribute('tabindex'))
+            row.setAttribute('tabindex', '0');
+        detail.tabIndex = -1; // programmatic target for the expand focus move
+        const info = {
+            row,
+            detail,
+            group: row.getAttribute('data-expand-group'),
+            cancel: () => undefined,
+        };
+        rows.set(row, info);
+        // Initial-open (builder signal) applies instantly: a page load is a
+        // state, not a motion.
+        const startsOpen = row.getAttribute('aria-expanded') === 'true' || row.hasAttribute('data-expand-open');
+        if (startsOpen) {
+            row.classList.add('is-expanded');
+            row.setAttribute('aria-expanded', 'true');
+            opened.push(info);
+        }
+        else {
+            row.setAttribute('aria-expanded', 'false'); // managed attribute
+        }
+        // INVARIANT: every listener lives on the row itself — nothing global.
+        row.addEventListener('click', (e) => {
+            const target = e.target instanceof Element ? e.target : null;
+            if (target === null || !ownsEvent(info, target))
+                return;
+            activate(info);
+        });
+        row.addEventListener('keydown', (e) => {
+            // role=button contract: Enter/Space activate; Space must not scroll.
+            if (e.key !== 'Enter' && e.key !== ' ')
+                return;
+            const target = e.target instanceof Element ? e.target : null;
+            if (target === null || !ownsEvent(info, target))
+                return;
+            e.preventDefault();
+            activate(info);
+        });
+    });
+    // Enforce "one open row per group" even if the markup shipped several.
+    const kept = new Set();
+    for (const info of opened) {
+        if (info.group === null || kept.has(info.group))
+            collapseRow(info, false, false);
+        else
+            kept.add(info.group);
+    }
+}
+/** True when an event at `target` is THIS row's toggle to handle: not
+ * inside the detail (its content owns its clicks), not on an interactive
+ * header child, and not owned by a nested expandable row — a nested row
+ * inside this row's detail must never toggle its outer row. The same
+ * contract guards click and keyboard activation. */
+function ownsEvent(info, target) {
+    if (info.detail.contains(target))
+        return false;
+    // The nearest [data-expand] ancestor of the target must be this row.
+    if (target.closest('[data-expand]') !== info.row)
+        return false;
+    // Interactive header children (e.g. a delete icon-button inside the row
+    // header) own their events; the row toggle must not swallow them.
+    const interactive = target.closest('button, a, input, select, textarea, label, [contenteditable], [data-expand-ignore]');
+    return !(interactive !== null && interactive !== info.row && info.row.contains(interactive));
+}
+function activate(info) {
+    if (info.row.getAttribute('aria-expanded') === 'true') {
+        collapseRow(info, true, true); // user-collapsed → focus returns to the row
+    }
+    else {
+        collapseGroupSiblings(info);
+        expandRow(info);
+    }
+}
+/** Same [data-expand-group] value → accordion: expanding one collapses the
+ * siblings. Both animations run in parallel (240ms each). */
+function collapseGroupSiblings(info) {
+    if (info.group === null)
+        return; // no group → independent row
+    document.querySelectorAll('[data-expand]').forEach((node) => {
+        if (!(node instanceof HTMLElement) || node === info.row)
+            return;
+        if (node.getAttribute('data-expand-group') !== info.group)
+            return;
+        // aria flips at toggle START, so a sibling mid-collapse (already 'false')
+        // is left alone; a sibling mid-expand ('true') reverses smoothly.
+        if (node.getAttribute('aria-expanded') !== 'true')
+            return;
+        const sibling = rows.get(node);
+        if (sibling !== undefined) {
+            // No focus return here: the row being EXPANDED owns the focus move.
+            collapseRow(sibling, false, true);
+        }
+        else {
+            node.classList.remove('is-expanded');
+            node.setAttribute('aria-expanded', 'false');
+        }
+    });
+}
+function expandRow(info) {
+    info.cancel(); // reverse any in-flight collapse from its current height
+    const { row, detail } = info;
+    // Freeze the current height BEFORE the class flip — after the flip the
+    // class says height:auto and offsetHeight would measure the open height.
+    const from = detail.offsetHeight;
+    detail.style.height = `${from}px`;
+    row.classList.add('is-expanded');
+    row.setAttribute('aria-expanded', 'true');
+    const to = detail.scrollHeight; // full content height under overflow:hidden
+    info.cancel = tween({
+        from,
+        to,
+        durationMs: DURATION_MS,
+        ease: easeOut,
+        onUpdate: (v) => {
+            detail.style.height = `${Math.round(v)}px`;
+        },
+        onDone: () => {
+            // Back to the class's height:auto so later content changes resize it.
+            detail.style.height = '';
+        },
+    });
+    // INVARIANT: the expanded detail is keyboard reachable — focus moves in.
+    detail.focus();
+}
+function collapseRow(info, returnFocus, animate) {
+    info.cancel();
+    const { row, detail } = info;
+    if (!animate) {
+        row.classList.remove('is-expanded');
+        row.setAttribute('aria-expanded', 'false');
+        detail.style.height = '';
+        if (returnFocus)
+            row.focus();
+        return;
+    }
+    // Freeze the current (auto or mid-animation) height before removing the
+    // class, or the box would snap to 0 before the tween's first frame.
+    const from = detail.offsetHeight;
+    detail.style.height = `${from}px`;
+    row.classList.remove('is-expanded');
+    row.setAttribute('aria-expanded', 'false');
+    info.cancel = tween({
+        from,
+        to: 0,
+        durationMs: DURATION_MS,
+        ease: easeOut,
+        onUpdate: (v) => {
+            detail.style.height = `${Math.round(v)}px`;
+        },
+        onDone: () => {
+            detail.style.height = ''; // the base rule's height:0 takes over
+        },
+    });
+    if (returnFocus)
+        row.focus();
 }

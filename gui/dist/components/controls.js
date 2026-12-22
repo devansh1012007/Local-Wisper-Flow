@@ -1,0 +1,327 @@
+/** Ledger controls — rows, toggle, slider, input, select, hotkey chip.
+ *
+ *  House style: ledger rows (label left, control right, helper below) built
+ *  from 1px hairlines and whitespace; ONE accent per view; every interactive
+ *  element carries its ARIA + data-attributes so the nine micro-interactions
+ *  attach automatically via initAll().
+ *
+ *  Cross-module contracts honoured here:
+ *  - `data-menu` on select triggers (origin-menu owns open/close/keyboard;
+ *    selection is delegated below so it works with or without the module).
+ *  - `data-expand` + `data-expand-group` on expandable rows (expand.ts owns
+ *    the height animation; the detail is rendered EAGERLY and keyed to
+ *    aria-expanded/.is-open via components.css resting states).
+ *  - expand.ts should ignore clicks that originate inside interactive
+ *    descendants (buttons, inputs, [role=switch], .menu) — controls legally
+ *    live inside expandable rows. */
+import { iconEl } from './icons.js';
+/** Keeps a collapsed expandable detail inert (untabbable) and flips it open
+ *  when the state carrier changes. Self-contained: reacts to BOTH
+ *  aria-expanded (this library sets it) and .is-open (expand.ts may set it),
+ *  so it works no matter which half of the contract the module drives. */
+export function watchExpandState(trigger, detail) {
+    const sync = () => {
+        const open = trigger.getAttribute('aria-expanded') === 'true' ||
+            trigger.classList.contains('is-open');
+        if (open)
+            detail.removeAttribute('inert');
+        else
+            detail.setAttribute('inert', '');
+    };
+    sync();
+    const observer = new MutationObserver(sync);
+    observer.observe(trigger, {
+        attributes: true,
+        attributeFilter: ['aria-expanded', 'class'],
+    });
+}
+/* ================================ row ================================ */
+export function row(label, control, helper, options) {
+    const opts = options ?? {};
+    const root = document.createElement('div');
+    root.className = 'row';
+    const labelEl = document.createElement('div');
+    labelEl.className = 'row__label';
+    labelEl.textContent = label;
+    root.appendChild(labelEl);
+    // for/id-style wiring for arbitrary controls (label div is not a <label>)
+    if (opts.id !== undefined) {
+        labelEl.id = `${opts.id}-label`;
+        if (control.id === '')
+            control.id = opts.id;
+        if (control.getAttribute('aria-labelledby') === null) {
+            control.setAttribute('aria-labelledby', labelEl.id);
+        }
+    }
+    root.appendChild(control);
+    if (opts.expandable !== undefined) {
+        root.setAttribute('data-expand', '');
+        root.setAttribute('data-expand-group', opts.id ?? 'default');
+        root.setAttribute('role', 'button');
+        root.tabIndex = 0;
+        const open = opts.expandable.open === true;
+        root.setAttribute('aria-expanded', open ? 'true' : 'false');
+        if (open)
+            root.classList.add('is-open');
+        const chevron = document.createElement('span');
+        chevron.className = 'row__chevron';
+        chevron.setAttribute('aria-hidden', 'true');
+        chevron.appendChild(iconEl('chevron-right'));
+        root.appendChild(chevron);
+    }
+    if (helper !== undefined && helper !== '') {
+        const helperEl = document.createElement('div');
+        helperEl.className = 'row__helper';
+        helperEl.textContent = helper;
+        root.appendChild(helperEl);
+    }
+    if (opts.expandable !== undefined) {
+        const detail = document.createElement('div');
+        detail.className = 'row__detail';
+        // Padding lives on the inner wrapper so a collapsed (height: 0,
+        // overflow: hidden, border-box) detail is truly zero pixels tall while
+        // expand.ts can still measure scrollHeight including padding.
+        const inner = document.createElement('div');
+        inner.className = 'row__detail-inner';
+        inner.appendChild(opts.expandable.renderDetail()); // EAGER: content present
+        detail.appendChild(inner);
+        root.appendChild(detail);
+        watchExpandState(root, detail);
+    }
+    return root;
+}
+/* =============================== toggle =============================== */
+export function toggle(checked, onChange, options) {
+    const opts = options ?? {};
+    const root = document.createElement('div');
+    root.className = 'toggle';
+    root.setAttribute('role', 'switch');
+    root.setAttribute('aria-checked', checked ? 'true' : 'false');
+    root.tabIndex = 0;
+    if (opts.id !== undefined)
+        root.id = opts.id;
+    const knob = document.createElement('span');
+    knob.className = 'toggle__knob';
+    knob.setAttribute('aria-hidden', 'true');
+    root.appendChild(knob);
+    const commit = () => {
+        const next = root.getAttribute('aria-checked') !== 'true';
+        root.setAttribute('aria-checked', next ? 'true' : 'false');
+        onChange(next);
+    };
+    root.addEventListener('click', () => {
+        if (root.getAttribute('aria-disabled') === 'true')
+            return;
+        commit();
+    });
+    root.addEventListener('keydown', (e) => {
+        if (e.repeat)
+            return; // commit once per press, not per auto-repeat
+        if (e.key !== ' ' && e.key !== 'Enter')
+            return;
+        e.preventDefault(); // Space must not scroll the page
+        if (root.getAttribute('aria-disabled') === 'true')
+            return;
+        commit();
+    });
+    if (opts.disabled) {
+        root.setAttribute('aria-disabled', 'true');
+        root.tabIndex = -1;
+    }
+    return root;
+}
+/* =============================== slider =============================== */
+export function slider(value, min, max, step, onChange, options) {
+    const opts = options ?? {};
+    const root = document.createElement('div');
+    root.className = 'slider';
+    if (opts.disabled)
+        root.setAttribute('aria-disabled', 'true');
+    const body = document.createElement('div');
+    body.className = 'slider__body';
+    // Native input stays in the DOM, invisible but full-size: keyboard
+    // semantics (arrows, Home/End, PageUp/Down) and touch dragging remain native.
+    const input = document.createElement('input');
+    input.type = 'range';
+    input.className = 'slider__input';
+    input.min = String(min);
+    input.max = String(max);
+    input.step = String(step);
+    input.value = String(value);
+    if (opts.id !== undefined)
+        input.id = opts.id;
+    if (opts.disabled)
+        input.disabled = true;
+    const visual = document.createElement('div');
+    visual.className = 'slider__visual';
+    visual.setAttribute('aria-hidden', 'true');
+    const track = document.createElement('span');
+    track.className = 'slider__track';
+    const fill = document.createElement('span');
+    fill.className = 'slider__fill';
+    const grab = document.createElement('span');
+    grab.className = 'slider__grab';
+    visual.append(track, fill, grab);
+    const readout = document.createElement('span');
+    readout.className = 'slider__value';
+    const paint = () => {
+        const v = Number(input.value);
+        const span = max - min;
+        const pct = span > 0 ? ((v - min) / span) * 100 : 0;
+        fill.style.width = `${pct}%`;
+        grab.style.left = `${pct}%`;
+        const text = opts.format ? opts.format(v) : String(v);
+        readout.textContent = opts.unit !== undefined ? text + opts.unit : text;
+    };
+    // input → visuals only; change (release / keyboard commit) → onChange
+    input.addEventListener('input', paint);
+    input.addEventListener('change', () => {
+        paint();
+        onChange(Number(input.value));
+    });
+    paint();
+    body.append(input, visual);
+    root.append(body, readout);
+    return root;
+}
+/* ================================ input =============================== */
+export function input(value, onChange, options) {
+    const opts = options ?? {};
+    const el = document.createElement('input');
+    el.type = opts.type ?? 'text';
+    el.className = opts.mono === true ? 'input input--mono' : 'input';
+    el.value = value;
+    el.style.width = opts.width ?? '220px';
+    if (opts.placeholder !== undefined)
+        el.placeholder = opts.placeholder;
+    if (opts.id !== undefined)
+        el.id = opts.id;
+    if (opts.disabled) {
+        el.disabled = true;
+        el.setAttribute('aria-disabled', 'true');
+    }
+    // commit on change (blur / Enter) — not on every keystroke
+    el.addEventListener('change', () => onChange(el.value));
+    return el;
+}
+/* ================================ select ============================== */
+/* Markup contract (origin-menu attaches on top of this):
+     <div class="select">
+       <button class="select__trigger" data-menu aria-haspopup="menu"
+               aria-expanded="false" aria-controls="<panel-id>">
+         <span class="select__label">…</span><span class="select__chevron">…</span>
+       </button>
+       <div class="menu" role="menu" id="<panel-id>">
+         <button class="menu__item" role="menuitem" data-value="…">
+           <span class="menu__check">✓12px</span><span class="menu__label">…</span>
+         </button>…
+       </div>
+     </div>
+   origin-menu owns open/close/keyboard/origin animation. Item clicks are
+   delegated on the panel so selection works even before the module attaches;
+   closing there (remove .is-open + aria-expanded) is idempotent with it. */
+let selectSeq = 0;
+export function select(value, options, onChange, controlOptions) {
+    const copts = controlOptions ?? {};
+    const root = document.createElement('div');
+    root.className = 'select';
+    const trigger = document.createElement('button');
+    trigger.type = 'button';
+    trigger.className = 'select__trigger';
+    trigger.setAttribute('data-menu', '');
+    trigger.setAttribute('aria-haspopup', 'menu');
+    trigger.setAttribute('aria-expanded', 'false');
+    const labelSpan = document.createElement('span');
+    labelSpan.className = 'select__label';
+    const chevron = document.createElement('span');
+    chevron.className = 'select__chevron';
+    chevron.setAttribute('aria-hidden', 'true');
+    chevron.appendChild(iconEl('chevron-down'));
+    const panel = document.createElement('div');
+    panel.className = 'menu';
+    panel.setAttribute('role', 'menu');
+    panel.id = copts.id !== undefined ? `${copts.id}-menu` : `select-menu-${(selectSeq += 1)}`;
+    trigger.setAttribute('aria-controls', panel.id);
+    const items = [];
+    const apply = (v) => {
+        root.dataset.value = v;
+        const opt = options.find((o) => o.value === v);
+        labelSpan.textContent = opt ? opt.label : v; // raw value if unknown
+        for (const item of items) {
+            item.classList.toggle('is-active', item.dataset.value === v);
+        }
+    };
+    for (const opt of options) {
+        const item = document.createElement('button');
+        item.type = 'button';
+        item.className = 'menu__item';
+        item.setAttribute('role', 'menuitem');
+        item.dataset.value = opt.value;
+        const check = document.createElement('span');
+        check.className = 'menu__check';
+        check.setAttribute('aria-hidden', 'true');
+        check.appendChild(iconEl('check'));
+        const text = document.createElement('span');
+        text.className = 'menu__label';
+        text.textContent = opt.label;
+        item.append(check, text);
+        if (copts.disabled)
+            item.setAttribute('aria-disabled', 'true');
+        items.push(item);
+        panel.appendChild(item);
+    }
+    // Delegated selection — fires with or without origin-menu attached.
+    panel.addEventListener('click', (e) => {
+        const target = e.target;
+        if (!(target instanceof Element))
+            return;
+        const item = target.closest('.menu__item');
+        if (!(item instanceof HTMLElement))
+            return; // dataset lives on HTMLElement
+        const v = item.dataset.value;
+        if (v === undefined)
+            return;
+        apply(v);
+        trigger.setAttribute('aria-expanded', 'false');
+        panel.classList.remove('is-open'); // no-op when the module already closed it
+        onChange(v);
+    });
+    apply(value);
+    if (copts.id !== undefined)
+        trigger.id = copts.id;
+    if (copts.disabled) {
+        trigger.disabled = true;
+        trigger.setAttribute('aria-disabled', 'true');
+    }
+    trigger.append(labelSpan, chevron);
+    root.append(trigger, panel);
+    return root;
+}
+/* ============================= hotkey chip ============================ */
+export function hotkeyChip(keys) {
+    const root = document.createElement('kbd');
+    root.className = 'hotkey';
+    root.setAttribute('aria-label', keys);
+    const parts = keys
+        .split('+')
+        .map((k) => k.trim())
+        .filter((k) => k.length > 0);
+    if (parts.length === 0) {
+        root.textContent = keys; // degenerate input: render as-is, never throw
+        return root;
+    }
+    parts.forEach((k, i) => {
+        if (i > 0) {
+            const sep = document.createElement('span');
+            sep.className = 'hotkey__sep';
+            sep.setAttribute('aria-hidden', 'true');
+            sep.textContent = '+';
+            root.appendChild(sep);
+        }
+        const key = document.createElement('span');
+        key.className = 'hotkey__key';
+        key.textContent = k;
+        root.appendChild(key);
+    });
+    return root;
+}

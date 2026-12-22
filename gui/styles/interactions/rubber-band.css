@@ -1,1 +1,22 @@
-/* rubber-band.css — owner: interactions agent (WAVE-A). See CONVENTIONS.md. */
+/* rubber-band.css — micro-interaction #7: overscroll resistance past the
+   top/bottom edge of [data-rubber] scrollables. Geometry is JS-owned
+   (inline transform: translateY()); this file owns containment and the two
+   stretch states. Owner: interactions agent (WAVE-A). See CONVENTIONS.md. */
+
+/* Edge feedback must not scroll-chain into ancestors. */
+[data-rubber] {
+  overscroll-behavior: contain;
+}
+
+/* Tracking state: while the pointer/wheel drives the stretch, the transform
+   must follow the input 1:1 — kill any inherited transition. */
+[data-rubber].is-stretching {
+  transition: none;
+}
+
+/* Wheel snap-back (120ms). The drag release is driven by a motion.ts tween
+   and therefore carries NO class — a transition here would fight its
+   per-frame inline writes. */
+[data-rubber].is-releasing {
+  transition: transform var(--dur-1) var(--ease-spring);
+}

@@ -1,1 +1,28 @@
-/* magnetic.css — owner: interactions agent (WAVE-A). See CONVENTIONS.md. */
+/* magnetic.css — micro-interaction #1: cursor-proximity pull for buttons,
+   chips and pills. Geometry is JS-owned inline transform:translate(); this
+   file only reserves the compositor layer and owns the RELEASE spring.
+   Owner: interactions agent (WAVE-A). See CONVENTIONS.md. */
+
+/* The transform is written every frame while a magnet is engaged (see
+   magnetic.ts), so keep it on its own layer. */
+[data-magnetic] {
+  will-change: transform;
+}
+
+/* The release spring lives in CSS so it never fights the per-frame JS
+   writes: the transition exists ONLY while this class is present (added on
+   leave, removed once the snap lands). */
+[data-magnetic].is-releasing {
+  transition: transform var(--dur-2) var(--ease-spring);
+}
+
+/* Ghost buttons get a quiet hover scale — CSS only, no JS involvement.
+   Guarded per CONVENTIONS.md rule 4: reduced-motion users get no transform.
+   Note: while a magnet is engaged its inline translate overrides this scale
+   (inline style beats the stylesheet) — the scale shows for muted magnets
+   (disabled, menu open) and under reduced motion. */
+@media (prefers-reduced-motion: no-preference) {
+  .btn--ghost:not([disabled], [aria-disabled='true']):hover {
+    transform: scale(1.02);
+  }
+}

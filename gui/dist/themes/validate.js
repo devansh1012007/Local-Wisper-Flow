@@ -1,0 +1,163 @@
+/** Theme contrast validation — DOM-free (runs in plain Node for CI).
+ *
+ *  Implements the contract in types.ts / CONVENTIONS.md rule 3:
+ *   - text / muted / ok / warn / err vs bg AND surface: >= 4.5:1
+ *   - onAccent vs accent: >= 4.5:1
+ *   - accent / accentHover / focus / errFill vs bg AND surface: >= 3:1
+ *     (focus is emitted by the registry as `--c-focus: var(--c-accent)`,
+ *      so the accent pairs cover it — reported here explicitly anyway)
+ *   - accentSoft / scrim / hairline: exempt (washes, overlays, decorative
+ *     rules never carry state alone)
+ *
+ *  Colors are `#RRGGBB` or `rgba(r, g, b, a)` (also `rgb(...)`). Translucent
+ *  values in a required pair are composited over the pair's opaque background
+ *  before computing the ratio (standard source-over blend in sRGB).
+ */
+/* ------------------------------------------------------------------ */
+/* color parsing + WCAG math                                           */
+/* ------------------------------------------------------------------ */
+const HEX_RE = /^#([0-9a-f]{6})$/i;
+const RGBA_RE = /^rgba?\(\s*([0-9.]+)\s*[,\s]\s*([0-9.]+)\s*[,\s]\s*([0-9.]+)\s*(?:[,/]\s*([0-9.]+)\s*)?\)$/;
+function parseColor(value) {
+    const s = value.trim();
+    const hex = HEX_RE.exec(s);
+    if (hex !== null) {
+        // regex guarantees 6 hex digits; ?? '' only satisfies noUncheckedIndexedAccess
+        const n = hex[1] ?? '';
+        return {
+            r: parseInt(n.slice(0, 2), 16),
+            g: parseInt(n.slice(2, 4), 16),
+            b: parseInt(n.slice(4, 6), 16),
+            a: 1,
+        };
+    }
+    const rgba = RGBA_RE.exec(s);
+    if (rgba !== null) {
+        return {
+            r: Number(rgba[1] ?? '0'),
+            g: Number(rgba[2] ?? '0'),
+            b: Number(rgba[3] ?? '0'),
+            a: rgba[4] === undefined ? 1 : Number(rgba[4]),
+        };
+    }
+    return null;
+}
+/** WCAG relative luminance of an opaque sRGB color. */
+function luminance(c) {
+    const lin = (ch) => {
+        const v = ch / 255;
+        return v <= 0.04045 ? v / 12.92 : Math.pow((v + 0.055) / 1.055, 2.4);
+    };
+    return 0.2126 * lin(c.r) + 0.7152 * lin(c.g) + 0.0722 * lin(c.b);
+}
+/** source-over composite of `fg` onto `base` (both may carry alpha). */
+function composite(fg, base) {
+    const a = fg.a + base.a * (1 - fg.a);
+    const mix = (f, b) => a === 0 ? 0 : (f * fg.a + b * base.a * (1 - fg.a)) / a;
+    return { r: mix(fg.r, base.r), g: mix(fg.g, base.g), b: mix(fg.b, base.b), a };
+}
+/**
+ * WCAG contrast ratio between two colors.
+ *
+ * `fg` may be translucent (`rgba(...)`), in which case it is composited over
+ * `bg` — the way it would actually render. `bg` must itself be effectively
+ * opaque; a translucent `bg` is composited over black so the number stays
+ * deterministic (none of the required pairs use one).
+ *
+ * Throws on unparseable input — this is a developer tool; typos should fail
+ * loudly. `validateTheme` catches parse problems per pair instead.
+ */
+export function ratio(fg, bg) {
+    const f = parseColor(fg);
+    const b0 = parseColor(bg);
+    if (f === null)
+        throw new Error(`ratio(): cannot parse fg "${fg}"`);
+    if (b0 === null)
+        throw new Error(`ratio(): cannot parse bg "${bg}"`);
+    const b = b0.a < 1 ? composite(b0, { r: 0, g: 0, b: 0, a: 1 }) : b0;
+    const fSolid = f.a < 1 ? composite(f, b) : f;
+    const l1 = luminance(fSolid);
+    const l2 = luminance({ ...b, a: 1 });
+    const hi = Math.max(l1, l2);
+    const lo = Math.min(l1, l2);
+    return (hi + 0.05) / (lo + 0.05);
+}
+const TEXT_TOKENS = [
+    { key: 'text', label: 'text' },
+    { key: 'muted', label: 'muted' },
+    { key: 'ok', label: 'ok' },
+    { key: 'warn', label: 'warn' },
+    { key: 'err', label: 'err' },
+];
+const NONT_TEXT_TOKENS = [
+    { key: 'accent', label: 'accent' },
+    { key: 'accentHover', label: 'accentHover' },
+    { key: 'errFill', label: 'errFill' },
+];
+/** Validate one theme against the contrast policy. Never throws — malformed
+ *  tokens are reported as failed pairs (ratio -1) plus a note. */
+export function validateTheme(t) {
+    const c = t.tokens;
+    const pairs = [];
+    const notes = [];
+    const pushPair = (name, fg, bg, required) => {
+        if (parseColor(fg) === null) {
+            notes.push(`unparseable color "${fg}" for ${name.split('/')[0] ?? name}`);
+            pairs.push({ name, fg, bg, ratio: -1, required, pass: false });
+            return;
+        }
+        if (parseColor(bg) === null) {
+            notes.push(`unparseable color "${bg}" for ${name.split('/')[1] ?? name}`);
+            pairs.push({ name, fg, bg, ratio: -1, required, pass: false });
+            return;
+        }
+        const actual = ratio(fg, bg);
+        pairs.push({
+            name,
+            fg,
+            bg,
+            ratio: actual,
+            required,
+            pass: actual >= required,
+        });
+    };
+    // text-family pairs: >= 4.5:1 against both page levels
+    for (const { key, label } of TEXT_TOKENS) {
+        const fg = c[key];
+        pushPair(`${label}/bg`, fg, c.bg, 4.5);
+        pushPair(`${label}/surface`, fg, c.surface, 4.5);
+    }
+    pushPair('onAccent/accent', c.onAccent, c.accent, 4.5);
+    // non-text pairs: >= 3:1 against both page levels
+    for (const { key, label } of NONT_TEXT_TOKENS) {
+        const fg = c[key];
+        pushPair(`${label}/bg`, fg, c.bg, 3);
+        pushPair(`${label}/surface`, fg, c.surface, 3);
+        // focus ring follows the accent (registry emits --c-focus: var(--c-accent))
+        if (key === 'accent') {
+            pushPair('focus(=accent)/bg', fg, c.bg, 3);
+            pushPair('focus(=accent)/surface', fg, c.surface, 3);
+        }
+    }
+    const worstOf = (required) => {
+        let worst;
+        for (const p of pairs) {
+            if (p.required !== required)
+                continue;
+            if (worst === undefined || p.ratio < worst.ratio)
+                worst = p;
+        }
+        // pairs always contains at least one entry of each class; guard anyway
+        return (worst ?? { name: '(none)', fg: '-', bg: '-', ratio: Infinity, required, pass: true });
+    };
+    const worstText = worstOf(4.5);
+    const worstNonText = worstOf(3);
+    return {
+        themeId: t.id,
+        pass: pairs.every((p) => p.pass),
+        pairs,
+        worstText,
+        worstNonText,
+        notes,
+    };
+}
