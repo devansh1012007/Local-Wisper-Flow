@@ -1,0 +1,36 @@
+<!doctype html>
+<html lang="en">
+<head>
+  <meta charset="utf-8">
+  <meta name="viewport" content="width=device-width, initial-scale=1">
+  <meta name="color-scheme" content="dark light">
+  <title>Local WisperFlow — Theme gallery</title>
+  <link rel="stylesheet" href="styles/tokens.css">
+  <link rel="stylesheet" href="styles/base.css">
+  <link rel="stylesheet" href="styles/components.css">
+  <link rel="stylesheet" href="styles/interactions.css">
+  <link rel="stylesheet" href="styles/pages.css">
+</head>
+<body data-theme="slate-noir">
+  <div id="gallery-root">
+    <!-- W4-D3 (C1-F3): static seed so a failed module load is never a blank
+         page. dist/themes-gallery.js removes this placeholder on success; if
+         the module itself never loads (outside JS reach), it stays as the
+         manual fallback. -->
+    <div class="gallery-fallback">
+      <p>Loading the theme gallery…</p>
+      <details>
+        <summary>If the gallery does not load</summary>
+        <p>Open the app instead: <a href="index.html">Local WisperFlow</a>.</p>
+      </details>
+    </div>
+  </div>
+  <noscript>
+    <p class="gallery-noscript">
+      The theme gallery needs JavaScript — open the app instead:
+      <a href="index.html">Local WisperFlow</a>.
+    </p>
+  </noscript>
+  <script type="module" src="dist/themes-gallery.js"></script>
+</body>
+</html>

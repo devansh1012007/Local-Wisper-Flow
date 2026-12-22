@@ -1,0 +1,121 @@
+/* stage-focus.css — interaction 9: stage the focus (CONVENTIONS.md).
+   Opening a dialog dims + blurs the background layers; the dialog panel
+   keeps full contrast. The dim/blur IS the staging. */
+
+/* ---- staged background layers ---------------------------------------- */
+
+/* The base transition lives on the elements, not only on .stage-dim: a
+   transition declared on the state class dies the moment the class is
+   removed — the un-dim on close would snap instead of fading back. */
+#app,
+.topbar {
+  transition:
+    opacity var(--dur-3) var(--ease-out),
+    filter var(--dur-3) var(--ease-out);
+}
+
+.stage-dim {
+  opacity: 0.55;
+  filter: blur(2px);
+}
+
+/* The topbar lives INSIDE #app; dimming both would compound (opacity
+   multiplies, blur stacks). #app owns the effect — the topbar's own
+   .stage-dim is neutralized only when nested inside a dimmed #app, so a
+   topbar that some future shell renders outside #app still self-dims. */
+#app.stage-dim .topbar.stage-dim {
+  opacity: 1;
+  filter: none;
+}
+
+/* Scroll lock while a dialog is staged (the panel scrolls itself). */
+body.is-staged {
+  overflow: hidden;
+}
+
+/* ---- dialog host / scrim / panel -------------------------------------- */
+
+[data-dialog] {
+  position: fixed;
+  inset: 0;
+  z-index: var(--z-dialog); /* ABOVE menus (--z-menu); menus untouched */
+  display: flex;
+  align-items: center;
+  justify-content: center;
+  visibility: hidden;
+  pointer-events: none;
+  /* close: stay visible until the panel/scrim fades finish, then drop out
+     of the a11y tree; pointer-events above flip immediately regardless */
+  transition: visibility 0s linear var(--dur-3);
+}
+
+[data-dialog].is-open {
+  visibility: visible;
+  pointer-events: auto;
+  /* open: reveal instantly — the scrim/panel carry the motion */
+  transition: visibility 0s;
+}
+
+.dialog__scrim {
+  position: absolute;
+  inset: 0;
+  background: var(--c-scrim);
+  opacity: 0;
+  transition: opacity var(--dur-3) var(--ease-out);
+}
+
+[data-dialog].is-open .dialog__scrim {
+  opacity: 1;
+}
+
+/* The panel stays at FULL contrast — only the background is staged. */
+.dialog__panel {
+  position: relative;
+  background: var(--c-surface);
+  border: 1px solid var(--c-hairline);
+  border-radius: var(--radius-lg);
+  padding: var(--space-6);
+  max-width: 480px;
+  width: calc(100% - 48px);
+  max-height: 80vh;
+  overflow: auto;
+  box-shadow: var(--shadow-3);
+  opacity: 0;
+  transform: scale(0.97); /* default origin 50% 50% = scales from center */
+  transition:
+    opacity var(--dur-3) var(--ease-out),
+    transform var(--dur-3) var(--ease-out);
+}
+
+[data-dialog].is-open .dialog__panel {
+  opacity: 1;
+  transform: scale(1);
+}
+
+/* "Opening a second closes the first instantly": stage-focus.ts adds this
+   for one reflow frame to suppress the first dialog's exit transition. */
+[data-dialog].is-instant,
+[data-dialog].is-instant .dialog__scrim,
+[data-dialog].is-instant .dialog__panel {
+  transition: none;
+}
+
+/* ---- reduced motion: instant states, no scale/blur (convention rule 4) -- */
+@media (prefers-reduced-motion: reduce) {
+  /* no delayed visibility flip after close (the global block in base.css
+     flattens durations but not delays) */
+  [data-dialog],
+  [data-dialog].is-open {
+    transition: none;
+  }
+  /* the dim stays (it is a state); the blur goes (it is motion) */
+  .stage-dim,
+  #app.stage-dim .topbar.stage-dim {
+    filter: none;
+  }
+  /* no entrance scale — the panel simply appears */
+  .dialog__panel,
+  [data-dialog].is-open .dialog__panel {
+    transform: none;
+  }
+}

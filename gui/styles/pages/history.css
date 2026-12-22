@@ -1,0 +1,79 @@
+/* history.css — History page (owner: pages agent W2-B5, Wave B).
+   Toolbar (search + count + actions), history-disabled note, inner-scroll
+   table list with the rubber band, one-line clipped text cell, expanded
+   row details, destructive confirm dialog. Hairline language, tokens only. */
+
+/* ---- toolbar ------------------------------------------------------------
+   Scaffold (flex row + actions cluster + count size) lives in
+   components.css (W5-R5-F5 dedup); this file keeps only History's deltas. */
+.hist-toolbar {
+  margin-block: var(--space-3);
+}
+.hist-count {
+  color: var(--c-muted);
+  font-variant-numeric: tabular-nums; /* "8 of 8" digits do not reflow */
+}
+
+/* ---- history-disabled note (rendered above the toolbar) ---------------- */
+.hist-note {
+  display: flex;
+  align-items: center;
+  gap: var(--space-3);
+  flex-wrap: wrap;
+  margin-block: var(--space-2) var(--space-1);
+}
+.hist-note__hint { font-size: var(--text-sm); }
+
+/* ---- list: inner scroll when long, rubber-band past the edges ----------- */
+.hist-list {
+  max-height: 60vh;
+  overflow-y: auto;
+}
+
+/* search with no hits: a single muted line, no table chrome */
+.hist-no-match {
+  margin: 0;
+  padding-block: var(--space-4);
+  color: var(--c-muted);
+}
+
+/* ---- one-line clipped text cell ------------------------------------------
+   The Text cell holds the row chevron too (c.table contract: chevron in the
+   last cell), so the clip is a span AROUND the text node that reserves the
+   chevron width — a td-level overflow would swallow the chevron. The fixed
+   table layout keeps the three width'd columns exact and gives Text the
+   remainder, which is what makes the percentage clip deterministic. */
+.tbl--ellip { table-layout: fixed; }
+.cell-clip {
+  display: inline-block;
+  max-width: calc(100% - 30px); /* chevron (20px) + its 8px margin + slack */
+  overflow: hidden;
+  text-overflow: ellipsis;
+  white-space: nowrap;
+  vertical-align: bottom;
+}
+
+/* ---- expanded row detail ------------------------------------------------ */
+.hist-detail__text {
+  max-width: 60ch;
+  margin: 0 0 var(--space-2);
+  font-size: var(--text-body);
+  white-space: pre-wrap; /* embedded line breaks render as dictated */
+  overflow-wrap: anywhere; /* unbreakable URLs wrap instead of paging out */
+}
+.hist-detail__meta {
+  display: flex;
+  gap: var(--space-2);
+  margin-bottom: var(--space-3);
+  font-size: var(--text-sm);
+}
+.hist-detail__meta-label { color: var(--c-muted); }
+.hist-detail__actions { display: flex; gap: var(--space-2); }
+
+/* ---- confirm dialog internals (stage-focus owns host/scrim/panel) -------- */
+.hist-dialog__actions {
+  display: flex;
+  justify-content: flex-end;
+  gap: var(--space-2);
+  margin-top: var(--space-5);
+}

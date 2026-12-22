@@ -1,0 +1,42 @@
+/* about.css — owner: pages agent (W2-B4). See CONVENTIONS.md.
+   About page: read-only row values, the License cluster, link styling and
+   the redesign note. Colors only via --c-*; no new components. */
+
+/* Version-style read-only values. */
+.about-value--mono {
+  font-family: var(--font-mono);
+  font-size: var(--text-sm);
+}
+
+/* Two values sharing one control slot (License: MIT + link). */
+.about-inline {
+  display: inline-flex;
+  align-items: center;
+  flex-wrap: wrap;
+  gap: var(--space-3);
+}
+
+/* Links are accent-colored by default (base.css); the underline appears on
+   hover/focus only, with a little breathing room under the baseline. */
+.about-page a {
+  text-underline-offset: 3px;
+}
+.about-page a:hover,
+.about-page a:focus-visible {
+  text-decoration: underline;
+}
+
+/* The redesign paragraph. */
+.about-note {
+  max-width: 62ch;
+  margin: 0 0 var(--space-4);
+  color: var(--c-muted);
+}
+
+/* The redesign actions — theme gallery + interaction playground, one quiet
+   ghost row that wraps instead of overflowing on narrow viewports. */
+.about-actions {
+  display: flex;
+  flex-wrap: wrap;
+  gap: var(--space-3);
+}

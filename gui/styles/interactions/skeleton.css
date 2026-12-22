@@ -1,0 +1,123 @@
+/* skeleton.css — loading placeholders + crossfade handoff (micro-interaction 3).
+   Owner: interactions agent. Geometry placeholders ONLY — never fake content
+   (CONVENTIONS.md #3). The TS-side markup contract lives in skeleton.ts. */
+
+/* Base block: a static --c-surface-alt rectangle under reduced motion;
+   the sweep below adds the shimmer only when motion is allowed. */
+.skeleton {
+  border-radius: var(--radius-sm);
+  background-color: var(--c-surface-alt);
+}
+
+/* Variants — sized geometry only (12px lines, gap --space-3 per the brief). */
+.skeleton--line {
+  height: 12px;
+}
+.skeleton--block {
+  height: 96px;
+}
+.skeleton--row {
+  height: 44px;
+}
+.skeleton--head {
+  height: 32px;
+}
+.skeleton--short {
+  width: 60%;
+}
+
+/* Declarative wrapper (initSkeletons) and handoff overlay (skeletonHandoff)
+   share one layout: stacked blocks with --space-3 gaps. */
+.skeleton-stack {
+  display: flex;
+  flex-direction: column;
+  gap: var(--space-3);
+}
+.skeleton-stack--cards {
+  display: grid;
+  grid-template-columns: repeat(3, 1fr);
+  gap: var(--space-3);
+}
+.skeleton-stack--cards .skeleton--block {
+  height: 140px;
+}
+
+/* The handoff overlay — absolute so it never adds height of its own; it sits
+   above the fading content and never intercepts clicks. */
+.skeleton-layer {
+  position: absolute;
+  top: 0;
+  left: 0;
+  width: 100%;
+  z-index: 1;
+  pointer-events: none;
+}
+
+/* While load() is in flight, whatever it renders stays invisible; the
+   handoff then fades that content in over the overlay. */
+[data-skeleton].is-loading > *:not(.skeleton-layer) {
+  opacity: 0;
+}
+
+/* Inline retry block (handoff failure). */
+.skeleton-error {
+  display: flex;
+  align-items: center;
+  gap: var(--space-3);
+  padding: var(--space-3);
+  border: 1px solid var(--c-hairline);
+  border-radius: var(--radius-sm);
+  background: var(--c-surface);
+}
+.skeleton-error__msg {
+  color: var(--c-muted);
+}
+.skeleton-error__retry {
+  height: var(--control-h);
+  padding: 0 var(--space-3);
+  border: 1px solid var(--c-hairline);
+  border-radius: var(--radius-sm);
+  color: var(--c-accent);
+  background: transparent;
+  font: inherit;
+  cursor: pointer;
+}
+.skeleton-error__retry:hover {
+  border-color: var(--c-accent);
+  color: var(--c-accent-hover);
+}
+/* base.css's generic :focus-visible sets border-radius: var(--radius-xs);
+   this is a .btn-shaped control at --radius-sm — keep the component's own
+   shape under the ring (the same counter-rule .btn gets in components.css;
+   W5-R5-F15). */
+.skeleton-error__retry:focus-visible {
+  border-radius: var(--radius-sm);
+}
+
+/* The shimmer sweep — a 120%-wide gradient animating background-position,
+   1.4s linear infinite, ONLY when motion is allowed. */
+@media (prefers-reduced-motion: no-preference) {
+  .skeleton {
+    background-image: linear-gradient(
+      90deg,
+      var(--c-surface-alt),
+      var(--c-surface),
+      var(--c-surface-alt)
+    );
+    background-size: 120% 100%;
+    background-repeat: no-repeat;
+    animation: skeleton-sweep 1.4s linear infinite;
+  }
+  /* DECISION: alternate direction — with a 120%-wide gradient the highlight can
+     never fully exit the box, so a one-way loop would pop at wrap-around;
+     ping-pong keeps the loop seamless. */
+  @keyframes skeleton-sweep {
+    0%,
+    100% {
+      background-position: 100% 0;
+    }
+    50% {
+      background-position: 0% 0;
+    }
+  }
+}

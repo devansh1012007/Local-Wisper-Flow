@@ -1,0 +1,361 @@
+/* home.css — topbar internals, Home page styles and the bootstrap error
+   panel. Topbar blocks + .boot-error + .toast are shell-owned (W1-A7,
+   responsive pass W4-D6); the Home page blocks are pages-owned (Wave B).
+   The playground's .tabnav--demo twin lives in pages/playground.css. */
+
+/* ---- topbar: tab navigation (the pill glides via interactions/tab-pill) ---- */
+.tabnav {
+  display: flex;
+  gap: var(--space-2);
+  position: relative; /* the pill is absolutely positioned inside */
+  height: 100%;
+  min-height: var(--control-h);
+  min-width: 0;
+  overflow-x: auto; /* the tab row scrolls inside itself on narrow windows */
+}
+
+/* C1-F10: right-edge affordance while more tabs are hidden rightward —
+   shell.ts toggles .is-scrollable from a scroll/resize listener and drops
+   it at the far right. NB: mask only ever on the STRIP — a mask on the
+   topbar would clip the More-menu panel (its fixed-position descendant). */
+.tabnav.is-scrollable {
+  mask-image: linear-gradient(to right, #000 calc(100% - 28px), transparent 100%);
+  -webkit-mask-image: linear-gradient(to right, #000 calc(100% - 28px), transparent 100%);
+}
+
+.tabnav [role='tab'] {
+  background: transparent;
+  padding-inline: var(--space-3);
+  height: 100%;
+  min-height: var(--control-h);
+  display: inline-flex;
+  align-items: center;
+  color: var(--c-muted);
+  white-space: nowrap;
+}
+
+.tabnav [role='tab']:hover {
+  color: var(--c-text);
+}
+
+.tabnav [role='tab'].is-active {
+  color: var(--c-accent);
+}
+
+/* W5-R5-F1 ownership split (comment only — D6): the pill's GEOMETRY is
+   owned HERE (top/height/translateY centering; tab-pill.ts reads this base
+   transform back); transform/transition are owned by
+   interactions/tab-pill.css. Do not move declarations across that line
+   without updating both files. */
+/* base position only — the tab-pill module owns the glide transform */
+.tab-pill {
+  position: absolute;
+  left: 0;
+  top: 50%;
+  transform: translateY(-50%);
+  height: calc(100% - 12px);
+  border-radius: var(--radius-pill);
+  background: var(--c-accent-soft);
+  opacity: 0;
+  transition: opacity var(--dur-2);
+  pointer-events: none;
+}
+
+.tab-pill.is-ready {
+  opacity: 1;
+}
+
+/* ---- topbar: brand ---- */
+/* inline-flex + gap (no whitespace text node) so compact mode hides
+   .brand__local — gap included — with a single display:none rule. */
+.brand {
+  display: inline-flex;
+  align-items: baseline;
+  gap: 0.25em; /* ≈ the word space this replaced */
+  font-family: var(--font-display);
+  font-size: var(--text-lg);
+  color: var(--c-text);
+  cursor: pointer;
+  white-space: nowrap;
+  border-radius: var(--radius-xs);
+}
+
+.brand__local {
+  color: var(--c-muted);
+}
+
+/* ---- topbar: right cluster ---- */
+.topbar-right {
+  margin-left: auto;
+  display: flex;
+  align-items: center;
+  gap: var(--space-4);
+}
+
+.status-area {
+  display: flex;
+  align-items: center;
+  gap: var(--space-2);
+}
+
+.status-icon {
+  display: inline-flex;
+  align-items: center;
+}
+
+.demo-badge {
+  font-size: var(--text-xs);
+  color: var(--c-muted);
+  border: 1px solid var(--c-hairline);
+  border-radius: var(--radius-pill);
+  padding: 2px var(--space-2); /* C7-13: 8px via the spacing token */
+  white-space: nowrap;
+}
+
+/* ---- topbar: the compact "More" overflow trigger + panel (C5-2) ----
+   Rendered by shell.ts below 900px. The trigger lives in the strip; the
+   panel is a child of the topbar (see .tabnav.is-scrollable note above). */
+.tabnav__more {
+  align-self: center;
+  flex: none;
+  height: var(--control-h);
+  padding-inline: var(--space-2);
+}
+
+.tabnav__more.is-active {
+  color: var(--c-accent); /* mirrors an active tab while its page is folded */
+  border-color: var(--c-accent);
+}
+
+.tabnav__more-menu {
+  min-width: 160px;
+}
+
+/* ---- topbar responsive (C5-2) — shell.ts toggles .is-compact (≤900px)
+   and .is-tiny (≤620px) via matchMedia; compact also rebuilds the tabnav
+   DOM (folding five tabs into the More menu). These rules only react. ---- */
+.topbar.is-compact {
+  gap: var(--space-3);
+  padding: 0 var(--space-3); /* the 48px gutter is desktop-only */
+}
+
+.topbar.is-compact .brand__local {
+  display: none; /* "WisperFlow" alone — the flex gap folds with it */
+}
+
+.topbar.is-compact .topbar-right {
+  gap: var(--space-2);
+}
+
+.topbar.is-tiny {
+  flex-wrap: wrap; /* the tab row gets the full second line … */
+  height: auto;
+  min-height: var(--topbar-h);
+  align-content: flex-start;
+}
+
+.topbar.is-tiny .topbar-right {
+  /* … and the badge wraps inside the cluster instead of forcing overflow */
+  flex-wrap: wrap;
+  justify-content: flex-end;
+  min-width: 0; /* may shrink below one-line width so the wrap can happen */
+}
+
+.topbar.is-tiny .theme-switcher__trigger {
+  white-space: nowrap; /* atomic cluster item — wraps BETWEEN items, never
+                          mid-label, when the cluster is squeezed */
+}
+
+.topbar.is-tiny .tabnav {
+  order: 3;
+  flex-basis: 100%; /* the tabs own the full-width second row */
+  height: var(--topbar-h); /* tab-pill caches the strip's base translateY
+                              once — keep the strip 52px in every layout so
+                              the cached value stays exact across resizes */
+}
+
+/* ---- shell: toast (C2-A11) — bottom center, hairline chrome, 2.5s ----
+   Always in the accessibility tree (opacity, not visibility) so its
+   role=status mutations announce reliably; closed = inert + transparent. */
+.toast {
+  position: fixed;
+  left: 50%;
+  bottom: var(--space-4);
+  transform: translateX(-50%) translateY(6px);
+  z-index: var(--z-tooltip);
+  max-width: min(90vw, 48ch);
+  padding: var(--space-2) var(--space-4);
+  background: var(--c-surface);
+  color: var(--c-text);
+  border: 1px solid var(--c-hairline);
+  border-radius: var(--radius-sm);
+  box-shadow: var(--shadow-2);
+  font-size: var(--text-sm);
+  opacity: 0;
+  pointer-events: none;
+  transition:
+    opacity var(--dur-2) var(--ease-out),
+    transform var(--dur-2) var(--ease-out);
+}
+
+.toast.is-open {
+  opacity: 1;
+  transform: translateX(-50%);
+}
+
+/* ---- Home: hero ---- */
+.home-lead {
+  color: var(--c-muted);
+  margin: 0 0 var(--space-4);
+}
+
+.home-actions {
+  display: flex;
+  flex-wrap: wrap;
+  align-items: center;
+  gap: var(--space-3);
+}
+
+/* C3-F7: host-provided chords can run long — home.ts clamps the visible
+   text past 24 chars (title keeps the full value); this guards the rest.
+   Flex items are blockified, so ellipsis works directly on the span. */
+.hotkey__key {
+  max-width: 280px;
+  overflow: hidden;
+  text-overflow: ellipsis;
+  white-space: nowrap;
+}
+
+/* The fake level meter (demo dictation): 5 bars, 3px wide, 2px apart, 16px
+   tall, aligned to the bottom edge. Heights are driven inline from JS;
+   reduced motion simply never starts the interval (static bars). */
+.home-wave {
+  display: flex;
+  align-items: flex-end;
+  gap: 2px;
+  height: 16px;
+}
+
+.home-wave__bar {
+  width: 3px;
+  border-radius: 1px;
+  background: var(--c-muted);
+  /* PERF-2 decision: home.ts drives the bars by writing px HEIGHTS inline
+     (WAVE_REST + the live interval), so a transform: scaleY() switch would
+     need a home.ts change (pages agent's file). Height stays: 5 bars × 3px
+     × 120ms inside a fixed 16px line — no measurable layout cost. */
+  transition:
+    height var(--dur-1) var(--ease-out),
+    background-color var(--dur-2) var(--ease-out);
+}
+
+.home-wave.is-live .home-wave__bar {
+  background: var(--c-accent);
+}
+
+/* ---- Home: today's stats ---- */
+.home-stats {
+  display: grid;
+}
+
+.home-stat-value {
+  font-variant-numeric: tabular-nums;
+}
+
+/* ---- Home: recent dictations — hairline rows, time | app + text ---- */
+.home-recent {
+  display: grid;
+}
+
+.home-recent__row {
+  display: grid;
+  grid-template-columns: auto 1fr; /* mono time | app + one-line text */
+  align-items: center;
+  column-gap: var(--space-4);
+  min-height: 44px;
+  padding-block: var(--space-2);
+  border-top: 1px solid var(--c-hairline);
+}
+
+.home-recent__row:last-child {
+  border-bottom: 1px solid var(--c-hairline);
+}
+
+.home-recent__time {
+  font-family: var(--font-mono);
+  font-size: var(--text-sm);
+  color: var(--c-muted);
+  white-space: nowrap;
+}
+
+.home-recent__body {
+  display: flex;
+  align-items: baseline;
+  column-gap: var(--space-3);
+  min-width: 0; /* the 1fr column — the text may ellipsize inside */
+}
+
+.home-recent__app {
+  flex: none;
+  font-size: var(--text-sm);
+  color: var(--c-text);
+}
+
+.home-recent__text {
+  min-width: 0;
+  overflow: hidden;
+  text-overflow: ellipsis;
+  white-space: nowrap;
+  color: var(--c-muted);
+}
+
+.home-recent__empty {
+  margin: 0;
+  padding-block: var(--space-3);
+  border-top: 1px solid var(--c-hairline);
+  color: var(--c-muted);
+}
+
+/* ---- Home: getting started (until onboarding is dismissed) ---- */
+.home-onboard__steps {
+  display: grid;
+}
+
+.home-onboard__step {
+  display: grid;
+  grid-template-columns: 1fr auto; /* step text | ghost "Open" link */
+  align-items: center;
+  column-gap: var(--space-4);
+  min-height: 44px;
+  padding-block: var(--space-2);
+  border-top: 1px solid var(--c-hairline);
+}
+
+.home-onboard__step:last-child {
+  border-bottom: 1px solid var(--c-hairline);
+}
+
+.home-onboard__text {
+  color: var(--c-text);
+}
+
+/* ---- Home: quick links ---- */
+.home-quick {
+  display: flex;
+  flex-wrap: wrap;
+  gap: var(--space-2);
+}
+
+/* ---- bootstrap error panel (src/app.ts) ---- */
+.boot-error {
+  font-family: var(--font-mono);
+  font-size: var(--text-sm);
+  color: var(--c-err);
+  background: var(--c-surface-alt);
+  border: 1px solid var(--c-hairline);
+  border-radius: var(--radius-sm);
+  padding: var(--space-3);
+  margin: 0;
+  white-space: pre-wrap;
+  overflow-x: auto;
+}

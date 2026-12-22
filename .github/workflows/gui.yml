@@ -1,0 +1,75 @@
+name: gui
+
+# Web GUI CI (WEB_GUI plan, 2026-12-22): the gui/ front-end is HTML/CSS/TS
+# with zero runtime dependencies, so its leg is typecheck + build + the theme
+# contrast gate (`npm run verify`), nothing else. Triggered only by gui/
+# changes (plus this file) so the C++ legs in ci.yml do not re-run on a CSS
+# tweak.
+#
+# Supply-chain rule (same as ci.yml): every `uses:` is pinned to a commit
+# SHA - a moved tag under `actions/*` must never silently change what CI
+# runs. Bump = replace the SHA and the version comment together, in BOTH
+# workflows.
+#
+# No dist-freshness gate on purpose: dist/ is committed so the app opens
+# without a build, but a PR never carries dist changes back, so a
+# `git diff --exit-code -- gui/dist` step would only ever fail on pushes.
+# `npm run verify` already proves the committed sources build green.
+
+on:
+  push:
+    paths:
+      - "gui/**"
+      - ".github/workflows/gui.yml"
+  pull_request:
+    paths:
+      - "gui/**"
+      - ".github/workflows/gui.yml"
+
+# W10-4 companion (post-fix review 2026-12-21): group by workflow + ref so a
+# superseded run (rapid follow-up pushes to the same branch, or repeated PR
+# syncs) cancels the in-flight one. This leg is ~1 min, so cancelling is
+# pure savings - unlike release.yml, nothing here is mid-publish.
+concurrency:
+  group: gui-${{ github.ref }}
+  cancel-in-progress: true
+
+# NOTE: timeout-minutes is a JOB-level key in GitHub's schema — a top-level
+# copy makes Actions reject the whole file at startup (zero jobs, instant
+# failure). The job below carries the timeout (8 min; well under the
+# 360-min runner default).
+
+jobs:
+  web-gui:
+    name: ubuntu-latest (web GUI typecheck + build + contrast gate)
+    runs-on: ubuntu-latest
+    timeout-minutes: 8
+    steps:
+      - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
+
+      - name: Set up Node 20
+        uses: actions/setup-node@1d0ff469b7ec7b3cb9d8673fde0c81c44821de2a # v4.1.0
+        with:
+          node-version: 20
+          cache: npm
+          cache-dependency-path: gui/package-lock.json
+
+      - name: Install (npm ci)
+        working-directory: gui
+        run: npm ci
+
+      # verify = tsc --noEmit (strict) + tsc build + node dist/check-themes.js
+      # (exits 1 when any of the 20 themes breaks the WCAG contrast policy).
+      - name: Verify (typecheck + build + theme contrast gate)
+        working-directory: gui
+        run: npm run verify
+
+      # Inspection artifact only (7-day retention): dist/ stays committed in
+      # the repo, so this exists to diff a red run's output, not to ship it.
+      - name: Upload gui/dist (inspection artifact)
+        if: always()
+        uses: actions/upload-artifact@ea165f8d65b6e75b540449e92b4886f43607fa02 # v4.6.2
+        with:
+          name: gui-dist
+          path: gui/dist
+          retention-days: 7

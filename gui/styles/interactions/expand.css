@@ -1,0 +1,63 @@
+/* expand.css — interaction 5: expand THE SAME ELEMENT (CONVENTIONS.md).
+   The [data-expand] row keeps its identity; only its inner .row__detail box
+   grows. Height runs in JS (measured pixel tween in expand.ts); this file
+   owns the detail fade — and the chevron rotate + its transition live in
+   components.css (W5-R5-F3 single owner) — all 240ms/--ease-out, the same
+   curve the JS twin implements, so every channel stays in lockstep. */
+
+/* The whole row header toggles; expand.ts filters out clicks that belong
+   to .row__detail or to interactive header children. */
+[data-expand] {
+  cursor: pointer;
+}
+
+/* Collapsed detail: height 0 + overflow hidden (spec). visibility joins the
+   hide so the detail and its focusables leave the tab order — height and
+   opacity alone would keep them keyboard-reachable. The DELAYED visibility
+   flip lets the collapse fade finish before the a11y tree drops it.
+   INVARIANT: .row__detail must carry no vertical padding or margin of its
+   own (both render outside height:0) — pad an inner element instead. */
+.row__detail {
+  height: 0;
+  overflow: hidden;
+  opacity: 0;
+  visibility: hidden;
+  transition:
+    opacity var(--dur-3) var(--ease-out),
+    visibility 0s linear var(--dur-3);
+}
+
+/* Expanded detail. Two shapes mirror findDetail() in expand.ts:
+   1. direct child of the [data-expand] row (ledger rows);
+   2. inside the FOLLOWING sibling tr.row-detail (table rows — table.ts
+      contract). An inline px height set by expand.ts overrides the class
+      while animating; clearing it hands control back to height:auto. */
+[data-expand].is-expanded > .row__detail,
+[data-expand].is-expanded + .row-detail .row__detail {
+  height: auto;
+  opacity: 1;
+  visibility: visible;
+  /* reveal instantly (the box grows anyway); hide only after the fade */
+  transition:
+    opacity var(--dur-3) var(--ease-out),
+    visibility 0s;
+}
+
+/* Chevron rotate + transition: OWNED BY components.css (W5-R5-F3). This
+   file's old 0→180deg rules were dead — components.css's
+   `[aria-expanded='true']` selectors are higher specificity and always won
+   (the rendered rotation was 90deg there) — and its transform-only
+   `.row__chevron` transition clobbered components.css's color channel,
+   snapping the hover accent flip. Deleted; the endpoint is now the single
+   180deg truth in components.css, and the chevron transition there lists
+   BOTH transform (240ms lockstep with the JS height tween) and color. */
+
+/* Reduced motion: instant states. The global block in base.css kills the
+   transition DURATIONS but not the 240ms visibility delay above — it must
+   go too, or a collapsed detail stays in the a11y tree for 240ms. */
+@media (prefers-reduced-motion: reduce) {
+  .row__detail,
+  [data-expand].is-expanded > .row__detail {
+    transition: none;
+  }
+}

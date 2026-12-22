@@ -1,0 +1,100 @@
+/* profiles.css — App profiles page. Owner: W2-B6 (Wave B).
+   Toolbar (count + add), the list table (clipped App column), expand details
+   and the add-dialog fields. Page-prefixed classes only — other pages own
+   their own dialog/field chrome. Hairline language: tokens only. */
+
+/* ---- toolbar -------------------------------------------------------------
+   Scaffold (flex row + count size) lives in components.css (W5-R5-F5 dedup);
+   this file keeps only Profiles' deltas: the looser margin rhythm and the
+   nowrap count. */
+
+.profiles-toolbar {
+  margin-block: var(--space-4) var(--space-5);
+}
+
+.profiles-toolbar__count {
+  white-space: nowrap;
+}
+
+/* no search field here — the primary action ends the row */
+.profiles-toolbar .btn--primary {
+  margin-left: auto;
+}
+
+/* ---- list table ----------------------------------------------------------- */
+
+/* Fixed layout: the App column takes the remaining width and clips; the
+   full match string lives in the expand detail below. Scoped to the MAIN
+   rows — the detail row's single colspan td must keep its normal flow. */
+.profiles-list .tbl {
+  table-layout: fixed;
+}
+
+.profiles-list tr:not(.row-detail) > td:nth-child(1) {
+  overflow: hidden;
+  text-overflow: ellipsis;
+  white-space: nowrap;
+}
+
+/* ---- expand detail --------------------------------------------------------- */
+
+.profiles-detail {
+  display: flex;
+  flex-direction: column;
+  align-items: flex-start;
+  gap: var(--space-2);
+}
+
+/* full match string — base code styling (mono + hairline chip) covers it;
+   long window-title matches wrap instead of blowing the detail row */
+.profiles-detail__match {
+  font-size: var(--text-sm);
+  overflow-wrap: anywhere;
+}
+
+.profiles-detail__helper {
+  margin: 0;
+  font-size: var(--text-sm);
+  color: var(--c-muted);
+}
+
+/* ---- add dialog (panel chrome: interactions/stage-focus.css) --------------- */
+
+.profiles-dialog .dialog__panel {
+  max-width: 440px;
+}
+
+.profiles-dialog__title {
+  margin-bottom: var(--space-4);
+}
+
+.profiles-field {
+  display: flex;
+  flex-direction: column;
+  gap: var(--space-2);
+  margin-block: var(--space-3);
+}
+
+.profiles-field__label {
+  font-size: var(--text-sm);
+  color: var(--c-muted);
+}
+
+/* paste chords read as key chords: mono label inside the select trigger */
+.profiles-dialog__chord .select__label {
+  font-family: var(--font-mono);
+}
+
+/* validation line: badge-sized space reserved so the panel never jumps */
+.profiles-dialog__err {
+  min-height: 20px;
+  display: flex;
+  align-items: center;
+}
+
+.profiles-dialog__actions {
+  display: flex;
+  justify-content: flex-end;
+  gap: var(--space-2);
+  margin-top: var(--space-2);
+}

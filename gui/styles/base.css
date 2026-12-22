@@ -1,0 +1,272 @@
+/* Local WisperFlow GUI — reset, typography, layout shell.
+   Theme-neutral: colors only via --c-* tokens. */
+
+*,
+*::before,
+*::after {
+  box-sizing: border-box;
+}
+
+html,
+body {
+  margin: 0;
+  padding: 0;
+}
+
+body {
+  background: var(--c-bg);
+  color: var(--c-text);
+  font-family: var(--font-body);
+  font-size: var(--text-body);
+  line-height: var(--lh-body);
+  -webkit-font-smoothing: antialiased;
+  text-rendering: optimizeLegibility;
+  min-height: 100vh;
+}
+
+h1,
+h2,
+h3,
+h4 {
+  font-family: var(--font-display);
+  color: var(--c-text);
+  margin: 0;
+  font-weight: 600;
+  line-height: var(--lh-tight);
+}
+
+h1 {
+  font-size: var(--text-2xl);
+}
+h2 {
+  font-size: var(--text-xl);
+}
+h3 {
+  font-size: var(--text-lg);
+}
+
+/* Boot-error title (app.ts showBootError, W5-R2-F1): an <h1> for the failed
+   screen's document outline, pinned to the section-title (h2) size it
+   rendered at before the promotion — the tag swap must not move type. */
+.boot-title {
+  font-size: var(--text-xl);
+}
+
+p {
+  margin: 0 0 var(--space-3);
+  color: var(--c-text);
+}
+
+a {
+  color: var(--c-accent);
+  text-decoration: none;
+}
+a:hover {
+  color: var(--c-accent-hover);
+}
+
+code,
+kbd {
+  font-family: var(--font-mono);
+  font-size: var(--text-sm);
+  background: var(--c-surface-alt);
+  border: 1px solid var(--c-hairline);
+  border-radius: var(--radius-xs);
+  padding: 1px 5px;
+}
+
+button {
+  font: inherit;
+  color: inherit;
+  background: none;
+  border: none;
+  padding: 0;
+  cursor: pointer;
+}
+
+input,
+select,
+textarea {
+  font: inherit;
+  color: var(--c-text);
+}
+
+svg {
+  display: block;
+}
+
+ul,
+ol {
+  margin: 0;
+  padding: 0;
+  list-style: none;
+}
+
+::selection {
+  background: var(--c-accent-soft);
+}
+
+/* ---- focus policy: 2px focus ring, keyboard only ---- */
+:focus {
+  outline: none;
+}
+:focus-visible {
+  outline: 2px solid var(--c-focus);
+  outline-offset: 2px;
+  border-radius: var(--radius-xs);
+}
+
+/* ---- app frame ---- */
+#app {
+  display: flex;
+  flex-direction: column;
+  min-height: 100vh;
+}
+
+.topbar {
+  height: var(--topbar-h);
+  display: flex;
+  align-items: center;
+  gap: var(--space-6);
+  padding: 0 var(--gutter);
+  border-bottom: 1px solid var(--c-hairline);
+  position: sticky;
+  top: 0;
+  z-index: var(--z-sticky);
+  background: var(--c-bg);
+}
+
+.page-root {
+  flex: 1;
+  width: 100%;
+  max-width: var(--content-max);
+  margin: 0 auto;
+  padding: var(--page-pad-y) var(--gutter) var(--space-9);
+}
+
+/* Narrow windows: the 48px gutter starves a 360px viewport down to a
+   264px column — tighten it so ledger rows and toolbars keep room. */
+@media (max-width: 620px) {
+  .page-root {
+    padding-left: var(--space-5);
+    padding-right: var(--space-5);
+  }
+}
+
+/* ---- helpers ---- */
+.muted {
+  color: var(--c-muted);
+}
+.visually-hidden {
+  position: absolute;
+  width: 1px;
+  height: 1px;
+  margin: -1px;
+  padding: 0;
+  overflow: hidden;
+  clip: rect(0 0 0 0);
+  white-space: nowrap;
+  border: 0;
+}
+
+/* ---- skip link (C2-A9): first focusable in the body, visible on focus ----
+   Hidden via opacity — NOT visibility/display, which would drop it from the
+   tab order. app.ts prepends it and focuses #page-root (tabindex="-1") on
+   click; a bare #page-root jump scrolls but never moves focus. */
+.skip-link {
+  position: absolute;
+  left: var(--space-2);
+  top: var(--space-2);
+  z-index: var(--z-tooltip);
+  padding: var(--space-2) var(--space-4);
+  background: var(--c-surface);
+  color: var(--c-text);
+  border: 1px solid var(--c-hairline);
+  border-radius: var(--radius-sm);
+  font-size: var(--text-sm);
+  text-decoration: none;
+  opacity: 0;
+  pointer-events: none;
+  transform: translateY(-4px);
+  transition:
+    opacity var(--dur-2) var(--ease-out),
+    transform var(--dur-2) var(--ease-out);
+}
+
+.skip-link:focus {
+  opacity: 1;
+  pointer-events: auto;
+  transform: translateY(0);
+}
+
+/* ---- global reduced-motion policy (convention rule 4) ---- */
+@media (prefers-reduced-motion: reduce) {
+  *,
+  *::before,
+  *::after {
+    animation-duration: 0.01ms !important;
+    animation-iteration-count: 1 !important;
+    transition-duration: 0.01ms !important;
+    scroll-behavior: auto !important;
+  }
+}
+
+/* ---- scrollbars (subtle, themed) ---- */
+* {
+  scrollbar-width: thin;
+  scrollbar-color: var(--c-hairline) transparent;
+}
+::-webkit-scrollbar {
+  width: 10px;
+  height: 10px;
+}
+::-webkit-scrollbar-thumb {
+  background: var(--c-hairline);
+  border-radius: var(--radius-pill);
+  border: 2px solid var(--c-bg);
+}
+::-webkit-scrollbar-track {
+  background: transparent;
+}
+
+/* ---- forced colors (W5-R5-F6) ----
+   Intent: under Windows High Contrast (WebView2, or the devtools
+   forced-colors emulation) the UA replaces the theme palette with system
+   colors — backgrounds collapse to Canvas and every color-only boundary
+   (the 1px --c-hairline rules, the muted toggle knob, the accent slider
+   grab) can go invisible. The forcing is ALLOWED to happen: no global
+   forced-color-adjust: none — the design honestly degrades to
+   system-styled controls. Restored here is only the essential geometry:
+   system-colored borders on the hairline STRUCTURE carriers (topbar,
+   sections, rows, table cells, menu panels) and on CONTROL boundaries
+   (inputs, textarea, select triggers, quiet buttons, toggles, the slider
+   grab), plus an edge for the background-only toggle knob and the custom
+   scrollbar thumb. Purely cosmetic carriers (chips, shadows, the
+   skeleton shimmer) are allowed to flatten. */
+@media (forced-colors: active) {
+  .topbar,
+  .section,
+  .row,
+  .tbl th,
+  .tbl td,
+  .menu {
+    border-color: CanvasText; /* hairline structure survives */
+  }
+
+  .input,
+  .textarea,
+  .select__trigger,
+  .btn--quiet,
+  .toggle,
+  .slider__grab {
+    border-color: CanvasText; /* control outlines stay visible */
+  }
+
+  .toggle__knob {
+    border: 1px solid CanvasText; /* background-only knob gets an edge */
+  }
+
+  ::-webkit-scrollbar-thumb {
+    background: CanvasText; /* the themed hairline thumb would vanish */
+  }
+}

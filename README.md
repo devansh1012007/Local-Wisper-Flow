@@ -66,8 +66,9 @@ cmake --build build-full -j4
 ```
 
 First run: `local-wisper-flow setup` walks through the session check, the
-dictation key (Right Alt recommended), the speech model (pinned URL,
-sha256-verified), a microphone test and autostart. The command surface:
+dictation key (`RightAlt` recommended — config values use the hotkey
+grammar under "Hotkeys"), the speech model (pinned URL, sha256-verified), a
+microphone test and autostart. The command surface:
 
 | Command | What it does |
 |---|---|
@@ -113,9 +114,15 @@ known hash (unverified entries warn in the UI).
 ## First run
 
 The wizard walks through the hotkey, the whisper model and the cleanup LLM.
-Everything can be changed later in Settings (rail: Home, Speech, Cloud,
-Cleanup, Privacy, About). Dictation starts immediately with local Whisper;
-cloud STT stays off until you opt in.
+Nearly every engine setting can be changed later in the web GUI's settings
+rail (11 tabs: Home, Speech, Cloud, Cleanup, History, Dictionary, Snippets,
+Profiles, Insights, Privacy, About — Playground stays hash-only). Exceptions:
+the Linux-daemon keys (`hotkey_keysym`, `hotkey_evdev_enabled`,
+`daemon_toasts`, `double_tap_handsfree`) stay in the TUI, `hotkey_code` (the
+legacy Windows vkey fallback) is engine/TUI-owned — the web GUI captures
+hotkey strings, and the remote-engine keys are reserved (see the settings
+reference below). Dictation starts immediately with local Whisper; cloud STT
+stays off until you opt in.
 
 ## Hotkeys (config keys)
 
@@ -127,6 +134,12 @@ cloud STT stays off until you opt in.
 | `hotkey_command` | (empty) | command mode on selected text |
 | `hotkey_paste_last` | (empty) | paste the last transcript |
 
+Values follow the engine's hotkey grammar (`HotkeyBinding::Parse`): chord
+tokens joined with `+`, no spaces inside a token, case-insensitive —
+`RightAlt`, `Ctrl+Win`, `F5`, or a `0xNN` virtual-key code. Single letters
+are not tokens; an unparseable value is dropped at startup (log warning)
+and the legacy `hotkey_code` binding stays live.
+
 ## Settings reference
 
 The full schema with defaults lives in `SettingsStore::BuildSchema()`
@@ -135,7 +148,8 @@ unknown keys are preserved on save. The important rows:
 
 | Key | Default | Meaning |
 |---|---|---|
-| `hotkey_code` | 165 | default hotkey virtual key |
+| `hotkey_code` | 165 | legacy vkey fallback when a hotkey string is unset (165 = Right Alt; TUI "Advanced" only — the web GUI captures hotkey strings) |
+| `dictation_enabled` | true | master dictation toggle — off stops all triggering (web GUI: Home) |
 | `double_tap_window_ms` | 400 | double-tap detection window |
 | `min_hold_ms` | 250 | shortest hold treated as dictation |
 | `max_recording_ms` | 30000 | hard recording cap |
@@ -144,15 +158,18 @@ unknown keys are preserved on save. The important rows:
 | `whisper_model_path` | `ggml-base.en.bin` | local STT model |
 | `whisper_language` | `auto` | local whisper language |
 | `vad_threshold` | 0.6 | Silero VAD speech threshold |
+| `mic_device` | (empty) | capture device name — empty = system default (web GUI: Speech; takes effect after restart) |
+| `quiet_speech_boost` | false | extra gain for quiet speech (web GUI: Speech) |
 | `llm_model_path` | (empty) | cleanup LLM model; empty disables cleanup |
 | `cleanup_enabled` | true | LLM cleanup of dictated text |
 | `cleanup_min_words` | 4 | skip cleanup below this word count |
 | `cleanup_timeout_ms` | 2000 | give up on cleanup after this long |
 | `spoken_commands_aggressive` | false | rewrite commands inside sentences |
-| `snippet_mode` | `whole` | snippet expansion mode |
+| `dictionary_fuzzy` | true | fuzzy matching for personal-dictionary triggers (web GUI: Dictionary) |
+| `snippet_mode` | `whole` | snippet expansion: `whole` replaces the full spoken phrase; `contains` expands triggers inline after whole words |
 | `command_timeout_ms` | 8000 | budget for command-mode LLM edits |
-| `use_remote` | false | route STT/cleanup to the gRPC endpoint instead of local |
-| `remote_endpoint` | `localhost:50051` | gRPC target when `use_remote=true` |
+| `use_remote` | false | reserved — the remote gRPC engine is not wired engine-side (never instantiated); hidden in both GUIs |
+| `remote_endpoint` | `localhost:50051` | reserved — gRPC target for the unwired remote engine |
 | `stt_provider` | `local` | `local` keeps Whisper on-device; `gnani`, `elevenlabs`, or `muse` route through cloud STT |
 | `stt_consent_accepted` | false | consent gate for cloud STT; cloud stays off until accepted (Settings > Cloud) |
 | `stt_language` | `indic-auto` | provider-neutral language hint: ISO code or comma list; per-provider mapping in docs/STT_CLOUD.md |
@@ -165,6 +182,9 @@ unknown keys are preserved on save. The important rows:
 | `sound_enabled` | true | tone feedback |
 | `sound_volume` | 0.3 | tone volume |
 | `history_enabled` | true | keep a local history of transcripts |
+| `keep_raw_in_history` | false | also store the raw (pre-cleanup) transcript (web GUI: History) |
+| `history_max_entries` | 1000 | history entry cap (web GUI: History) |
+| `history_max_age_days` | 90 | prune history entries older than this (web GUI: History) |
 | `debug_log_transcripts` | false | WARNING: write dictated text to the local log |
 
 App-specific behavior (paste chord, tone profile) lives in `app_profiles.json` in
@@ -195,7 +215,8 @@ are vendor-verified from documentation but not yet exercised against the live en
 
 - **Microphone blocked**: if the level meter stays empty, the app may lack mic
   permission, or the device is exclusive-mode capture. Pick another input in
-  Settings > Speech and restart.
+  Settings > Speech (`mic_device` — empty = system default) and restart; the
+  capture device is read once at startup.
 - **Admin (elevated) apps ignore injection**: UIPI blocks synthetic input into
   higher-integrity windows. Run the app elevated to dictate into elevated apps.
 - **Slow STT**: pick a smaller whisper model; keep `cleanup` off on weak

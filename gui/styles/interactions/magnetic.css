@@ -1,0 +1,29 @@
+/* magnetic.css — micro-interaction #1: cursor-proximity pull for buttons,
+   chips and pills. Geometry is JS-owned inline transform:translate(); this
+   file owns the RELEASE spring only.
+   Owner: interactions agent (WAVE-A). See CONVENTIONS.md. */
+
+/* No static will-change here (W5-R5-F7): the layer hint is
+   engagement-scoped from magnetic.ts — set on first engagement (pointer
+   enters the proximity radius), dropped when the release spring settles
+   (finishRelease). A permanent will-change on every [data-magnetic]
+   element (all ghost buttons, tabs, menu items…) kept ~10-20 compositor
+   layers promoted per view for an effect that only runs near the cursor. */
+
+/* The release spring lives in CSS so it never fights the per-frame JS
+   writes: the transition exists ONLY while this class is present (added on
+   leave, removed once the snap lands). */
+[data-magnetic].is-releasing {
+  transition: transform var(--dur-2) var(--ease-spring);
+}
+
+/* Ghost buttons get a quiet hover scale — CSS only, no JS involvement.
+   Guarded per CONVENTIONS.md rule 4: reduced-motion users get no transform.
+   Note: while a magnet is engaged its inline translate overrides this scale
+   (inline style beats the stylesheet) — the scale shows for muted magnets
+   (disabled, menu open) and under reduced motion. */
+@media (prefers-reduced-motion: no-preference) {
+  .btn--ghost:not([disabled], [aria-disabled='true']):hover {
+    transform: scale(1.02);
+  }
+}

@@ -138,3 +138,24 @@ evidence gathered so far.
    stays "pending: no Windows box" until then. Nothing is blocked on this
    for the Linux release: the .deb, daemon, TUI and CLI surfaces are fully
    verified without it.
+
+13. The two FINAL-REV for-the-record nits (owner disposition, 2026-12-22):
+    R-FINAL-005 (rail focus-restore mouse-click clear) is explicitly
+    "no change needed; noted for the record", and R-FINAL-006 (idle-poll
+    geometry duplicates DrawBadge with int truncation) recommends a shared
+    badge-geometry helper. Both findings describe src/ui code as it exists
+    on the UNMERGED fix/gui-typography-dpi branch. Verified 2026-12-22 on
+    linux/ubuntu-24.04: no g_last_applied* style gate exists
+    (ThemePalette.cpp applies unconditionally, no gate globals) and there
+    is no idle-poll dot-rect recompute (the only glfwGetWindowSize in src
+    is MainWindow.cpp:130; Overlay.cpp computes the dot rect once per
+    DrawBadge from ImGui DisplaySize float math). Disposition: nothing to
+    fix on this branch; the shared-helper recommendation travels with the
+    typography-dpi branch if it is ever revived, and entry 12 (KINK-10)
+    already scopes the whole WIN32 ImGui tree out of the Linux release
+    line. The Windows GUI redesign proceeds as a web front-end
+    (gui/: HTML + CSS + TypeScript, 20-theme engine, WebView2 bridge
+    contract) that is independent of the frozen ImGui tree; see
+    docs/design/WEB_GUI.md. That line landed through PR #17 plus a
+    post-PR-17 review and fix wave (docs/agent-ops/20261222-web-gui/
+    W5-REVIEW.md; the fix addendum lives in docs/design/WEB_GUI.md §8).

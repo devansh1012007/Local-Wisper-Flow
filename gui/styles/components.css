@@ -1,0 +1,583 @@
+/* Local WisperFlow GUI — component styles (BEM). Owner: components agent.
+   Hairline language: structure comes from 1px horizontal hairlines, whitespace
+   and typographic scale. NO cards, NO filled panels, NO row/table shadows —
+   only .menu (and dialogs, styled elsewhere) get depth. Every value is a
+   token; colors only via --c-*. Reduced motion is handled by the global rule
+   in base.css — nothing here fights it. */
+
+/* ================================ buttons */
+.btn {
+  display: inline-flex;
+  align-items: center;
+  justify-content: center;
+  gap: var(--space-2); /* icon → label gap */
+  height: var(--control-h);
+  padding-inline: var(--space-4);
+  border: 1px solid transparent;
+  border-radius: var(--radius-sm);
+  background: transparent;
+  color: var(--c-text);
+  font: inherit;
+  font-weight: 500;
+  white-space: nowrap;
+  cursor: pointer;
+  user-select: none;
+  -webkit-user-select: none;
+  transition:
+    background-color var(--dur-2) var(--ease-out),
+    color var(--dur-2) var(--ease-out),
+    border-color var(--dur-2) var(--ease-out),
+    transform var(--dur-1) var(--ease-out);
+}
+
+/* base.css :focus-visible also sets border-radius: var(--radius-xs);
+   keep each component's own shape while the ring is visible. */
+.btn:focus-visible { border-radius: var(--radius-sm); }
+
+/* W5-R6-F3 focus-ring parity: the interactive controls built outside .btn
+   — topbar tabs, the table disclose button, the theme-switcher trigger and
+   the brand — used to fall back to base.css's generic radius-xs ring while
+   every library control rings at its own radius. Give them the library's
+   standard control radius so keyboard focus looks the same everywhere. */
+.tabnav [role='tab']:focus-visible,
+.tbl__disclose:focus-visible,
+.theme-switcher__trigger:focus-visible,
+.brand:focus-visible {
+  border-radius: var(--radius-sm);
+}
+
+.btn__icon { display: inline-flex; line-height: 0; flex: none; }
+.btn__label { display: inline-flex; }
+
+/* primary — the ONE accent action per view. Deliberately not data-magnetic:
+   primary actions stay stable; press feedback is a 1px settle. */
+.btn--primary { background: var(--c-accent); color: var(--c-on-accent); }
+.btn--primary:hover { background: var(--c-accent-hover); }
+.btn--primary:active { transform: translateY(1px); }
+
+/* ghost — quiet text-tinted action (house default), magnetic. */
+.btn--ghost:hover { background: var(--c-accent-soft); color: var(--c-accent); }
+
+/* quiet — hairline outline, magnetic. --c-border (themes) is the CONTROL
+   boundary token: ≥3:1 on bg, unlike the decorative --c-hairline rules. */
+.btn--quiet { border-color: var(--c-border); }
+.btn--quiet:hover { border-color: var(--c-muted); }
+
+/* ghost/quiet carry data-magnetic: while the pointer is near, the magnetic
+   module drives an inline transform that overrides this :active rule — the
+   intended split (stable primary, magnetic quiet; touch gets the settle). */
+.btn--ghost:active,
+.btn--quiet:active { transform: translateY(1px); }
+
+/* danger — the destructive variant (e.g. clear history): the err fill
+   replaces the accent fill; --c-on-err (themes, this wave) keeps the label
+   ≥4.5:1 on it (the old hardcoded #fff failed contrast). Lives in the
+   LIBRARY now; history.css's copy is being removed in the same wave.
+   Cascade: this rule sits AFTER .btn--primary on purpose — the destructive
+   buttons ship as `btn--primary btn--danger` (ButtonOptions.className
+   appended after the variant class), and equal-specificity rules resolve
+   by source order, so danger wins the fill. The :hover re-declares the
+   background so .btn--primary:hover cannot bleed its accent back in. */
+.btn--danger { background: var(--c-err-fill); color: var(--c-on-err); }
+.btn--danger:hover { background: var(--c-err-fill); filter: brightness(1.08); }
+
+/* icon-only button: square. */
+.btn--icon { width: var(--control-h); padding-inline: 0; }
+
+.btn[disabled],
+.btn[aria-disabled='true'] { opacity: 0.45; pointer-events: none; }
+
+/* ============================== ledger rows */
+.row {
+  display: grid;
+  grid-template-columns: 1fr auto; /* label | control */
+  align-items: center;
+  column-gap: var(--space-4);
+  min-height: var(--row-h);
+  padding-block: var(--space-3);
+  border-top: 1px solid var(--c-hairline);
+}
+.row[data-expand] {
+  grid-template-columns: 1fr auto auto; /* label | control | chevron */
+  cursor: pointer;
+}
+.row__label {
+  font-size: var(--text-body);
+  font-weight: 500;
+  color: var(--c-text);
+}
+.row__helper {
+  grid-column: 1 / -1;
+  margin-top: var(--space-1);
+  font-size: var(--text-sm);
+  color: var(--c-muted);
+}
+.row__chevron {
+  display: inline-flex;
+  flex: none;
+  color: var(--c-muted);
+  /* W5-R5-F3 — single transition owner for the chevron: transform rides the
+     expand lockstep (240ms --dur-3, the curve expand.ts's DURATION_MS
+     mirrors for the JS height tween) and color keeps the 180ms control
+     curve (the hover accent flip). expand.css's old transform-only list
+     used to clobber this and snap the color fade. */
+  transition:
+    transform var(--dur-3) var(--ease-out),
+    color var(--dur-2) var(--ease-out);
+}
+.row[data-expand]:hover .row__chevron { color: var(--c-accent); }
+/* W5-R5-F3 — one rotation truth: 90° when expanded. The glyph is
+   chevron-right, so the conventional disclosure affordance reads →
+   collapsed, ↓ expanded (the old dead 0→180deg rules pointed ← when open —
+   a backwards affordance; W6 integration chose the standard). This
+   higher-specificity selector always beats the is-expanded paths, so the
+   endpoint is set HERE, once. (W5-R5-F4: the .is-open twin selector is
+   removed — controls.ts adds .is-open only for `expandable.open: true`,
+   which no page passes, so it was unreachable.) */
+.row[data-expand][aria-expanded='true'] .row__chevron { transform: rotate(90deg); }
+
+/* Expandable detail — expand.ts owns the animation; these are the resting
+   states. Collapsed = height 0 + overflow hidden (content is present, see
+   controls.ts/table.ts); open = height auto. No height transition on purpose:
+   it would fight the module's inline height animation. Padding lives on
+   .row__detail-inner so a collapsed border-box detail is truly 0px tall.
+   While collapsed the detail carries [inert] (watchExpandState). */
+.row__detail {
+  grid-column: 1 / -1;
+  height: 0;
+  overflow: hidden;
+  opacity: 0;
+}
+.row__detail-inner { padding: var(--space-2) 0 var(--space-4); }
+.row[data-expand][aria-expanded='true'] > .row__detail { height: auto; opacity: 1; }
+
+/* ================================ toggle */
+.toggle {
+  position: relative;
+  display: inline-flex;
+  align-items: center;
+  flex: none;
+  width: 36px;
+  height: 20px;
+  border: 1px solid var(--c-hairline);
+  border-radius: var(--radius-pill);
+  background: var(--c-surface-alt);
+  cursor: pointer;
+  transition:
+    background-color var(--dur-2) var(--ease-out),
+    border-color var(--dur-2) var(--ease-out);
+}
+.toggle:focus-visible { border-radius: var(--radius-pill); }
+.toggle:hover { border-color: var(--c-muted); }
+.toggle__knob {
+  display: block;
+  width: 16px;
+  height: 16px;
+  margin-left: 2px;
+  border-radius: var(--radius-pill);
+  background: var(--c-muted);
+  transition:
+    transform var(--dur-2) var(--ease-out),
+    background-color var(--dur-2) var(--ease-out);
+}
+.toggle[aria-checked='true'] {
+  background: var(--c-accent);
+  border-color: transparent;
+}
+.toggle[aria-checked='true']:hover { border-color: transparent; }
+.toggle[aria-checked='true'] .toggle__knob {
+  background: var(--c-on-accent);
+  /* 36px track is border-box: 34px inner = 2 + 16 + 14 + 2 — 14px travel
+     keeps the specified 2px margin on BOTH sides (the 16px-travel figure in
+     the spec assumes content-box geometry). */
+  transform: translateX(14px);
+}
+.toggle[aria-disabled='true'] { opacity: 0.45; pointer-events: none; }
+
+/* ================================ slider */
+.slider {
+  display: inline-flex;
+  align-items: center;
+  gap: var(--space-3);
+}
+.slider__body {
+  position: relative;
+  display: flex;
+  align-items: center;
+  width: 180px;
+  height: var(--control-h);
+}
+/* Native input stays in the DOM, invisible but full-size: keyboard and
+   touch semantics remain native, and it owns the hit area. */
+.slider__input {
+  position: absolute;
+  inset: 0;
+  width: 100%;
+  height: 100%;
+  margin: 0;
+  opacity: 0;
+  cursor: pointer;
+}
+.slider__visual {
+  position: relative;
+  display: flex;
+  align-items: center;
+  width: 100%;
+  height: 100%;
+  pointer-events: none;
+}
+.slider__track {
+  position: absolute;
+  left: 0;
+  right: 0;
+  height: 2px;
+  background: var(--c-hairline);
+}
+.slider__fill {
+  position: absolute;
+  left: 0;
+  height: 2px;
+  background: var(--c-accent);
+}
+.slider__grab {
+  position: absolute;
+  width: 14px;
+  height: 14px;
+  /* --c-border (≥3:1 on bg): the grab ring is a meaningful non-text
+     boundary — a control outline, not a decorative hairline. */
+  border: 2px solid var(--c-border);
+  border-radius: var(--radius-pill);
+  background: var(--c-accent);
+  transform: translateX(-50%);
+}
+/* the input itself is invisible, so the ring lands on the grab */
+.slider__input:focus-visible + .slider__visual .slider__grab {
+  outline: 2px solid var(--c-focus);
+  outline-offset: 2px;
+}
+.slider__value {
+  min-width: 4ch;
+  text-align: right;
+  font-family: var(--font-mono);
+  font-size: var(--text-sm);
+  color: var(--c-muted);
+}
+.slider[aria-disabled='true'] { opacity: 0.45; pointer-events: none; }
+
+/* ================================ input */
+.input {
+  height: var(--control-h);
+  padding-inline: var(--space-3);
+  background: transparent;
+  border: 1px solid var(--c-border); /* control boundary, ≥3:1 (themes) */
+  border-radius: var(--radius-sm);
+  color: var(--c-text);
+  width: 220px;
+}
+.input:hover { border-color: var(--c-muted); }
+.input::placeholder { color: var(--c-muted); }
+/* focus: outline none + own ring (accent border + 1px halo) */
+.input:focus-visible {
+  outline: none;
+  border-color: var(--c-accent);
+  box-shadow: 0 0 0 1px var(--c-accent);
+  border-radius: var(--radius-sm);
+}
+.input--mono { font-family: var(--font-mono); }
+.input[disabled],
+.input[aria-disabled='true'] { opacity: 0.45; pointer-events: none; }
+
+/* ============================== textarea */
+/* Multi-line sibling of .input: the same hairline visual language with a
+   96px min-height and vertical-only resize (width stays authored). */
+.textarea {
+  min-height: 96px;
+  padding: var(--space-3);
+  background: transparent;
+  border: 1px solid var(--c-border); /* control boundary, ≥3:1 (themes) */
+  border-radius: var(--radius-sm);
+  color: var(--c-text);
+  font: inherit;
+  line-height: var(--lh-body);
+  width: 220px;
+  resize: vertical;
+}
+.textarea:hover { border-color: var(--c-muted); }
+.textarea::placeholder { color: var(--c-muted); }
+.textarea:focus-visible {
+  outline: none;
+  border-color: var(--c-accent);
+  box-shadow: 0 0 0 1px var(--c-accent);
+  border-radius: var(--radius-sm);
+}
+.textarea--mono { font-family: var(--font-mono); }
+.textarea[disabled],
+.textarea[aria-disabled='true'] { opacity: 0.45; pointer-events: none; }
+
+/* ================================ select */
+.select { position: relative; display: inline-flex; }
+.select__trigger {
+  display: inline-flex;
+  align-items: center;
+  gap: var(--space-2);
+  min-width: 140px;
+  height: var(--control-h);
+  padding-inline: var(--space-3);
+  background: transparent;
+  border: 1px solid var(--c-border); /* control boundary, ≥3:1 (themes) */
+  border-radius: var(--radius-sm);
+  color: var(--c-text);
+  font: inherit;
+  cursor: pointer;
+}
+.select__trigger:hover { border-color: var(--c-muted); }
+.select__trigger:focus-visible { border-radius: var(--radius-sm); }
+.select__label {
+  flex: 1;
+  min-width: 0; /* W6: flex items refuse to shrink below content without this
+     — a long option label blew the 360px row (min-content sizing) */
+  text-align: left;
+  white-space: nowrap;
+  overflow: hidden;
+  text-overflow: ellipsis;
+}
+.select__chevron {
+  display: inline-flex;
+  flex: none;
+  color: var(--c-muted);
+  transition: transform var(--dur-2) var(--ease-out);
+}
+.select__trigger[aria-expanded='true'] .select__chevron {
+  transform: rotate(180deg);
+}
+.select__trigger[disabled],
+.select__trigger[aria-disabled='true'] { opacity: 0.45; pointer-events: none; }
+/* a select's panel is at least as wide as its trigger */
+.select .menu { min-width: 100%; }
+
+/* ================================ menus */
+/* Menus (with dialogs) are the only components with depth. Hidden by
+   default via visibility so closed items are not tabbable; origin-menu
+   manages .is-open, its --origin-x/--origin-y transform-origin and the
+   open/close animation on top of these resting states. */
+.menu {
+  position: absolute;
+  top: calc(100% + 6px);
+  left: 0;
+  z-index: var(--z-menu);
+  min-width: 140px;
+  padding: var(--space-1);
+  background: var(--c-surface);
+  border: 1px solid var(--c-hairline);
+  border-radius: var(--radius-md);
+  box-shadow: var(--shadow-2);
+  opacity: 0;
+  visibility: hidden;
+  pointer-events: none;
+  transform-origin: var(--origin-x, 0%) var(--origin-y, 0%); /* W5-R5-F8 — identical twin of origin-menu.css's; the 0% 0% fallback anchors a pre-JS open to the trigger corner (origin-menu.ts overwrites both in px before any open menu animates) */
+  transition:
+    opacity var(--dur-2) var(--ease-out),
+    transform var(--dur-2) var(--ease-out);
+}
+.menu.is-open { opacity: 1; visibility: visible; pointer-events: auto; }
+.menu__item {
+  display: flex;
+  align-items: center;
+  gap: var(--space-2);
+  width: 100%;
+  padding: var(--space-2) var(--space-3);
+  background: none;
+  border: 0;
+  border-radius: var(--radius-sm);
+  color: var(--c-text);
+  font: inherit;
+  text-align: left;
+  cursor: pointer;
+}
+.menu__item:hover,
+.menu__item:active { background: var(--c-accent-soft); }
+.menu__item:focus-visible { border-radius: var(--radius-sm); }
+.menu__item.is-active { color: var(--c-accent); }
+.menu__item[aria-disabled='true'] { opacity: 0.45; pointer-events: none; }
+.menu__label { flex: 1; }
+/* leading check glyph on the active item (select menus) */
+.menu__check { display: none; }
+.menu__item.is-active .menu__check { display: inline-flex; }
+.menu__check svg { width: 12px; height: 12px; }
+
+/* ============================= hotkey chip */
+.hotkey {
+  display: inline-flex;
+  align-items: center;
+  gap: var(--space-1);
+  padding: 2px var(--space-2);
+  background: var(--c-surface-alt);
+  border: 1px solid var(--c-hairline);
+  border-radius: var(--radius-xs);
+  font-family: var(--font-mono);
+  font-size: var(--text-sm);
+  line-height: var(--lh-tight);
+  color: var(--c-text);
+}
+.hotkey__sep { color: var(--c-muted); }
+
+/* ================================ table */
+.tbl { width: 100%; border-collapse: collapse; }
+.tbl th {
+  padding: var(--space-2) var(--space-4);
+  border-bottom: 1px solid var(--c-hairline);
+  font-size: var(--text-sm);
+  font-weight: 500;
+  letter-spacing: 0.04em;
+  text-transform: uppercase;
+  text-align: left;
+  color: var(--c-muted);
+}
+.tbl td {
+  padding: var(--space-3) var(--space-4);
+  border-bottom: 1px solid var(--c-hairline);
+  font-size: var(--text-body);
+  color: var(--c-text);
+}
+.tbl__th--right,
+.tbl__td--right { text-align: right; }
+.tbl__mono { font-family: var(--font-mono); font-size: var(--text-sm); }
+
+/* expandable rows: the tr KEEPS native row semantics (A2) — the
+   disclosure is a real <button class="tbl__disclose"> in the last cell;
+   it owns focus + aria-expanded (expand.ts manages it), the chevron inside
+   it keeps .row__chevron so the descendant selectors below still match. */
+.tbl tr[data-expand] { cursor: pointer; }
+.tbl__disclose {
+  display: inline-flex;
+  align-items: center;
+  justify-content: center;
+  margin-left: var(--space-2);
+  padding: var(--space-1); /* hit area around the 16px chevron glyph */
+  border-radius: var(--radius-xs);
+}
+.tbl tr[data-expand]:hover .row__chevron { color: var(--c-accent); }
+/* W5-R5-F3 — 90° endpoint, matching the ledger-row rule above (→ collapsed,
+   ↓ expanded; the old dead 0→180deg rules pointed ← when open — W6
+   integration chose the conventional disclosure affordance). These
+   selectors beat expand.css.
+   W5-R5-F4: the .is-open twin selector is removed (dead — no producer). */
+.tbl tr[data-expand] .tbl__disclose[aria-expanded='true'] .row__chevron {
+  transform: rotate(90deg);
+}
+
+/* detail row (markup contract in table.ts): the hairline above comes from
+   the main row's td borders; the detail row itself is chrome-free */
+.tbl tr.row-detail > td { padding: 0; border-bottom: 0; }
+.tbl .row__detail-inner { padding: var(--space-2) var(--space-4) var(--space-4); }
+/* aria-expanded lives on the disclose button now (expand.css still carries
+   the .is-expanded path for the same state — visibility joins here so an
+   aria-only carrier does not leave the detail visibility:hidden; the
+   transition mirrors expand.css's open-state rule and base.css's reduced-
+   motion block still zeroes it). The .is-open twin path is removed too
+   (W5-R5-F4: dead — no producer, see the ledger-row note above). */
+.tbl tr[data-expand]:has(.tbl__disclose[aria-expanded='true']) + tr.row-detail .row__detail {
+  height: auto;
+  opacity: 1;
+  visibility: visible;
+  transition: opacity var(--dur-3) var(--ease-out), visibility 0s;
+}
+
+/* empty ledger: a single muted line, no table chrome */
+.tbl--empty td { padding: var(--space-4) 0; border-bottom: 0; }
+.tbl__empty { font-size: var(--text-body); color: var(--c-muted); }
+
+/* =========================== page toolbars */
+/* W5-R5-F5 (the C3-F9 residual): the four list pages (history, dictionary,
+   snippets, profiles) share this toolbar scaffold. The DOM classes stay
+   page-prefixed (the pages build them) — this block dedupes the CSS, not
+   the DOM; the page files keep only their genuine deltas: the margin-block
+   rhythm, the count extras and the primary action placement. */
+.hist-toolbar,
+.dict-toolbar,
+.snippets-toolbar,
+.profiles-toolbar {
+  display: flex;
+  align-items: center;
+  flex-wrap: wrap;
+  gap: var(--space-3);
+}
+
+/* history + dictionary twin: the right-aligned action cluster */
+.hist-toolbar__actions,
+.dict-toolbar__actions {
+  display: flex;
+  align-items: center;
+  gap: var(--space-3);
+  margin-left: auto; /* right cluster; wraps under the search when narrow */
+  flex-wrap: wrap; /* narrow viewports: the primary action wraps, never overflows */
+}
+.hist-toolbar__actions input,
+.dict-toolbar__actions input {
+  max-width: 100%; /* inline 260px yields to the available column */
+}
+
+/* all four pages: the results count (page files add their extras) */
+.hist-count,
+.dict-count,
+.snippets-toolbar__count,
+.profiles-toolbar__count {
+  font-size: var(--text-sm);
+}
+
+/* ================================ status */
+/* 8px square + word — never color alone (the word always ships) */
+.status {
+  display: inline-flex;
+  align-items: center;
+  gap: var(--space-2);
+  font-size: var(--text-sm);
+  color: var(--c-text);
+  white-space: nowrap;
+}
+.status__dot {
+  flex: none;
+  width: var(--status-square);
+  height: var(--status-square);
+  border-radius: 2px;
+}
+.status--ok .status__dot { background: var(--c-ok); }
+.status--warn .status__dot { background: var(--c-warn); }
+.status--err .status__dot { background: var(--c-err-fill); }
+.status--accent .status__dot { background: var(--c-accent); }
+.status--idle .status__dot { background: var(--c-muted); }
+
+/* =============================== sections */
+.section {
+  padding-bottom: var(--space-4);
+  border-bottom: 1px solid var(--c-hairline); /* the section hairline */
+  margin-block: var(--space-7);
+}
+/* W5-R2-F1: each page's LEADING section title is promoted to an <h1> by
+   app.ts (promotePageHeading) so every route exposes exactly one
+   top-level heading; class + text are unchanged and this pin keeps the
+   typography identical (base.css keys a bare h1 one step larger, at
+   --text-2xl). */
+h1.section__title { font-size: var(--text-xl); }
+.section__lead {
+  max-width: 48ch;
+  margin: var(--space-2) 0 0;
+  color: var(--c-muted);
+}
+
+/* ============================= empty state */
+.empty {
+  display: flex;
+  flex-direction: column;
+  align-items: flex-start;
+  gap: var(--space-2);
+  padding-block: var(--space-5);
+}
+.empty__icon { display: inline-flex; color: var(--c-muted); }
+.empty__icon svg { width: 24px; height: 24px; }
+.empty__hint {
+  max-width: 40ch;
+  margin: 0;
+  font-size: var(--text-sm);
+  color: var(--c-muted);
+}

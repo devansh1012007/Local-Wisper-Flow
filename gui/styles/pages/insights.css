@@ -1,0 +1,136 @@
+/* insights.css — Insights page. Owner: W2-B6 (Wave B).
+   Today rows, the hand-rolled 7-day bar chart (SVG), the by-app share bars
+   (pure CSS) and the longest-dictation row. Hairline language: structure
+   from hairlines + whitespace; colors only via --c-*. */
+
+/* ---- Today rows ------------------------------------------------------------ */
+
+.insights-stat-value {
+  font-variant-numeric: tabular-nums;
+}
+
+/* ---- 7-day bar chart ------------------------------------------------------- */
+
+.insights-chart {
+  margin-top: var(--space-4);
+}
+
+/* width 100% of the content column; the viewBox keeps the 560x160 aspect */
+.insights-chart__svg {
+  display: block;
+  width: 100%;
+  height: auto;
+}
+
+/* fills/strokes set explicitly via classes — SVG presentation attributes
+   do not take var() reliably across hosts */
+.insights-bar {
+  fill: var(--c-accent);
+}
+
+.insights-bar--stub {
+  fill: var(--c-hairline);
+}
+
+.insights-track {
+  stroke: var(--c-hairline);
+  stroke-width: 1;
+}
+
+/* axis weekday letters — 12px type floor (C1-F6; was 10px) */
+.insights-axis {
+  fill: var(--c-muted);
+  font-size: var(--text-sm);
+}
+
+/* bar value labels — 12px type floor (C1-F6; was 10px) */
+.insights-value {
+  fill: var(--c-text);
+  font-family: var(--font-mono);
+  font-size: var(--text-sm);
+}
+
+.insights-chart__caption {
+  margin: var(--space-3) 0 0;
+  font-size: var(--text-sm);
+  color: var(--c-muted);
+}
+
+/* ---- By app: hairline rows + CSS share bars --------------------------------- */
+
+.insights-apps {
+  display: grid;
+}
+
+.insights-app {
+  padding-block: var(--space-3);
+  border-top: 1px solid var(--c-hairline);
+}
+
+.insights-app__head {
+  display: flex;
+  align-items: baseline;
+  justify-content: space-between;
+  gap: var(--space-4);
+}
+
+.insights-app__name {
+  font-size: var(--text-body);
+  font-weight: 500;
+  color: var(--c-text);
+}
+
+.insights-app__words {
+  font-family: var(--font-mono);
+  font-size: var(--text-sm);
+  font-variant-numeric: tabular-nums;
+  color: var(--c-text);
+}
+
+/* full-width hairline track with an accent fill sized by share-of-max */
+.insights-app__track {
+  height: 6px;
+  margin-top: var(--space-2);
+  border-radius: var(--radius-pill);
+  background: var(--c-surface-alt);
+  overflow: hidden;
+}
+
+.insights-app__fill {
+  height: 100%;
+  border-radius: var(--radius-pill);
+  background: var(--c-accent);
+}
+
+/* ---- Longest dictation ------------------------------------------------------ */
+
+.insights-longest {
+  padding-block: var(--space-3);
+  border-top: 1px solid var(--c-hairline);
+}
+
+.insights-longest__text {
+  margin: 0;
+  font-size: var(--text-body);
+  color: var(--c-text);
+  white-space: nowrap;
+  overflow: hidden;
+  text-overflow: ellipsis;
+}
+
+.insights-longest__meta {
+  margin: var(--space-1) 0 0;
+  font-size: var(--text-sm);
+  color: var(--c-muted);
+}
+
+.insights-mono {
+  font-family: var(--font-mono);
+  color: var(--c-text);
+}
+
+/* ---- empty lines (zero history) --------------------------------------------- */
+
+.insights-empty {
+  margin: var(--space-3) 0 0;
+}
