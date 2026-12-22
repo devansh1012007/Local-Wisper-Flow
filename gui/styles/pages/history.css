@@ -3,26 +3,13 @@
    table list with the rubber band, one-line clipped text cell, expanded
    row details, destructive confirm dialog. Hairline language, tokens only. */
 
-/* ---- toolbar ------------------------------------------------------------ */
+/* ---- toolbar ------------------------------------------------------------
+   Scaffold (flex row + actions cluster + count size) lives in
+   components.css (W5-R5-F5 dedup); this file keeps only History's deltas. */
 .hist-toolbar {
-  display: flex;
-  align-items: center;
-  gap: var(--space-3);
-  flex-wrap: wrap;
   margin-block: var(--space-3);
 }
-.hist-toolbar__actions {
-  display: flex;
-  align-items: center;
-  gap: var(--space-3);
-  margin-left: auto; /* right cluster; wraps under the search when narrow */
-  flex-wrap: wrap; /* narrow viewports: the primary action wraps, never overflows */
-}
-.hist-toolbar__actions input {
-  max-width: 100%; /* inline 260px yields to the available column */
-}
 .hist-count {
-  font-size: var(--text-sm);
   color: var(--c-muted);
   font-variant-numeric: tabular-nums; /* "8 of 8" digits do not reflow */
 }
@@ -82,12 +69,6 @@
 }
 .hist-detail__meta-label { color: var(--c-muted); }
 .hist-detail__actions { display: flex; gap: var(--space-2); }
-
-/* ---- destructive primary (Clear-history confirm) -------------------------
-   The variant now lives in the component library (components.css
-   .btn--danger) using the theme token --c-on-err, which the contrast
-   gate enforces at >= 4.5:1 on --c-err-fill for every theme. */
-.hist-dialog__actions .btn--danger:active { transform: translateY(1px); }
 
 /* ---- confirm dialog internals (stage-focus owns host/scrim/panel) -------- */
 .hist-dialog__actions {

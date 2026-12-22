@@ -23,6 +23,11 @@ export interface SettingsState {
   max_recording_ms: number;
   hands_free_silence_ms: number;
   avoid_altgr_conflict: boolean;
+  // engine master switch (SettingsStore: {"dictation_enabled", Bool, 1})
+  dictation_enabled: boolean;
+  // capture device (SettingsStore: {"mic_device", String, ""} — empty = system
+  // default; read once at engine startup, so changes need a restart)
+  mic_device: string;
   // speech
   whisper_model_path: string;
   whisper_language: string;
@@ -30,6 +35,8 @@ export interface SettingsState {
   streaming_stt: boolean;
   streaming_min_segment_ms: number;
   streaming_pause_ms: number;
+  // lift soft segments without clipping (engine-side, SettingsStore Bool 0)
+  quiet_speech_boost: boolean;
   // cloud STT (consent-gated)
   stt_provider: 'local' | 'gnani' | 'elevenlabs' | 'muse';
   stt_consent_accepted: boolean;
@@ -42,13 +49,19 @@ export interface SettingsState {
   cleanup_min_words: number;
   cleanup_timeout_ms: number;
   spoken_commands_aggressive: boolean;
-  snippet_mode: 'whole' | 'prefix';
+  dictionary_fuzzy: boolean;
+  // engine modes (SnippetStore.cpp: `contains` matches anywhere; anything
+  // else is whole-phrase). 'prefix' was never an engine value.
+  snippet_mode: 'whole' | 'contains';
   command_timeout_ms: number;
   // injection / feedback / privacy
   inject_delay_ms: number;
   sound_enabled: boolean;
   sound_volume: number;
   history_enabled: boolean;
+  keep_raw_in_history: boolean;
+  history_max_entries: number;
+  history_max_age_days: number;
   debug_log_transcripts: boolean;
   // remote (gRPC)
   use_remote: boolean;

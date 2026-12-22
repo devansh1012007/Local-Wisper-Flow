@@ -10,8 +10,12 @@
  *  so the gallery chrome itself always follows the currently applied theme
  *  and "Use this theme" re-skins the whole page live.
  *
- *  Standalone by design: themes + components + interactions only — no store,
- *  no shell, no router (CONVENTIONS.md lists this entry separately).
+ *  Standalone by design — no shell, no router (CONVENTIONS.md lists this
+ *  entry separately). One settings dependency (W5-R3 F2): the page boots
+ *  the settings store and "Use this theme" goes through the switcher's
+ *  shared activateTheme() (apply + registry persist + gui_theme mirror),
+ *  so a gallery pick survives the next app boot instead of being silently
+ *  reverted to the store's stale value.
  *
  *  Boot safety (W4-D3): themes.html ships a static seed inside #gallery-root
  *  (a .gallery-fallback placeholder + <noscript> line) so a failed module
@@ -20,7 +24,9 @@
  *  (app.ts's showBootError pattern).
  */
 
-import { applyTheme, currentThemeId, getThemes, restoreTheme } from './themes/registry.js';
+import { currentThemeId, getThemes, restoreTheme } from './themes/registry.js';
+import { activateTheme } from './themes/switcher.js';
+import { store } from './settings/store.js';
 import { validateTheme } from './themes/validate.js';
 import type { ThemeDefinition, ThemeTokens } from './themes/types.js';
 import { c, iconEl } from './components/index.js';
@@ -32,9 +38,14 @@ import { initAll } from './interactions/index.js';
 
 /** The four uploaded palettes (ids verified against definitions.ts):
  *  Ocean Depths, Sunset Boulevard, Modern Minimalist, Midnight Galaxy.
- *  Their identity hexes are honored verbatim; the definition's origin string
- *  documents every lightness nudge, so those four cards print it in the
- *  footer (as a details line carrying the full text in its title too). */
+ *  Palette fidelity, checked against upload/*.md (W5-R3 F7): Ocean Depths
+ *  and Midnight Galaxy carry all four uploaded hexes verbatim; Modern
+ *  Minimalist keeps three of four (slate gray deepened for 4.5:1) and
+ *  Sunset Boulevard one of four (its deep-purple ink — accent deepened,
+ *  bg derived along the warm-sand family). The definition's origin string
+ *  documents every nudge and is the source of truth, so those four cards
+ *  print it in the footer (as a details line carrying the full text in its
+ *  title too). */
 const FACTORY_PALETTE_IDS: ReadonlySet<string> = new Set([
   'ocean-depths',
   'sunset-boulevard',
@@ -80,7 +91,8 @@ const THEME_VARS: readonly string[] = [
   '--font-display',
 ];
 
-/** The four factory themes that carry an uploaded palette verbatim. */
+/** The four themes built from an uploaded palette — their cards print the
+ *  origin provenance (which hexes were kept verbatim and every nudge). */
 function hasFactoryOrigin(id: string): boolean {
   return FACTORY_PALETTE_IDS.has(id);
 }
@@ -282,7 +294,10 @@ function buildCard(t: ThemeDefinition, index: number): HTMLElement {
   const useButton = c.button(
     'Use this theme',
     () => {
-      applyTheme(t.id); // flips body[data-theme] + persists (registry)
+      // the app-menu switcher's own activation path (themes/switcher.ts):
+      // applies + persists (registry) AND mirrors gui_theme into the
+      // settings store, so the next app boot keeps this pick (W5-R3 F2)
+      activateTheme(t.id);
       syncActive();
       // the clicked button disappears behind the Active badge — keep the
       // keyboard/AT context anchored on this card, not document.body
@@ -402,11 +417,13 @@ function buildDiffer(): HTMLElement {
 
   const palettes = make('p');
   palettes.textContent =
-    'The four exact uploaded palettes — Ocean Depths, Sunset Boulevard, ' +
-    'Modern Minimalist and Midnight Galaxy — carry their hexes verbatim as ' +
-    "each theme's identity. Where the contrast law forced a lightness nudge, " +
-    "the definition's origin field documents it, and those four cards print " +
-    'that provenance in their footers.';
+    'Of the four uploaded palettes, Ocean Depths and Midnight Galaxy carry ' +
+    'their hexes verbatim; Modern Minimalist keeps three of four (its slate ' +
+    'gray deepened to pass the 4.5:1 text law) and Sunset Boulevard one of ' +
+    'four (its deep-purple ink — the accent was deepened and the background ' +
+    'derived along the warm-sand family). Every nudge is recorded in the ' +
+    "definition's origin field — the source of truth for palette fidelity — " +
+    'and those four cards print it in their footers.';
 
   body.append(colorOnly, vars, palettes);
   section.appendChild(body);
@@ -417,7 +434,7 @@ function buildDiffer(): HTMLElement {
 /* bootstrap                                                            */
 /* ------------------------------------------------------------------ */
 
-function main(): void {
+async function main(): Promise<void> {
   const root = document.querySelector<HTMLElement>('#gallery-root');
   if (root === null) return;
 
@@ -425,10 +442,19 @@ function main(): void {
   // inside the padded page frame.
   root.classList.add('gallery');
 
-  // Open the gallery in the visitor's persisted theme. Also guarantees the
-  // body[data-theme] rules exist, so "Use this theme" re-skins this page's
-  // chrome live and persists the choice.
-  restoreTheme();
+  // Boot the settings store BEFORE rendering (W5-R3 F2). "Use this theme"
+  // mirrors the pick into gui_theme through the shared activateTheme()
+  // path, and the mirror silently skips an un-booted store — so the store
+  // must be up before the first click. init() also applies gui_theme, the
+  // same value the app itself boots with (app.ts store.init() re-applies
+  // it and rewrites the registry key), so the gallery opens in the theme
+  // the app will use; when the store is unavailable (host failure, blocked
+  // storage) the registry's persisted localStorage choice stands instead.
+  try {
+    await store.init();
+  } catch {
+    restoreTheme();
+  }
 
   // Drop the static seed (themes.html .gallery-fallback): it stays only
   // when this module never runs (module-load failure = outside JS reach).
@@ -445,8 +471,8 @@ function main(): void {
     buildSection(
       'Theme-factory ten',
       'Generated by the theme factory from the four uploaded palettes and ' +
-        'their color families — identity hexes honored verbatim, every ' +
-        'contrast nudge documented on the card.',
+        'their color families — two kept verbatim, two nudged where the ' +
+        'contrast law demanded it, every change documented on the card.',
       factoryTen,
       0,
     ),
@@ -477,7 +503,9 @@ function showBootError(err: unknown): void {
     return;
   }
   root.replaceChildren();
-  const title = document.createElement('h2');
+  // the page h1 (buildHeader) never rendered — the error title IS the page
+  // title, so it takes the h1; same element classes, base.css scales h1
+  const title = document.createElement('h1');
   title.textContent = 'The theme gallery failed to start';
   const lead = document.createElement('p');
   lead.className = 'muted';
@@ -489,8 +517,7 @@ function showBootError(err: unknown): void {
   root.append(title, lead, pre);
 }
 
-try {
-  main();
-} catch (err) {
-  showBootError(err);
-}
+// main() awaits the settings store, so a boot failure arrives as a promise
+// rejection instead of a sync throw — same treatment it always got: never a
+// blank page.
+void main().catch((err: unknown): void => showBootError(err));

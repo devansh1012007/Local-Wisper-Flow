@@ -14,10 +14,9 @@ import { c } from '../components/index.js';
 import { store } from '../settings/store.js';
 import type { SettingsState } from '../settings/types.js';
 
-const SNIPPET_MODES: Array<{ value: SettingsState['snippet_mode']; label: string }> = [
-  { value: 'whole', label: 'Whole' },
-  { value: 'prefix', label: 'Prefix' },
-];
+// NOTE: snippet mode is edited on the Snippets page ("Expansion mode"),
+// with the engine's two real modes (whole | contains). An older build
+// edited it here with a 'prefix' option the engine never had — W5-R4-F1.
 
 /** A quiet group label between ledger rows (styled in pages/cleanup.css). */
 function group(title: string): HTMLElement {
@@ -104,11 +103,11 @@ function render(root: HTMLElement): void {
   }, { disabled: !hasModel });
 
   const minWords = c.slider(s.cleanup_min_words, 1, 20, 1, (v) => {
-    void store.save({ cleanup_min_words: v });
+    return store.save({ cleanup_min_words: v });
   }, { disabled: !hasModel || !s.cleanup_enabled });
 
   const timeout = c.slider(s.cleanup_timeout_ms, 500, 10000, 250, (v) => {
-    void store.save({ cleanup_timeout_ms: v });
+    return store.save({ cleanup_timeout_ms: v });
   }, { unit: 'ms', disabled: !hasModel || !s.cleanup_enabled });
 
   sec.append(
@@ -119,7 +118,7 @@ function render(root: HTMLElement): void {
     c.row(
       'Aggressive commands',
       c.toggle(s.spoken_commands_aggressive, (v) => {
-        void store.save({ spoken_commands_aggressive: v });
+        return store.save({ spoken_commands_aggressive: v });
       }),
       'Rewrite commands inside sentences',
     ),
@@ -129,17 +128,9 @@ function render(root: HTMLElement): void {
   sec.append(group('Snippets and commands'));
   sec.append(
     c.row(
-      'Snippet mode',
-      c.select(s.snippet_mode, SNIPPET_MODES, (v) => {
-        const match = SNIPPET_MODES.find((m) => m.value === v);
-        if (match) void store.save({ snippet_mode: match.value });
-      }),
-      'whole replaces the full spoken phrase; prefix expands after the first word',
-    ),
-    c.row(
       'Command timeout',
       c.slider(s.command_timeout_ms, 1000, 20000, 500, (v) => {
-        void store.save({ command_timeout_ms: v });
+        return store.save({ command_timeout_ms: v });
       }, { unit: 'ms' }),
       'Budget for command-mode LLM edits',
     ),

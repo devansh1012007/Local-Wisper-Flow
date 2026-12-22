@@ -9,14 +9,16 @@
  *  - `data-menu` on select triggers (origin-menu owns open/close/keyboard;
  *    selection is delegated below so it works with or without the module).
  *  - `data-expand` + `data-expand-group` on expandable rows (expand.ts owns
- *    the height animation; the detail is rendered EAGERLY and keyed to
- *    aria-expanded/.is-open via components.css resting states).
+ *    the height animation; the detail is rendered EAGERLY and keyed to the
+ *    W4 carrier contract — aria-expanded plus .is-expanded — via the
+ *    resting states in components.css + interactions/expand.css).
  *  - expand.ts should ignore clicks that originate inside interactive
  *    descendants (buttons, inputs, [role=switch], .menu) — controls legally
  *    live inside expandable rows. */
 
 import { iconEl } from './icons.js';
 import type {
+  CommitHandler,
   ControlOptions,
   InputOptions,
   RowOptions,
@@ -25,10 +27,41 @@ import type {
   TextareaOptions,
 } from './types.js';
 
+/** The save path of every control below (W5-R7-F1): pages wire onChange
+ *  straight to store.save, and a callback that RETURNS the save promise
+ *  opts the control into revert-on-rejection. `onSaved` records the value
+ *  as the new store-settled baseline; `onFailed` runs the guarded visual
+ *  revert. The rejection is re-thrown after the revert so it stays
+ *  UNHANDLED — the shell's save-failure toast (app.ts, unhandledrejection)
+ *  keeps firing exactly as before. A callback that returns nothing (or a
+ *  promise it already handled itself) is left alone: the page owns its
+ *  failure handling. */
+function trackSave(
+  result: void | Promise<unknown>,
+  onSaved: () => void,
+  onFailed: () => void,
+): void {
+  if (!(result instanceof Promise)) return; // page owns its failures
+  result.then(
+    onSaved,
+    (err: unknown) => {
+      onFailed();
+      throw err; // keep the rejection unhandled: the failure toast still fires
+    },
+  );
+}
+
 /** Keeps a collapsed expandable detail inert (untabbable) and flips it open
- *  when the state carrier changes. Self-contained: reacts to BOTH
- *  aria-expanded (this library sets it) and .is-open (expand.ts may set it),
- *  so it works no matter which half of the contract the module drives. */
+ *  when the state carrier changes. The W4 carrier contract: expand.ts
+ *  drives aria-expanded (on the row itself for ledger rows, on the
+ *  .tbl__disclose button for table rows) and co-sets .is-expanded on the
+ *  row — those two are the REAL carriers this watcher reacts to (a
+ *  .is-expanded flip always rides along with an aria-expanded mutation,
+ *  so the attribute observer below sees every state change). expand.ts
+ *  never sets .is-open; that class is this library's OWN initially-open
+ *  signal (RowOptions.expandable.open — row() adds it at build time), kept
+ *  in the check so the eager initial sync sees those rows open before
+ *  expand.ts attaches. */
 export function watchExpandState(trigger: HTMLElement, detail: HTMLElement): void {
   const sync = (): void => {
     const open =
@@ -151,7 +184,7 @@ export function row(
 
 export function toggle(
   checked: boolean,
-  onChange: (v: boolean) => void,
+  onChange: CommitHandler<boolean>,
   options?: ControlOptions,
 ): HTMLDivElement {
   const opts = options ?? {};
@@ -170,10 +203,28 @@ export function toggle(
   knob.setAttribute('aria-hidden', 'true');
   root.appendChild(knob);
 
+  // W5-R7-F1: `settled` mirrors the store's last confirmed value for this
+  // switch (the initial render comes from the store; every successful save
+  // keeps it in step), so a rejected save can revert the visual state to
+  // the store's rolled-back value instead of keeping the failed flip.
+  let settled = checked;
   const commit = (): void => {
     const next = root.getAttribute('aria-checked') !== 'true';
     root.setAttribute('aria-checked', next ? 'true' : 'false');
-    onChange(next);
+    trackSave(
+      onChange(next),
+      () => {
+        settled = next;
+      },
+      () => {
+        // Identity guard: only revert when the switch still shows the
+        // FAILED value — the user flipping it again in the meantime means
+        // a newer value is pending and must not be clobbered.
+        if (root.getAttribute('aria-checked') === (next ? 'true' : 'false')) {
+          root.setAttribute('aria-checked', settled ? 'true' : 'false');
+        }
+      },
+    );
   };
 
   root.addEventListener('click', () => {
@@ -203,7 +254,7 @@ export function slider(
   min: number,
   max: number,
   step: number,
-  onChange: (v: number) => void,
+  onChange: CommitHandler<number>,
   options?: SliderOptions,
 ): HTMLDivElement {
   const opts = options ?? {};
@@ -254,10 +305,32 @@ export function slider(
   };
 
   // input → visuals only; change (release / keyboard commit) → onChange
+  // W5-R7-F1: `settled` mirrors the store's last confirmed value; a
+  // rejected save drags the thumb back to it, guarded the same way as the
+  // toggle (never over a newer pending drag).
+  let settled = value;
+  const commit = (): void => {
+    const next = Number(input.value);
+    trackSave(
+      onChange(next),
+      () => {
+        settled = next;
+      },
+      () => {
+        // Identity guard: only revert when the thumb still sits on the
+        // failed value — the user moving it again means a newer value is
+        // pending and must not be clobbered.
+        if (Number(input.value) === next) {
+          input.value = String(settled);
+          paint();
+        }
+      },
+    );
+  };
   input.addEventListener('input', paint);
   input.addEventListener('change', () => {
     paint();
-    onChange(Number(input.value));
+    commit();
   });
 
   paint();
@@ -273,7 +346,7 @@ export function slider(
 
 export function input(
   value: string,
-  onChange: (v: string) => void,
+  onChange: CommitHandler<string>,
   options?: InputOptions,
 ): HTMLInputElement {
   const opts = options ?? {};
@@ -290,8 +363,22 @@ export function input(
     el.disabled = true;
     el.setAttribute('aria-disabled', 'true');
   }
-  // commit on change (blur / Enter) — not on every keystroke
-  el.addEventListener('change', () => onChange(el.value));
+  // commit on change (blur / Enter) — not on every keystroke.
+  // W5-R7-F1: a rejected save restores the store-settled text, with the
+  // same identity guard (never over a newer edit).
+  let settled = value;
+  el.addEventListener('change', () => {
+    const next = el.value;
+    trackSave(
+      onChange(next),
+      () => {
+        settled = next;
+      },
+      () => {
+        if (el.value === next) el.value = settled;
+      },
+    );
+  });
   return el;
 }
 
@@ -304,7 +391,7 @@ export function input(
 
 export function textarea(
   value: string,
-  onChange: (v: string) => void,
+  onChange: CommitHandler<string>,
   options?: TextareaOptions,
 ): HTMLTextAreaElement {
   const opts = options ?? {};
@@ -320,8 +407,21 @@ export function textarea(
     el.disabled = true;
     el.setAttribute('aria-disabled', 'true');
   }
-  // commit on change (blur) — not on every keystroke
-  el.addEventListener('change', () => onChange(el.value));
+  // commit on change (blur) — not on every keystroke. W5-R7-F1: a rejected
+  // save restores the store-settled text, guarded like input().
+  let settled = value;
+  el.addEventListener('change', () => {
+    const next = el.value;
+    trackSave(
+      onChange(next),
+      () => {
+        settled = next;
+      },
+      () => {
+        if (el.value === next) el.value = settled;
+      },
+    );
+  });
   return el;
 }
 
@@ -347,7 +447,7 @@ let selectSeq = 0;
 export function select(
   value: string,
   options: SelectOption[],
-  onChange: (v: string) => void,
+  onChange: CommitHandler<string>,
   controlOptions?: ControlOptions,
 ): HTMLDivElement {
   const copts = controlOptions ?? {};
@@ -405,6 +505,9 @@ export function select(
   }
 
   // Delegated selection — fires with or without origin-menu attached.
+  // W5-R7-F1: `settled` mirrors the store's last confirmed pick; a rejected
+  // save restores it (guarded — never over a newer pick).
+  let settled = value;
   panel.addEventListener('click', (e) => {
     const target = e.target;
     if (!(target instanceof Element)) return;
@@ -415,7 +518,15 @@ export function select(
     apply(v);
     trigger.setAttribute('aria-expanded', 'false');
     panel.classList.remove('is-open'); // no-op when the module already closed it
-    onChange(v);
+    trackSave(
+      onChange(v),
+      () => {
+        settled = v;
+      },
+      () => {
+        if (root.dataset.value === v) apply(settled);
+      },
+    );
   });
 
   apply(value);

@@ -103,6 +103,11 @@ function onPointerMove(e) {
         }
         if (!m.active) {
             m.active = true;
+            // W5-R5-F7: promote the compositor layer for the engagement only —
+            // the transform is written every frame from here until the release
+            // spring settles; finishRelease drops the hint again. No static
+            // will-change in magnetic.css anymore (no idle layers).
+            m.el.style.willChange = 'transform';
             if (m.releasing)
                 takeOverFromRelease(m);
         }
@@ -163,6 +168,9 @@ function finishRelease(m) {
     // Clear the inline transform so CSS-only states (e.g. the .btn--ghost:hover
     // scale) are not overridden by a stale translate.
     m.el.style.transform = '';
+    // W5-R5-F7: engagement over — drop the compositor-layer hint too, so
+    // released magnets do not keep a layer promoted.
+    m.el.style.willChange = '';
 }
 /** Pointer re-entered the radius while a release is in flight: adopt the
  *  visual mid-release position so the hand-off does not jump. */

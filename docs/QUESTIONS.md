@@ -156,4 +156,6 @@ evidence gathered so far.
     line. The Windows GUI redesign proceeds as a web front-end
     (gui/: HTML + CSS + TypeScript, 20-theme engine, WebView2 bridge
     contract) that is independent of the frozen ImGui tree; see
-    docs/design/WEB_GUI.md.
+    docs/design/WEB_GUI.md. That line landed through PR #17 plus a
+    post-PR-17 review and fix wave (docs/agent-ops/20261222-web-gui/
+    W5-REVIEW.md; the fix addendum lives in docs/design/WEB_GUI.md §8).

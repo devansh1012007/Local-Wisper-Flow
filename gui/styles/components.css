@@ -34,6 +34,18 @@
    keep each component's own shape while the ring is visible. */
 .btn:focus-visible { border-radius: var(--radius-sm); }
 
+/* W5-R6-F3 focus-ring parity: the interactive controls built outside .btn
+   — topbar tabs, the table disclose button, the theme-switcher trigger and
+   the brand — used to fall back to base.css's generic radius-xs ring while
+   every library control rings at its own radius. Give them the library's
+   standard control radius so keyboard focus looks the same everywhere. */
+.tabnav [role='tab']:focus-visible,
+.tbl__disclose:focus-visible,
+.theme-switcher__trigger:focus-visible,
+.brand:focus-visible {
+  border-radius: var(--radius-sm);
+}
+
 .btn__icon { display: inline-flex; line-height: 0; flex: none; }
 .btn__label { display: inline-flex; }
 
@@ -104,13 +116,25 @@
   display: inline-flex;
   flex: none;
   color: var(--c-muted);
+  /* W5-R5-F3 — single transition owner for the chevron: transform rides the
+     expand lockstep (240ms --dur-3, the curve expand.ts's DURATION_MS
+     mirrors for the JS height tween) and color keeps the 180ms control
+     curve (the hover accent flip). expand.css's old transform-only list
+     used to clobber this and snap the color fade. */
   transition:
-    color var(--dur-2) var(--ease-out),
-    transform var(--dur-2) var(--ease-out);
+    transform var(--dur-3) var(--ease-out),
+    color var(--dur-2) var(--ease-out);
 }
 .row[data-expand]:hover .row__chevron { color: var(--c-accent); }
-.row[data-expand][aria-expanded='true'] .row__chevron,
-.row[data-expand].is-open .row__chevron { transform: rotate(90deg); }
+/* W5-R5-F3 — one rotation truth: 90° when expanded. The glyph is
+   chevron-right, so the conventional disclosure affordance reads →
+   collapsed, ↓ expanded (the old dead 0→180deg rules pointed ← when open —
+   a backwards affordance; W6 integration chose the standard). This
+   higher-specificity selector always beats the is-expanded paths, so the
+   endpoint is set HERE, once. (W5-R5-F4: the .is-open twin selector is
+   removed — controls.ts adds .is-open only for `expandable.open: true`,
+   which no page passes, so it was unreachable.) */
+.row[data-expand][aria-expanded='true'] .row__chevron { transform: rotate(90deg); }
 
 /* Expandable detail — expand.ts owns the animation; these are the resting
    states. Collapsed = height 0 + overflow hidden (content is present, see
@@ -125,8 +149,7 @@
   opacity: 0;
 }
 .row__detail-inner { padding: var(--space-2) 0 var(--space-4); }
-.row[data-expand][aria-expanded='true'] > .row__detail,
-.row[data-expand].is-open > .row__detail { height: auto; opacity: 1; }
+.row[data-expand][aria-expanded='true'] > .row__detail { height: auto; opacity: 1; }
 
 /* ================================ toggle */
 .toggle {
@@ -311,6 +334,8 @@
 .select__trigger:focus-visible { border-radius: var(--radius-sm); }
 .select__label {
   flex: 1;
+  min-width: 0; /* W6: flex items refuse to shrink below content without this
+     — a long option label blew the 360px row (min-content sizing) */
   text-align: left;
   white-space: nowrap;
   overflow: hidden;
@@ -349,7 +374,7 @@
   opacity: 0;
   visibility: hidden;
   pointer-events: none;
-  transform-origin: var(--origin-x, 50%) var(--origin-y, 0%);
+  transform-origin: var(--origin-x, 0%) var(--origin-y, 0%); /* W5-R5-F8 — identical twin of origin-menu.css's; the 0% 0% fallback anchors a pre-JS open to the trigger corner (origin-menu.ts overwrites both in px before any open menu animates) */
   transition:
     opacity var(--dur-2) var(--ease-out),
     transform var(--dur-2) var(--ease-out);
@@ -373,11 +398,8 @@
 .menu__item:active { background: var(--c-accent-soft); }
 .menu__item:focus-visible { border-radius: var(--radius-sm); }
 .menu__item.is-active { color: var(--c-accent); }
-.menu__item--danger { color: var(--c-err); }
 .menu__item[aria-disabled='true'] { opacity: 0.45; pointer-events: none; }
 .menu__label { flex: 1; }
-.menu__icon { display: inline-flex; flex: none; color: var(--c-muted); }
-.menu__icon svg { width: 14px; height: 14px; }
 /* leading check glyph on the active item (select menus) */
 .menu__check { display: none; }
 .menu__item.is-active .menu__check { display: inline-flex; }
@@ -435,8 +457,14 @@
   border-radius: var(--radius-xs);
 }
 .tbl tr[data-expand]:hover .row__chevron { color: var(--c-accent); }
-.tbl tr[data-expand] .tbl__disclose[aria-expanded='true'] .row__chevron,
-.tbl tr[data-expand].is-open .row__chevron { transform: rotate(90deg); }
+/* W5-R5-F3 — 90° endpoint, matching the ledger-row rule above (→ collapsed,
+   ↓ expanded; the old dead 0→180deg rules pointed ← when open — W6
+   integration chose the conventional disclosure affordance). These
+   selectors beat expand.css.
+   W5-R5-F4: the .is-open twin selector is removed (dead — no producer). */
+.tbl tr[data-expand] .tbl__disclose[aria-expanded='true'] .row__chevron {
+  transform: rotate(90deg);
+}
 
 /* detail row (markup contract in table.ts): the hairline above comes from
    the main row's td borders; the detail row itself is chrome-free */
@@ -446,9 +474,9 @@
    the .is-expanded path for the same state — visibility joins here so an
    aria-only carrier does not leave the detail visibility:hidden; the
    transition mirrors expand.css's open-state rule and base.css's reduced-
-   motion block still zeroes it). */
-.tbl tr[data-expand]:has(.tbl__disclose[aria-expanded='true']) + tr.row-detail .row__detail,
-.tbl tr[data-expand].is-open + tr.row-detail .row__detail {
+   motion block still zeroes it). The .is-open twin path is removed too
+   (W5-R5-F4: dead — no producer, see the ledger-row note above). */
+.tbl tr[data-expand]:has(.tbl__disclose[aria-expanded='true']) + tr.row-detail .row__detail {
   height: auto;
   opacity: 1;
   visibility: visible;
@@ -458,6 +486,44 @@
 /* empty ledger: a single muted line, no table chrome */
 .tbl--empty td { padding: var(--space-4) 0; border-bottom: 0; }
 .tbl__empty { font-size: var(--text-body); color: var(--c-muted); }
+
+/* =========================== page toolbars */
+/* W5-R5-F5 (the C3-F9 residual): the four list pages (history, dictionary,
+   snippets, profiles) share this toolbar scaffold. The DOM classes stay
+   page-prefixed (the pages build them) — this block dedupes the CSS, not
+   the DOM; the page files keep only their genuine deltas: the margin-block
+   rhythm, the count extras and the primary action placement. */
+.hist-toolbar,
+.dict-toolbar,
+.snippets-toolbar,
+.profiles-toolbar {
+  display: flex;
+  align-items: center;
+  flex-wrap: wrap;
+  gap: var(--space-3);
+}
+
+/* history + dictionary twin: the right-aligned action cluster */
+.hist-toolbar__actions,
+.dict-toolbar__actions {
+  display: flex;
+  align-items: center;
+  gap: var(--space-3);
+  margin-left: auto; /* right cluster; wraps under the search when narrow */
+  flex-wrap: wrap; /* narrow viewports: the primary action wraps, never overflows */
+}
+.hist-toolbar__actions input,
+.dict-toolbar__actions input {
+  max-width: 100%; /* inline 260px yields to the available column */
+}
+
+/* all four pages: the results count (page files add their extras) */
+.hist-count,
+.dict-count,
+.snippets-toolbar__count,
+.profiles-toolbar__count {
+  font-size: var(--text-sm);
+}
 
 /* ================================ status */
 /* 8px square + word — never color alone (the word always ships) */
@@ -487,6 +553,12 @@
   border-bottom: 1px solid var(--c-hairline); /* the section hairline */
   margin-block: var(--space-7);
 }
+/* W5-R2-F1: each page's LEADING section title is promoted to an <h1> by
+   app.ts (promotePageHeading) so every route exposes exactly one
+   top-level heading; class + text are unchanged and this pin keeps the
+   typography identical (base.css keys a bare h1 one step larger, at
+   --text-2xl). */
+h1.section__title { font-size: var(--text-xl); }
 .section__lead {
   max-width: 48ch;
   margin: var(--space-2) 0 0;

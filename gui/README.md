@@ -41,8 +41,33 @@ src/            TypeScript modules (see CONVENTIONS.md file map);
 dist/           committed tsc output — the app runs without a build
 ```
 
+## Settings coverage
+
+The settings pages mirror the engine schema (`SettingsStore::BuildSchema()`,
+mirrored by `src/settings/defaults.ts`); every control commits through the
+store. Engine-key coverage per page:
+
+| Page | Keys | Coverage |
+|---|---|---|
+| Home | 1 | `dictation_enabled` (master dictation toggle); the hero shows the configured hotkey |
+| Speech | 21 | hotkey strings (the input helpers teach the engine's grammar: `RightAlt`, no spaces), capture timing, Whisper model + language, VAD, streaming, `mic_device` (text — empty = system default), `quiet_speech_boost`, tones |
+| Cloud | 5 | provider + consent gate, language hint, request timeout, clip budget |
+| Cleanup | 7 | model gate, rules, `snippet_mode` (the engine's two real modes: Whole — full spoken phrase; Contains — inline whole words), command timeout |
+| History | 3 | Retention: `keep_raw_in_history`, `history_max_entries`, `history_max_age_days` |
+| Dictionary | 1 | `dictionary_fuzzy` |
+| Privacy | 2 | `history_enabled`, `debug_log_transcripts` |
+
+`gui_theme` (GUI-only) is owned by the topbar theme switcher and the gallery
+— both persist through the settings store.
+
+The remote-engine keys (`use_remote`/`remote_endpoint`) are reserved and not
+editable here: the engine never instantiates the remote gRPC provider, and
+the TUI hides them with the same reserved note. `hotkey_code` is also
+intentionally absent — it is the engine-side legacy Windows vkey fallback;
+the GUI captures hotkey strings instead.
+
 ## CI
 
 `.github/workflows/gui.yml` typechecks, builds and runs the theme
-contrast gate on every change under `gui/` (pinned SHAs, 10-minute
+contrast gate on every change under `gui/` (pinned SHAs, 8-minute job
 timeout); a theme that breaks the contrast policy fails the build.

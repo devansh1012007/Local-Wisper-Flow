@@ -37,15 +37,17 @@
   stroke-width: 1;
 }
 
+/* axis weekday letters — 12px type floor (C1-F6; was 10px) */
 .insights-axis {
   fill: var(--c-muted);
-  font-size: 10px;
+  font-size: var(--text-sm);
 }
 
+/* bar value labels — 12px type floor (C1-F6; was 10px) */
 .insights-value {
   fill: var(--c-text);
   font-family: var(--font-mono);
-  font-size: 10px;
+  font-size: var(--text-sm);
 }
 
 .insights-chart__caption {

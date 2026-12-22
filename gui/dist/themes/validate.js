@@ -2,14 +2,32 @@
  *
  *  Implements the contract in types.ts / CONVENTIONS.md rule 3:
  *   - text / muted / ok / warn / err vs bg AND surface: >= 4.5:1
- *   - onAccent vs accent: >= 4.5:1
+ *   - onAccent vs accent AND accentHover: >= 4.5:1 (the primary button
+ *     keeps its on-accent label on the hover fill — gated since W6-D2,
+ *     was the ungated W5-R3 F1 pair)
  *   - onErr vs errFill: >= 4.5:1 (text on a danger fill is a text pair)
  *   - accent / accentHover / focus / errFill vs bg AND surface: >= 3:1
  *     (focus is emitted by the registry as `--c-focus: var(--c-accent)`,
  *      so the accent pairs cover it — reported here explicitly anyway)
  *   - border vs bg AND surface: >= 3:1 (control boundary, non-text)
- *   - accentSoft / scrim / hairline: exempt (washes, overlays, decorative
- *     rules never carry state alone)
+ *   - accent on the accentSoft wash over bg ("ghost hover", the
+ *     components.css .btn--ghost:hover state): >= 3:1 — the wash is
+ *     composited over bg first, the accent text sits on that opaque
+ *     composite (gated since W6-D2, was the ungated W5-R3 F3 pair;
+ *     non-text because the hover is transient, the rest state is the
+ *     gated accent/bg pair)
+ *
+ *  Documented exemptions (the full list; types.ts's contract block and
+ *  tokens.css cross-reference it):
+ *   - accentSoft / scrim / hairline as standalone fills: exempt (washes,
+ *     overlays and decorative rules never carry state alone) — the soft
+ *     wash is only gated where text/UI sits ON it (the ghost-hover pair)
+ *   - ::selection (text on the accentSoft wash, base.css): exempt — a
+ *     transient highlight; muted vs bg/surface is gated and the state
+ *     disappears the moment the selection does (W5-R3 F4)
+ *   - surfaceAlt vs bg (hover fills, elevated rows, skeleton shimmer):
+ *     exempt — a supplementary state the cursor, labels and hairlines
+ *     carry (W5-R3 F5)
  *
  *  Colors are `#RRGGBB` or `rgba(r, g, b, a)` (also `rgb(...)`). Translucent
  *  values in a required pair are composited over the pair's opaque background
@@ -84,6 +102,18 @@ export function ratio(fg, bg) {
     const lo = Math.min(l1, l2);
     return (hi + 0.05) / (lo + 0.05);
 }
+/** `over` (possibly translucent) composited onto opaque `base`, returned as
+ *  an opaque `#rrggbb` — how a translucent wash actually renders on the page,
+ *  so it can be the background of a gated pair (the ghost-hover wash). */
+function flatten(over, base) {
+    const o = parseColor(over);
+    const b = parseColor(base);
+    if (o === null || b === null)
+        return null;
+    const c = composite(o, b);
+    const hex = (n) => Math.round(n).toString(16).padStart(2, '0');
+    return `#${hex(c.r)}${hex(c.g)}${hex(c.b)}`;
+}
 const TEXT_TOKENS = [
     { key: 'text', label: 'text' },
     { key: 'muted', label: 'muted' },
@@ -131,6 +161,10 @@ export function validateTheme(t) {
         pushPair(`${label}/surface`, fg, c.surface, 4.5);
     }
     pushPair('onAccent/accent', c.onAccent, c.accent, 4.5);
+    // primary-button hover (components.css .btn--primary:hover): the label
+    // stays --c-on-accent on the --c-accent-hover fill — a text pair on the
+    // hover fill, gated since W6-D2 (was ungated W5-R3 F1)
+    pushPair('onAccent/accentHover', c.onAccent, c.accentHover, 4.5);
     // text on a danger fill (btn--danger) is a text pair, not a wash
     pushPair('onErr/errFill', c.onErr, c.errFill, 4.5);
     // non-text pairs: >= 3:1 against both page levels
@@ -144,6 +178,12 @@ export function validateTheme(t) {
             pushPair('focus(=accent)/surface', fg, c.surface, 3);
         }
     }
+    // ghost hover (components.css .btn--ghost:hover): accent text on the
+    // translucent accentSoft wash, composited over the page bg — gated
+    // against that opaque composite since W6-D2 (was ungated W5-R3 F3);
+    // non-text 3:1 because the hover is transient (rest state = accent/bg)
+    const ghostWash = flatten(c.accentSoft, c.bg);
+    pushPair('accent/ghostHover', c.accent, ghostWash ?? c.accentSoft, 3);
     const worstOf = (required) => {
         let worst;
         for (const p of pairs) {

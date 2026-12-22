@@ -42,6 +42,11 @@
   color: var(--c-accent);
 }
 
+/* W5-R5-F1 ownership split (comment only — D6): the pill's GEOMETRY is
+   owned HERE (top/height/translateY centering; tab-pill.ts reads this base
+   transform back); transform/transition are owned by
+   interactions/tab-pill.css. Do not move declarations across that line
+   without updating both files. */
 /* base position only — the tab-pill module owns the glide transform */
 .tab-pill {
   position: absolute;

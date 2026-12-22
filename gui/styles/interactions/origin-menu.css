@@ -6,7 +6,13 @@
    is imported after it, so ties resolve here. Markup contract: origin-menu.ts. */
 
 .menu {
-  transform-origin: var(--origin-x, 50%) var(--origin-y, 50%);
+  /* W5-R5-F8 — identical twin of components.css's .menu transform-origin
+     (they must never disagree). Fallback pair 0% 0%: pre-JS, a menu sits at
+     its trigger corner (components.css parks it below-left of the
+     trigger), and anchoring there is the safer no-JS look. origin-menu.ts
+     overwrites BOTH customs in px from the pointer/trigger before any
+     open menu animates, so the fallback never colors a live open. */
+  transform-origin: var(--origin-x, 0%) var(--origin-y, 0%);
 }
 
 /* DECISION: :where() keeps specificity at (0,1,0) so an open panel always uses

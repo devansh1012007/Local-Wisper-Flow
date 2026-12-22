@@ -5,11 +5,19 @@
  *  Contrast requirements (CONVENTIONS.md rule 3, enforced by
  *  `themes/validate.ts` + `npm run themes:check` in CI):
  *   - text / muted / ok / warn / err vs bg AND surface: >= 4.5:1
- *   - onAccent vs accent: >= 4.5:1
+ *   - onAccent vs accent AND accentHover: >= 4.5:1 (the primary button
+ *     keeps its on-accent label on the hover fill)
  *   - onErr vs errFill: >= 4.5:1
  *   - accent / accentHover / focus / errFill vs bg and surface: >= 3:1
  *   - border vs bg AND surface: >= 3:1 (control boundary, non-text)
- *   - hairline vs bg: exempt (decorative rules never carry state alone)
+ *   - accent on the accentSoft wash (ghost hover; wash composited over
+ *     bg): >= 3:1 non-text — the hover is transient, the rest state is
+ *     the gated accent/bg pair
+ *   - exempt, never carries state alone (the full documented exemption
+ *     list lives in themes/validate.ts; tokens.css cross-references it):
+ *     hairline; accentSoft and scrim as standalone fills; ::selection
+ *     (text on the accentSoft wash — transient highlight); surfaceAlt vs
+ *     bg (supplementary hover/elevation state)
  */
 export type Appearance = 'dark' | 'light';
 
@@ -18,7 +26,9 @@ export interface ThemeTokens {
   bg: string;
   /** raised surface: cards, sheets, menus, inputs fill */
   surface: string;
-  /** one step above surface: hover fills, elevated rows */
+  /** one step above surface: hover fills, elevated rows. Exempt from the
+   *  3:1 law vs bg — a supplementary state the cursor, labels and hairlines
+   *  carry; part of the documented exemption list in themes/validate.ts */
   surfaceAlt: string;
   /** decorative 1px rules inside surfaces — NEVER a control boundary
    *  (controls use `border`); exempt from 3:1 because decorative rules
@@ -34,7 +44,9 @@ export interface ThemeTokens {
   /** THE accent: active nav, primary action, focus ring. One per view. */
   accent: string;
   accentHover: string;
-  /** transparent wash of the accent (list selection, soft chips) */
+  /** transparent wash of the accent (list selection, soft chips). Exempt
+   *  as a standalone fill, but gated where text/UI sits on it: accent on
+   *  the wash-over-bg composite (ghost hover) must clear 3:1 */
   accentSoft: string;
   /** text on accent fill (equals bg or surface in most themes) */
   onAccent: string;

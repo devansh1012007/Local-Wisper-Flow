@@ -78,16 +78,32 @@ export interface TableRowData {
   expandDetail?: () => HTMLElement;
 }
 
+/** A control's commit callback (W5-R7-F1 contract).
+ *
+ *  Pages wire this straight to `store.save`. RETURNING the save promise
+ *  opts the control into revert-on-rejection: when the save rejects, the
+ *  control reverts its visual state to the last store-settled value —
+ *  unless the user changed it again in the meantime (the same identity
+ *  guard the store's rollback applies), and the rejection is re-thrown so
+ *  the shell's save-failure toast still fires. A page that swallows the
+ *  rejection itself (e.g. `.catch(() => …)` in its own chain) resolves the
+ *  promise and therefore owns its revert. Returning nothing (void) keeps
+ *  the callback in full charge of its failure handling, exactly as before.
+ *
+ *  Widened from a plain `void` return — backward compatible: every
+ *  previously valid callback remains valid. */
+export type CommitHandler<T> = (v: T) => void | Promise<unknown>;
+
 /** The frozen component API (implemented by components/*.ts). */
 export interface Components {
   button(label: string, onClick: () => void, options?: ButtonOptions): HTMLButtonElement;
   iconButton(iconId: string, ariaLabel: string, onClick: () => void, options?: ButtonOptions): HTMLButtonElement;
   row(label: string, control: HTMLElement, helper?: string, options?: RowOptions): HTMLDivElement;
-  toggle(checked: boolean, onChange: (v: boolean) => void, options?: ControlOptions): HTMLDivElement;
-  slider(value: number, min: number, max: number, step: number, onChange: (v: number) => void, options?: SliderOptions): HTMLDivElement;
-  input(value: string, onChange: (v: string) => void, options?: InputOptions): HTMLInputElement;
-  textarea(value: string, onChange: (v: string) => void, options?: TextareaOptions): HTMLTextAreaElement;
-  select(value: string, options: SelectOption[], onChange: (v: string) => void, controlOptions?: ControlOptions): HTMLDivElement;
+  toggle(checked: boolean, onChange: CommitHandler<boolean>, options?: ControlOptions): HTMLDivElement;
+  slider(value: number, min: number, max: number, step: number, onChange: CommitHandler<number>, options?: SliderOptions): HTMLDivElement;
+  input(value: string, onChange: CommitHandler<string>, options?: InputOptions): HTMLInputElement;
+  textarea(value: string, onChange: CommitHandler<string>, options?: TextareaOptions): HTMLTextAreaElement;
+  select(value: string, options: SelectOption[], onChange: CommitHandler<string>, controlOptions?: ControlOptions): HTMLDivElement;
   statusBadge(kind: 'ok' | 'warn' | 'err' | 'idle' | 'accent', word: string): HTMLSpanElement;
   table(columns: TableColumn[], rows: TableRowData[]): HTMLTableElement;
   section(title: string, lead?: string): HTMLElement;

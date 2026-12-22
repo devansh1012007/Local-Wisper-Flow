@@ -52,6 +52,7 @@ function render(root: HTMLElement): void {
 
   sec.append(
     c.row('App', textValue('Local WisperFlow')),
+    // Version hardcoded by design (W5-R4-F14): the bridge has no version command yet — read from the host once one is added to HostBridge (settings/types.ts).
     c.row('Version', monoValue('0.1.0 (web preview)')),
     c.row(
       'GUI',

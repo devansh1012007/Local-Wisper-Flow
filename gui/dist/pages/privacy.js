@@ -43,7 +43,7 @@ function render(root) {
     if (debugLabel instanceof HTMLElement)
         debugLabel.append(logBadge);
     sec.append(c.row('Local history', c.toggle(s.history_enabled, (v) => {
-        void store.save({ history_enabled: v });
+        return store.save({ history_enabled: v });
     }), 'Keep a local history of transcripts'), debugRow);
     // ---- What the app never does ------------------------------------------
     sec.append(group('What the app never does'));

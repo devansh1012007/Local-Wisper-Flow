@@ -86,6 +86,13 @@
   border-color: var(--c-accent);
   color: var(--c-accent-hover);
 }
+/* base.css's generic :focus-visible sets border-radius: var(--radius-xs);
+   this is a .btn-shaped control at --radius-sm — keep the component's own
+   shape under the ring (the same counter-rule .btn gets in components.css;
+   W5-R5-F15). */
+.skeleton-error__retry:focus-visible {
+  border-radius: var(--radius-sm);
+}
 
 /* The shimmer sweep — a 120%-wide gradient animating background-position,
    1.4s linear infinite, ONLY when motion is allowed. */

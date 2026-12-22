@@ -45,6 +45,13 @@ h3 {
   font-size: var(--text-lg);
 }
 
+/* Boot-error title (app.ts showBootError, W5-R2-F1): an <h1> for the failed
+   screen's document outline, pinned to the section-title (h2) size it
+   rendered at before the promotion — the tag swap must not move type. */
+.boot-title {
+  font-size: var(--text-xl);
+}
+
 p {
   margin: 0 0 var(--space-3);
   color: var(--c-text);
@@ -220,4 +227,46 @@ ol {
 }
 ::-webkit-scrollbar-track {
   background: transparent;
+}
+
+/* ---- forced colors (W5-R5-F6) ----
+   Intent: under Windows High Contrast (WebView2, or the devtools
+   forced-colors emulation) the UA replaces the theme palette with system
+   colors — backgrounds collapse to Canvas and every color-only boundary
+   (the 1px --c-hairline rules, the muted toggle knob, the accent slider
+   grab) can go invisible. The forcing is ALLOWED to happen: no global
+   forced-color-adjust: none — the design honestly degrades to
+   system-styled controls. Restored here is only the essential geometry:
+   system-colored borders on the hairline STRUCTURE carriers (topbar,
+   sections, rows, table cells, menu panels) and on CONTROL boundaries
+   (inputs, textarea, select triggers, quiet buttons, toggles, the slider
+   grab), plus an edge for the background-only toggle knob and the custom
+   scrollbar thumb. Purely cosmetic carriers (chips, shadows, the
+   skeleton shimmer) are allowed to flatten. */
+@media (forced-colors: active) {
+  .topbar,
+  .section,
+  .row,
+  .tbl th,
+  .tbl td,
+  .menu {
+    border-color: CanvasText; /* hairline structure survives */
+  }
+
+  .input,
+  .textarea,
+  .select__trigger,
+  .btn--quiet,
+  .toggle,
+  .slider__grab {
+    border-color: CanvasText; /* control outlines stay visible */
+  }
+
+  .toggle__knob {
+    border: 1px solid CanvasText; /* background-only knob gets an edge */
+  }
+
+  ::-webkit-scrollbar-thumb {
+    background: CanvasText; /* the themed hairline thumb would vanish */
+  }
 }

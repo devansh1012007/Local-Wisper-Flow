@@ -19,9 +19,10 @@
  *  Behavior (open/close mechanics are all origin-menu):
  *   - trigger click / Enter / Space / ArrowDown opens; Escape, outside
  *     pointer, Tab or a pick closes; arrows, Home/End and typeahead move
- *   - selecting a theme applies it immediately: the registry persists to
- *     localStorage and the settings store's gui_theme is mirrored
- *     fire-and-forget; the trigger label + is-active states update
+ *   - selecting a theme applies it immediately through activateTheme()
+ *     (below) — the registry persists to localStorage and the settings
+ *     store's gui_theme is mirrored fire-and-forget; the trigger label +
+ *     is-active states update
  */
 
 import { store } from '../settings/store.js';
@@ -95,11 +96,15 @@ function buildCheck(): SVGElement {
 }
 
 /** Mirror the pick into the settings store's gui_theme — fire-and-forget. The
- *  registry's localStorage write is the instant path; this keeps the settings
- *  snapshot (Settings page, next boot) in step. Skipped when the store has
- *  not booted (get() throws until init()) and when the host rejects the save —
- *  a host failure must never block a theme switch. No import cycle: the
- *  store imports themes/registry.js, never this module. */
+ *  registry's localStorage write is the instant path; this keeps the store's
+ *  snapshot in step, and gui_theme is what the next app boot re-applies
+ *  (store.init → applyThemeSafely), so a pick from ANY surface — this
+ *  topbar switcher or the theme gallery — survives the restart instead of
+ *  being silently reverted to the store's stale value (W5-R3 F2). Skipped
+ *  when the store has not booted (get() throws until init()) and when the
+ *  host rejects the save — a host failure must never block a theme switch.
+ *  No import cycle: the store imports themes/registry.js, never this
+ *  module. */
 function persistToStore(id: string): void {
   try {
     store.get(); // throws before init(): nothing to sync yet
@@ -107,6 +112,17 @@ function persistToStore(id: string): void {
     return;
   }
   void store.save({ gui_theme: id }).catch(() => undefined);
+}
+
+/** The single-owner theme activation path, shared by this topbar switcher
+ *  and the theme gallery (themes-gallery.ts imports it — one code path, no
+ *  copy of the mirror logic). BOTH writes happen here: the registry applies
+ *  + persists to localStorage, and the settings store's gui_theme is
+ *  mirrored, so the next app boot agrees with the pick instead of silently
+ *  reverting a gallery pick to the store's stale value (W5-R3 F2). */
+export function activateTheme(id: string): void {
+  applyTheme(id); // applies + persists to localStorage (registry)
+  persistToStore(id); // fire-and-forget settings mirror
 }
 
 let switcherSeq = 0;
@@ -202,9 +218,8 @@ export function mountThemeSwitcher(container: HTMLElement): void {
   }
 
   function selectTheme(theme: ThemeDefinition): void {
-    applyTheme(theme.id); // applies + persists to localStorage (registry)
+    activateTheme(theme.id); // shared path: registry persist + store mirror
     syncSelection(theme.id, theme.name);
-    persistToStore(theme.id); // fire-and-forget settings mirror
   }
 
   // Initial state: reflect whatever is currently applied — WITHOUT applying

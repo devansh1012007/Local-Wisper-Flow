@@ -3,18 +3,16 @@
    and the add-dialog fields. Page-prefixed classes only — other pages own
    their own dialog/field chrome. Hairline language: tokens only. */
 
-/* ---- toolbar ------------------------------------------------------------- */
+/* ---- toolbar -------------------------------------------------------------
+   Scaffold (flex row + count size) lives in components.css (W5-R5-F5 dedup);
+   this file keeps only Profiles' deltas: the looser margin rhythm and the
+   nowrap count. */
 
 .profiles-toolbar {
-  display: flex;
-  align-items: center;
-  flex-wrap: wrap;
-  gap: var(--space-3);
   margin-block: var(--space-4) var(--space-5);
 }
 
 .profiles-toolbar__count {
-  font-size: var(--text-sm);
   white-space: nowrap;
 }
 

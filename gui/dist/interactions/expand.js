@@ -5,6 +5,14 @@
  * same 240ms curve so all channels stay in lockstep. Only one row per
  * [data-expand-group] stays open.
  *
+ * ESCAPE COLLAPSES (W5-R6-F1, the stage-focus/table-expand contract):
+ * Escape collapses the expanded row that owns focus — the header surface
+ * (the ledger row itself or its .tbl__disclose button) or the row whose
+ * .row__detail contains focus (focus moves INTO the detail on expand) —
+ * and returns focus to the toggle so keyboard users are never stranded.
+ * An open dialog (stage-focus.ts) or open menu (origin-menu.ts) owns
+ * Escape first; the collapse handler defers to their markers.
+ *
  * TWO DISCLOSURE SURFACES drive the same animation + lifecycle:
  *  1. Ledger rows (components/controls.ts): no button inside — the row
  *     itself IS the button (role=button + tabindex + aria-expanded on the
@@ -39,7 +47,9 @@ function findDetail(row) {
     }
     return null;
 }
-/** Must mirror --dur-3 and the .row__chevron transition in expand.css. */
+/** Must mirror --dur-3 and the .row__chevron transform transition — the
+ * single chevron owner is components.css (W5-R5-F3); expand.css owns the
+ * detail fade only. */
 const DURATION_MS = 240;
 /* --ease-out is cubic-bezier(0.22, 1, 0.36, 1). The height runs in JS while
  * the chevron/fade run in CSS — this exact bezier twin keeps every channel
@@ -117,13 +127,14 @@ export function initExpandable(root = document) {
         else {
             carrier.setAttribute('aria-expanded', 'false'); // managed attribute
         }
-        // INVARIANT: every listener lives on the row or its disclose button —
-        // nothing global.
+        // INVARIANT: every listener lives on the row, its disclose button or
+        // its own detail — nothing global.
         if (disclose !== null) {
             // Table shape: the REAL button's click (pointer, or its native
-            // Enter/Space) toggles. Its keydown is deliberately NOT handled here —
-            // a native button already dispatches that click, and double-handling
-            // would toggle twice.
+            // Enter/Space) toggles. Enter/Space are deliberately NOT handled here
+            // — a native button already dispatches that click, and double-handling
+            // would toggle twice. Escape (below) is different: a button has no
+            // native Escape behavior, so the row-level handler owns it.
             disclose.addEventListener('click', () => activate(info));
         }
         row.addEventListener('click', (e) => {
@@ -145,6 +156,33 @@ export function initExpandable(root = document) {
             e.preventDefault();
             activate(info);
         });
+        // ESCAPE (W5-R6-F1): collapse the expanded row that owns focus. One
+        // listener function on two hosts — the row (focus on the ledger row
+        // itself or on the table .tbl__disclose button) and the detail (focus
+        // was moved into it on expand; in the table shape the detail lives in
+        // the sibling tr.row-detail and never bubbles through the row). The
+        // detail host fires first for its own subtree, and stopPropagation()
+        // keeps a nested expandable row's Escape from ALSO collapsing its
+        // outer row — Escape always unwinds the innermost open row first.
+        const escapeCollapse = (e) => {
+            if (e.key !== 'Escape')
+                return;
+            // An open dialog (stage-focus) or open menu (origin-menu) owns
+            // Escape: their handlers run first (focus trap / document capture)
+            // and must win — never collapse a row underneath them.
+            if (e.defaultPrevented || escapeOwnedByOverlay())
+                return;
+            if (carrier.getAttribute('aria-expanded') !== 'true')
+                return;
+            e.preventDefault();
+            e.stopPropagation();
+            // returnFocus → focus lands on the disclose button (table) or the
+            // row (ledger); the tween itself is reduced-motion safe (motion.ts
+            // jumps straight to the end state when motion is off).
+            collapseRow(info, true, true);
+        };
+        row.addEventListener('keydown', escapeCollapse);
+        detail.addEventListener('keydown', escapeCollapse);
     });
     // Enforce "one open row per group" even if the markup shipped several.
     const kept = new Set();
@@ -154,6 +192,17 @@ export function initExpandable(root = document) {
         else
             kept.add(info.group);
     }
+}
+/** True while a staged dialog or an origin menu is open — their own
+ * Escape handlers own the key (stage-focus traps focus inside the dialog
+ * panel and closes on a document-level twin; origin-menu closes on a
+ * document-capture listener and keeps .is-open through its closing
+ * animation). Markers are the open-state flags those modules own: the
+ * dialog host ([data-dialog]) gets .is-open while open (stage-focus.ts),
+ * the open/closing menu panel keeps .menu.is-open (origin-menu.ts). A
+ * merely-mounted host (role=dialog may linger after close) is NOT open. */
+function escapeOwnedByOverlay() {
+    return document.querySelector('[data-dialog].is-open, .menu.is-open') !== null;
 }
 /** True when an event at `target` is THIS row's toggle to handle: not
  * inside the detail (its content owns its clicks), not on an interactive

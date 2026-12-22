@@ -25,6 +25,8 @@ export const DEFAULT_SETTINGS: SettingsState = {
   max_recording_ms: 30000,
   hands_free_silence_ms: 1500,
   avoid_altgr_conflict: true,
+  dictation_enabled: true,
+  mic_device: '',
   // speech
   whisper_model_path: 'ggml-base.en.bin',
   whisper_language: 'auto',
@@ -32,6 +34,7 @@ export const DEFAULT_SETTINGS: SettingsState = {
   streaming_stt: true,
   streaming_min_segment_ms: 3000,
   streaming_pause_ms: 700,
+  quiet_speech_boost: false,
   // cloud STT (consent-gated)
   stt_provider: 'local',
   stt_consent_accepted: false,
@@ -44,6 +47,7 @@ export const DEFAULT_SETTINGS: SettingsState = {
   cleanup_min_words: 4,
   cleanup_timeout_ms: 2000,
   spoken_commands_aggressive: false,
+  dictionary_fuzzy: true,
   snippet_mode: 'whole',
   command_timeout_ms: 8000,
   // injection / feedback / privacy
@@ -51,6 +55,9 @@ export const DEFAULT_SETTINGS: SettingsState = {
   sound_enabled: true,
   sound_volume: 0.3,
   history_enabled: true,
+  keep_raw_in_history: false,
+  history_max_entries: 1000,
+  history_max_age_days: 90,
   debug_log_transcripts: false,
   // remote (gRPC)
   use_remote: false,
@@ -70,30 +77,39 @@ const ENUMS: Readonly<Record<string, ReadonlySet<string>>> = {
   gui_theme: new Set(THEMES.map((t) => t.id)),
 };
 
-/** Numeric keys with their allowed ranges — the slider ranges the pages
- *  render and the README "Settings reference" documents (defaults above
- *  all sit inside them). POLICY: an out-of-range value is dropped and the
- *  DEFAULT is used, in the same additive-only schema spirit as unknown
- *  keys: the ENGINE clamps its inputs, and the GUI refuses to render absurd
- *  persisted values (hand-edited config, corrupt JSON, NaN) rather than
- *  painting a slider outside its own min/max. Nothing is destroyed on disk
- *  — the hosts only ever receive valid patches. */
+/** Numeric keys with their allowed ranges — the ENGINE's own clamps,
+ *  mirrored key-by-key from `SettingsStore::BuildSchema()`
+ *  (src/core/SettingsStore.cpp, e.g. {"min_hold_ms", Int, 250, "", 50, 5000,
+ *  false}). POLICY: a value outside the ENGINE's scheme is dropped and the
+ *  DEFAULT is used, in the same additive-only schema spirit as unknown keys:
+ *  the ENGINE clamps its inputs, and the GUI refuses to render values the
+ *  engine itself would never keep (hand-edited config, corrupt JSON, NaN)
+ *  rather than painting a slider outside its own min/max. Matching the
+ *  engine clamps exactly means an engine-valid persisted value (set via the
+ *  TUI or a hand-edited config.json, e.g. min_hold_ms=2000) survives the
+ *  read and displays truthfully instead of silently dropping to the
+ *  default. Nothing is destroyed on disk — the hosts only ever receive
+ *  valid patches. (Page sliders may still render a narrower operating
+ *  window via their own min/max args; RANGES here is the acceptance
+ *  boundary for persisted and incoming values, not the slider geometry.) */
 const RANGES: Readonly<Record<string, readonly [number, number]>> = {
-  hotkey_code: [0, 255], // Windows virtual-key code (default 165 = VK_RCONTROL)
-  double_tap_window_ms: [100, 1000],
-  min_hold_ms: [100, 800],
-  max_recording_ms: [5000, 60000],
-  hands_free_silence_ms: [500, 3000],
+  hotkey_code: [0, 255], // Windows virtual-key code (default 165 = VK_RMENU)
+  double_tap_window_ms: [100, 2000],
+  min_hold_ms: [50, 5000],
+  max_recording_ms: [1000, 120000],
+  hands_free_silence_ms: [0, 10000],
   inject_delay_ms: [0, 500],
   sound_volume: [0, 1],
-  vad_threshold: [0.3, 0.9],
-  streaming_min_segment_ms: [1000, 10000],
-  streaming_pause_ms: [300, 2000],
-  stt_timeout_ms: [2000, 30000],
-  stt_max_clips: [10, 80],
-  cleanup_min_words: [1, 20],
-  cleanup_timeout_ms: [500, 10000],
-  command_timeout_ms: [1000, 20000],
+  vad_threshold: [0, 1],
+  streaming_min_segment_ms: [1000, 30000],
+  streaming_pause_ms: [300, 5000],
+  stt_timeout_ms: [1000, 60000],
+  stt_max_clips: [1, 200],
+  cleanup_min_words: [1, 100],
+  cleanup_timeout_ms: [200, 30000],
+  command_timeout_ms: [500, 60000],
+  history_max_entries: [10, 100000],
+  history_max_age_days: [1, 3650],
 };
 
 /** Keep only entries the schema knows: a known key, the default's primitive

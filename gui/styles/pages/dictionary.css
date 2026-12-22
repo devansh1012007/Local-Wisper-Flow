@@ -2,26 +2,14 @@
    Toolbar (search + count + actions), no-match line, expanded pair details,
    add-entry dialog form (labels text-sm muted, inputs full width). */
 
-/* ---- toolbar ------------------------------------------------------------ */
+/* ---- toolbar ------------------------------------------------------------
+   Scaffold (flex row + actions cluster + count size) lives in
+   components.css (W5-R5-F5 dedup); this file keeps only Dictionary's
+   deltas. */
 .dict-toolbar {
-  display: flex;
-  align-items: center;
-  gap: var(--space-3);
-  flex-wrap: wrap;
   margin-block: var(--space-3);
 }
-.dict-toolbar__actions {
-  display: flex;
-  align-items: center;
-  gap: var(--space-3);
-  margin-left: auto; /* right cluster; wraps under the search when narrow */
-  flex-wrap: wrap; /* narrow viewports: the primary action wraps, never overflows */
-}
-.dict-toolbar__actions input {
-  max-width: 100%; /* inline 260px yields to the available column */
-}
 .dict-count {
-  font-size: var(--text-sm);
   color: var(--c-muted);
   font-variant-numeric: tabular-nums; /* "6 of 6" digits do not reflow */
 }

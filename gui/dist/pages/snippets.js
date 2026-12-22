@@ -10,6 +10,20 @@ import { registerPage } from '../router.js';
 import { c, iconEl } from '../components/index.js';
 import { store } from '../settings/store.js';
 import { skeletonHandoff, openDialog, closeDialog, initAll } from '../interactions/index.js';
+/** The engine's two REAL snippet modes (W5-R4-F1). SnippetStore.cpp:211:
+ *  mode "contains" replaces every whole-word occurrence inline; EVERY
+ *  other value — including 'prefix', which an older GUI build offered but
+ *  the engine has never implemented — expands whole-phrase only (the full
+ *  spoken phrase must be the trigger). The select offers exactly these
+ *  two; 'prefix' is not a valid engine value and is migrated below. */
+/* Labels stay SHORT: the select's min-content width (longest option,
+   unbreakable inside the trigger) sizes the row's auto grid track — long
+   labels blew the 360px layout (W6 integration). The helper under the row
+   carries the full explanation. */
+const MODE_OPTIONS = [
+    { value: 'whole', label: 'Whole words' },
+    { value: 'contains', label: 'Contains' },
+];
 /* ---- module state (session-scoped, see header) ------------------------- */
 /** Working copy of the snippet list: adopted from the host on first load,
  *  then owned by this page until the session ends. */
@@ -32,12 +46,60 @@ function render(root) {
         searchTimer = 0;
     }
     const sec = c.section('Snippets', 'Short spoken triggers that expand to longer text.');
-    // snippet_mode note — the actual current word, changed on the Cleanup page
-    const modeWord = store.get().snippet_mode === 'prefix' ? 'first word' : 'whole phrase';
-    const modeNote = document.createElement('p');
-    modeNote.className = 'snippets-mode muted';
-    modeNote.textContent = `Expansion mode: ${modeWord} — set in Cleanup.`;
-    sec.append(modeNote);
+    /* ---- expansion mode — the engine's two real modes (W5-R4-F1) ------
+     *
+     *  The value is read as a plain STRING on purpose: the store's literal
+     *  union may not list 'contains' until the schema enum fix lands, and
+     *  an unknown persisted value (a legacy 'prefix' from an older GUI
+     *  build) must reach this page to be migrated, not crash it. The engine
+     *  already treats every unknown mode as whole-phrase expansion, so an
+     *  unknown value displays as Whole words — the honest effective
+     *  behavior — plus the one-time migration note, and the default is
+     *  written back so the stored lie is replaced. */
+    const persistedMode = store.get().snippet_mode;
+    const modeKnown = persistedMode === 'whole' || persistedMode === 'contains';
+    const shownMode = modeKnown ? persistedMode : 'whole';
+    const commitMode = (v) => {
+        if (v !== 'whole' && v !== 'contains')
+            return; // engine-valid values only
+        // The guard above checked membership against the engine's two modes;
+        // the downcast bridges the page-level string to the store's (narrower)
+        // literal union, which may or may not list 'contains' yet.
+        void store.save({ snippet_mode: v })
+            .then(() => syncModeSelect(store.get().snippet_mode))
+            .catch(() => syncModeSelect(store.get().snippet_mode));
+    };
+    let modeSelectEl = c.select(shownMode, MODE_OPTIONS, commitMode);
+    /** Re-point the mode select at what actually persisted after a save
+     *  settles: if the host dropped the picked value (the schema enum does
+     *  not list it yet) or rolled the save back, the control must not keep
+     *  showing an unpersisted mode. */
+    function syncModeSelect(persisted) {
+        const shown = persisted === 'whole' || persisted === 'contains' ? persisted : 'whole';
+        if (modeSelectEl.dataset.value === shown)
+            return;
+        const next = c.select(shown, MODE_OPTIONS, commitMode);
+        modeSelectEl.replaceWith(next);
+        modeSelectEl = next;
+        initAll(sec); // fresh trigger: re-attach origin-menu + magnets
+    }
+    sec.append(c.row('Expansion mode', modeSelectEl, 'Whole words — only the full spoken phrase expands; Contains — the trigger is replaced wherever it is spoken'));
+    if (!modeKnown) {
+        // One-time inline migration note, near the control: the engine has
+        // been treating the unsupported value as whole-phrase expansion all
+        // along; say so and persist the honest default.
+        const migrateNote = document.createElement('p');
+        migrateNote.className = 'snippets-mode muted';
+        migrateNote.textContent = 'An older build saved an unsupported value; reset to Whole words.';
+        sec.append(migrateNote);
+        // 'whole' is a member of every version of the union — no cast needed.
+        void store.save({ snippet_mode: 'whole' })
+            .catch((err) => {
+            console.error('lwf: snippet_mode migration failed', err);
+            // nothing to undo: the next render re-detects the unknown value
+            // and shows the note again until the migration settles
+        });
+    }
     /* ---- toolbar: search · count · add ---------------------------------- */
     const toolbar = document.createElement('div');
     toolbar.className = 'snippets-toolbar';
@@ -167,10 +229,15 @@ function render(root) {
             placeholder: 'addr',
             width: '100%',
         });
-        const expandsArea = document.createElement('textarea');
-        expandsArea.className = 'snippets-area';
-        expandsArea.id = 'snippets-add-expands';
-        expandsArea.placeholder = '42 Sample Street, Demo City';
+        // W5-R5-F4a: the library textarea (not a bare island) — components.css
+        // .textarea carries the border token (--c-border, the ≥3:1 control
+        // boundary), radius, focus ring, 96px floor and vertical resize;
+        // c.textarea wires the id/label + change-commit contract.
+        const expandsArea = c.textarea('', () => undefined, {
+            id: 'snippets-add-expands',
+            placeholder: '42 Sample Street, Demo City',
+            width: '100%',
+        });
         const errHost = document.createElement('div');
         errHost.className = 'snippets-dialog__err';
         errHost.setAttribute('aria-live', 'polite');

@@ -63,7 +63,7 @@ function render(root: HTMLElement): void {
     c.row(
       'Local history',
       c.toggle(s.history_enabled, (v) => {
-        void store.save({ history_enabled: v });
+        return store.save({ history_enabled: v });
       }),
       'Keep a local history of transcripts',
     ),

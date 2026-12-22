@@ -6,7 +6,10 @@
  *  - An expandable row is
  *      <tr data-expand data-expand-group="table"> …cells… last cell holds
  *        <button class="tbl__disclose" aria-expanded="false"
- *                aria-controls="<detail-id>" aria-label="Toggle row details">
+ *                aria-controls="<detail-id>"
+ *                aria-label="Details for <first-cell text, clipped>" (or the
+ *                generic "Toggle row details" when no first-cell label
+ *                exists — see detailAriaLabel)>
  *          <span class="row__chevron">…chevron svg…</span>
  *        </button> </tr>
  *    The tr KEEPS native row semantics (A2): NO role=button, NO tabindex,
@@ -37,6 +40,23 @@ import { watchExpandState } from './controls.js';
 /** Detail ids for the disclose buttons' aria-controls — unique across
  *  re-renders (table.ts builds fresh DOM every paint). */
 let tableSeq = 0;
+/** W5-R6-F5: the disclose button's accessible name is row-specific — the
+ *  first cell's text, clipped — so eight rows are not all announced as the
+ *  same "Toggle row details". aria only: the visible chevron never
+ *  changes. Falls back to the generic label when no usable first-cell text
+ *  exists (empty cells, no columns). */
+const DETAIL_LABEL_MAX = 40;
+function detailAriaLabel(columns, data) {
+    const firstKey = columns[0]?.key;
+    const raw = firstKey === undefined ? '' : (data.cells[firstKey] ?? '');
+    const label = raw.trim();
+    if (label === '')
+        return 'Toggle row details';
+    const clipped = label.length > DETAIL_LABEL_MAX
+        ? `${label.slice(0, DETAIL_LABEL_MAX)}…`
+        : label;
+    return `Details for ${clipped}`;
+}
 export function table(columns, rows) {
     const root = document.createElement('table');
     root.className = 'tbl';
@@ -112,7 +132,7 @@ export function table(columns, rows) {
             disclose.className = 'tbl__disclose';
             disclose.setAttribute('aria-expanded', 'false');
             disclose.setAttribute('aria-controls', detailId);
-            disclose.setAttribute('aria-label', 'Toggle row details');
+            disclose.setAttribute('aria-label', detailAriaLabel(columns, data));
             const chevron = document.createElement('span');
             chevron.className = 'row__chevron';
             chevron.setAttribute('aria-hidden', 'true');

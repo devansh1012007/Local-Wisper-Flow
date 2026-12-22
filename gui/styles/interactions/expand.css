@@ -1,8 +1,9 @@
 /* expand.css — interaction 5: expand THE SAME ELEMENT (CONVENTIONS.md).
    The [data-expand] row keeps its identity; only its inner .row__detail box
-   grows. Height runs in JS (measured pixel tween in expand.ts); CSS owns
-   the fade and the chevron rotate — both 240ms/--ease-out, the same curve
-   the JS twin implements, so all three channels stay in lockstep. */
+   grows. Height runs in JS (measured pixel tween in expand.ts); this file
+   owns the detail fade — and the chevron rotate + its transition live in
+   components.css (W5-R5-F3 single owner) — all 240ms/--ease-out, the same
+   curve the JS twin implements, so every channel stays in lockstep. */
 
 /* The whole row header toggles; expand.ts filters out clicks that belong
    to .row__detail or to interactive header children. */
@@ -42,18 +43,14 @@
     visibility 0s;
 }
 
-/* Chevron rotates 0→180deg over the same duration/curve as the JS height
-   tween. Scoped to the row's own header area (direct child, or anything
-   under a direct child that is NOT the detail) — a nested expandable
-   row's chevron must rotate only with its own row. */
-.row__chevron {
-  transition: transform var(--dur-3) var(--ease-out);
-}
-
-[data-expand].is-expanded > .row__chevron,
-[data-expand].is-expanded > :not(.row__detail) .row__chevron {
-  transform: rotate(180deg);
-}
+/* Chevron rotate + transition: OWNED BY components.css (W5-R5-F3). This
+   file's old 0→180deg rules were dead — components.css's
+   `[aria-expanded='true']` selectors are higher specificity and always won
+   (the rendered rotation was 90deg there) — and its transform-only
+   `.row__chevron` transition clobbered components.css's color channel,
+   snapping the hover accent flip. Deleted; the endpoint is now the single
+   180deg truth in components.css, and the chevron transition there lists
+   BOTH transform (240ms lockstep with the JS height tween) and color. */
 
 /* Reduced motion: instant states. The global block in base.css kills the
    transition DURATIONS but not the 240ms visibility delay above — it must

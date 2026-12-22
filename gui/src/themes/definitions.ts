@@ -15,8 +15,12 @@
  *     brighter than the white surface)
  *   - hairline: subtle rule color near the surface step
  *   - accentHover: one lightness step along the accent hue (direction chosen
- *     so the >= 3:1 pairs still pass)
- *   - accentSoft: the accent at 12% alpha (selection wash, chips)
+ *     so the >= 3:1 pairs AND onAccent >= 4.5:1 on the hover fill pass — on
+ *     dark-ink themes that means LIGHTER, W6-D2: the 5 originally darker
+ *     hovers failed the newly gated onAccent/accentHover pair)
+ *   - accentSoft: the accent at 12% alpha (selection wash, chips; thinned
+ *     to 7-8% on the three themes where the ghost-hover >= 3:1 pair needed
+ *     it, W6-D2)
  *   - border: muted blended toward the binding page level until the worst of
  *     border/bg, border/surface lands ~3.25-3.5:1 (perceived control boundary)
  *   - onErr: theme ink on dark themes / white on light themes against errFill;
@@ -68,8 +72,11 @@ export const THEMES: ThemeDefinition[] = [
     fontDisplay: 'Georgia, "DejaVu Serif", "Times New Roman", serif',
     origin:
       'theme-factory: accent darkened from given #e76f51 to #d96042 (3:1 on bg + ' +
-      '4.5:1 onAccent) and hover deepened to #c85539; bg derived from the warm-sand ' +
-      'family (#e9c46a); warn derived from the sand family, muted from the ink family',
+      '4.5:1 onAccent); hover first deepened to #c85539, then re-lightened to ' +
+      '#ce684f (W6-D2) so the on-accent ink clears 4.5:1 on the hover fill; ' +
+      'accentSoft thinned from 12% to 7% (W6-D2) so accent text on the wash ' +
+      'clears 3:1 (ghost hover); bg derived from the warm-sand family (#e9c46a); ' +
+      'warn derived from the sand family, muted from the ink family',
     tokens: {
       bg: '#faf3e7',
       surface: '#ffffff',
@@ -79,8 +86,8 @@ export const THEMES: ThemeDefinition[] = [
       text: '#264653',
       muted: '#5c6b74',
       accent: '#d96042',
-      accentHover: '#c85539',
-      accentSoft: 'rgba(217, 96, 66, 0.12)',
+      accentHover: '#ce684f',
+      accentSoft: 'rgba(217, 96, 66, 0.07)',
       onAccent: '#1c130d',
       ok: '#2e6b3f',
       warn: '#8a5d10',
@@ -187,7 +194,10 @@ export const THEMES: ThemeDefinition[] = [
     blurb: 'Cool crisp winter — glacial blue on fresh snow.',
     origin:
       'theme-factory: muted darkened from given #6b7c8c to #5a6b7b (4.5:1 on bg); ' +
-      'accent #3f8fc4 kept exact; onAccent derived dark (white fails 4.5:1 on it)',
+      'accent #3f8fc4 kept exact; onAccent derived dark (white fails 4.5:1 on it); ' +
+      'hover lightened #3581b5 -> #4291c8 (W6-D2) so the on-accent ink clears ' +
+      '4.5:1 on the hover fill; accentSoft thinned from 12% to 7% (W6-D2) so ' +
+      'accent text on the wash clears 3:1 (ghost hover)',
     tokens: {
       bg: '#f3f8fc',
       surface: '#ffffff',
@@ -197,8 +207,8 @@ export const THEMES: ThemeDefinition[] = [
       text: '#22303e',
       muted: '#5a6b7b',
       accent: '#3f8fc4',
-      accentHover: '#3581b5',
-      accentSoft: 'rgba(63, 143, 196, 0.12)',
+      accentHover: '#4291c8',
+      accentSoft: 'rgba(63, 143, 196, 0.07)',
       onAccent: '#0e1c28',
       ok: '#2f6b45',
       warn: '#7a5500',
@@ -216,7 +226,10 @@ export const THEMES: ThemeDefinition[] = [
     blurb: 'Soft sophisticated dusty — rose clay over warm sand.',
     origin:
       'theme-factory: muted darkened from given #8c737a to #756066 (4.5:1 on bg); ' +
-      'accent #b76e79 kept exact; onAccent derived dark (white fails 4.5:1 on it)',
+      'accent #b76e79 kept exact; onAccent derived dark (white fails 4.5:1 on it); ' +
+      'hover lightened #a25c67 -> #b17680 (W6-D2) so the on-accent ink clears ' +
+      '4.5:1 on the hover fill; accentSoft thinned from 12% to 8% (W6-D2) so ' +
+      'accent text on the wash clears 3:1 (ghost hover)',
     tokens: {
       bg: '#f8efe9',
       surface: '#ffffff',
@@ -226,8 +239,8 @@ export const THEMES: ThemeDefinition[] = [
       text: '#4a3238',
       muted: '#756066',
       accent: '#b76e79',
-      accentHover: '#a25c67',
-      accentSoft: 'rgba(183, 110, 121, 0.12)',
+      accentHover: '#b17680',
+      accentSoft: 'rgba(183, 110, 121, 0.08)',
       onAccent: '#1f1116',
       ok: '#3d6b46',
       warn: '#7d5a12',
@@ -275,7 +288,9 @@ export const THEMES: ThemeDefinition[] = [
     blurb: 'Fresh organic — sunlit foliage on paper white.',
     origin:
       'theme-factory: muted darkened from given #7a9081 to #5d7364 (4.5:1 on bg); ' +
-      'accent #3e8e5a kept exact; onAccent derived dark (white fails 4.5:1 on it)',
+      'accent #3e8e5a kept exact; onAccent derived dark (white fails 4.5:1 on it); ' +
+      'hover lightened #327a4b -> #3e985d (W6-D2) so the on-accent ink clears ' +
+      '4.5:1 on the hover fill',
     tokens: {
       bg: '#f4f9f2',
       surface: '#ffffff',
@@ -285,7 +300,7 @@ export const THEMES: ThemeDefinition[] = [
       text: '#243529',
       muted: '#5d7364',
       accent: '#3e8e5a',
-      accentHover: '#327a4b',
+      accentHover: '#3e985d',
       accentSoft: 'rgba(62, 142, 90, 0.12)',
       onAccent: '#08140d',
       ok: '#2e6b3f',
@@ -458,7 +473,9 @@ export const THEMES: ThemeDefinition[] = [
     blurb: 'Soft rosy warmth — dusty rose on blush white.',
     origin:
       'original ten; muted darkened from #8a737a to #6f5b61 (4.5:1 on bg); accent ' +
-      '#c26a7a kept exact; onAccent derived dark (white fails 4.5:1 on it)',
+      '#c26a7a kept exact; onAccent derived dark (white fails 4.5:1 on it); ' +
+      'hover lightened #ab5565 -> #ba7380 (W6-D2) so the on-accent ink clears ' +
+      '4.5:1 on the hover fill',
     tokens: {
       bg: '#fbf4f3',
       surface: '#ffffff',
@@ -468,7 +485,7 @@ export const THEMES: ThemeDefinition[] = [
       text: '#443438',
       muted: '#6f5b61',
       accent: '#c26a7a',
-      accentHover: '#ab5565',
+      accentHover: '#ba7380',
       accentSoft: 'rgba(194, 106, 122, 0.12)',
       onAccent: '#2b1218',
       ok: '#33684a',

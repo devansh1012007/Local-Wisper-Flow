@@ -5,7 +5,7 @@
 import { store } from './settings/store.js';
 import { restoreTheme } from './themes/registry.js';
 import { renderShell, toast } from './shell.js';
-import { bindNav, startRouter } from './router.js';
+import { bindNav, onRouteChange, startRouter } from './router.js';
 import { registerAllPages } from './pages/index.js';
 void (async () => {
     // A11y chrome first (C2-A9 / C2-A11): the skip link must be the first
@@ -21,6 +21,9 @@ void (async () => {
         if (tabnav instanceof HTMLElement)
             bindNav(tabnav); // .is-active sync target
         registerAllPages(); // every page registered before the first route
+        // W5-R2-F1: every route's page title becomes the document's single h1
+        // (see promotePageHeading); registered before the first route fires.
+        onRouteChange(promotePageHeading);
         startRouter(); // hash routing + first render (initAll runs per render)
     }
     catch (err) {
@@ -71,7 +74,10 @@ function showBootError(err) {
         return;
     }
     root.replaceChildren();
-    const title = document.createElement('h2');
+    const title = document.createElement('h1');
+    // base.css pins .boot-title to the h2 size — the tag changes for the
+    // document outline (W5-R2-F1), the typography must not.
+    title.className = 'boot-title';
     title.textContent = 'The interface failed to start';
     const lead = document.createElement('p');
     lead.className = 'muted';
@@ -81,4 +87,24 @@ function showBootError(err) {
     pre.className = 'boot-error';
     pre.textContent = message;
     root.append(title, lead, pre);
+}
+/** W5-R2-F1: one <h1> per page. Pages build their leading title as an
+ *  <h2 class="section__title"> (c.section in components/badge.ts — the
+ *  library's tag choice is not this file's to change), so the shell
+ *  promotes it here after every route render: the page's first section
+ *  title (the first element matching the review's "page title" probe on
+ *  all 12 routes) is swapped for an <h1> carrying the SAME class and text,
+ *  so typography is unchanged — components.css pins h1.section__title to
+ *  the h2 size. Idempotent: a promoted page re-runs this as a no-op. */
+function promotePageHeading() {
+    const root = document.querySelector('#page-root');
+    if (root === null)
+        return;
+    const h2 = root.querySelector('h2.section__title');
+    if (!(h2 instanceof HTMLElement))
+        return; // promoted already / no title
+    const h1 = document.createElement('h1');
+    h1.className = h2.className;
+    h1.textContent = h2.textContent;
+    h2.replaceWith(h1);
 }

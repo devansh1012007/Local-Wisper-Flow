@@ -81,7 +81,7 @@ function render(root: HTMLElement): void {
       if (entries === null) return;
       entries = entries.filter((x) => x.id !== e.id);
       renderList(); // in place; the expanded row disappears with its entry
-    }, { variant: 'quiet' }));
+    }, { variant: 'quiet', icon: 'trash' }));
     box.append(actions);
     return box;
   };
@@ -314,6 +314,24 @@ function render(root: HTMLElement): void {
   // visits render the session copy synchronously.
   sec.append(toolbar, list, dialogHost);
   root.append(sec);
+
+  /* ---- Matching (W5-R4-F8b): dictionary_fuzzy, wired like every other
+   *  control. Engine truth (PersonalDictionary::Enforce): spoken→written
+   *  pairs always match exactly (whole-word, case-insensitive); fuzzy adds
+   *  near-matches for bare dictionary words — a single typo in a word of
+   *  six or more letters still rewrites to the dictionary spelling. */
+  const matching = c.section(
+    'Matching',
+    'How strictly spoken phrases must match a dictionary entry.');
+  matching.append(
+    c.row('Fuzzy matching',
+      c.toggle(store.get().dictionary_fuzzy, (v) => {
+        return store.save({ dictionary_fuzzy: v });
+      }),
+      'Allow near-matches when recognizing dictionary words \u2014 one typo in a word of six or more letters still rewrites to the dictionary spelling'),
+  );
+  root.append(matching);
+
   if (entries === null) {
     list.setAttribute('data-skeleton-template', 'table');
     skeletonHandoff(list, (): Promise<void> =>

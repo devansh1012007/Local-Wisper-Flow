@@ -8,9 +8,11 @@
  *  - API keys are never part of this page — they come from the environment
  *    (README "Cloud speech-to-text", docs/STT_CLOUD.md).
  *
- *  The Remote engine section at the end mirrors the streaming gating on the
- *  Speech page: the endpoint row is rebuilt disabled whenever use_remote is
- *  off (input[disabled] + aria-disabled + .is-disabled dim).
+ *  W5-R4-F2: there is no Remote engine section. use_remote/remote_endpoint
+ *  are schema keys the engine never consumes (GrpcInferenceProvider has no
+ *  callers; ConfigManager::UseRemote() is unused), so editable controls here
+ *  would promise routing that cannot happen — one static reserved note
+ *  replaces them, mirroring the TUI's R17-3 "reserved, not wired" stance.
  */
 import { registerPage } from '../router.js';
 import { c } from '../components/index.js';
@@ -143,50 +145,27 @@ function render(root) {
     /* ================== Request shape (cloud providers only) ============ */
     const shape = reveal(c.section('Request shape', 'Per-request knobs for the hosted provider.'));
     shape.append(c.row('Language hint', c.input(s.stt_language, (v) => {
-        void store.save({ stt_language: v });
+        return store.save({ stt_language: v });
     }, { mono: true, placeholder: 'en,hi' }), 'ISO code or comma list — see the cloud STT guide in the repository docs for per-provider mapping'), c.row('Request timeout', c.slider(s.stt_timeout_ms, 2000, 30000, 500, (v) => {
-        void store.save({ stt_timeout_ms: v });
+        return store.save({ stt_timeout_ms: v });
     }, { unit: 'ms' }), 'Per-request timeout; failures fall back to local Whisper'), c.row('Clip budget', c.slider(s.stt_max_clips, 10, 80, 5, (v) => {
-        void store.save({ stt_max_clips: v });
+        return store.save({ stt_max_clips: v });
     }), 'Cloud request budget per dictation (30 s clips; Muse uses one request up to 10 min)'));
     /* ================== Failure behavior (informational) ================ */
     const failure = reveal(c.section('Failure behavior', 'How cloud requests fail, and what to check before trusting one.'));
     failure.append(c.row('On failure', c.statusBadge('ok', 'Falls back'), 'That utterance falls back to local Whisper'), c.row('Mid-utterance', c.statusBadge('idle', 'Never'), 'Local is never upgraded to cloud mid-utterance'), c.row('First live check', c.statusBadge('warn', 'Manual'), 'Do it on a machine with a real key before trusting a cloud path — see the cloud STT guide in the repository docs'));
     sec.append(providerRow, muted, consentRow);
     /* ================== Remote engine (gRPC) ============================= */
-    /* Same live gating as the streaming rows on the Speech page (speech.ts):
-     * the endpoint row is a group REBUILT with options.disabled whenever
-     * use_remote settles, so the input carries native disabled semantics
-     * (input[disabled] + aria-disabled) and .is-disabled dims label + helper.
-     * Values are re-read from the store so the row always mirrors the
-     * persisted state. */
-    const remote = reveal(c.section('Remote engine', 'Run the engine on another machine instead of this one.'));
-    const buildEndpointRow = (disabled) => {
-        const st = store.get();
-        const group = document.createElement('div');
-        group.className = 'cloud-remote';
-        if (disabled)
-            group.classList.add('is-disabled');
-        group.append(c.row('Endpoint', c.input(st.remote_endpoint, (v) => {
-            void store.save({ remote_endpoint: v });
-        }, { mono: true, disabled, placeholder: 'localhost:50051' }), 'gRPC target when remote is on'));
-        return group;
-    };
-    let endpointRow = buildEndpointRow(!s.use_remote);
-    const syncEndpointRow = (remoteOn) => {
-        const next = buildEndpointRow(!remoteOn);
-        endpointRow.replaceWith(next);
-        endpointRow = next;
-        // Re-attach the micro-interactions on the fresh row: the router runs
-        // initAll once per route render, not after mid-page re-renders.
-        initAll(remote);
-    };
-    remote.append(c.row('Use remote engine', c.toggle(s.use_remote, (v) => {
-        void store.save({ use_remote: v })
-            .then((merged) => syncEndpointRow(merged.use_remote))
-            .catch(() => syncEndpointRow(store.get().use_remote));
-    }), 'Route STT and cleanup to the gRPC endpoint instead of local'), endpointRow);
-    page.append(sec, shape, failure, remote);
+    /* W5-R4-F2: use_remote/remote_endpoint keep their schema entries
+     * (settings defaults/types carry them for the future wiring) but get NO
+     * controls — the engine never instantiates the remote gRPC provider, so
+     * the honest page says so in one muted line (TUI precedent: R17-3,
+     * src/ui/tui/SettingsMenuModel.cpp hides both keys as reserved). */
+    const reserved = document.createElement('p');
+    reserved.className = 'cloud-muted';
+    reserved.textContent =
+        'Remote inference engine is reserved for a future build \u2014 not configurable yet.';
+    page.append(sec, shape, failure, reserved);
     sync(s); // initial visibility pass
     root.append(page);
 }

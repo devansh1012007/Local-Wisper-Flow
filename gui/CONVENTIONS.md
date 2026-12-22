@@ -18,7 +18,11 @@ is NOT touched by this effort.
 3. **Contrast is law** (carried over from `docs/design/DESIGN.md` AC-G1):
    text pairs >= 4.5:1; meaningful non-text (accent, focus ring, status
    colors, err fill) >= 3:1 against their actual background. `npm run
-   themes:check` enforces it in CI and fails the build on violation.
+   themes:check` enforces it in CI and fails the build on violation — the
+   validator gates 24 pairs per theme (`src/themes/validate.ts`, including
+   `onAccent` on `accentHover` and the ghost-hover accent-on-accentSoft
+   pair); `::selection` and `surfaceAlt` are documented exemptions
+   (washes that never carry state alone).
 4. **Reduced motion is law.** Every animation lives in a `@media
    (prefers-reduced-motion: no-preference)` guard or is disabled by the
    global reduce block in `styles/base.css`. Interaction code checks
@@ -58,14 +62,24 @@ gui/
     themes-gallery.ts   entry: gallery bootstrap (owner: gallery agent)
     router.ts           hash router (owner: shell agent)
     shell.ts            top strip, status word, page chrome (owner: shell agent)
-    themes/{types,definitions,registry,validate,switcher}.ts
-    interactions/{motion,magnetic,tab-pill,skeleton,origin-menu,expand,
-                  crossfade-icon,rubber-band,reveal-mask,stage-focus,index}.ts
-    components/{types,icons,index,button,controls,table,badge}.ts
-    settings/{types,defaults,events,host-mock,host-webview,store}.ts
+    themes/       types · definitions (20) · registry · validate (the
+                  24-pair contrast gate) · switcher
+    interactions/ motion · magnetic · tab-pill · skeleton · origin-menu ·
+                  expand (Escape collapses + focus returns to the toggle) ·
+                  crossfade-icon · rubber-band · reveal-mask ·
+                  stage-focus · index (initAll)
+    components/  types (frozen API) · icons (24 SVG) · button · controls ·
+                  table · badge · index (export const c)
+    settings/    types (HostBridge + protocol) · defaults · host-mock ·
+                  host-webview · store · events
     pages/*.ts          one module per page + shared.ts (cross-page
                         helpers — pages never import each other),
-                        registered in pages/index.ts
+                        registered in pages/index.ts. Settings key
+                        coverage: speech 21 (incl. mic_device +
+                        quiet_speech_boost) · cloud 5 (remote-engine keys
+                        reserved) · cleanup 7 · history retention 3 ·
+                        dictionary 1 (dictionary_fuzzy) · privacy 2 ·
+                        home exposes dictation_enabled
     check-themes.ts     CI entry: validates every theme, exits 1 on violation
 ```
 
@@ -79,7 +93,13 @@ gui/
 - Table-expand markup contract: an expandable TABLE row carries a real
   disclosure button (`.tbl__disclose`) in its last cell; `aria-expanded`
   lives on that button (expand.ts manages it) — the `tr` keeps its
-  native row semantics. Ledger rows keep the row-as-button pattern.
+  native row semantics. Ledger rows keep the row-as-button pattern. On
+  either surface, **Escape collapses an expanded row and returns focus
+  to the toggle** (the disclose button, or the row itself on ledger
+  rows) — expand.ts owns the handler.
+- Headings: every app route renders exactly ONE `h1` — its page title
+  element. Section and dialog headings below it stay `h2`/`h3`. (The
+  standalone gallery page, themes.html, keeps its own `h1`.)
 - CSS custom properties: colors are `--c-*` (theme-owned, only overridden by
   a theme), everything else is `--*` (app-owned). Components never hardcode
   hex values.
@@ -88,6 +108,26 @@ gui/
 - Class naming: BEM (`block__element--modifier`); state classes are
   `is-*` (`is-active`, `is-revealed`, `is-open`); JS hooks are `js-*` only
   for query targets that are not data attributes.
+
+## CSS ownership
+
+- `tokens.css` owns every non-color token; theme colors are the `--c-*`
+  set (rule 2) — components never hardcode hex values.
+- `components.css` owns shared component styles, including the shared
+  list-toolbar scaffold (`.toolbar` / `.toolbar__actions` /
+  `.toolbar__count`, the no-match line); page CSS keeps only its deltas
+  (margins, placement, per-page tables).
+- Tab-pill split: `pages/home.css` owns the pill's vertical placement in
+  the topbar (top: 50% + the centering translateY + height);
+  `interactions/tab-pill.css` owns the base measure width, the glide
+  transform and the transition list — which carries BOTH channels
+  (transform + the opacity reveal fade). One placement owner, one motion
+  owner — no equal-specificity ties between them.
+- `base.css` owns the global `:focus-visible` ring, the reduced-motion
+  flatten and the `forced-colors` fallback block (Windows High
+  Contrast). Component-level focus-ring radius refinements extend —
+  never replace — the global ring (tabs, disclose buttons, the theme
+  trigger and the brand included).
 
 ## The nine micro-interactions (the UX brief)
 

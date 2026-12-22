@@ -108,7 +108,7 @@ function render(root) {
                 return;
             entries = entries.filter((x) => x.id !== e.id);
             renderList(); // in place; the expanded row disappears with its entry
-        }, { variant: 'quiet' }));
+        }, { variant: 'quiet', icon: 'trash' }));
         box.append(actions);
         return box;
     };
@@ -244,6 +244,21 @@ function render(root) {
     // visits render the session copy synchronously.
     sec.append(toolbar, list, dialogHost);
     root.append(sec);
+    /* ---- Retention (W5-R4-F7): the engine's history-retention keys, wired
+     *  like every other control. Ranges mirror the engine clamps exactly
+     *  (SettingsStore.cpp): history_max_entries 10..100000 (default 1000),
+     *  history_max_age_days 1..3650 (default 90). Compaction (HistoryStore)
+     *  drops entries older than the age first, then keeps the newest N. */
+    const s = store.get();
+    const retention = c.section('Retention', 'How many dictations the local history file keeps, and for how long.');
+    retention.append(c.row('Keep raw transcripts in history', c.toggle(s.keep_raw_in_history, (v) => {
+        return store.save({ keep_raw_in_history: v });
+    }), 'Also store the uncorrected transcript (what was heard before cleanup) with each entry'), c.row('History entries kept', c.slider(s.history_max_entries, 10, 100000, 10, (v) => {
+        return store.save({ history_max_entries: v });
+    }, { format: (v) => v.toLocaleString() }), 'Oldest entries beyond this many are removed'), c.row('Days to keep history', c.slider(s.history_max_age_days, 1, 3650, 1, (v) => {
+        return store.save({ history_max_age_days: v });
+    }), 'Entries older than this many days are removed'));
+    root.append(retention);
     if (entries === null) {
         list.setAttribute('data-skeleton-template', 'table');
         skeletonHandoff(list, () => store.host.getHistory(50).then((loaded) => {

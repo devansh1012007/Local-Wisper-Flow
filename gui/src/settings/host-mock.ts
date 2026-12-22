@@ -17,7 +17,10 @@ import type {
 } from './types.js';
 import { DEFAULT_SETTINGS, coerceSettings, validEntries } from './defaults.js';
 
-const SETTINGS_KEY = 'lwf-gui-settings';
+/** The localStorage key the mock persists settings under. Exported for
+ *  store.ts's cross-tab `storage` listener (W5-R7-F5), which must filter on
+ *  exactly this key — the single definition keeps the two from drifting. */
+export const SETTINGS_KEY = 'lwf-gui-settings';
 const ONBOARDED_KEY = 'lwf-gui-onboarded';
 
 interface KV {

@@ -39,4 +39,5 @@ export type {
   TableColumn,
   TableRowData,
   Components,
+  CommitHandler,
 } from './types.js';

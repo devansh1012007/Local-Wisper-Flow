@@ -11,10 +11,9 @@
 import { registerPage } from '../router.js';
 import { c } from '../components/index.js';
 import { store } from '../settings/store.js';
-const SNIPPET_MODES = [
-    { value: 'whole', label: 'Whole' },
-    { value: 'prefix', label: 'Prefix' },
-];
+// NOTE: snippet mode is edited on the Snippets page ("Expansion mode"),
+// with the engine's two real modes (whole | contains). An older build
+// edited it here with a 'prefix' option the engine never had — W5-R4-F1.
 /** A quiet group label between ledger rows (styled in pages/cleanup.css). */
 function group(title) {
     const h = document.createElement('h3');
@@ -83,24 +82,20 @@ function render(root) {
         });
     }, { disabled: !hasModel });
     const minWords = c.slider(s.cleanup_min_words, 1, 20, 1, (v) => {
-        void store.save({ cleanup_min_words: v });
+        return store.save({ cleanup_min_words: v });
     }, { disabled: !hasModel || !s.cleanup_enabled });
     const timeout = c.slider(s.cleanup_timeout_ms, 500, 10000, 250, (v) => {
-        void store.save({ cleanup_timeout_ms: v });
+        return store.save({ cleanup_timeout_ms: v });
     }, { unit: 'ms', disabled: !hasModel || !s.cleanup_enabled });
     sec.append(c.row('Enable cleanup', enableToggle, 'LLM cleanup of dictated text'), c.row('Minimum words', minWords, 'Skip cleanup below this word count'), c.row('Timeout', timeout, 'Give up on cleanup after this long'), 
     // a pipeline rule, not an LLM one — it stays enabled without a model
     c.row('Aggressive commands', c.toggle(s.spoken_commands_aggressive, (v) => {
-        void store.save({ spoken_commands_aggressive: v });
+        return store.save({ spoken_commands_aggressive: v });
     }), 'Rewrite commands inside sentences'));
     // ---- Snippets and commands -------------------------------------------
     sec.append(group('Snippets and commands'));
-    sec.append(c.row('Snippet mode', c.select(s.snippet_mode, SNIPPET_MODES, (v) => {
-        const match = SNIPPET_MODES.find((m) => m.value === v);
-        if (match)
-            void store.save({ snippet_mode: match.value });
-    }), 'whole replaces the full spoken phrase; prefix expands after the first word'), c.row('Command timeout', c.slider(s.command_timeout_ms, 1000, 20000, 500, (v) => {
-        void store.save({ command_timeout_ms: v });
+    sec.append(c.row('Command timeout', c.slider(s.command_timeout_ms, 1000, 20000, 500, (v) => {
+        return store.save({ command_timeout_ms: v });
     }, { unit: 'ms' }), 'Budget for command-mode LLM edits'));
     root.append(sec);
     /** Re-sync the model gate from a settled state — badge swap in place,

@@ -1,7 +1,8 @@
 /* cloud.css — Cloud page (owner: pages agent W2-B3). See CONVENTIONS.md.
    Ledger rows and sections come from components.css; this file carries the
    page-specific bits: the provider cluster (select + consent badge), the
-   local-active muted line and the informational failure rows. */
+   muted lines (local-active note + the W5-R4-F2 reserved-engine note) and
+   the informational failure rows. */
 
 /* Section rhythm — the first section starts flush with the page padding;
    the shared .section hairline + margin-block carries the rest. */
@@ -17,8 +18,9 @@
   gap: var(--space-3);
 }
 
-/* "Local Whisper is active" line under the provider row — quiet, muted,
-   no accent; carries no state on its own. */
+/* Muted lines — the "Local Whisper is active" note under the provider row
+   and the reserved-remote-engine note at the page foot: quiet, muted, no
+   accent; neither carries state on its own. */
 .cloud-muted {
   margin: var(--space-1) 0 0;
   font-size: var(--text-sm);
@@ -29,14 +31,4 @@
    capped measure — the README semantics they mirror are long on purpose. */
 .cloud-page .row__helper {
   max-width: 56ch;
-}
-
-/* Remote-engine endpoint row — live-gated by the use_remote toggle (see
-   cloud.ts): the row is REBUILT with options.disabled on the input, so it
-   carries the real disabled semantics (input[disabled] + aria-disabled from
-   c.input); .is-disabled dims the whole group — label and helper included —
-   and stops pointer input. Mirrors .speech-timing.is-disabled. */
-.cloud-remote.is-disabled {
-  opacity: 0.5;
-  pointer-events: none;
 }

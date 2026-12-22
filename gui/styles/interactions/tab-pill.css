@@ -9,11 +9,17 @@
 }
 
 /* Quiet full pill behind the active label. Starts hidden (opacity 0) so it
-   is never visible at x=0 before the first placement lands. */
+   is never visible at x=0 before the first placement lands.
+   Geometry split (W5-R5-F1): the vertical placement — top: 50% /
+   translateY(-50%) / height — is owned by pages/home.css, which wins this
+   file at equal specificity via the pages.css link order (the pill's dead
+   top/bottom twins were deleted here for that reason). What stays is what
+   home.css does NOT own: the base measure width — tab-pill.ts reads
+   offsetWidth as the scaleX base, and the shell/playground pills ship
+   WITHOUT an inline width (only ensurePill's own creations get one) —
+   plus the transform plumbing below. */
 .tab-pill {
   position: absolute;
-  top: var(--space-1);
-  bottom: var(--space-1);
   left: 0;
   width: 100px; /* base width — scaleX(tabWidth/100) sizes it to the tab */
   border-radius: var(--radius-pill);
@@ -34,13 +40,18 @@
 
 /* Placed at least once: reveal. The transition is scoped to .is-ready so the
    very first placement (set one rAF BEFORE the class lands) never animates
-   from x=0 — only subsequent moves glide. */
+   from x=0 — only subsequent moves glide. W5-R5-F2: this (0,2,0) rule beats
+   home.css's `.tab-pill { transition: opacity … }` while present, so the list
+   must own BOTH channels — transform (glide) AND opacity (the 180ms reveal
+   fade) — or the higher-specificity transform-only list kills the fade. */
 .tab-pill.is-ready {
   opacity: 1;
 }
 
 @media (prefers-reduced-motion: no-preference) {
   .tab-pill.is-ready {
-    transition: transform var(--dur-3) var(--ease-out);
+    transition:
+      transform var(--dur-3) var(--ease-out),
+      opacity var(--dur-2) var(--ease-out);
   }
 }

@@ -73,6 +73,13 @@
   /* =====================================================================
      THEME COLOR TOKENS — default: "slate-noir" (Graphite + lime signal).
      A theme overrides ONLY these, never layout/motion tokens.
+
+     Contrast law (src/themes/validate.ts enforces it in CI; that file's
+     header carries the full documented exemption list this note mirrors):
+     hairline, accentSoft and scrim are exempt fills — they never carry
+     state alone — and so are ::selection (text on the accentSoft wash,
+     a transient highlight) and surfaceAlt vs bg (a supplementary
+     hover/elevation state the cursor and labels carry).
      ===================================================================== */
   --c-bg: #101214;
   --c-surface: #17191c;
