@@ -34,8 +34,10 @@ concurrency:
   group: gui-${{ github.ref }}
   cancel-in-progress: true
 
-# A hung npm/tsc run must not burn the 360-min GitHub default.
-timeout-minutes: 10
+# NOTE: timeout-minutes is a JOB-level key in GitHub's schema — a top-level
+# copy makes Actions reject the whole file at startup (zero jobs, instant
+# failure). The job below carries the timeout (8 min; well under the
+# 360-min runner default).
 
 jobs:
   web-gui:
