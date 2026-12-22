@@ -68,3 +68,26 @@ tails (C3-F10..F15, C2-A13).
    responsive topbar with no overflow (C5-2/C5-6), skip link + roving
    tabindex walk the topbar (A9/A10), save failure announces (A11), the
    speech page shows 19 keys + cloud 7 (C7-1..3), zero console errors.
+
+## Lead integration addendum (post-wave, same day)
+
+- Removed the stale `.btn--danger` rule from `gui/styles/pages/history.css`
+  (the library rule with `--c-on-err` now owns it; the old page rule would
+  have won by cascade order).
+- 360px polish beyond D6: list-page toolbars wrap
+  (`__actions { flex-wrap: wrap }` + `input { max-width: 100% }` in
+  history.css/dictionary.css) and `.page-root` gutters tighten below
+  620px (base.css media query) — every page measures 0px horizontal
+  overflow at 360px (verified: home/speech/history/dictionary).
+- CI: `.github/workflows/gui.yml` initially shipped with a top-level
+  `timeout-minutes` — not a valid workflow-level key; Actions rejected
+  the file at startup (zero jobs, instant red, runs 51001173503 /
+  51029027096). Removed the root key (job keeps its 8-minute timeout);
+  first green run 51029428216 (23s). Root cause + rule documented as a
+  NOTE in the workflow file.
+- Final full-app smoke: 12 routes walked, zero console/page errors;
+  `npm run verify` green (tsc strict + build + 20/20 themes on the
+  22-pair contrast gate).
+- PR #17 (linux/ubuntu-24.04 → main) opened for the whole web-GUI line;
+  persistence snapshot: download/local-wisperflow-webgui-20261222.tar.gz
+  (working-copy backup; GitHub is the system of record).
