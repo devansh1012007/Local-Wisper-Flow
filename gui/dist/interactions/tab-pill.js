@@ -1,7 +1,15 @@
 /** tab-pill.ts — micro-interaction #2 (CONVENTIONS.md): a single .tab-pill
  *  element glides under the active tab of every .tabnav strip. Geometry is
  *  transform-only (translateX + scaleX — never width/left). The shell owns
- *  aria-selected; this module only reflects .is-active geometry. */
+ *  aria-selected; this module only reflects .is-active geometry.
+ *
+ *  C4-1: the pill's stylesheet may carry its OWN base transform — home.css
+ *  centers the topbar pill with `top: 50%; transform: translateY(-50%)`. An
+ *  inline translateX/scaleX alone would clobber that Y and drop the pill
+ *  ~half its height (the strip then grows a scrollable overhang: scrollHeight
+ *  65 > 51). The base Y is therefore read from the computed matrix BEFORE
+ *  the first placement — once per strip — and re-emitted ahead of every
+ *  inline write. */
 import { motionOkay } from './motion.js';
 const STRIP_SELECTOR = '.tabnav';
 const PILL_SELECTOR = '.tab-pill';
@@ -10,6 +18,10 @@ const BASE_WIDTH = 100; // px — inline base width; scaleX = tabWidth / BASE_WI
 const RESIZE_DEBOUNCE_MS = 100;
 const wired = new WeakSet(); // strips that have pill + click listener
 const strips = new Set(); // live strips for the global listeners
+/** Base translateY per strip (px), captured once — strictly BEFORE the first
+ *  placement. After it the computed transform is OUR inline value, never the
+ *  stylesheet's, so it must not be re-read. */
+const baseY = new WeakMap();
 let globalsBound = false;
 let resizeTimer = 0;
 export function initTabPills(root) {
@@ -31,16 +43,17 @@ export function initTabPills(root) {
             nav.addEventListener('click', onStripClick);
         }
         strips.add(nav); // (re-)join the live registry; Set.add is idempotent
-        moveTabPill(nav); // re-placement on every init: route renders change geometry
+        placeTabPill(nav); // re-placement on every init: route renders change geometry
     }
     bindGlobals();
     // Ordering safety: the shell may init before the router paints the first
     // .is-active — one rAF re-check covers that (spec: "rAF once after init").
     requestAnimationFrame(recomputeAll);
 }
-/** Reflect the pill geometry of the active tab of one strip. Exported for
- *  this module's own listeners (index.ts is frozen — not re-exported there). */
-export function moveTabPill(tabnav) {
+/** Reflect the pill geometry of the active tab of one strip.
+ *  Module-internal (C3-F13: no external callers — index.ts does not
+ *  re-export it). */
+function placeTabPill(tabnav) {
     const pill = tabnav.querySelector(PILL_SELECTOR);
     if (!pill)
         return;
@@ -58,13 +71,17 @@ export function moveTabPill(tabnav) {
     // viewport space as the tab — self-correcting for strip borders, padding and
     // a horizontally scrolled strip. getBoundingClientRect() includes the
     // current translateX, so it is subtracted back out (scaleX never moves the
-    // left edge: transform-origin is left).
+    // left edge: transform-origin is left; the leading translateY below moves
+    // nothing horizontally either).
     const pillRect = pill.getBoundingClientRect();
     const x = tabRect.left - pillRect.left + readTranslateX(pill);
     // offsetWidth is the layout width (transforms do not affect it), so a
     // shell-created pill with a different base width still scales correctly.
     const base = pill.offsetWidth || BASE_WIDTH;
-    pill.style.transform = `translateX(${x.toFixed(2)}px) scaleX(${(tabRect.width / base).toFixed(4)})`;
+    const y = baseTranslateY(tabnav, pill);
+    // The leading translateY re-emits the stylesheet's vertical centering
+    // (C4-1). Translations stay AHEAD of scaleX so they are never scaled.
+    pill.style.transform = `translateY(${y.toFixed(2)}px) translateX(${x.toFixed(2)}px) scaleX(${(tabRect.width / base).toFixed(4)})`;
     if (pill.classList.contains(READY_CLASS))
         return;
     if (!motionOkay()) {
@@ -76,6 +93,31 @@ export function moveTabPill(tabnav) {
     requestAnimationFrame(() => {
         pill.classList.add(READY_CLASS);
     });
+}
+/** The pill's base translateY (px) as the stylesheet set it — home.css
+ *  centers with `translateY(-50%)`; tab-pill.css's own twin sets none (Y=0).
+ *  Read from the computed matrix (DOMMatrixReadOnly.m42) ONCE per strip,
+ *  strictly before the first inline placement; none / unparsable / identity
+ *  → 0. Early-return paths above never reach this, so a hidden strip is
+ *  never cached. */
+function baseTranslateY(nav, pill) {
+    const cached = baseY.get(nav);
+    if (cached !== undefined)
+        return cached;
+    let y = 0;
+    const t = getComputedStyle(pill).transform;
+    if (t && t !== 'none') {
+        try {
+            const m = new DOMMatrixReadOnly(t);
+            if (!m.isIdentity)
+                y = m.m42;
+        }
+        catch {
+            y = 0; // unparsable value — treat as no base transform
+        }
+    }
+    baseY.set(nav, y);
+    return y;
 }
 /** The pill is a single child of the strip; the shell may create it itself —
  *  never duplicate. */
@@ -98,7 +140,7 @@ function onStripClick(e) {
         return;
     // The tab's own click handler navigates; .is-active flips inside the
     // hashchange task (which runs before this timeout) — re-check one task later.
-    window.setTimeout(() => moveTabPill(nav), 0);
+    window.setTimeout(() => placeTabPill(nav), 0);
 }
 function bindGlobals() {
     if (globalsBound)
@@ -130,7 +172,7 @@ function readTranslateX(el) {
 function recomputeAll() {
     pruneDetached();
     for (const nav of strips)
-        moveTabPill(nav);
+        placeTabPill(nav);
 }
 function pruneDetached() {
     // strips is a strong Set: drop unmounted strips (route renders). `wired` is

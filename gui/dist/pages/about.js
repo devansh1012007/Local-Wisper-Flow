@@ -1,6 +1,7 @@
 /** About — version, engine, license, repository and the redesign note.
- *  Owner: W2-B4. All rows are read-only mirrors; the only action opens the
- *  theme gallery (themes.html), a real page navigation, not a route. */
+ *  Owner: W2-B4. All rows are read-only mirrors; the two actions open the
+ *  theme gallery (themes.html — a real page navigation, not a route) and the
+ *  interaction playground (a hash route, #/playground). */
 import { registerPage } from '../router.js';
 import { c } from '../components/index.js';
 const REPO_URL = 'https://github.com/devansh1012007/Local-Wisper-Flow';
@@ -50,10 +51,16 @@ function render(root) {
         'The GUI moved from Dear ImGui to a web front-end: HTML, CSS and TypeScript ' +
             'with zero runtime dependencies, 20 color-only themes and nine micro-interactions. ' +
             'The old Dear ImGui tree stays frozen pending the Windows revival (QUESTIONS #12). ' +
-            'The theme gallery shows every color scheme side by side.';
-    redesign.append(note, c.button('Theme gallery', () => {
+            'The theme gallery shows every color scheme side by side; the interaction ' +
+            'playground demos all nine micro-interactions.';
+    const actions = document.createElement('div');
+    actions.className = 'about-actions';
+    actions.append(c.button('Theme gallery', () => {
         window.location.href = 'themes.html';
+    }, { variant: 'ghost', icon: 'settings' }), c.button('Interaction playground', () => {
+        location.hash = '#/playground';
     }, { variant: 'ghost', icon: 'settings' }));
+    redesign.append(note, actions);
     root.append(redesign);
 }
 export function register() {

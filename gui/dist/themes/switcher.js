@@ -1,32 +1,41 @@
-/** Theme switcher — trigger[data-menu] + .menu sibling (the origin-menu
- *  markup contract), fully standalone: plain DOM, no components-library
- *  import. The panel uses the shared .menu / .menu__item / is-open /
- *  body.menu-open conventions so the origin-menu interaction and the shared
- *  menu styles attach transparently; everything the switcher needs to work
- *  on its own is injected as scoped .theme-switcher* styles.
+/** Theme switcher — trigger[data-menu] + .menu sibling (the origin-menu /
+ *  select-component markup contract), plain DOM, no components-library import.
+ *  The panel uses the shared .menu / .menu__item / is-open / body.menu-open
+ *  conventions so the origin-menu interaction and the shared menu styles
+ *  attach transparently; everything the switcher needs on its own is injected
+ *  as scoped .theme-switcher* styles.
  *
- *  Behavior:
- *   - trigger click toggles the panel (reconciled in a microtask so a
- *     separately attached origin-menu toggle cannot double-flip it)
- *   - panel opens from the pointer origin (--origin-x/--origin-y) and
- *     focuses the active theme item
- *   - selecting a theme applies it immediately (applyTheme persists to
- *     localStorage), updates the trigger label + is-active states, and
- *     closes the panel
- *   - Escape, outside pointer, arrow/Home/End keys work even when no menu
- *     module is attached
+ *  W4-D3 rewrite (arrow keys double-stepped): this module previously kept its
+ *  own document-level keydown listener plus standalone open/close focus logic
+ *  next to origin-menu's, so every arrow moved two items. All of that is gone
+ *  — origin-menu OWNS open/close, arrows/Home/End/Escape, typeahead, roving
+ *  focus, body.menu-open and the trigger's aria-expanded (it attaches because
+ *  the shell runs initAll() on the topbar right after mounting us; shell.ts).
+ *  This module owns only content and state: rendering the items, applying +
+ *  persisting the picked theme, and marking the active one (is-active + the
+ *  leading check glyph, like the select component — color never carries the
+ *  selected state alone).
+ *
+ *  Behavior (open/close mechanics are all origin-menu):
+ *   - trigger click / Enter / Space / ArrowDown opens; Escape, outside
+ *     pointer, Tab or a pick closes; arrows, Home/End and typeahead move
+ *   - selecting a theme applies it immediately: the registry persists to
+ *     localStorage and the settings store's gui_theme is mirrored
+ *     fire-and-forget; the trigger label + is-active states update
  */
+import { store } from '../settings/store.js';
 import { applyTheme, currentThemeId, getThemes } from './registry.js';
 const BASE_STYLE_ID = 'theme-switcher-rules';
 /** Scoped presentation only — colors come from --c-* tokens, metrics from
- *  the shared app tokens with safe fallbacks for standalone use. */
+ *  the shared app tokens with safe fallbacks for standalone use. Show/hide
+ *  is NOT here: origin-menu.css owns `.menu` display (is-open/is-closing),
+ *  so the 140ms close fade is never cut. */
 const BASE_CSS = `
 .theme-switcher { position: relative; display: inline-block; }
 .theme-switcher__trigger { display: inline-flex; align-items: center; gap: 6px; }
 .theme-switcher__chevron { transition: transform 180ms cubic-bezier(0.22, 1, 0.36, 1); }
 .theme-switcher__trigger[aria-expanded="true"] .theme-switcher__chevron { transform: rotate(180deg); }
-.theme-switcher__menu { position: absolute; top: calc(100% + 6px); left: 0; z-index: var(--z-menu, 100); min-width: 280px; max-height: 60vh; overflow-y: auto; display: none; }
-.theme-switcher__menu.is-open { display: block; }
+.theme-switcher__menu { position: absolute; top: calc(100% + 6px); left: 0; z-index: var(--z-menu, 100); min-width: 280px; max-height: 60vh; overflow-y: auto; }
 .theme-switcher__swatches { display: inline-flex; gap: 2px; margin-right: 8px; flex: none; }
 .theme-switcher__swatch { width: 10px; height: 10px; border-radius: 2px; box-shadow: inset 0 0 0 1px var(--c-hairline); }
 .theme-switcher__meta { display: flex; flex-direction: column; align-items: flex-start; gap: 1px; min-width: 0; text-align: left; }
@@ -58,6 +67,42 @@ function buildChevron() {
     svg.append(path);
     return svg;
 }
+/** Leading check glyph on the active item (inline twin of the select
+ *  component's .menu__check — no components import, same 12px shape that
+ *  components.css shows via `.menu__item.is-active .menu__check`). */
+function buildCheck() {
+    const svg = document.createElementNS('http://www.w3.org/2000/svg', 'svg');
+    svg.setAttribute('class', 'menu__check');
+    svg.setAttribute('width', '12');
+    svg.setAttribute('height', '12');
+    svg.setAttribute('viewBox', '0 0 12 12');
+    svg.setAttribute('aria-hidden', 'true');
+    const path = document.createElementNS('http://www.w3.org/2000/svg', 'path');
+    path.setAttribute('d', 'M2 6.5 4.8 9.2 10 3.4');
+    path.setAttribute('fill', 'none');
+    path.setAttribute('stroke', 'currentColor');
+    path.setAttribute('stroke-width', '1.5');
+    path.setAttribute('stroke-linecap', 'round');
+    path.setAttribute('stroke-linejoin', 'round');
+    svg.append(path);
+    return svg;
+}
+/** Mirror the pick into the settings store's gui_theme — fire-and-forget. The
+ *  registry's localStorage write is the instant path; this keeps the settings
+ *  snapshot (Settings page, next boot) in step. Skipped when the store has
+ *  not booted (get() throws until init()) and when the host rejects the save —
+ *  a host failure must never block a theme switch. No import cycle: the
+ *  store imports themes/registry.js, never this module. */
+function persistToStore(id) {
+    try {
+        store.get(); // throws before init(): nothing to sync yet
+    }
+    catch {
+        return;
+    }
+    void store.save({ gui_theme: id }).catch(() => undefined);
+}
+let switcherSeq = 0;
 /** Render the theme switcher into `container` (idempotent). The container
  *  becomes .theme-switcher holding the trigger button + .menu panel. */
 export function mountThemeSwitcher(container) {
@@ -68,7 +113,11 @@ export function mountThemeSwitcher(container) {
     injectBaseStyles();
     const themes = getThemes();
     const currentId = currentThemeId();
-    /* ---- trigger (origin-menu markup: [data-menu] + .menu sibling) ---- */
+    switcherSeq += 1;
+    /* ---- trigger (origin-menu markup: [data-menu] + .menu sibling) ----
+     * aria-expanded starts "false" and is managed from here on BY origin-menu
+     * (its open/close and init fixups write it); this module never writes it
+     * during open/close cycles — that was the double-toggle fight. */
     const trigger = document.createElement('button');
     trigger.type = 'button';
     trigger.className = 'theme-switcher__trigger';
@@ -79,22 +128,28 @@ export function mountThemeSwitcher(container) {
     const label = document.createElement('span');
     label.className = 'theme-switcher__label';
     trigger.append(label, buildChevron());
-    /* ---- panel + items ---- */
+    /* ---- panel + items (select-component shape: menuitem + is-active) ---- */
     const panel = document.createElement('div');
     panel.className = 'menu theme-switcher__menu';
+    panel.id = `theme-switcher-menu-${switcherSeq}`;
     panel.setAttribute('role', 'menu');
     panel.setAttribute('aria-label', 'Themes');
+    trigger.setAttribute('aria-controls', panel.id);
     const items = [];
     for (const theme of themes) {
         const item = document.createElement('button');
         item.type = 'button';
         item.className = 'menu__item';
-        item.setAttribute('role', 'menuitemradio');
+        // origin-menu's ARIA fixup normalizes any non-menuitem role to menuitem,
+        // so the selected state is carried by is-active + the check glyph, not by
+        // menuitemradio/aria-checked (which it would strip on first open).
+        item.setAttribute('role', 'menuitem');
         item.setAttribute('data-theme-id', theme.id);
         // W1 finding 2 fix: the accessible name is the theme NAME only — the
         // visible name + blurb spans would otherwise concatenate into one
         // string for screen readers and voice control.
         item.setAttribute('aria-label', theme.name);
+        item.append(buildCheck());
         const swatches = document.createElement('span');
         swatches.className = 'theme-switcher__swatches';
         swatches.setAttribute('aria-hidden', 'true');
@@ -114,110 +169,50 @@ export function mountThemeSwitcher(container) {
         blurb.textContent = theme.blurb;
         meta.append(name, blurb);
         item.append(swatches, meta);
-        item.addEventListener('click', () => {
-            selectTheme(theme);
-            closeMenu();
-            trigger.focus();
-        });
         items.push({ el: item, theme });
         panel.append(item);
     }
     container.append(trigger, panel);
     /* ---- state helpers ---- */
-    const isOpen = () => panel.classList.contains('is-open');
-    /** Update label + is-active/aria-checked markers only — no side effects. */
+    /** Update label + is-active markers only — no side effects. */
     function syncSelection(themeId, themeName) {
         label.textContent = `Theme: ${themeName}`;
         for (const item of items) {
-            const active = item.theme.id === themeId;
-            item.el.classList.toggle('is-active', active);
-            item.el.setAttribute('aria-checked', active ? 'true' : 'false');
+            item.el.classList.toggle('is-active', item.theme.id === themeId);
         }
     }
     function selectTheme(theme) {
-        applyTheme(theme.id); // applies + persists to localStorage
+        applyTheme(theme.id); // applies + persists to localStorage (registry)
         syncSelection(theme.id, theme.name);
-    }
-    function openMenu(x, y) {
-        const rect = trigger.getBoundingClientRect();
-        // keyboard activation reports 0,0 — open from the trigger instead
-        const px = x === 0 && y === 0 ? rect.left + rect.width / 2 : x;
-        const py = y === 0 && y === 0 ? rect.bottom : y;
-        panel.style.setProperty('--origin-x', `${Math.round(px)}px`);
-        panel.style.setProperty('--origin-y', `${Math.round(py)}px`);
-        panel.classList.add('is-open');
-        document.body.classList.add('menu-open');
-        trigger.setAttribute('aria-expanded', 'true');
-        const initial = items.find((i) => i.el.classList.contains('is-active')) ?? items[0];
-        initial?.el.focus();
-    }
-    function closeMenu() {
-        panel.classList.remove('is-open');
-        document.body.classList.remove('menu-open');
-        trigger.setAttribute('aria-expanded', 'false');
+        persistToStore(theme.id); // fire-and-forget settings mirror
     }
     // Initial state: reflect whatever is currently applied — WITHOUT applying
     // anything, so mounting cannot clobber a persisted theme before
     // restoreTheme() has run.
     const initial = themes.find((t) => t.id === currentId);
     syncSelection(currentId, initial !== undefined ? initial.name : currentId);
-    /* ---- events ---- */
-    // Toggle is reconciled AFTER all click listeners (ours + any menu module's)
-    // have run: remember the pre-click state, then enforce "toggled once" in a
-    // microtask. This keeps the switcher standalone AND safe next to a menu
-    // module that toggles .is-open itself.
-    trigger.addEventListener('click', (e) => {
-        const wasOpen = isOpen();
-        window.queueMicrotask(() => {
-            if (isOpen() !== !wasOpen) {
-                if (wasOpen) {
-                    closeMenu();
-                }
-                else {
-                    openMenu(e.clientX, e.clientY);
-                }
-            }
-        });
-    });
-    // Escape closes even when no menu module is attached.
-    document.addEventListener('keydown', (e) => {
-        if (!isOpen())
+    /* ---- events ----
+     * The trigger needs NO listener here: origin-menu's wireTrigger owns the
+     * click/Enter/Space/Arrow toggle (verified cycle: click opens → item click
+     * closes via its document-capture listener and refocuses the trigger →
+     * Escape/outside/Tab close). Selection is delegated on the panel, like the
+     * select component: the theme applies everywhere, and the close is a
+     * no-op-when-origin-menu-already-closed fallback for standalone use. */
+    panel.addEventListener('click', (e) => {
+        const target = e.target;
+        if (!(target instanceof Element))
             return;
-        if (e.key === 'Escape') {
-            closeMenu();
-            trigger.focus();
+        const itemEl = target.closest('.menu__item');
+        if (!(itemEl instanceof HTMLElement))
             return;
-        }
-        if (e.key === 'Home') {
-            e.preventDefault();
-            const first = items[0];
-            first?.el.focus();
+        const entry = items.find((i) => i.el === itemEl);
+        if (entry === undefined)
             return;
-        }
-        if (e.key === 'End') {
-            e.preventDefault();
-            const last = items[items.length - 1];
-            last?.el.focus();
-            return;
-        }
-        if (e.key !== 'ArrowDown' && e.key !== 'ArrowUp')
-            return;
-        e.preventDefault();
-        const dir = e.key === 'ArrowDown' ? 1 : -1;
-        const count = items.length;
-        if (count === 0)
-            return;
-        const idx = items.findIndex((i) => i.el === document.activeElement);
-        const base = idx === -1 ? (dir === 1 ? -1 : 0) : idx;
-        const next = items[(base + dir + count) % count];
-        next?.el.focus();
-    });
-    // Click outside closes (menu modules may do this too; closing is idempotent).
-    document.addEventListener('pointerdown', (e) => {
-        if (!isOpen())
-            return;
-        if (e.target instanceof Node && container.contains(e.target))
-            return;
-        closeMenu();
+        selectTheme(entry.theme);
+        // idempotent fallback close — same values origin-menu's document-capture
+        // listener already wrote a tick earlier; when it ran, .is-closing keeps
+        // the panel mounted until its fade timer finishes
+        trigger.setAttribute('aria-expanded', 'false');
+        panel.classList.remove('is-open');
     });
 }

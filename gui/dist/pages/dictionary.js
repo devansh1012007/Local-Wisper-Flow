@@ -10,6 +10,7 @@ import { registerPage } from '../router.js';
 import { c } from '../components/index.js';
 import { store } from '../settings/store.js';
 import { initAll, openDialog, closeDialog, skeletonHandoff } from '../interactions/index.js';
+import { clipTextCell } from './shared.js';
 /* ============================ session state ============================ */
 /** In-memory copy of the host dictionary; null until the first load. */
 let entries = null;
@@ -25,43 +26,6 @@ let addedSeq = 0;
  *  literally. */
 function shown(written) {
     return written === '\n' ? '(newline)' : written;
-}
-/** TEMPORARY table-expand shim (self-retiring) — full rationale in
- *  history.ts. expand.ts wires only rows whose .row__detail is a DIRECT
- *  child; the c.table contract renders the detail in a following sibling
- *  <tr class="row-detail">. The sentinel (tabIndex = -1, which expand.ts
- *  sets on every detail it wires) makes the shim step aside once the
- *  interactions module implements the documented sibling lookup. */
-function shimTableExpand(tbl) {
-    tbl.querySelectorAll('tbody > tr[data-expand]').forEach((node) => {
-        if (!(node instanceof HTMLTableRowElement))
-            return;
-        const sibling = node.nextElementSibling;
-        const detail = sibling instanceof HTMLElement ? sibling.querySelector('.row__detail') : null;
-        if (!(detail instanceof HTMLElement))
-            return;
-        if (detail.tabIndex === -1)
-            return; // expand.ts owns the row — stay out
-        detail.tabIndex = -1; // sentinel: this row is wired (by the shim)
-        const toggle = () => {
-            const open = node.getAttribute('aria-expanded') === 'true';
-            if (!open) {
-                // one open row per group, like expand.ts enforces
-                tbl.querySelectorAll('tbody > tr[data-expand]').forEach((other) => {
-                    if (other !== node)
-                        other.setAttribute('aria-expanded', 'false');
-                });
-            }
-            node.setAttribute('aria-expanded', open ? 'false' : 'true');
-        };
-        node.addEventListener('click', toggle);
-        node.addEventListener('keydown', (e) => {
-            if (e.key !== 'Enter' && e.key !== ' ')
-                return;
-            e.preventDefault(); // Space must not scroll the page
-            toggle();
-        });
-    });
 }
 /* ================================= page ================================ */
 function render(root) {
@@ -144,13 +108,34 @@ function render(root) {
             cells: { spoken: e.spoken, written: shown(e.written) },
             expandDetail: () => detailFor(e),
         })));
+        // Fixed layout + clipped cells — the History overflow treatment (see
+        // history.ts buildList). An unbreakable 300-char string must never blow
+        // the table past its container: with table-layout fixed the two columns
+        // split the width 50/50 and both text cells clip to one line. The
+        // Written cell also carries the row chevron, which .cell-clip's width
+        // reservation protects (dictionary.css relaxes it for the chevronless
+        // Spoken cell); the full pair always lives in the expand detail.
+        tbl.classList.add('tbl--ellip');
+        const body = tbl.tBodies.item(0);
+        if (body !== null) {
+            for (const tr of Array.from(body.rows)) {
+                if (tr.classList.contains('row-detail'))
+                    continue;
+                const spoken = tr.cells.item(0); // Spoken
+                const written = tr.cells.item(1); // Written (last — holds the chevron)
+                if (spoken !== null)
+                    clipTextCell(spoken);
+                if (written !== null)
+                    clipTextCell(written);
+            }
+        }
         list.append(tbl);
         // In-place re-renders (search / add / delete) create fresh [data-expand]
         // and [data-magnetic] DOM. The router only runs initAll after FULL page
         // renders, so re-attach here; initAll is idempotent (WeakSet guards), so
-        // re-running it over the section is safe.
+        // re-running it over the section is safe. expand.ts binds the table rows
+        // in the same pass — findDetail covers the sibling tr.row-detail shape.
         initAll(sec);
-        shimTableExpand(tbl); // AFTER initAll — the shim yields to expand.ts
     };
     /** Rebuild the list area in place (search / add / delete mutations). */
     const renderList = () => {

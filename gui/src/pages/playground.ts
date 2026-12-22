@@ -306,7 +306,7 @@ function render(root: HTMLElement): void {
 
   // 9 — stage the focus: the dialog owns the stage
   const d9 = demo(
-    'Stage the focus',
+    'Focus staging (dialog demo)',
     'The background dims and blurs; the dialog keeps full contrast.',
   );
   const dialogHost = stagedDialog();
@@ -327,5 +327,7 @@ function render(root: HTMLElement): void {
 }
 
 export function register(): void {
-  registerPage({ id: 'playground', title: 'Playground', nav: true, render });
+  // hash-only by design (#/playground): the playground is a dev surface, not
+  // a destination — it stays out of the top strip. Reachable from About.
+  registerPage({ id: 'playground', title: 'Playground', nav: false, render });
 }

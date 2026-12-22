@@ -33,6 +33,9 @@ export interface ExpandableOptions {
 export interface ControlOptions {
   id?: string;
   disabled?: boolean;
+  /** Explicit accessible name (A7). Takes precedence over row() label
+   *  wiring — row() never overwrites an explicit aria-label. */
+  ariaLabel?: string;
 }
 
 export interface SliderOptions extends ControlOptions {
@@ -45,6 +48,14 @@ export interface InputOptions extends ControlOptions {
   type?: 'text' | 'number' | 'password';
   width?: string; // CSS width, default 220px
   mono?: boolean;
+}
+
+export interface TextareaOptions extends ControlOptions {
+  placeholder?: string;
+  width?: string; // CSS width, default 220px
+  mono?: boolean;
+  /** Explicit height in text rows; min-height 96px applies either way. */
+  rows?: number;
 }
 
 export interface SelectOption {
@@ -75,6 +86,7 @@ export interface Components {
   toggle(checked: boolean, onChange: (v: boolean) => void, options?: ControlOptions): HTMLDivElement;
   slider(value: number, min: number, max: number, step: number, onChange: (v: number) => void, options?: SliderOptions): HTMLDivElement;
   input(value: string, onChange: (v: string) => void, options?: InputOptions): HTMLInputElement;
+  textarea(value: string, onChange: (v: string) => void, options?: TextareaOptions): HTMLTextAreaElement;
   select(value: string, options: SelectOption[], onChange: (v: string) => void, controlOptions?: ControlOptions): HTMLDivElement;
   statusBadge(kind: 'ok' | 'warn' | 'err' | 'idle' | 'accent', word: string): HTMLSpanElement;
   table(columns: TableColumn[], rows: TableRowData[]): HTMLTableElement;

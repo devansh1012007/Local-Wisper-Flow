@@ -9,9 +9,9 @@ export function registerPage(page) {
     }
     pages.push(page);
 }
-export function getPages() {
-    return pages;
-}
+/** W4-D6: getPages() had zero callers and was deleted. currentPageId() is
+ *  consumed by the shell (the compact "More" proxy state); navigate() is the
+ *  shell's single hash path (brand, tabs, More menu). */
 export function currentPageId() {
     return currentId;
 }
@@ -23,11 +23,20 @@ export function bindNav(el) {
 export function onRouteChange(cb) {
     listeners.push(cb);
 }
-function syncNav() {
+/** Toggle .is-active on the bound strip's [data-tab] controls. The shell's
+ *  "More" proxy (data-tab="more") is skipped — its accent state is owned by
+ *  shell.ts's syncTabState, and clearing it mid-route would leave the pill
+ *  dark through the async page render (the pill module re-places on a rAF
+ *  and must not observe a strip with no active tab). Exported for shell.ts's
+ *  responsive tabnav rebuilds (W4-D6). */
+export function syncNav() {
     if (!navEl)
         return;
     navEl.querySelectorAll('[data-tab]').forEach((tab) => {
-        tab.classList.toggle('is-active', tab.getAttribute('data-tab') === currentId);
+        const id = tab.getAttribute('data-tab');
+        if (id === 'more')
+            return; // the overflow proxy, not a page
+        tab.classList.toggle('is-active', id === currentId);
     });
 }
 export function navigate(id) {

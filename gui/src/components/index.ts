@@ -1,14 +1,13 @@
 /** Component library barrel. Pages import everything from here:
- *    import { c, icon, iconEl, openMenuAt } from './components/index.js';
+ *    import { c, icon, iconEl } from './components/index.js';
  *  The `c` shape is FROZEN (types.ts) — signatures never change positionally;
  *  variants are added as options fields only. */
 
 import { button, iconButton } from './button.js';
-import { row, toggle, slider, input, select, hotkeyChip } from './controls.js';
+import { row, toggle, slider, input, textarea, select, hotkeyChip } from './controls.js';
 import { table } from './table.js';
 import { statusBadge, section, emptyState } from './badge.js';
 import { icon, iconEl } from './icons.js';
-import { openMenuAt } from './menu.js';
 import type { Components } from './types.js';
 
 export const c: Components = {
@@ -18,6 +17,7 @@ export const c: Components = {
   toggle,
   slider,
   input,
+  textarea,
   select,
   statusBadge,
   table,
@@ -26,8 +26,7 @@ export const c: Components = {
   emptyState,
 };
 
-export { icon, iconEl, openMenuAt };
-export type { MenuSpec } from './menu.js';
+export { icon, iconEl };
 export type {
   ButtonOptions,
   RowOptions,
@@ -35,6 +34,7 @@ export type {
   ControlOptions,
   SliderOptions,
   InputOptions,
+  TextareaOptions,
   SelectOption,
   TableColumn,
   TableRowData,

@@ -1,16 +1,32 @@
 /** expand.ts — interaction 5: expand THE SAME ELEMENT (CONVENTIONS.md).
- * A [data-expand] ledger row grows in place — no navigation, no new window,
+ * A [data-expand] row grows in place — no navigation, no new window,
  * the row keeps its identity. Height runs as a measured pixel tween
  * (0 → scrollHeight → auto); the fade + chevron rotate run in CSS over the
  * same 240ms curve so all channels stay in lockstep. Only one row per
- * [data-expand-group] stays open. */
+ * [data-expand-group] stays open.
+ *
+ * TWO DISCLOSURE SURFACES drive the same animation + lifecycle:
+ *  1. Ledger rows (components/controls.ts): no button inside — the row
+ *     itself IS the button (role=button + tabindex + aria-expanded on the
+ *     row; Enter/Space are handled here). Legacy/hand-written markup with
+ *     aria-expanded on the [data-expand] element follows this surface too.
+ *  2. Table rows (components/table.ts contract): the last cell renders a
+ *     REAL disclosure button `.tbl__disclose[aria-controls=<detailId>]`. The
+ *     tr KEEPS role=row — the BUTTON carries aria-expanded, its native
+ *     Enter/Space click toggles it, and clicks on row cells OUTSIDE the
+ *     button and outside other interactive elements toggle too (the same
+ *     ownsEvent guard as surface 1). */
 
 import { tween } from './motion.js';
 
 /** Per-row bookkeeping. `cancel` swaps every animation so a mid-flight
- * tween can be reversed from its current height (never restarted from 0). */
+ * tween can be reversed from its current height (never restarted from 0).
+ * `carrier` is where aria-expanded lives: the row itself (surface 1) or
+ * its .tbl__disclose button (surface 2). */
 interface ExpandRow {
   row: HTMLElement;
+  carrier: HTMLElement;
+  disclose: HTMLButtonElement | null;
   detail: HTMLElement;
   group: string | null;
   cancel: () => void;
@@ -24,9 +40,9 @@ const rows = new WeakMap<HTMLElement, ExpandRow>();
  *     the [data-expand] element — `:scope >` keeps a nested expandable row's
  *     detail bound to its own row, never captured by the outer row.
  *  2. Table rows (components/table.ts contract): the detail lives in the
- *     FOLLOWING sibling `tr.row-detail > td > .row__detail`. The tr still owns
- *     the expansion; only its detail container is relocated so the table can
- *     span it across columns. */
+ *     FOLLOWING sibling `tr.row-detail > td > .row__detail`. The row keeps
+ *     role=row; its .tbl__disclose button owns the toggle — only the detail
+ *     container is relocated so the table can span it across columns. */
 function findDetail(row: HTMLElement): HTMLElement | null {
   const own = row.querySelector(':scope > .row__detail');
   if (own instanceof HTMLElement) return own;
@@ -75,14 +91,29 @@ export function initExpandable(root: ParentNode = document): void {
     if (detail === null) return; // no detail → not expandable
     bound.add(row);
 
-    // The row IS the button (disclosure pattern). The builder normally sets
-    // these; we enforce them when missing.
-    if (!row.hasAttribute('role')) row.setAttribute('role', 'button');
-    if (!row.hasAttribute('tabindex')) row.setAttribute('tabindex', '0');
+    // The disclosure surface (A2): a real .tbl__disclose button in this row's
+    // OWN cells (table shape) — never one that lives inside the detail: a
+    // nested expandable table inside a ledger row's detail owns its own
+    // buttons. No button → the row-as-button pattern (ledger shape).
+    const discloseEl = row.querySelector('.tbl__disclose');
+    const disclose =
+      discloseEl instanceof HTMLButtonElement && !detail.contains(discloseEl)
+        ? discloseEl
+        : null;
+    const carrier = disclose ?? row; // where aria-expanded is managed
+
+    if (disclose === null) {
+      // Ledger shape: the row IS the button (disclosure pattern). The
+      // builder normally sets these; we enforce them when missing.
+      if (!row.hasAttribute('role')) row.setAttribute('role', 'button');
+      if (!row.hasAttribute('tabindex')) row.setAttribute('tabindex', '0');
+    }
     detail.tabIndex = -1; // programmatic target for the expand focus move
 
     const info: ExpandRow = {
       row,
+      carrier,
+      disclose,
       detail,
       group: row.getAttribute('data-expand-group'),
       cancel: () => undefined,
@@ -92,23 +123,34 @@ export function initExpandable(root: ParentNode = document): void {
     // Initial-open (builder signal) applies instantly: a page load is a
     // state, not a motion.
     const startsOpen =
-      row.getAttribute('aria-expanded') === 'true' || row.hasAttribute('data-expand-open');
+      carrier.getAttribute('aria-expanded') === 'true' || row.hasAttribute('data-expand-open');
     if (startsOpen) {
       row.classList.add('is-expanded');
-      row.setAttribute('aria-expanded', 'true');
+      carrier.setAttribute('aria-expanded', 'true');
       opened.push(info);
     } else {
-      row.setAttribute('aria-expanded', 'false'); // managed attribute
+      carrier.setAttribute('aria-expanded', 'false'); // managed attribute
     }
 
-    // INVARIANT: every listener lives on the row itself — nothing global.
+    // INVARIANT: every listener lives on the row or its disclose button —
+    // nothing global.
+    if (disclose !== null) {
+      // Table shape: the REAL button's click (pointer, or its native
+      // Enter/Space) toggles. Its keydown is deliberately NOT handled here —
+      // a native button already dispatches that click, and double-handling
+      // would toggle twice.
+      disclose.addEventListener('click', () => activate(info));
+    }
     row.addEventListener('click', (e) => {
       const target = e.target instanceof Element ? e.target : null;
       if (target === null || !ownsEvent(info, target)) return;
       activate(info);
     });
     row.addEventListener('keydown', (e) => {
-      // role=button contract: Enter/Space activate; Space must not scroll.
+      // role=button contract (ledger shape): Enter/Space activate; Space
+      // must not scroll. On the table shape the tr is not focusable, and a
+      // keydown that originates on the disclose button is already excluded
+      // by ownsEvent — its native Enter/Space must run undisturbed.
       if (e.key !== 'Enter' && e.key !== ' ') return;
       const target = e.target instanceof Element ? e.target : null;
       if (target === null || !ownsEvent(info, target)) return;
@@ -127,7 +169,8 @@ export function initExpandable(root: ParentNode = document): void {
 
 /** True when an event at `target` is THIS row's toggle to handle: not
  * inside the detail (its content owns its clicks), not on an interactive
- * header child, and not owned by a nested expandable row — a nested row
+ * header child (the .tbl__disclose button included — it has its own
+ * listener), and not owned by a nested expandable row — a nested row
  * inside this row's detail must never toggle its outer row. The same
  * contract guards click and keyboard activation. */
 function ownsEvent(info: ExpandRow, target: Element): boolean {
@@ -143,8 +186,8 @@ function ownsEvent(info: ExpandRow, target: Element): boolean {
 }
 
 function activate(info: ExpandRow): void {
-  if (info.row.getAttribute('aria-expanded') === 'true') {
-    collapseRow(info, true, true); // user-collapsed → focus returns to the row
+  if (info.carrier.getAttribute('aria-expanded') === 'true') {
+    collapseRow(info, true, true); // user-collapsed → focus returns to the toggle
   } else {
     collapseGroupSiblings(info);
     expandRow(info);
@@ -158,29 +201,41 @@ function collapseGroupSiblings(info: ExpandRow): void {
   document.querySelectorAll('[data-expand]').forEach((node) => {
     if (!(node instanceof HTMLElement) || node === info.row) return;
     if (node.getAttribute('data-expand-group') !== info.group) return;
-    // aria flips at toggle START, so a sibling mid-collapse (already 'false')
-    // is left alone; a sibling mid-expand ('true') reverses smoothly.
-    if (node.getAttribute('aria-expanded') !== 'true') return;
     const sibling = rows.get(node);
     if (sibling !== undefined) {
+      // aria flips at toggle START, so a sibling mid-collapse (already
+      // 'false') is left alone; a sibling mid-expand ('true') reverses
+      // smoothly.
+      if (sibling.carrier.getAttribute('aria-expanded') !== 'true') return;
       // No focus return here: the row being EXPANDED owns the focus move.
       collapseRow(sibling, false, true);
-    } else {
-      node.classList.remove('is-expanded');
-      node.setAttribute('aria-expanded', 'false');
+      return;
     }
+    // Not bound here (init not run / no detail): flip the DOM truth — the
+    // carrier is the row (ledger) or its .tbl__disclose button (table).
+    const carrier = carrierOf(node);
+    if (carrier.getAttribute('aria-expanded') !== 'true') return;
+    node.classList.remove('is-expanded');
+    carrier.setAttribute('aria-expanded', 'false');
   });
+}
+
+/** aria-expanded carrier of an UNBOUND [data-expand] node (bound rows read
+ * it off their ExpandRow instead). */
+function carrierOf(node: HTMLElement): HTMLElement {
+  const btn = node.querySelector('.tbl__disclose');
+  return btn instanceof HTMLElement ? btn : node;
 }
 
 function expandRow(info: ExpandRow): void {
   info.cancel(); // reverse any in-flight collapse from its current height
-  const { row, detail } = info;
+  const { row, detail, carrier } = info;
   // Freeze the current height BEFORE the class flip — after the flip the
   // class says height:auto and offsetHeight would measure the open height.
   const from = detail.offsetHeight;
   detail.style.height = `${from}px`;
   row.classList.add('is-expanded');
-  row.setAttribute('aria-expanded', 'true');
+  carrier.setAttribute('aria-expanded', 'true');
   const to = detail.scrollHeight; // full content height under overflow:hidden
   info.cancel = tween({
     from,
@@ -196,17 +251,32 @@ function expandRow(info: ExpandRow): void {
     },
   });
   // INVARIANT: the expanded detail is keyboard reachable — focus moves in.
+  // C4-3: focus() on an [inert] subtree is a silent no-op (accordion swaps
+  // dropped focus to <body>), and watchExpandState's MutationObserver
+  // removes [inert] only in a later microtask. We own the expand lifecycle:
+  // clear it synchronously BEFORE the focus move; the observer's later
+  // removeAttribute is then a harmless no-op.
+  clearDetailInert(detail);
   detail.focus();
+}
+
+/** Synchronously drop [inert] from the detail surface: the .row__detail box
+ * itself (ledger shape) and its wrapping tr.row-detail (table shape —
+ * watchExpandState targets the WRAPPING tr there). */
+function clearDetailInert(detail: HTMLElement): void {
+  detail.removeAttribute('inert');
+  const wrap = detail.closest('tr.row-detail');
+  if (wrap !== null) wrap.removeAttribute('inert');
 }
 
 function collapseRow(info: ExpandRow, returnFocus: boolean, animate: boolean): void {
   info.cancel();
-  const { row, detail } = info;
+  const { row, detail, carrier } = info;
   if (!animate) {
     row.classList.remove('is-expanded');
-    row.setAttribute('aria-expanded', 'false');
+    carrier.setAttribute('aria-expanded', 'false');
     detail.style.height = '';
-    if (returnFocus) row.focus();
+    if (returnFocus) carrier.focus();
     return;
   }
   // Freeze the current (auto or mid-animation) height before removing the
@@ -214,7 +284,7 @@ function collapseRow(info: ExpandRow, returnFocus: boolean, animate: boolean): v
   const from = detail.offsetHeight;
   detail.style.height = `${from}px`;
   row.classList.remove('is-expanded');
-  row.setAttribute('aria-expanded', 'false');
+  carrier.setAttribute('aria-expanded', 'false');
   info.cancel = tween({
     from,
     to: 0,
@@ -227,5 +297,7 @@ function collapseRow(info: ExpandRow, returnFocus: boolean, animate: boolean): v
       detail.style.height = ''; // the base rule's height:0 takes over
     },
   });
-  if (returnFocus) row.focus();
+  // Focus returns to the toggle surface: the row (ledger) or the disclose
+  // button (table — the tr has no tabindex, row.focus() would no-op).
+  if (returnFocus) carrier.focus();
 }

@@ -5,17 +5,7 @@
  *  saveSnippets — so Add/Delete mutate an in-memory module-level copy that
  *  lives for the session (the toolbar badge says so when the host is the
  *  mock). The table always renders exactly the host list plus this session's
- *  edits; nothing is invented.
- *
- *  TABLE EXPAND GAP: table.ts documents that an expandable table row keeps
- *  its detail in a FOLLOWING sibling row and that expand.ts binds it.
- *  expand.ts currently binds only DIRECT-child details (ledger rows), so
- *  table rows would be inert chrome. This page ships a minimal fallback
- *  toggle (bindRowToggle) that flips aria-expanded — the resting states in
- *  components.css plus watchExpandState's inert flip do the rest. A
- *  microtask guard makes the fallback stand down if an expand-module
- *  listener handled the same event, so it is forward-safe; remove it when
- *  expand.ts covers the sibling-row half of the table contract. */
+ *  edits; nothing is invented. */
 
 import { registerPage } from '../router.js';
 import { c, iconEl } from '../components/index.js';
@@ -72,18 +62,20 @@ function render(root: HTMLElement): void {
     placeholder: 'Search trigger or expansion',
     width: '100%',
   });
+  searchInput.setAttribute('aria-label', 'Search snippets');
   searchBox.append(iconEl('search'), searchInput);
   searchInput.addEventListener('input', () => {
     if (searchTimer !== 0) window.clearTimeout(searchTimer);
     searchTimer = window.setTimeout(() => {
       searchTimer = 0;
+      if (!listBox.isConnected) return; // page torn down mid-debounce
       paint();
     }, 150); // debounce: search matches trigger OR expansion text
   });
 
   const countEl = document.createElement('span');
   countEl.className = 'snippets-toolbar__count muted';
-  countEl.textContent = '…';
+  countEl.textContent = '\u2014'; // until the first load settles
 
   toolbar.append(searchBox, countEl);
   if (store.hostKind === 'mock') {
@@ -127,10 +119,7 @@ function render(root: HTMLElement): void {
             s.trigger.toLowerCase().includes(needle) ||
             s.expands.toLowerCase().includes(needle));
 
-    countEl.textContent =
-      needle === ''
-        ? `${list.length} snippet${list.length === 1 ? '' : 's'}`
-        : `${shown.length} of ${list.length}`;
+    countEl.textContent = `${shown.length} of ${list.length}`;
 
     if (shown.length === 0) {
       listBox.replaceChildren(
@@ -142,7 +131,9 @@ function render(root: HTMLElement): void {
     } else {
       listBox.replaceChildren(buildTable(shown));
     }
-    initAll(sec); // late content: magnets + the row toggles re-attach
+    initAll(sec); // late content: magnets + expand rows re-attach (expand.ts
+    // binds the table rows — findDetail covers the sibling tr.row-detail
+    // shape; no page-level fallback anymore)
   }
 
   function noMatchLine(query: string): HTMLElement {
@@ -165,7 +156,6 @@ function render(root: HTMLElement): void {
         expandDetail: () => detailFor(entry),
       })),
     );
-    bindRowToggles(tbl);
     return tbl;
   }
 
@@ -175,7 +165,7 @@ function render(root: HTMLElement): void {
     const text = document.createElement('p');
     text.className = 'snippets-detail__text';
     text.textContent = entry.expands; // full text, wrapping, mono (css)
-    const del = c.button('Delete', () => {
+    const del = c.button('Delete snippet', () => {
       if (snippets === null) return;
       snippets = snippets.filter((s) => s.id !== entry.id); // in-memory remove
       paint();
@@ -226,7 +216,7 @@ function render(root: HTMLElement): void {
 
     const cancel = c.button('Cancel', () => undefined, { variant: 'quiet' });
     cancel.setAttribute('data-dialog-close', ''); // always safe to dismiss
-    const add = c.button('Add', () => undefined, { variant: 'primary' });
+    const add = c.button('Add snippet', () => undefined, { variant: 'primary' });
     add.type = 'submit'; // Enter in the trigger field submits too
 
     const actions = document.createElement('div');
@@ -292,48 +282,6 @@ function render(root: HTMLElement): void {
     wrap.append(label, control);
     return wrap;
   }
-
-  /* ---- table-row expand fallback (see header note) ---------------------- */
-
-  function bindRowToggles(tbl: HTMLTableElement): void {
-    tbl.querySelectorAll('tr[data-expand]').forEach((node) => {
-      if (node instanceof HTMLTableRowElement) bindRowToggle(node);
-    });
-  }
-}
-
-/** Page-owned table-row toggle — see the header note. Mirrors expand.ts's
- *  semantics: flip aria-expanded, let the CSS resting states and the inert
- *  flip do the rest. Interactive descendants own their clicks. */
-function bindRowToggle(tr: HTMLTableRowElement): void {
-  const flip = (): void => {
-    tr.setAttribute(
-      'aria-expanded',
-      tr.getAttribute('aria-expanded') === 'true' ? 'false' : 'true',
-    );
-  };
-  // After this event's whole dispatch: if an expand-module listener already
-  // toggled the row, the attribute changed and this fallback stays quiet.
-  const toggleUnlessHandled = (): void => {
-    const before = tr.getAttribute('aria-expanded');
-    queueMicrotask(() => {
-      if (tr.getAttribute('aria-expanded') === before) flip();
-    });
-  };
-  tr.addEventListener('click', (e) => {
-    const target = e.target;
-    if (!(target instanceof Element)) return;
-    if (target.closest('button, a, input, select, textarea, label, [contenteditable]') !== null) {
-      return; // interactive descendants own their clicks
-    }
-    toggleUnlessHandled();
-  });
-  tr.addEventListener('keydown', (e) => {
-    if (e.key !== 'Enter' && e.key !== ' ') return;
-    if (e.defaultPrevented) return; // the expand module handled it
-    e.preventDefault(); // Space must not scroll
-    toggleUnlessHandled();
-  });
 }
 
 export function register(): void {

@@ -16,6 +16,10 @@
   align-items: center;
   gap: var(--space-3);
   margin-left: auto; /* right cluster; wraps under the search when narrow */
+  flex-wrap: wrap; /* narrow viewports: the primary action wraps, never overflows */
+}
+.hist-toolbar__actions input {
+  max-width: 100%; /* inline 260px yields to the available column */
 }
 .hist-count {
   font-size: var(--text-sm);
@@ -68,6 +72,7 @@
   margin: 0 0 var(--space-2);
   font-size: var(--text-body);
   white-space: pre-wrap; /* embedded line breaks render as dictated */
+  overflow-wrap: anywhere; /* unbreakable URLs wrap instead of paging out */
 }
 .hist-detail__meta {
   display: flex;
@@ -79,14 +84,10 @@
 .hist-detail__actions { display: flex; gap: var(--space-2); }
 
 /* ---- destructive primary (Clear-history confirm) -------------------------
-   Page-owned variant layered on .btn--primary (pages.css loads after
-   components.css, so these win the cascade at equal specificity). #fff on
-   the default theme's --c-err-fill measures 4.17:1 — just under the 4.5:1
-   text law; flagged to the design owner (--c-err-fill is theme-owned and
-   can be darkened per theme without touching this rule). */
-.btn--danger { background: var(--c-err-fill); color: #fff; }
-.btn--danger:hover { background: var(--c-err-fill); filter: brightness(1.12); }
-.btn--danger:active { transform: translateY(1px); }
+   The variant now lives in the component library (components.css
+   .btn--danger) using the theme token --c-on-err, which the contrast
+   gate enforces at >= 4.5:1 on --c-err-fill for every theme. */
+.hist-dialog__actions .btn--danger:active { transform: translateY(1px); }
 
 /* ---- confirm dialog internals (stage-focus owns host/scrim/panel) -------- */
 .hist-dialog__actions {

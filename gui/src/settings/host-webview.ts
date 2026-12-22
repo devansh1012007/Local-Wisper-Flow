@@ -260,6 +260,10 @@ export function createWebView2Host(): HostBridge {
       listeners.add(cb);
     },
 
+    offEvent(cb: (e: HostEvent) => void): void {
+      listeners.delete(cb); // real unsubscribe: the closure is dropped
+    },
+
     getHistory: (limit: number): Promise<HistoryEntry[]> =>
       request('getHistory', list(isHistoryEntry), { limit }),
 

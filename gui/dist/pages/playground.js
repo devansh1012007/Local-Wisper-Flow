@@ -233,7 +233,7 @@ function render(root) {
         });
     }, { variant: 'ghost' }));
     // 9 — stage the focus: the dialog owns the stage
-    const d9 = demo('Stage the focus', 'The background dims and blurs; the dialog keeps full contrast.');
+    const d9 = demo('Focus staging (dialog demo)', 'The background dims and blurs; the dialog keeps full contrast.');
     const dialogHost = stagedDialog();
     d9.stage.append(c.button('Open dialog', () => {
         openDialog(dialogHost);
@@ -248,5 +248,7 @@ function render(root) {
     root.append(dialogHost);
 }
 export function register() {
-    registerPage({ id: 'playground', title: 'Playground', nav: true, render });
+    // hash-only by design (#/playground): the playground is a dev surface, not
+    // a destination — it stays out of the top strip. Reachable from About.
+    registerPage({ id: 'playground', title: 'Playground', nav: false, render });
 }

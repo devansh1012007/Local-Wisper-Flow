@@ -35,7 +35,8 @@ export function initStageFocus(root = document) {
     });
     ensureDelegated();
     // Escape and the Tab wrap are owned by the open dialog's own listeners
-    // (installed in openDialog) — deliberately not delegated.
+    // (installed in openDialog, on the host plus a document-level twin) —
+    // deliberately not delegated.
 }
 export function openDialog(el) {
     if (current !== null && current.host === el)
@@ -108,9 +109,21 @@ export function openDialog(el) {
             return;
         closeDialog(); // scrim / host-outside-panel = dismiss
     };
+    // C4-6: the host-level listener only sees events that pass THROUGH the
+    // host — if focus sits on <body> (nothing in the panel was focusable, or
+    // focus was moved away), an Escape there would be dead. A document-level
+    // twin runs the SAME handler; events that already bubbled through the
+    // host are skipped so the Tab wrap never double-fires.
+    const onDocKeydown = (e) => {
+        const t = e.target;
+        if (t instanceof Node && el.contains(t))
+            return; // host listener ran first
+        onKeydown(e);
+    };
     el.addEventListener('keydown', onKeydown);
     el.addEventListener('click', onClick);
-    current = { host: el, prevFocus, onKeydown, onClick, restore, owned };
+    document.addEventListener('keydown', onDocKeydown);
+    current = { host: el, prevFocus, onKeydown, onDocKeydown, onClick, restore, owned };
     el.classList.add('is-open'); // visible BEFORE focusing (hidden can't focus)
     if (panel !== null) {
         const list = focusablesIn(panel);
@@ -133,6 +146,7 @@ function closeCurrent(animate) {
     current = null; // re-entrancy guard: nested closes must no-op
     state.host.removeEventListener('keydown', state.onKeydown);
     state.host.removeEventListener('click', state.onClick);
+    document.removeEventListener('keydown', state.onDocKeydown); // C4-6 twin
     if (!animate) {
         // "Opening a second closes the first instantly": suppress the exit
         // transition, commit it with a reflow, then re-enable transitions.

@@ -167,6 +167,14 @@ export function createMockHost(): HostBridge {
       }
     },
 
+    offEvent(cb: (e: HostEvent) => void): void {
+      // The mock keeps NO listener collection (onEvent is a one-shot stats
+      // push, see above), so there is nothing to delete: the callback is
+      // never retained past that single synchronous call. Present anyway so
+      // events.ts drops its tombstone for this host too.
+      void cb;
+    },
+
     async getHistory(limit: number): Promise<HistoryEntry[]> {
       await delay();
       const count = Math.max(0, Math.min(limit, DEMO_HISTORY.length));

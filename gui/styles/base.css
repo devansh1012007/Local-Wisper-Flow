@@ -137,6 +137,15 @@ ol {
   padding: var(--page-pad-y) var(--gutter) var(--space-9);
 }
 
+/* Narrow windows: the 48px gutter starves a 360px viewport down to a
+   264px column — tighten it so ledger rows and toolbars keep room. */
+@media (max-width: 620px) {
+  .page-root {
+    padding-left: var(--space-5);
+    padding-right: var(--space-5);
+  }
+}
+
 /* ---- helpers ---- */
 .muted {
   color: var(--c-muted);
@@ -151,6 +160,36 @@ ol {
   clip: rect(0 0 0 0);
   white-space: nowrap;
   border: 0;
+}
+
+/* ---- skip link (C2-A9): first focusable in the body, visible on focus ----
+   Hidden via opacity — NOT visibility/display, which would drop it from the
+   tab order. app.ts prepends it and focuses #page-root (tabindex="-1") on
+   click; a bare #page-root jump scrolls but never moves focus. */
+.skip-link {
+  position: absolute;
+  left: var(--space-2);
+  top: var(--space-2);
+  z-index: var(--z-tooltip);
+  padding: var(--space-2) var(--space-4);
+  background: var(--c-surface);
+  color: var(--c-text);
+  border: 1px solid var(--c-hairline);
+  border-radius: var(--radius-sm);
+  font-size: var(--text-sm);
+  text-decoration: none;
+  opacity: 0;
+  pointer-events: none;
+  transform: translateY(-4px);
+  transition:
+    opacity var(--dur-2) var(--ease-out),
+    transform var(--dur-2) var(--ease-out);
+}
+
+.skip-link:focus {
+  opacity: 1;
+  pointer-events: auto;
+  transform: translateY(0);
 }
 
 /* ---- global reduced-motion policy (convention rule 4) ---- */

@@ -18,6 +18,7 @@
  *   - NEVER fake content: geometry placeholders only (CONVENTIONS.md #3).
  */
 import { tween } from './motion.js';
+import { initMagnetic } from './magnetic.js';
 /** Containers already managed (handoff started or init-scanned). */
 const started = new WeakSet();
 /** Retry source: the load fn stays reachable from its container. */
@@ -184,6 +185,9 @@ export function skeletonHandoff(container, load) {
         });
         box.append(msg, retry);
         container.prepend(box);
+        // C4-5: the retry button carries data-magnetic, but initAll never re-runs
+        // on this error path — attach the magnet directly (module-internal import).
+        initMagnetic(box);
     };
     try {
         Promise.resolve(load()).then(onOk, onErr);

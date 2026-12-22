@@ -47,9 +47,11 @@
   gap: var(--space-2);
 }
 
-/* full match string — base code styling (mono + hairline chip) covers it */
+/* full match string — base code styling (mono + hairline chip) covers it;
+   long window-title matches wrap instead of blowing the detail row */
 .profiles-detail__match {
   font-size: var(--text-sm);
+  overflow-wrap: anywhere;
 }
 
 .profiles-detail__helper {

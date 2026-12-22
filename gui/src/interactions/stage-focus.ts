@@ -8,6 +8,8 @@ interface DialogState {
   host: HTMLElement;
   prevFocus: HTMLElement | null;
   onKeydown: (e: KeyboardEvent) => void;
+  /** document-level Escape twin of onKeydown (C4-6) */
+  onDocKeydown: (e: KeyboardEvent) => void;
   onClick: (e: MouseEvent) => void;
   /** where to put the host back on close (it was lifted out of #app) */
   restore: { parent: Node; next: ChildNode | null } | null;
@@ -46,7 +48,8 @@ export function initStageFocus(root: ParentNode = document): void {
   });
   ensureDelegated();
   // Escape and the Tab wrap are owned by the open dialog's own listeners
-  // (installed in openDialog) — deliberately not delegated.
+  // (installed in openDialog, on the host plus a document-level twin) —
+  // deliberately not delegated.
 }
 
 export function openDialog(el: HTMLElement): void {
@@ -121,10 +124,21 @@ export function openDialog(el: HTMLElement): void {
     if (target instanceof Node && panel.contains(target)) return;
     closeDialog(); // scrim / host-outside-panel = dismiss
   };
+  // C4-6: the host-level listener only sees events that pass THROUGH the
+  // host — if focus sits on <body> (nothing in the panel was focusable, or
+  // focus was moved away), an Escape there would be dead. A document-level
+  // twin runs the SAME handler; events that already bubbled through the
+  // host are skipped so the Tab wrap never double-fires.
+  const onDocKeydown = (e: KeyboardEvent): void => {
+    const t = e.target;
+    if (t instanceof Node && el.contains(t)) return; // host listener ran first
+    onKeydown(e);
+  };
   el.addEventListener('keydown', onKeydown);
   el.addEventListener('click', onClick);
+  document.addEventListener('keydown', onDocKeydown);
 
-  current = { host: el, prevFocus, onKeydown, onClick, restore, owned };
+  current = { host: el, prevFocus, onKeydown, onDocKeydown, onClick, restore, owned };
 
   el.classList.add('is-open'); // visible BEFORE focusing (hidden can't focus)
   if (panel !== null) {
@@ -147,6 +161,7 @@ function closeCurrent(animate: boolean): void {
 
   state.host.removeEventListener('keydown', state.onKeydown);
   state.host.removeEventListener('click', state.onClick);
+  document.removeEventListener('keydown', state.onDocKeydown); // C4-6 twin
 
   if (!animate) {
     // "Opening a second closes the first instantly": suppress the exit

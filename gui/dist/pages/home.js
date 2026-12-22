@@ -8,6 +8,7 @@ import { c } from '../components/index.js';
 import { store, hostEvents } from '../settings/store.js';
 import { skeletonHandoff, motionOkay } from '../interactions/index.js';
 import { setStatus } from '../shell.js';
+import { fmtTime } from './shared.js';
 const ZERO_STATS = { dictations: 0, words: 0, corrections: 0 };
 const ONBOARDED_KEY = 'lwf-gui-onboarded';
 const DEMO_SENTENCE = 'The quick brown fox jumps over the lazy dog';
@@ -74,11 +75,18 @@ function dictationBadge(state) {
             return c.statusBadge('idle', 'Idle');
     }
 }
-function fmtTime(iso) {
-    const d = new Date(iso);
-    if (Number.isNaN(d.getTime()))
-        return iso;
-    return d.toLocaleTimeString([], { hour: '2-digit', minute: '2-digit' });
+/** Hero hotkey chip with a display clamp: a long host-provided chord must
+ *  not stretch the lead sentence across the page. Over 24 chars the visible
+ *  text becomes the first 24 + an ellipsis; the full chord stays reachable
+ *  via title (hover) — and via the chip's aria-label, which c.hotkeyChip
+ *  already set to the full value before the clamp. */
+function clampedHotkeyChip(keys) {
+    const chip = c.hotkeyChip(keys);
+    if (keys.length > 24) {
+        chip.title = keys;
+        chip.textContent = `${keys.slice(0, 24)}\u2026`;
+    }
+    return chip;
 }
 /** One hairline row of the recent-dictations list: mono muted time, then
  *  app + one-line text (ellipsis). */
@@ -87,7 +95,8 @@ function recentRow(entry) {
     row.className = 'home-recent__row';
     const time = document.createElement('time');
     time.className = 'home-recent__time';
-    time.dateTime = entry.at; // machine-readable; the label is 2-digit/24h local
+    time.dateTime = entry.at; // machine-readable; the label is the shared
+    // zero-padded HH:MM (24h, local) — same formatter as the History ledger
     time.textContent = fmtTime(entry.at);
     const body = document.createElement('div');
     body.className = 'home-recent__body';
@@ -174,7 +183,7 @@ function render(root) {
     const hero = c.section('Ready when you are');
     const lead = document.createElement('p');
     lead.className = 'home-lead';
-    lead.append('Hold ', c.hotkeyChip(store.get().hotkey_ptt || 'Right Alt'), ' and speak \u2014 the text lands in the app you\u2019re typing in.');
+    lead.append('Hold ', clampedHotkeyChip(store.get().hotkey_ptt || 'Right Alt'), ' and speak \u2014 the text lands in the app you\u2019re typing in.');
     const actions = document.createElement('div');
     actions.className = 'home-actions';
     // Recent dictations — built here so the demo (below) can prepend into it

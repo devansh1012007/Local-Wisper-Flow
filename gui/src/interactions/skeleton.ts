@@ -19,6 +19,7 @@
  */
 
 import { tween } from './motion.js';
+import { initMagnetic } from './magnetic.js';
 
 /** Containers already managed (handoff started or init-scanned). */
 const started = new WeakSet<HTMLElement>();
@@ -189,6 +190,9 @@ export function skeletonHandoff(container: HTMLElement, load: () => Promise<void
     });
     box.append(msg, retry);
     container.prepend(box);
+    // C4-5: the retry button carries data-magnetic, but initAll never re-runs
+    // on this error path — attach the magnet directly (module-internal import).
+    initMagnetic(box);
   };
 
   try {

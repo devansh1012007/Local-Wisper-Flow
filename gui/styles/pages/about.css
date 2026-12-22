@@ -32,3 +32,11 @@
   margin: 0 0 var(--space-4);
   color: var(--c-muted);
 }
+
+/* The redesign actions — theme gallery + interaction playground, one quiet
+   ghost row that wraps instead of overflowing on narrow viewports. */
+.about-actions {
+  display: flex;
+  flex-wrap: wrap;
+  gap: var(--space-3);
+}

@@ -13,6 +13,28 @@
   padding: var(--page-pad-y) var(--gutter) var(--space-9);
 }
 
+/* ---- static seed (themes.html .gallery-fallback): visible only until the
+   TS bootstrap runs — or forever when the module never loads (C1-F3 boot
+   safety; the bootstrap drops it via root.replaceChildren() on success) */
+.gallery-fallback {
+  max-width: 68ch;
+  padding: var(--space-7) var(--gutter);
+  color: var(--c-muted);
+}
+.gallery-fallback p {
+  margin: 0 0 var(--space-2);
+  font-size: var(--text-body);
+}
+.gallery-fallback summary {
+  cursor: pointer;
+  color: var(--c-text);
+  font-size: var(--text-body);
+}
+.gallery-noscript {
+  padding: var(--space-3) var(--gutter);
+  color: var(--c-err);
+}
+
 /* ================================ header */
 .gallery-header {
   padding-bottom: var(--space-5);
@@ -49,9 +71,22 @@
 
 .theme-grid {
   display: grid;
-  grid-template-columns: repeat(auto-fill, minmax(320px, 1fr));
+  /* min() lets the track collapse below 320px on narrow viewports instead
+     of overflowing them (C5-6: cards spilled ~8px past a 360px viewport) */
+  grid-template-columns: repeat(auto-fill, minmax(min(320px, 100%), 1fr));
   gap: var(--space-6);
   margin-top: var(--space-5);
+}
+
+/* C5-6: below 400px the single fluid column gets a tighter frame + gutter so
+   the cards keep breathing room (360px - 2x16px padding = 328px of track) */
+@media (max-width: 400px) {
+  .gallery {
+    padding-inline: var(--space-4);
+  }
+  .theme-grid {
+    gap: var(--space-4);
+  }
 }
 
 /* ================================ theme card */

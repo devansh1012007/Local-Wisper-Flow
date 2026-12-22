@@ -1,7 +1,7 @@
-/** Speech — hotkeys, capture timing, model, VAD and streaming segmentation.
- *  Owner: W2-B3 (Wave B). All 16 speech keys of the settings schema live on
- *  this page as ledger rows; every control commits straight to the store
- *  (optimistic merge; the store rolls back on rejection).
+/** Speech — hotkeys, capture timing, model, VAD, streaming segmentation and
+ *  feedback tones. Owner: W2-B3 (Wave B). All 19 speech keys of the settings
+ *  schema live on this page as ledger rows; every control commits straight
+ *  to the store (optimistic merge; the store rolls back on rejection).
  *
  *  Live gating: the two streaming-timing rows REBUILD whenever streaming_stt
  *  settles, so the sliders are recreated with options.disabled (native
@@ -97,6 +97,11 @@ function render(root: HTMLElement): void {
         void store.save({ hands_free_silence_ms: v });
       }, { unit: 'ms' }),
       'Silence that ends a hands-free utterance'),
+    c.row('Paste delay',
+      c.slider(s.inject_delay_ms, 0, 500, 10, (v) => {
+        void store.save({ inject_delay_ms: v });
+      }, { unit: 'ms' }),
+      'Extra delay before paste for slow apps'),
     c.row('Avoid AltGr conflicts',
       c.toggle(s.avoid_altgr_conflict, (v) => {
         void store.save({ avoid_altgr_conflict: v });
@@ -178,7 +183,26 @@ function render(root: HTMLElement): void {
     timingRows,
   );
 
-  page.append(hotkeys, capture, model, streaming);
+  /* ---- Feedback ----
+   * Start/finish tones (README "Settings reference": sound_enabled "tone
+   * feedback", sound_volume 0.3 "tone volume"). */
+  const feedback = reveal(c.section(
+    'Feedback',
+    'Tones that mark when a dictation starts and finishes.'));
+  feedback.append(
+    c.row('Tone feedback',
+      c.toggle(s.sound_enabled, (v) => {
+        void store.save({ sound_enabled: v });
+      }),
+      'Tone feedback for dictation start and finish'),
+    c.row('Tone volume',
+      c.slider(s.sound_volume, 0, 1, 0.05, (v) => {
+        void store.save({ sound_volume: v });
+      }, { format: (v) => v.toFixed(2) }),
+      'Tone volume'),
+  );
+
+  page.append(hotkeys, capture, model, streaming, feedback);
   root.append(page);
 }
 

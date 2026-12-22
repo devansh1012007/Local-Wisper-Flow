@@ -10,6 +10,7 @@
  */
 
 import type { SettingsState } from './types.js';
+import { THEMES } from '../themes/definitions.js';
 
 export const DEFAULT_SETTINGS: SettingsState = {
   // hotkeys / capture
@@ -59,10 +60,40 @@ export const DEFAULT_SETTINGS: SettingsState = {
 };
 
 /** Enum-valued keys, validated by membership (everything else by typeof).
- *  Kept beside the defaults because they ARE part of the schema. */
+ *  Kept beside the defaults because they ARE part of the schema.
+ *  gui_theme is one of the 20 theme ids (definitions.ts is pure data, so
+ *  importing it here creates no cycle); an unknown id falls back to the
+ *  default 'slate-noir' — the same fallback applyTheme itself applies. */
 const ENUMS: Readonly<Record<string, ReadonlySet<string>>> = {
   stt_provider: new Set(['local', 'gnani', 'elevenlabs', 'muse']),
   snippet_mode: new Set(['whole', 'prefix']),
+  gui_theme: new Set(THEMES.map((t) => t.id)),
+};
+
+/** Numeric keys with their allowed ranges — the slider ranges the pages
+ *  render and the README "Settings reference" documents (defaults above
+ *  all sit inside them). POLICY: an out-of-range value is dropped and the
+ *  DEFAULT is used, in the same additive-only schema spirit as unknown
+ *  keys: the ENGINE clamps its inputs, and the GUI refuses to render absurd
+ *  persisted values (hand-edited config, corrupt JSON, NaN) rather than
+ *  painting a slider outside its own min/max. Nothing is destroyed on disk
+ *  — the hosts only ever receive valid patches. */
+const RANGES: Readonly<Record<string, readonly [number, number]>> = {
+  hotkey_code: [0, 255], // Windows virtual-key code (default 165 = VK_RCONTROL)
+  double_tap_window_ms: [100, 1000],
+  min_hold_ms: [100, 800],
+  max_recording_ms: [5000, 60000],
+  hands_free_silence_ms: [500, 3000],
+  inject_delay_ms: [0, 500],
+  sound_volume: [0, 1],
+  vad_threshold: [0.3, 0.9],
+  streaming_min_segment_ms: [1000, 10000],
+  streaming_pause_ms: [300, 2000],
+  stt_timeout_ms: [2000, 30000],
+  stt_max_clips: [10, 80],
+  cleanup_min_words: [1, 20],
+  cleanup_timeout_ms: [500, 10000],
+  command_timeout_ms: [1000, 20000],
 };
 
 /** Keep only entries the schema knows: a known key, the default's primitive
@@ -84,6 +115,15 @@ export function validEntries(raw: unknown): Record<string, unknown> {
     if (typeof value !== typeof def) continue; // wrong type: keep the default
     const allowed = ENUMS[key];
     if (allowed !== undefined && !allowed.has(value as string)) continue;
+    // Range policy (RANGES above): out-of-range or non-finite numbers are
+    // dropped the same way as wrong types — the DEFAULT stands in.
+    const range = RANGES[key];
+    if (range !== undefined) {
+      const v = value as number; // RANGES keys are numeric; typeof matched above
+      const [min, max] = range;
+      if (!Number.isFinite(v) || v < min || v > max) continue;
+      if (key === 'hotkey_code' && !Number.isInteger(v)) continue; // vkey codes are integers
+    }
     valid[key] = value;
   }
   return valid;

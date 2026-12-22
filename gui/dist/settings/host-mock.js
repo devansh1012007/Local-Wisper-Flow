@@ -140,6 +140,13 @@ export function createMockHost() {
                 console.error('lwf: mock host listener threw', err);
             }
         },
+        offEvent(cb) {
+            // The mock keeps NO listener collection (onEvent is a one-shot stats
+            // push, see above), so there is nothing to delete: the callback is
+            // never retained past that single synchronous call. Present anyway so
+            // events.ts drops its tombstone for this host too.
+            void cb;
+        },
         async getHistory(limit) {
             await delay();
             const count = Math.max(0, Math.min(limit, DEMO_HISTORY.length));

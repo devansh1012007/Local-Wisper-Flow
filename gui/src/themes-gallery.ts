@@ -12,6 +12,12 @@
  *
  *  Standalone by design: themes + components + interactions only — no store,
  *  no shell, no router (CONVENTIONS.md lists this entry separately).
+ *
+ *  Boot safety (W4-D3): themes.html ships a static seed inside #gallery-root
+ *  (a .gallery-fallback placeholder + <noscript> line) so a failed module
+ *  load never shows a blank page; main() removes the seed on success and any
+ *  bootstrap throw is rendered as a readable error panel into the root
+ *  (app.ts's showBootError pattern).
  */
 
 import { applyTheme, currentThemeId, getThemes, restoreTheme } from './themes/registry.js';
@@ -49,12 +55,13 @@ const SWATCH_TOKENS: ReadonlyArray<{
 ];
 
 /** Every custom property a theme owns, for the "How themes differ" section:
- *  the sixteen --c-* colors, the shadow strength, the optional font stacks. */
+ *  the eighteen --c-* colors, the shadow strength, the optional font stacks. */
 const THEME_VARS: readonly string[] = [
   '--c-bg',
   '--c-surface',
   '--c-surface-alt',
   '--c-hairline',
+  '--c-border',
   '--c-text',
   '--c-muted',
   '--c-accent',
@@ -65,6 +72,7 @@ const THEME_VARS: readonly string[] = [
   '--c-warn',
   '--c-err',
   '--c-err-fill',
+  '--c-on-err',
   '--c-focus',
   '--c-scrim',
   '--shadow-strength',
@@ -118,6 +126,7 @@ function previewCssText(t: ThemeDefinition): string {
     `--c-surface: ${k.surface}`,
     `--c-surface-alt: ${k.surfaceAlt}`,
     `--c-hairline: ${k.hairline}`,
+    `--c-border: ${k.border}`,
     `--c-text: ${k.text}`,
     `--c-muted: ${k.muted}`,
     `--c-accent: ${k.accent}`,
@@ -128,6 +137,7 @@ function previewCssText(t: ThemeDefinition): string {
     `--c-warn: ${k.warn}`,
     `--c-err: ${k.err}`,
     `--c-err-fill: ${k.errFill}`,
+    `--c-on-err: ${k.onErr}`,
     '--c-focus: var(--c-accent)',
     `--c-scrim: ${k.scrim}`,
     `--shadow-strength: ${String(k.shadowStrength)}`,
@@ -278,7 +288,13 @@ function buildCard(t: ThemeDefinition, index: number): HTMLElement {
       // keyboard/AT context anchored on this card, not document.body
       card.focus({ preventScroll: true });
     },
-    { variant: 'ghost' }, // ghost carries data-magnetic (components/button.ts)
+    {
+      variant: 'ghost', // ghost carries data-magnetic (components/button.ts)
+      // C2-A8: twenty identical visible labels are ambiguous for voice
+      // control / screen-reader rosters — the accessible name carries the
+      // theme; the visible label stays short.
+      ariaLabel: `Use ${t.name}`,
+    },
   );
   const activeBadge = c.statusBadge('accent', 'Active');
   action.append(useButton, activeBadge);
@@ -370,7 +386,7 @@ function buildDiffer(): HTMLElement {
   const colorOnly = make('p');
   colorOnly.textContent =
     'A theme is color and nothing more. Every definition supplies the same ' +
-    'sixteen color tokens, a shadow strength and — only when a theme speaks ' +
+    'eighteen color tokens, a shadow strength and — only when a theme speaks ' +
     'with its own type — a body and display font stack. Layout, spacing, ' +
     'radii, motion and every component stay identical: swap the variables and ' +
     'the whole interface re-skins in place, which is exactly what the twenty ' +
@@ -405,12 +421,18 @@ function main(): void {
   const root = document.querySelector<HTMLElement>('#gallery-root');
   if (root === null) return;
 
+  // Frame FIRST: even a bootstrap throw below renders the boot-error panel
+  // inside the padded page frame.
+  root.classList.add('gallery');
+
   // Open the gallery in the visitor's persisted theme. Also guarantees the
   // body[data-theme] rules exist, so "Use this theme" re-skins this page's
   // chrome live and persists the choice.
   restoreTheme();
 
-  root.classList.add('gallery'); // page frame: width + generous padding
+  // Drop the static seed (themes.html .gallery-fallback): it stays only
+  // when this module never runs (module-load failure = outside JS reach).
+  root.replaceChildren();
   root.appendChild(buildHeader());
 
   const all = getThemes();
@@ -442,4 +464,33 @@ function main(): void {
   initAll(root); // magnetic buttons attach; cards themselves are not magnetic
 }
 
-main();
+/** W4-D3 (C1-F3): a fully JS-rendered page must never blank-screen on a
+ *  bootstrap throw — render a readable error into the root (app.ts's
+ *  showBootError pattern; .boot-error is styled by pages/home.css, which
+ *  themes.html loads through pages.css). */
+function showBootError(err: unknown): void {
+  const message =
+    err instanceof Error ? `${err.name}: ${err.message}\n\n${err.stack ?? ''}` : String(err);
+  const root = document.querySelector<HTMLElement>('#gallery-root');
+  if (root === null) {
+    document.body.textContent = message;
+    return;
+  }
+  root.replaceChildren();
+  const title = document.createElement('h2');
+  title.textContent = 'The theme gallery failed to start';
+  const lead = document.createElement('p');
+  lead.className = 'muted';
+  lead.textContent =
+    'Bootstrap stopped early. Details below; the developer console may have more.';
+  const pre = document.createElement('pre');
+  pre.className = 'boot-error';
+  pre.textContent = message;
+  root.append(title, lead, pre);
+}
+
+try {
+  main();
+} catch (err) {
+  showBootError(err);
+}

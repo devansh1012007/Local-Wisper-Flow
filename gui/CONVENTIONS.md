@@ -43,8 +43,16 @@ gui/
     tokens.css          all non-color design tokens + the :default theme colors
     base.css            reset, typography, layout, reduced-motion policy
     components.css      component styles (BEM: .btn, .btn--primary, .row …)
-    interactions.css    the nine micro-interaction styles
-    pages.css           per-page styles
+    interactions.css    aggregator — imports the nine interaction modules
+    interactions/       one CSS module per interaction (9 files): magnetic,
+                        tab-pill, skeleton, origin-menu, expand,
+                        crossfade-icon, rubber-band, reveal-mask,
+                        stage-focus
+    pages.css           aggregator — imports the per-page modules
+    pages/              one CSS module per page (13 files: about, cleanup,
+                        cloud, dictionary, gallery, history, home,
+                        insights, playground, privacy, profiles,
+                        snippets, speech)
   src/
     app.ts              entry: bootstrap + router wiring (owner: shell agent)
     themes-gallery.ts   entry: gallery bootstrap (owner: gallery agent)
@@ -53,9 +61,11 @@ gui/
     themes/{types,definitions,registry,validate,switcher}.ts
     interactions/{motion,magnetic,tab-pill,skeleton,origin-menu,expand,
                   crossfade-icon,rubber-band,reveal-mask,stage-focus,index}.ts
-    components/{types,icons,button,controls,menu,table,badge}.ts
-    settings/{types,host-mock,host-webview,store}.ts
-    pages/*.ts          one module per page, registered in pages/index.ts
+    components/{types,icons,index,button,controls,table,badge}.ts
+    settings/{types,defaults,events,host-mock,host-webview,store}.ts
+    pages/*.ts          one module per page + shared.ts (cross-page
+                        helpers — pages never import each other),
+                        registered in pages/index.ts
     check-themes.ts     CI entry: validates every theme, exits 1 on violation
 ```
 
@@ -66,6 +76,10 @@ gui/
   `data-icon-swap`, `data-reveal`. Init functions take a root element
   (default `document`) so they can be re-run after page renders:
   `initAll(root)` from `interactions/index.ts` after every route render.
+- Table-expand markup contract: an expandable TABLE row carries a real
+  disclosure button (`.tbl__disclose`) in its last cell; `aria-expanded`
+  lives on that button (expand.ts manages it) — the `tr` keeps its
+  native row semantics. Ledger rows keep the row-as-button pattern.
 - CSS custom properties: colors are `--c-*` (theme-owned, only overridden by
   a theme), everything else is `--*` (app-owned). Components never hardcode
   hex values.
@@ -108,5 +122,7 @@ Playground page:
 Commit messages: `gui(<area>): <what>` (areas: theme, interactions,
 components, pages, shell, ci, docs). Sign every commit
 (`--signoff`), author `devansh1012007`. Never commit `node_modules`.
-Commit `dist/` so the app opens without a build; CI rebuilds and would
-catch drift via `npm run check`.
+`dist/` is committed for run-without-build convenience; CI runs `npm
+run verify` (typecheck + build + contrast gate) and uploads the
+artifact; dist freshness is trust-based (PRs never carry dist changes
+back).

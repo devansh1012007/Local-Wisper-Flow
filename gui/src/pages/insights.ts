@@ -106,12 +106,20 @@ function buildChartSvg(days: DayWords[]): SVGElement {
   let max = 0;
   for (const d of days) max = Math.max(max, d.words);
 
+  // Text alternative: the chart is role="img", so the seven real values ride
+  // in the aria-label — a screen reader hears the data, not a nameless
+  // graphic. Weekday names are spelled out (the axis shows single letters).
+  const DAY_NAMES = ['Sun', 'Mon', 'Tue', 'Wed', 'Thu', 'Fri', 'Sat'];
+  const series = days
+    .map((d) => `${DAY_NAMES[d.date.getDay()] ?? ''} ${d.words}`)
+    .join(', ');
+
   const svg = svgEl('svg', {
     viewBox: `0 0 ${W} ${H}`,
     preserveAspectRatio: 'xMidYMid meet',
     class: 'insights-chart__svg',
     role: 'img',
-    'aria-label': 'Words dictated per day over the last 7 days',
+    'aria-label': `Words dictated per day, ${series} — from local history`,
   });
 
   // hairline track at zero

@@ -32,8 +32,12 @@ Then open <http://localhost:8080/> (app) and <http://localhost:8080/themes.html>
 index.html      app shell (top strip + page root)
 themes.html     theme gallery — all 20 theme drafts
 styles/         tokens.css (design tokens) · base.css · components.css ·
-                interactions.css · pages.css
-src/            TypeScript modules (see CONVENTIONS.md file map)
+                interactions.css (aggregator) → interactions/ (the 9
+                micro-interaction module files) · pages.css (aggregator)
+                → pages/ (the 13 per-page module files)
+src/            TypeScript modules (see CONVENTIONS.md file map);
+                src/pages/shared.ts is the cross-page helper module
+                (fmtTime, cell clipping) — pages never import each other
 dist/           committed tsc output — the app runs without a build
 ```
 

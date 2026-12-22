@@ -7,6 +7,10 @@
  *  - while consent is on, provider switches save normally;
  *  - API keys are never part of this page — they come from the environment
  *    (README "Cloud speech-to-text", docs/STT_CLOUD.md).
+ *
+ *  The Remote engine section at the end mirrors the streaming gating on the
+ *  Speech page: the endpoint row is rebuilt disabled whenever use_remote is
+ *  off (input[disabled] + aria-disabled + .is-disabled dim).
  */
 
 import { registerPage } from '../router.js';
@@ -172,7 +176,7 @@ function render(root: HTMLElement): void {
       c.input(s.stt_language, (v) => {
         void store.save({ stt_language: v });
       }, { mono: true, placeholder: 'en,hi' }),
-      'ISO code or comma list — per-provider mapping in docs/STT_CLOUD.md'),
+      'ISO code or comma list — see the cloud STT guide in the repository docs for per-provider mapping'),
     c.row('Request timeout',
       c.slider(s.stt_timeout_ms, 2000, 30000, 500, (v) => {
         void store.save({ stt_timeout_ms: v });
@@ -194,12 +198,60 @@ function render(root: HTMLElement): void {
       'That utterance falls back to local Whisper'),
     c.row('Mid-utterance', c.statusBadge('idle', 'Never'),
       'Local is never upgraded to cloud mid-utterance'),
-    c.row('S0 smoke check', c.statusBadge('warn', 'Manual'),
-      'Run docs/STT_CLOUD.md on a machine with a real key before trusting a cloud path'),
+    c.row('First live check', c.statusBadge('warn', 'Manual'),
+      'Do it on a machine with a real key before trusting a cloud path — see the cloud STT guide in the repository docs'),
   );
 
   sec.append(providerRow, muted, consentRow);
-  page.append(sec, shape, failure);
+
+  /* ================== Remote engine (gRPC) ============================= */
+  /* Same live gating as the streaming rows on the Speech page (speech.ts):
+   * the endpoint row is a group REBUILT with options.disabled whenever
+   * use_remote settles, so the input carries native disabled semantics
+   * (input[disabled] + aria-disabled) and .is-disabled dims label + helper.
+   * Values are re-read from the store so the row always mirrors the
+   * persisted state. */
+  const remote = reveal(c.section(
+    'Remote engine',
+    'Run the engine on another machine instead of this one.'));
+
+  const buildEndpointRow = (disabled: boolean): HTMLElement => {
+    const st = store.get();
+    const group = document.createElement('div');
+    group.className = 'cloud-remote';
+    if (disabled) group.classList.add('is-disabled');
+    group.append(
+      c.row('Endpoint',
+        c.input(st.remote_endpoint, (v) => {
+          void store.save({ remote_endpoint: v });
+        }, { mono: true, disabled, placeholder: 'localhost:50051' }),
+        'gRPC target when remote is on'),
+    );
+    return group;
+  };
+
+  let endpointRow = buildEndpointRow(!s.use_remote);
+  const syncEndpointRow = (remoteOn: boolean): void => {
+    const next = buildEndpointRow(!remoteOn);
+    endpointRow.replaceWith(next);
+    endpointRow = next;
+    // Re-attach the micro-interactions on the fresh row: the router runs
+    // initAll once per route render, not after mid-page re-renders.
+    initAll(remote);
+  };
+
+  remote.append(
+    c.row('Use remote engine',
+      c.toggle(s.use_remote, (v) => {
+        void store.save({ use_remote: v })
+          .then((merged) => syncEndpointRow(merged.use_remote))
+          .catch(() => syncEndpointRow(store.get().use_remote));
+      }),
+      'Route STT and cleanup to the gRPC endpoint instead of local'),
+    endpointRow,
+  );
+
+  page.append(sec, shape, failure, remote);
 
   sync(s); // initial visibility pass
   root.append(page);

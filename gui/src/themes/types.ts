@@ -6,7 +6,9 @@
  *  `themes/validate.ts` + `npm run themes:check` in CI):
  *   - text / muted / ok / warn / err vs bg AND surface: >= 4.5:1
  *   - onAccent vs accent: >= 4.5:1
+ *   - onErr vs errFill: >= 4.5:1
  *   - accent / accentHover / focus / errFill vs bg and surface: >= 3:1
+ *   - border vs bg AND surface: >= 3:1 (control boundary, non-text)
  *   - hairline vs bg: exempt (decorative rules never carry state alone)
  */
 export type Appearance = 'dark' | 'light';
@@ -18,8 +20,13 @@ export interface ThemeTokens {
   surface: string;
   /** one step above surface: hover fills, elevated rows */
   surfaceAlt: string;
-  /** 1px rules and control borders (decorative, exempt from 3:1) */
+  /** decorative 1px rules inside surfaces — NEVER a control boundary
+   *  (controls use `border`); exempt from 3:1 because decorative rules
+   *  never carry state alone */
   hairline: string;
+  /** control boundary: input/select outlines and other borders that must
+   *  be perceived — muted-leaning, >= 3:1 vs bg AND surface (non-text) */
+  border: string;
   /** primary text */
   text: string;
   /** secondary/helper text — still a text pair, still >= 4.5:1 */
@@ -37,6 +44,9 @@ export interface ThemeTokens {
   err: string;
   /** attention dot fill only, never text */
   errFill: string;
+  /** text on an err fill (danger buttons, destructive fills) — a TEXT pair,
+   *  >= 4.5:1 against errFill: dark ink on dark themes, white on light ones */
+  onErr: string;
   /** modal scrim (rgba) */
   scrim: string;
   /** 0 = flat light theme, 1 = strong dark theme shadows */

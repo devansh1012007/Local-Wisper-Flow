@@ -103,6 +103,9 @@ export interface HostBridge {
   /** partial update; resolves with the merged state; unknown keys rejected */
   saveSettings(patch: Partial<SettingsState>): Promise<SettingsState>;
   onEvent(cb: (e: HostEvent) => void): void;
+  /** Remove a listener added by onEvent. Optional (additive): a host that
+   *  cannot unsubscribe keeps the tombstone fallback in events.ts. */
+  offEvent?(cb: (e: HostEvent) => void): void;
   getHistory(limit: number): Promise<HistoryEntry[]>;
   getDictionary(): Promise<DictionaryEntry[]>;
   getSnippets(): Promise<SnippetEntry[]>;

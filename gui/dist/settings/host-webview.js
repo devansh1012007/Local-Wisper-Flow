@@ -198,6 +198,9 @@ export function createWebView2Host() {
         onEvent(cb) {
             listeners.add(cb);
         },
+        offEvent(cb) {
+            listeners.delete(cb); // real unsubscribe: the closure is dropped
+        },
         getHistory: (limit) => request('getHistory', list(isHistoryEntry), { limit }),
         getDictionary: () => request('getDictionary', list(isDictionaryEntry)),
         getSnippets: () => request('getSnippets', list(isSnippetEntry)),

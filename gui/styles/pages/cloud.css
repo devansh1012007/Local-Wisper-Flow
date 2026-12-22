@@ -30,3 +30,13 @@
 .cloud-page .row__helper {
   max-width: 56ch;
 }
+
+/* Remote-engine endpoint row — live-gated by the use_remote toggle (see
+   cloud.ts): the row is REBUILT with options.disabled on the input, so it
+   carries the real disabled semantics (input[disabled] + aria-disabled from
+   c.input); .is-disabled dims the whole group — label and helper included —
+   and stops pointer input. Mirrors .speech-timing.is-disabled. */
+.cloud-remote.is-disabled {
+  opacity: 0.5;
+  pointer-events: none;
+}

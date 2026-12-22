@@ -78,6 +78,7 @@
   --c-surface: #17191c;
   --c-surface-alt: #1d2023;
   --c-hairline: #2a2d31;
+  --c-border: #686b6e;
   --c-text: #e8e9ea;
   --c-muted: #9a9da1;
   --c-accent: #b8e04a;
@@ -87,7 +88,8 @@
   --c-ok: #8fd1a0;
   --c-warn: #e0b35a;
   --c-err: #f08a8f;
-  --c-err-fill: #c65a61;
+  --c-err-fill: #ca5f66;
+  --c-on-err: #101214;
   --c-focus: var(--c-accent);
   --c-scrim: rgba(0, 0, 0, 0.55);
 }

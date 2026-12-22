@@ -1,4 +1,4 @@
-/** Ledger controls — rows, toggle, slider, input, select, hotkey chip.
+/** Ledger controls — rows, toggle, slider, input, textarea, select, hotkey chip.
  *
  *  House style: ledger rows (label left, control right, helper below) built
  *  from 1px hairlines and whitespace; ONE accent per view; every interactive
@@ -22,6 +22,7 @@ import type {
   RowOptions,
   SelectOption,
   SliderOptions,
+  TextareaOptions,
 } from './types.js';
 
 /** Keeps a collapsed expandable detail inert (untabbable) and flips it open
@@ -77,20 +78,28 @@ export function row(
 
   const labelEl = document.createElement('div');
   labelEl.className = 'row__label';
-  labelEl.textContent = label;
   // W1 finding 1 fix: EVERY row labels its control. The label block is a
   // div, not a <label>, so <label for> wiring cannot apply — the label
   // always gets an id and the control gets aria-labelledby pointing at it.
   // Without this, div-based switches (role=switch) expose an EMPTY
   // accessible name. An explicit aria-label / aria-labelledby on the
   // control always wins — never overwritten.
-  labelEl.id = `lwf-row-${opts.id ?? (rowSeq += 1)}`;
+  //
+  // A5: the label TEXT lives in its own span and the lwf-row-* id points at
+  // THAT span — status badges appended into .row__label (privacy, cleanup)
+  // sit outside the accessible name instead of polluting it
+  // ("Log transcripts Not logged" → "Log transcripts").
+  const labelText = document.createElement('span');
+  labelText.className = 'row__label-text';
+  labelText.textContent = label;
+  labelText.id = `lwf-row-${opts.id ?? (rowSeq += 1)}`;
+  labelEl.appendChild(labelText);
   const nameable = nameableEl(control);
   if (
     nameable.getAttribute('aria-label') === null &&
     nameable.getAttribute('aria-labelledby') === null
   ) {
-    nameable.setAttribute('aria-labelledby', labelEl.id);
+    nameable.setAttribute('aria-labelledby', labelText.id);
   }
   root.appendChild(labelEl);
 
@@ -152,6 +161,9 @@ export function toggle(
   root.setAttribute('aria-checked', checked ? 'true' : 'false');
   root.tabIndex = 0;
   if (opts.id !== undefined) root.id = opts.id;
+  // A7: an explicit name wins over the row label wiring (row() never
+  // overwrites an aria-label it finds).
+  if (opts.ariaLabel !== undefined) root.setAttribute('aria-label', opts.ariaLabel);
 
   const knob = document.createElement('span');
   knob.className = 'toggle__knob';
@@ -213,6 +225,9 @@ export function slider(
   input.value = String(value);
   if (opts.id !== undefined) input.id = opts.id;
   if (opts.disabled) input.disabled = true;
+  // A7: explicit name on the native input (the nameable element) wins over
+  // row() label wiring.
+  if (opts.ariaLabel !== undefined) input.setAttribute('aria-label', opts.ariaLabel);
 
   const visual = document.createElement('div');
   visual.className = 'slider__visual';
@@ -269,11 +284,43 @@ export function input(
   el.style.width = opts.width ?? '220px';
   if (opts.placeholder !== undefined) el.placeholder = opts.placeholder;
   if (opts.id !== undefined) el.id = opts.id;
+  // A7: an explicit name wins over row() label wiring.
+  if (opts.ariaLabel !== undefined) el.setAttribute('aria-label', opts.ariaLabel);
   if (opts.disabled) {
     el.disabled = true;
     el.setAttribute('aria-disabled', 'true');
   }
   // commit on change (blur / Enter) — not on every keystroke
+  el.addEventListener('change', () => onChange(el.value));
+  return el;
+}
+
+/* ============================== textarea ============================== */
+/* Multi-line sibling of input(): the same hairline visual language
+ * (border via --c-border, radius-sm, mono option, width option) with a
+ * 96px min-height and vertical resize. Commits on change (blur), matching
+ * input()'s contract. A bare <textarea> — naming is wired by row()
+ * (aria-labelledby) or by TextareaOptions.id / .ariaLabel, same as input. */
+
+export function textarea(
+  value: string,
+  onChange: (v: string) => void,
+  options?: TextareaOptions,
+): HTMLTextAreaElement {
+  const opts = options ?? {};
+  const el = document.createElement('textarea');
+  el.className = opts.mono === true ? 'textarea textarea--mono' : 'textarea';
+  el.value = value;
+  el.style.width = opts.width ?? '220px';
+  if (opts.rows !== undefined) el.rows = opts.rows; // min-height 96px floor still applies
+  if (opts.placeholder !== undefined) el.placeholder = opts.placeholder;
+  if (opts.id !== undefined) el.id = opts.id;
+  if (opts.ariaLabel !== undefined) el.setAttribute('aria-label', opts.ariaLabel);
+  if (opts.disabled) {
+    el.disabled = true;
+    el.setAttribute('aria-disabled', 'true');
+  }
+  // commit on change (blur) — not on every keystroke
   el.addEventListener('change', () => onChange(el.value));
   return el;
 }
@@ -374,6 +421,9 @@ export function select(
   apply(value);
 
   if (copts.id !== undefined) trigger.id = copts.id;
+  // A7: an explicit name on the trigger takes precedence — row() sees the
+  // aria-label and skips its aria-labelledby wiring (it never overwrites).
+  if (copts.ariaLabel !== undefined) trigger.setAttribute('aria-label', copts.ariaLabel);
   if (copts.disabled) {
     trigger.disabled = true;
     trigger.setAttribute('aria-disabled', 'true');

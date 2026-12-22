@@ -15,6 +15,10 @@
   align-items: center;
   gap: var(--space-3);
   margin-left: auto; /* right cluster; wraps under the search when narrow */
+  flex-wrap: wrap; /* narrow viewports: the primary action wraps, never overflows */
+}
+.dict-toolbar__actions input {
+  max-width: 100%; /* inline 260px yields to the available column */
 }
 .dict-count {
   font-size: var(--text-sm);
@@ -29,6 +33,17 @@
   color: var(--c-muted);
 }
 
+/* ---- long-text overflow (the History treatment, W4-D5) -------------------
+   The table gets .tbl--ellip + .cell-clip spans from history.ts's pattern
+   (wired in dictionary.ts buildList); .tbl--ellip / .cell-clip live in
+   history.css and load globally via pages.css. The base clip reserves 30px
+   for the row chevron — correct for the Written cell (the last cell carries
+   the chevron, c.table contract), needlessly conservative for the Spoken
+   cell, whose clip may use the full cell width. */
+.dict-list tr:not(.row-detail) > td:first-child .cell-clip {
+  max-width: 100%;
+}
+
 /* ---- expanded pair detail ------------------------------------------------ */
 .dict-detail__pair {
   display: grid;
@@ -41,6 +56,7 @@
   font-family: var(--font-mono);
   font-size: var(--text-sm);
   white-space: pre-wrap; /* multi-line written values render as written */
+  overflow-wrap: anywhere; /* a 300-char unbreakable string wraps, never pages out */
 }
 .dict-detail__actions { display: flex; gap: var(--space-2); }
 

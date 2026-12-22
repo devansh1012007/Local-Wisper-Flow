@@ -108,28 +108,36 @@ function init(): Promise<void> {
 }
 
 /** Optimistic save: merge locally first, then let the host confirm. On
- *  rejection the pre-save snapshot is restored, listeners are notified
- *  with the restored state, and the error is rethrown.
+ *  rejection the pre-save snapshot is restored ONLY if the store still
+ *  holds this save's optimistic state — a save that settled in between
+ *  (newer) wins — then listeners are notified and the error is rethrown.
  *
  *  Note: a settled save does NOT re-apply the theme — the theme page
  *  applies its change live; init() is the only boot-time apply.
  *
- *  Concurrency: each save captures its own pre-state. With overlapping
- *  saves the last settlement wins, which converges to the host's merged
- *  state (pages save one control at a time in practice). */
+ *  Concurrency: each save captures its own pre-state and its own optimistic
+ *  post-state. A rejection never clobbers a NEWER settled state, so with
+ *  overlapping saves the last settlement wins, which converges to the
+ *  host's merged state (pages save one control at a time in practice). */
 async function save(patch: Partial<SettingsState>): Promise<SettingsState> {
   const before = requireState();
   // validEntries drops foreign/wrong-typed keys up front, so the optimistic
   // preview matches what both hosts will actually persist.
   current = Object.assign({}, before, validEntries(patch));
+  const optimistic = current;
   try {
     const merged = await bridge.saveSettings(patch);
     current = merged; // both hosts resolve with a fresh, validated object
     notify(current);
     return snapshot(current);
   } catch (err) {
-    current = before; // roll back to the pre-save snapshot
-    notify(current);
+    // Roll back to the pre-save snapshot, but never over a newer settlement:
+    // if `current` moved on (a later save settled while this one was in
+    // flight), that newer state is the honest one and stays.
+    if (current === optimistic) {
+      current = before;
+      notify(current);
+    }
     throw err;
   }
 }

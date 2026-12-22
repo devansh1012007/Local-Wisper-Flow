@@ -5,11 +5,7 @@
  *  lives for the session (the toolbar badge says so when the host is the
  *  mock). The frozen host model (AppProfile) carries only match/chord/tone;
  *  the "App name" from the add dialog has no field to live in, so it is
- *  kept beside the copy here — session-only, exactly like the edits.
- *
- *  TABLE EXPAND GAP: same as snippets.ts — expand.ts binds only direct-child
- *  details (ledger rows), so this page ships the aria-expanded fallback
- *  toggle for table rows; see the full note in snippets.ts. */
+ *  kept beside the copy here — session-only, exactly like the edits. */
 import { registerPage } from '../router.js';
 import { c } from '../components/index.js';
 import { store } from '../settings/store.js';
@@ -49,7 +45,7 @@ function render(root) {
     toolbar.className = 'profiles-toolbar';
     const countEl = document.createElement('span');
     countEl.className = 'profiles-toolbar__count muted';
-    countEl.textContent = '…';
+    countEl.textContent = '\u2014'; // until the first load settles
     toolbar.append(countEl);
     if (store.hostKind === 'mock') {
         toolbar.append(c.statusBadge('idle', 'Demo data — edits live for this session'));
@@ -76,11 +72,13 @@ function render(root) {
     /* ---- painting ---------------------------------------------------------- */
     function paint() {
         const list = profiles ?? [];
-        countEl.textContent = `${list.length} profile${list.length === 1 ? '' : 's'}`;
+        countEl.textContent = `${list.length} of ${list.length}`;
         listBox.replaceChildren(list.length === 0
             ? c.emptyState('users', 'No profiles yet', 'Without a profile, apps use the default paste chord.')
             : buildTable(list));
-        initAll(sec); // late content: magnets + row toggles re-attach
+        initAll(sec); // late content: magnets + expand rows re-attach (expand.ts
+        // binds the table rows — findDetail covers the sibling tr.row-detail
+        // shape; no page-level fallback anymore)
     }
     function buildTable(rows) {
         const tbl = c.table([
@@ -98,7 +96,6 @@ function render(root) {
             },
             expandDetail: () => detailFor(entry),
         })));
-        bindRowToggles(tbl);
         return tbl;
     }
     function detailFor(entry) {
@@ -150,17 +147,20 @@ function render(root) {
             placeholder: 'Slack',
             width: '100%',
         });
+        // Select triggers need their own accessible name: the dialog's <label>
+        // cannot point at the inner trigger button, so the chord/tone selects
+        // name themselves via ControlOptions.ariaLabel (components wave).
         let chord = 'Ctrl+V';
-        const chordSel = c.select(chord, PASTE_CHORDS.map((v) => ({ value: v, label: v })), (v) => { chord = v; });
+        const chordSel = c.select(chord, PASTE_CHORDS.map((v) => ({ value: v, label: v })), (v) => { chord = v; }, { ariaLabel: 'Paste chord' });
         chordSel.classList.add('profiles-dialog__chord'); // mono label (css)
         let tone = 'default';
-        const toneSel = c.select(tone, TONES.map((v) => ({ value: v, label: TONE_LABELS[v] })), (v) => { tone = v; });
+        const toneSel = c.select(tone, TONES.map((v) => ({ value: v, label: TONE_LABELS[v] })), (v) => { tone = v; }, { ariaLabel: 'Tone' });
         const errHost = document.createElement('div');
         errHost.className = 'profiles-dialog__err';
         errHost.setAttribute('aria-live', 'polite');
         const cancel = c.button('Cancel', () => undefined, { variant: 'quiet' });
         cancel.setAttribute('data-dialog-close', ''); // always safe to dismiss
-        const add = c.button('Add', () => undefined, { variant: 'primary' });
+        const add = c.button('Add profile', () => undefined, { variant: 'primary' });
         add.type = 'submit';
         const actions = document.createElement('div');
         actions.className = 'profiles-dialog__actions';
@@ -215,44 +215,6 @@ function render(root) {
         wrap.append(label, control);
         return wrap;
     }
-    /* ---- table-row expand fallback (header note) --------------------------- */
-    function bindRowToggles(tbl) {
-        tbl.querySelectorAll('tr[data-expand]').forEach((node) => {
-            if (node instanceof HTMLTableRowElement)
-                bindRowToggle(node);
-        });
-    }
-}
-/** Shared fallback toggle — identical to the one in snippets.ts (both notes
- *  explain why it exists and when it can go). */
-function bindRowToggle(tr) {
-    const flip = () => {
-        tr.setAttribute('aria-expanded', tr.getAttribute('aria-expanded') === 'true' ? 'false' : 'true');
-    };
-    const toggleUnlessHandled = () => {
-        const before = tr.getAttribute('aria-expanded');
-        queueMicrotask(() => {
-            if (tr.getAttribute('aria-expanded') === before)
-                flip();
-        });
-    };
-    tr.addEventListener('click', (e) => {
-        const target = e.target;
-        if (!(target instanceof Element))
-            return;
-        if (target.closest('button, a, input, select, textarea, label, [contenteditable]') !== null) {
-            return; // interactive descendants own their clicks
-        }
-        toggleUnlessHandled();
-    });
-    tr.addEventListener('keydown', (e) => {
-        if (e.key !== 'Enter' && e.key !== ' ')
-            return;
-        if (e.defaultPrevented)
-            return; // the expand module handled it
-        e.preventDefault(); // Space must not scroll
-        toggleUnlessHandled();
-    });
 }
 export function register() {
     registerPage({ id: 'profiles', title: 'Profiles', nav: true, render });

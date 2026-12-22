@@ -12,6 +12,7 @@ import { registerPage } from '../router.js';
 import { c } from '../components/index.js';
 import { store } from '../settings/store.js';
 import { initAll, openDialog, closeDialog, skeletonHandoff } from '../interactions/index.js';
+import { fmtTime, clipTextCell } from './shared.js';
 import type { HistoryEntry } from '../settings/types.js';
 
 /* ============================ session state ============================ */
@@ -24,15 +25,6 @@ let query = '';
 let debounceTimer: number | null = null;
 
 /* ================================ helpers ============================== */
-
-/** ISO timestamp → local HH:MM (24h, zero-padded); bad input passes through. */
-function fmtTime(iso: string): string {
-  const d = new Date(iso);
-  if (Number.isNaN(d.getTime())) return iso;
-  const hh = String(d.getHours()).padStart(2, '0');
-  const mm = String(d.getMinutes()).padStart(2, '0');
-  return `${hh}:${mm}`;
-}
 
 /** Case-insensitive match on the dictation text or the app name. */
 function matches(e: HistoryEntry, q: string): boolean {
@@ -66,57 +58,6 @@ function copyToClipboard(text: string, btn: HTMLButtonElement): void {
   } catch {
     fail(); // synchronous throw: still never propagates
   }
-}
-
-/** Wrap the Text cell's raw text node in an ellipsis clip (`.cell-clip`).
- *  The row chevron lives in the SAME last cell (c.table contract), so the
- *  clip must reserve its width — a td-level overflow would swallow it. */
-function clipTextCell(td: HTMLTableCellElement): void {
-  const first = td.firstChild;
-  if (first === null || first.nodeType !== Node.TEXT_NODE) return;
-  const clip = document.createElement('span');
-  clip.className = 'cell-clip';
-  td.insertBefore(clip, first);
-  clip.appendChild(first);
-}
-
-/** TEMPORARY table-expand shim (self-retiring). expand.ts wires only rows
- *  whose .row__detail is a DIRECT child (ledger rows); the c.table contract
- *  (components/table.ts) renders the detail in a FOLLOWING SIBLING row
- *  (<tr class="row-detail">) and expand.ts has not implemented that
- *  documented sibling lookup yet — so expandable table rows have no toggle
- *  today. This shim flips aria-expanded for unwired rows (the CSS resting
- *  states plus watchExpandState's [inert] sync take it from there; only the
- *  height tween is missing) and SELF-RETIRES the moment expand.ts handles
- *  sibling rows: expand.ts marks every wired detail with tabIndex = -1, and
- *  this shim uses that same sentinel — renderList always calls initAll
- *  BEFORE the shim, so once the real module claims the row the shim never
- *  attaches. Remove this shim when expand.ts grows the sibling lookup. */
-function shimTableExpand(tbl: HTMLTableElement): void {
-  tbl.querySelectorAll('tbody > tr[data-expand]').forEach((node) => {
-    if (!(node instanceof HTMLTableRowElement)) return;
-    const sibling = node.nextElementSibling;
-    const detail = sibling instanceof HTMLElement ? sibling.querySelector('.row__detail') : null;
-    if (!(detail instanceof HTMLElement)) return;
-    if (detail.tabIndex === -1) return; // expand.ts owns the row — stay out
-    detail.tabIndex = -1; // sentinel: this row is wired (by the shim)
-    const toggle = (): void => {
-      const open = node.getAttribute('aria-expanded') === 'true';
-      if (!open) {
-        // one open row per group, like expand.ts enforces
-        tbl.querySelectorAll('tbody > tr[data-expand]').forEach((other) => {
-          if (other !== node) other.setAttribute('aria-expanded', 'false');
-        });
-      }
-      node.setAttribute('aria-expanded', open ? 'false' : 'true');
-    };
-    node.addEventListener('click', toggle);
-    node.addEventListener('keydown', (e: KeyboardEvent): void => {
-      if (e.key !== 'Enter' && e.key !== ' ') return;
-      e.preventDefault(); // Space must not scroll the list
-      toggle();
-    });
-  });
 }
 
 /* ================================= page ================================ */
@@ -180,7 +121,7 @@ function render(root: HTMLElement): void {
     }, { variant: 'quiet' });
     actions.append(
       copy,
-      c.button('Delete', () => {
+      c.button('Delete entry', () => {
         if (entries === null) return;
         entries = entries.filter((x) => x.id !== e.id);
         renderList(); // in place; the expanded row disappears with its entry
@@ -251,9 +192,9 @@ function render(root: HTMLElement): void {
     // In-place re-renders (search / delete / clear) create fresh [data-expand]
     // and [data-magnetic] DOM. The router only runs initAll after FULL page
     // renders, so re-attach here; initAll is idempotent (WeakSet guards), so
-    // re-running it over the section is safe.
+    // re-running it over the section is safe. expand.ts binds the table rows
+    // in the same pass — findDetail covers the sibling tr.row-detail shape.
     initAll(sec);
-    shimTableExpand(tbl); // AFTER initAll — the shim yields to expand.ts
   };
 
   /** Rebuild the list area in place (search / delete / clear mutations). */

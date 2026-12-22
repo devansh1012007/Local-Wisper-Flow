@@ -3,9 +3,11 @@
  *  Implements the contract in types.ts / CONVENTIONS.md rule 3:
  *   - text / muted / ok / warn / err vs bg AND surface: >= 4.5:1
  *   - onAccent vs accent: >= 4.5:1
+ *   - onErr vs errFill: >= 4.5:1 (text on a danger fill is a text pair)
  *   - accent / accentHover / focus / errFill vs bg AND surface: >= 3:1
  *     (focus is emitted by the registry as `--c-focus: var(--c-accent)`,
  *      so the accent pairs cover it — reported here explicitly anyway)
+ *   - border vs bg AND surface: >= 3:1 (control boundary, non-text)
  *   - accentSoft / scrim / hairline: exempt (washes, overlays, decorative
  *     rules never carry state alone)
  *
@@ -93,6 +95,7 @@ const NONT_TEXT_TOKENS = [
     { key: 'accent', label: 'accent' },
     { key: 'accentHover', label: 'accentHover' },
     { key: 'errFill', label: 'errFill' },
+    { key: 'border', label: 'border' },
 ];
 /** Validate one theme against the contrast policy. Never throws — malformed
  *  tokens are reported as failed pairs (ratio -1) plus a note. */
@@ -128,6 +131,8 @@ export function validateTheme(t) {
         pushPair(`${label}/surface`, fg, c.surface, 4.5);
     }
     pushPair('onAccent/accent', c.onAccent, c.accent, 4.5);
+    // text on a danger fill (btn--danger) is a text pair, not a wash
+    pushPair('onErr/errFill', c.onErr, c.errFill, 4.5);
     // non-text pairs: >= 3:1 against both page levels
     for (const { key, label } of NONT_TEXT_TOKENS) {
         const fg = c[key];
