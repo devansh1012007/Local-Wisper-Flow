@@ -1,0 +1,80 @@
+name: Bug report
+description: Report a reproducible problem with Local WisperFlow.
+title: "bug: "
+labels: ["bug"]
+body:
+  - type: markdown
+    attributes:
+      value: |
+        Report one problem per issue. Do not attach private recordings, raw transcripts, API keys, access tokens, or unredacted logs.
+  - type: input
+    id: version
+    attributes:
+      label: App version or commit
+      description: Include the release version or the commit you built.
+      placeholder: "e.g. 0.1.0 or bbb02f6"
+    validations:
+      required: true
+  - type: dropdown
+    id: platform
+    attributes:
+      label: Platform
+      options:
+        - Ubuntu 24.04 amd64
+        - Other Linux distribution
+        - Windows 10/11
+        - Other
+    validations:
+      required: true
+  - type: dropdown
+    id: install_method
+    attributes:
+      label: Installation method
+      options:
+        - Ubuntu .deb package
+        - Built from source
+        - Windows development build
+        - Other / not sure
+    validations:
+      required: true
+  - type: textarea
+    id: problem
+    attributes:
+      label: What happened?
+      description: Describe the issue and include the relevant error message.
+      placeholder: A clear, concise description of the problem.
+    validations:
+      required: true
+  - type: textarea
+    id: reproduce
+    attributes:
+      label: Steps to reproduce
+      description: List the smallest sequence that reproduces the issue.
+      placeholder: |
+        1. Start the application...
+        2. Press the configured hotkey...
+        3. Observe...
+    validations:
+      required: true
+  - type: textarea
+    id: expected
+    attributes:
+      label: Expected behavior
+      placeholder: What did you expect to happen?
+    validations:
+      required: true
+  - type: textarea
+    id: diagnostics
+    attributes:
+      label: Sanitized diagnostics
+      description: Optional. Review and redact the output of 'local-wisper-flow report' before sharing it. Do not include recordings, raw transcripts, secrets, or personal dictionary contents.
+      render: text
+    validations:
+      required: false
+  - type: checkboxes
+    id: safety
+    attributes:
+      label: Privacy and reproduction checklist
+      options:
+        - label: I have removed secrets, access tokens, private recordings, raw transcripts, and other personal data.
+          required: true

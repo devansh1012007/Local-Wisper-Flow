@@ -4,10 +4,16 @@
 [![CI](https://github.com/devansh1012007/Local-Wisper-Flow/actions/workflows/ci.yml/badge.svg)](https://github.com/devansh1012007/Local-Wisper-Flow/actions/workflows/ci.yml)
 [![Release](https://github.com/devansh1012007/Local-Wisper-Flow/actions/workflows/release.yml/badge.svg)](https://github.com/devansh1012007/Local-Wisper-Flow/actions/workflows/release.yml)
 
-Local-first voice dictation. Hold a hotkey, speak, and the text lands in
-whatever app you are typing in. Whisper speech-to-text and an optional local
-LLM run on this machine; a cloud STT provider is available behind an
-explicit consent gate on Windows (see "Cloud speech-to-text" below).
+**Local-first voice dictation for desktop.** Hold a hotkey, speak, and the
+transcript lands in the app that already has focus. Whisper speech-to-text,
+voice activity detection, and optional local LLM cleanup run on your machine.
+Cloud transcription is disabled by default and requires explicit consent
+plus a provider API key.
+
+> **Current release status:** Ubuntu 24.04 amd64 is the production release
+> target, distributed as a `.deb`. The Windows portable core is covered by
+> CI, but the integrated desktop GUI host and Windows packaging are still
+> under development. See [Deployment](DEPLOYMENT.md) for the release status.
 
 The repository keeps its historical name, `Local-Wisper-Flow`; the
 user-facing application is branded **Local WisperFlow**.
@@ -24,7 +30,9 @@ user-facing application is branded **Local WisperFlow**.
 
 ## Requirements
 
-- Windows 10/11 (the GUI app) or any Linux for the core build and tests.
+- Ubuntu 24.04 amd64 for the supported production package.
+- Linux x86_64 for the core build and tests; other distributions are not official release targets.
+- Windows 10/11 for portable-core development and GUI integration work; the complete desktop app and installer are not currently published.
 - CMake >= 3.16, a C++17 toolchain (MSVC 2022 on Windows), network access on
   the first configure for FetchContent deps (nlohmann/json, doctest, and -
   with `LWF_BUILD_FULL=ON` - llama.cpp, whisper.cpp, miniaudio, gRPC, GLFW,
@@ -88,9 +96,12 @@ Known limits: Ubuntu 24.04 amd64 only; on Wayland the default path is the
 opt-in evdev backend (input group); single-language dictation English-first
 (see docs/UBUNTU_PROD_SPEC.md section 9).
 
-Windows full app (two-phase configure: the first configure builds llama.cpp
-via ExternalProject; re-run configure afterwards so the installed llama/ggml
-package is picked up):
+## Windows build notes (integrated desktop release is not yet available)
+
+The Windows GUI host and installer are currently parked while GUI integration
+is completed. The commands below are retained as maintainer build notes; they
+are not a verified end-user installation path. See [Deployment](DEPLOYMENT.md)
+and the Windows manual test checklist.
 
 ```sh
 cmake -S . -B build -G "Visual Studio 17 2022" -A x64 -DCMAKE_BUILD_TYPE=Release
@@ -114,9 +125,11 @@ known hash (unverified entries warn in the UI).
 ## First run
 
 The wizard walks through the hotkey, the whisper model and the cleanup LLM.
-Nearly every engine setting can be changed later in the web GUI's settings
-rail (11 tabs: Home, Speech, Cloud, Cleanup, History, Dictionary, Snippets,
-Profiles, Insights, Privacy, About — Playground stays hash-only). Exceptions:
+The redesigned web GUI exposes the main settings areas (Home, Speech,
+Cloud, Cleanup, History, Dictionary, Snippets, Profiles, Insights, Privacy,
+About — Playground stays hash-only). The GUI is browser-tested; its native
+Windows WebView2 host is not yet part of a published desktop release.
+On Ubuntu, use the Linux TUI for daemon-owned settings. Exceptions:
 the Linux-daemon keys (`hotkey_keysym`, `hotkey_evdev_enabled`,
 `daemon_toasts`, `double_tap_handsfree`) stay in the TUI, `hotkey_code` (the
 legacy Windows vkey fallback) is engine/TUI-owned — the web GUI captures
@@ -251,7 +264,9 @@ third-party component and model notices.
 
 ## Project governance
 
+- [Project charter: WisperFlow Launchpad](docs/PROJECT_CHARTER.md)
 - [Contributing guidelines](CONTRIBUTING.md)
+- [Support guide](SUPPORT.md)
 - [Security policy and private vulnerability reporting](SECURITY.md)
 
 ## License

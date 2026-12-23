@@ -1,0 +1,51 @@
+name: Feature request
+description: Suggest a user-facing improvement.
+title: "feature: "
+labels: ["enhancement"]
+body:
+  - type: markdown
+    attributes:
+      value: |
+        Focus on the user problem first. Keep one proposal per issue and avoid sharing private audio or transcripts.
+  - type: textarea
+    id: problem
+    attributes:
+      label: What problem should this solve?
+      description: Explain when the current behavior gets in the way.
+      placeholder: As a user, I need...
+    validations:
+      required: true
+  - type: textarea
+    id: outcome
+    attributes:
+      label: Desired outcome
+      description: Describe the behavior that would solve the problem.
+    validations:
+      required: true
+  - type: textarea
+    id: alternatives
+    attributes:
+      label: Alternatives considered
+      description: Mention any workaround or alternative you have tried.
+    validations:
+      required: false
+  - type: dropdown
+    id: platform
+    attributes:
+      label: Relevant platform
+      multiple: true
+      options:
+        - Ubuntu 24.04 amd64
+        - Other Linux
+        - Windows
+        - Platform-independent
+    validations:
+      required: true
+  - type: textarea
+    id: tradeoffs
+    attributes:
+      label: Privacy, performance, and accessibility considerations
+      description: Note any expected network access, data retention, permissions, latency, or accessibility impact.
+      placeholder: Optional context for evaluating the trade-offs.
+    validations:
+      required: false
