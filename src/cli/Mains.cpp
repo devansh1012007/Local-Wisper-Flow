@@ -535,16 +535,16 @@ int model::InstallRow(const model::Row& row, bool assume_yes) {
     // doctor pass) picks it up on the next start/reload.
     const std::string config_path = GetDataDir() + "/config.json";
     ConfigManager config(config_path);
-    config.SetWhisperModelPath("models/" + row.name);
+    const std::string key = PointConfigAtModel(config, row);
     if (!config.Save()) {
         // R14-5: the download succeeded but the pin was not persisted - say
         // so and fail honestly instead of printing success.
         std::cerr << "error: " << row.name << " was installed and verified, but the config at "
-                  << config_path << " could not be saved - set whisper_model_path to models/"
+                  << config_path << " could not be saved - set " << key << " to models/"
                   << row.name << " manually\n";
         return 1;
     }
-    std::cout << "config: whisper_model_path=models/" << row.name
+    std::cout << "config: " << key << "=models/" << row.name
               << " (applies on the next daemon start)\n";
     return 0;
 }

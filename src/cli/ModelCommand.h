@@ -6,6 +6,7 @@
 // setup), name the host first, and verify the sha256 pin before the file is
 // accepted; unpinned entries are refused, not warned about.
 
+#include "core/ConfigManager.h"
 #include "core/Onboarding.h"
 
 #include <cstdint>
@@ -17,6 +18,9 @@ namespace lwf::cli::model {
 struct Row {
     std::string name;
     std::string display_name;
+    // "whisper" or "llm" (the catalog section the row came from);
+    // CatalogState stamps it, and it selects the config key an
+    // install points at.
     std::string language;
     std::string license;
     std::uint64_t size_bytes = 0;
@@ -33,6 +37,12 @@ std::vector<Row> CatalogState(const Onboarding::ModelCatalog& catalog,
 
 // <data dir>/models
 std::string ModelsDir();
+
+// Points the config store at the row's installed model: "models/" +
+// row.name under the key the row's section selects - an "llm" row sets
+// llm_model_path; a "whisper" row sets whisper_model_path. Returns the
+// key that was set, for the "config: <key>=models/<name>" message.
+std::string PointConfigAtModel(ConfigManager& config, const Row& row);
 
 // Human-readable list body (pure).
 std::vector<std::string> FormatList(const std::vector<Row>& rows);
@@ -83,7 +93,8 @@ inline ParsedInstall ParseInstallArgs(const std::vector<std::string>& args) {
 
 // CLI entry points. InstallMain(name, assume_yes): consent prompt names the
 // host and size, then downloads + verifies into <data>/models and points
-// config.whisper_model_path at it. InstallRow(row, ...) is the same flow for
+// the config at it (llm rows -> llm_model_path, whisper rows ->
+// whisper_model_path). InstallRow(row, ...) is the same flow for
 // an already-resolved catalog row (setup passes its computed rows so the
 // catalog is parsed - and installed models hashed - exactly once, R15-5).
 int ListMain();

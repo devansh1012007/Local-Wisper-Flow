@@ -4,6 +4,7 @@
 // that every install decision derives from the catalog pin.
 
 #include "cli/ModelCommand.h"
+#include "core/ConfigManager.h"
 #include "core/Onboarding.h"
 #include "core/Sha256.h"
 #include "test_env.h"
@@ -141,4 +142,63 @@ TEST_CASE("host extraction is a pure URL operation (R15-5)") {
     // Not an https URL: shown verbatim, never guessed at.
     CHECK(lwf::cli::model::HostOfUrl("http://insecure.example/x") == "http://insecure.example/x");
     CHECK(lwf::cli::model::HostOfUrl("").empty());
+}
+
+TEST_CASE("install config step points the row's section key at the installed model") {
+    // Bug fix (install config routing): an install of an "llm" row must set
+    // llm_model_path, and an install of a "whisper" row must set
+    // whisper_model_path - never both into whisper_model_path.
+    TempModels tmp;
+    Onboarding::ModelCatalog catalog;
+    Onboarding::ModelDownload whisper;
+    whisper.name = "ggml-base.en.bin";
+    whisper.url =
+        "https://huggingface.co/ggerganov/whisper.cpp/resolve/PIN/ggml-base.en.bin";
+    whisper.sha256 =
+        "a03779c86df3323075f5e796cb2ce5029f00ec8869eee3fdfb897afe36c6d002";
+    whisper.size_bytes = 147964211ull;
+    catalog.whisper.push_back(whisper);
+    Onboarding::ModelDownload llm;
+    llm.name = "qwen2.5-1.5b-instruct-q4_k_m.gguf";
+    llm.url =
+        "https://huggingface.co/Qwen/Qwen2.5-1.5B-Instruct-GGUF/resolve/PIN/"
+        "qwen2.5-1.5b-instruct-q4_k_m.gguf";
+    llm.sha256 =
+        "6a1a2eb6d15622bf3c96857206351ba97e1af16c30d7a74ee38970e434e9407e";
+    llm.size_bytes = 1117320736ull;
+    catalog.llm.push_back(llm);
+
+    const auto rows = lwf::cli::model::CatalogState(catalog, tmp.dir);
+    const lwf::cli::model::Row* llm_row = nullptr;
+    const lwf::cli::model::Row* whisper_row = nullptr;
+    for (const auto& row : rows) {
+        if (row.name == "qwen2.5-1.5b-instruct-q4_k_m.gguf") {
+            llm_row = &row;
+        }
+        if (row.name == "ggml-base.en.bin") {
+            whisper_row = &row;
+        }
+    }
+    REQUIRE(llm_row != nullptr);
+    REQUIRE(whisper_row != nullptr);
+
+    const std::string cfg = lwf_test::TempPath("modelcmd_point_config.json");
+    ConfigManager config(cfg);
+    // A fresh config carries schema defaults (whisper_model_path defaults to
+    // "ggml-base.en.bin"); reset both keys so the row-routing assertions
+    // start from an empty slate.
+    config.SetWhisperModelPath("");
+    config.SetLlmModelPath("");
+
+    // llm row -> llm_model_path only.
+    const std::string key = lwf::cli::model::PointConfigAtModel(config, *llm_row);
+    CHECK(key == "llm_model_path");
+    CHECK(config.LlmModelPath() == "models/qwen2.5-1.5b-instruct-q4_k_m.gguf");
+    CHECK(config.WhisperModelPath().empty());
+
+    // whisper row -> whisper_model_path only, the llm path stays.
+    const std::string key2 = lwf::cli::model::PointConfigAtModel(config, *whisper_row);
+    CHECK(key2 == "whisper_model_path");
+    CHECK(config.WhisperModelPath() == "models/ggml-base.en.bin");
+    CHECK(config.LlmModelPath() == "models/qwen2.5-1.5b-instruct-q4_k_m.gguf");
 }

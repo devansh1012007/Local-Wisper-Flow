@@ -80,6 +80,17 @@ std::vector<std::string> FormatList(const std::vector<Row>& rows) {
     return lines;
 }
 
+std::string PointConfigAtModel(ConfigManager& config, const Row& row) {
+    // CatalogState stamps the row's catalog section into its language
+    // field; that section picks the config key.
+    if (row.language == "llm") {
+        config.SetLlmModelPath("models/" + row.name);
+        return "llm_model_path";
+    }
+    config.SetWhisperModelPath("models/" + row.name);
+    return "whisper_model_path";
+}
+
 std::string HostOfUrl(const std::string& url) {
     const std::string scheme = "https://";
     if (url.rfind(scheme, 0) != 0) {
