@@ -45,6 +45,12 @@ std::vector<std::string> ModelMenu(const std::vector<model::Row>& rows);
 // step). Pure.
 int ModelChoiceIndex(const std::string& answer, const std::vector<model::Row>& rows);
 
+// The note printed for the microphone test step in builds without capture
+// support (light builds): the canonical E-01 catalog one-liner, so the
+// setup flow shows the same text as doctor/report/notifier (spec 3.4).
+// Pure.
+std::string MicTestUnavailableNote();
+
 // The interactive flow. Returns the process exit code.
 int SetupMain();
 

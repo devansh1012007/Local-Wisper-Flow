@@ -97,3 +97,10 @@ TEST_CASE("model choice over an empty catalog is invalid - never a silent defaul
     CHECK(lwf::cli::setup::ModelChoiceIndex("1", empty) == -2);
     CHECK(lwf::cli::setup::ModelChoiceIndex("9", empty) == -1);
 }
+
+TEST_CASE("light-build mic test note is the canonical E-01 catalog one-liner") {
+    // The setup's light-build branch of the microphone test step must show
+    // the canonical E-01 message (spec 3.4), not an ad-hoc variant.
+    CHECK(lwf::cli::setup::MicTestUnavailableNote() ==
+          "No speech engine in this build. Install the full package or rebuild with LWF_BUILD_FULL=ON. Next: doctor shows the build flag");
+}

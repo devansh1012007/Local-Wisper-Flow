@@ -1,5 +1,7 @@
 #include "cli/SetupFlow.h"
 
+#include "core/MessageCatalog.h"
+
 namespace lwf::cli::setup {
 
 std::optional<int> ParseChoice(const std::string& answer, int default_choice, int max) {
@@ -67,6 +69,10 @@ int ModelChoiceIndex(const std::string& answer, const std::vector<model::Row>& r
         return -2;
     }
     return index;
+}
+
+std::string MicTestUnavailableNote() {
+    return lwf::catalog::FormatForNotification(ErrorCode::EngineUnavailable);
 }
 
 }  // namespace lwf::cli::setup

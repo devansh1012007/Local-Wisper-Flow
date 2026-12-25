@@ -738,8 +738,7 @@ int setup::SetupMain() {
         }
     }
 #else
-    std::cout << "  not available in this build (no capture support, E-01) - install the "
-                 "full package to test the microphone\n";
+    std::cout << "  " << setup::MicTestUnavailableNote() << "\n";
 #endif
 
     // --- Step 5: autostart ----------------------------------------------------
