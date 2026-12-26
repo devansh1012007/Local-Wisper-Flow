@@ -25,8 +25,8 @@ struct SttRoutingConfig {
     // Live cloud consent; a null source counts as not consented.
     std::function<bool()> consent_source;
     std::function<std::string()> api_key_source;
-    // Fixed name of the provider the `cloud` object was constructed for ("
-    // when the cloud stack is absent). The live provider must still select
+    // Fixed name of the provider the `cloud` object was constructed for ("")
+    // when the cloud stack is absent. The live provider must still select
     // it: the instance cannot be swapped mid-run, so a switch to a DIFFERENT
     // cloud provider routes local until restart - never upload under the
     // startup vendor's name while the user selected another one.
