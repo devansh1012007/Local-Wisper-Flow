@@ -1,5 +1,6 @@
 #include "cli/StatusCommand.h"
 
+#include "core/ConsentGate.h"
 #include "core/MessageCatalog.h"
 
 namespace lwf::cli {
@@ -14,6 +15,32 @@ std::vector<std::string> FormatStatus(const StatusSnapshot& s) {
     lines.push_back("engine:   " +
                     std::string(s.build_has_engine ? "full build"
                                                    : "core build (no STT - E-01)"));
+    {
+        // Issue #55: report what actually routes. A cloud provider only
+        // routes when this build carries the libcurl transport, consent is
+        // recorded and the key is in the environment (the router
+        // re-evaluates all three live per utterance); anything else routes
+        // local and the line says why - the honest degrade.
+        std::string line = "stt:      ";
+        if (!IsKnownCloudProvider(s.stt_provider)) {
+            if (s.stt_provider == "local" || s.stt_provider.empty()) {
+                line += s.build_has_engine ? "local whisper"
+                                           : "none (no STT engine in this build)";
+            } else {
+                line += "unknown '" + s.stt_provider + "' - routing local";
+            }
+        } else if (!s.stt_cloud_transport) {
+            line += s.stt_provider + " selected, routing local (no libcurl transport in this build)";
+        } else if (!s.stt_consent) {
+            line += s.stt_provider + " selected, routing local (consent not accepted)";
+        } else if (!s.stt_api_key_present) {
+            line += s.stt_provider +
+                    " selected, routing local (API key not in the environment)";
+        } else {
+            line += s.stt_provider + " (cloud, consent accepted)";
+        }
+        lines.push_back(line);
+    }
     lines.push_back("model:    " + s.model_name + " - " + s.model_state);
     {
         std::string backend = "none";

@@ -130,3 +130,105 @@ TEST_CASE("RenderReport handles empty counters and logs") {
     CHECK(body.find("(no usage recorded yet)") != std::string::npos);
     CHECK(body.find("(log empty)") != std::string::npos);
 }
+
+// Issue #55: the honest stt: line - what the config selects AND what
+// actually routes (transport in the build, consent, env key), with the
+// degrade reason spelled out for each missing input.
+TEST_CASE("status reports the honest stt routing line (#55)") {
+    lwf::cli::StatusSnapshot s = BaseSnapshot();
+    s.stt_provider = "gnani";
+    s.stt_cloud_transport = true;
+    s.stt_consent = true;
+    s.stt_api_key_present = true;
+    const auto lines = lwf::cli::FormatStatus(s);
+    bool saw = false;
+    for (const std::string& line : lines) {
+        if (line.find("stt:      gnani (cloud, consent accepted)") != std::string::npos) {
+            saw = true;
+        }
+    }
+    CHECK(saw);
+}
+
+TEST_CASE("status names the cloud degrade reasons (#55)") {
+    lwf::cli::StatusSnapshot s = BaseSnapshot();
+    s.stt_provider = "gnani";
+    // no transport in the build
+    {
+        const auto lines = lwf::cli::FormatStatus(s);
+        bool saw = false;
+        for (const std::string& line : lines) {
+            if (line.find("stt:      gnani selected, routing local (no libcurl transport in "
+                          "this build)") != std::string::npos) {
+                saw = true;
+            }
+        }
+        CHECK(saw);
+    }
+    // transport present, consent missing
+    s.stt_cloud_transport = true;
+    {
+        const auto lines = lwf::cli::FormatStatus(s);
+        bool saw = false;
+        for (const std::string& line : lines) {
+            if (line.find("stt:      gnani selected, routing local (consent not "
+                          "accepted)") != std::string::npos) {
+                saw = true;
+            }
+        }
+        CHECK(saw);
+    }
+    // consent recorded, key missing
+    s.stt_consent = true;
+    {
+        const auto lines = lwf::cli::FormatStatus(s);
+        bool saw = false;
+        for (const std::string& line : lines) {
+            if (line.find("stt:      gnani selected, routing local (API key not in the "
+                          "environment)") != std::string::npos) {
+                saw = true;
+            }
+        }
+        CHECK(saw);
+    }
+}
+
+TEST_CASE("status renders the local default and unknown providers honestly (#55)") {
+    lwf::cli::StatusSnapshot s = BaseSnapshot();
+    s.stt_provider = "local";
+    {
+        const auto lines = lwf::cli::FormatStatus(s);
+        bool saw = false;
+        for (const std::string& line : lines) {
+            if (line == "stt:      local whisper") {
+                saw = true;
+            }
+        }
+        CHECK(saw);
+    }
+    // a light build has no local engine either
+    s.build_has_engine = false;
+    {
+        const auto lines = lwf::cli::FormatStatus(s);
+        bool saw = false;
+        for (const std::string& line : lines) {
+            if (line == "stt:      none (no STT engine in this build)") {
+                saw = true;
+            }
+        }
+        CHECK(saw);
+    }
+    s.build_has_engine = true;
+    s.stt_provider = "vendor-x";
+    {
+        const auto lines = lwf::cli::FormatStatus(s);
+        bool saw = false;
+        for (const std::string& line : lines) {
+            if (line.find("stt:      unknown 'vendor-x' - routing local") !=
+                std::string::npos) {
+                saw = true;
+            }
+        }
+        CHECK(saw);
+    }
+}

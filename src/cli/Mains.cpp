@@ -15,6 +15,7 @@
 #include "audio/CaptureDevices.h"
 #include "core/AppVersion.h"
 #include "core/ConfigManager.h"
+#include "core/ConsentGate.h"
 #include "core/HistoryStore.h"
 #include "core/Log.h"
 #include "core/Onboarding.h"
@@ -202,6 +203,10 @@ DoctorInputs GatherDoctorInputs(const std::string& data_dir,
     // TUI picker enumerates identically.
     in.capture_devices = lwf::audio::EnumerateCaptureDevices();
 #endif
+#ifdef LWF_HAVE_CURL
+    // Issue #55: the cloud STT transport flag the doctor row reports.
+    in.build_has_curl = true;
+#endif
     in.data_dir = data_dir;
     in.config_path = config_path;
     {
@@ -212,6 +217,13 @@ DoctorInputs GatherDoctorInputs(const std::string& data_dir,
         // GetString("mic_device")), so doctor checks the device dictation
         // actually opens instead of merely "some sound card exists".
         in.mic_device = config.Store().GetString("mic_device");
+        // Issue #55: the honest cloud STT verdict inputs - the configured
+        // provider, the recorded consent and the env-only key presence.
+        in.stt_provider = config.SttProvider();
+        in.stt_consent = config.SttConsentAccepted();
+        const char* key_env = ApiKeyEnvFor(in.stt_provider);
+        const char* key_value = key_env != nullptr ? std::getenv(key_env) : nullptr;
+        in.stt_api_key_present = key_value != nullptr && *key_value != '\0';
     }
     // U3: stat AFTER the load - a corrupt config.json is quarantined to
     // config.json.bad by that very load, so exists/mode describe what is on
@@ -340,7 +352,18 @@ int StatusMain() {
         snapshot.model_name = std::filesystem::path(model_path).filename().string();
         bool exists = false;
         snapshot.model_state = ModelState(model_path, &exists);
+        // Issue #55: the honest STT routing verdict - the provider the
+        // config selects plus the transport/consent/key inputs the router
+        // re-evaluates live per utterance.
+        snapshot.stt_provider = config.SttProvider();
+        snapshot.stt_consent = config.SttConsentAccepted();
+        const char* key_env = ApiKeyEnvFor(snapshot.stt_provider);
+        const char* key_value = key_env != nullptr ? std::getenv(key_env) : nullptr;
+        snapshot.stt_api_key_present = key_value != nullptr && *key_value != '\0';
     }
+#ifdef LWF_HAVE_CURL
+    snapshot.stt_cloud_transport = true;
+#endif
     snapshot.config_bad_lingers =
         !snapshot.config_quarantined &&
         !std::filesystem::is_regular_file(config_path) &&
