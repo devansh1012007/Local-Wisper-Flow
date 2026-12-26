@@ -6,6 +6,7 @@
 #include <doctest/doctest.h>
 #include <atomic>
 #include <cmath>
+#include <limits>
 #include <memory>
 #include <string>
 #include <vector>
@@ -43,6 +44,16 @@ public:
 
 private:
     std::atomic<int>* sink_;
+};
+
+// Issue #29 review pin: std::clamp alone would pass a NaN through (its
+// comparisons are all false), so a non-finite capture level must be
+// sanitized to a silent meter instead of leaking into the bar.
+class NanLevelCapture final : public FakeAudioCapture {
+public:
+    float AudioLevel() const override {
+        return std::numeric_limits<float>::quiet_NaN();
+    }
 };
 
 }  // namespace
@@ -86,6 +97,16 @@ TEST_CASE("mic preview: stop returns the level to zero") {
     CHECK_FALSE(capture.capturing.load());
     // Zero even though the fake still holds the pushed frames: the meter is
     // gated on the preview's running state, not just the capture's level.
+    CHECK(preview.Level() == doctest::Approx(0.0f));
+}
+
+TEST_CASE("mic preview: a NaN capture level reads as zero, not NaN") {
+    MicPreview preview(std::make_unique<NanLevelCapture>());
+
+    preview.Start();
+    CHECK(preview.Running());
+    // The isfinite guard pins the pathological input to a silent meter;
+    // without it std::clamp would hand the NaN straight to the bar.
     CHECK(preview.Level() == doctest::Approx(0.0f));
 }
 
