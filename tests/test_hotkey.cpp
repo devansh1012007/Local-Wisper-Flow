@@ -53,6 +53,7 @@ std::string JoinTypes(const std::vector<EngineEventType>& types) {
             case EngineEventType::CommandMode: joined += "CommandMode"; break;
             case EngineEventType::PasteLast: joined += "PasteLast"; break;
             case EngineEventType::Quit: joined += "Quit"; break;
+            case EngineEventType::Retry: joined += "Retry"; break;
         }
     }
     return joined;
