@@ -347,7 +347,7 @@ int main() {
         WindowsHttpClient http_client;
         // Issue #38: one retry/deadline wrapper around the client, alive for
         // the whole run (the providers hold the reference for their
-        // lifetime, so one wrapper - and one WinHTTP session inside the
+        // lifetime, so one wrapper - and one HTTP session inside the
         // client - serves every clip of every utterance; the providers call
         // BeginUtterance() at their clip-loop start to re-arm the deadline).
         // The total budget derives from the settings the per-request budget
