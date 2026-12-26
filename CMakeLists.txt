@@ -137,7 +137,6 @@ set(LWF_CORE_SOURCES
     src/core/PersonalDictionary.cpp
     src/core/OverlayModel.cpp
     src/core/PathResolver.cpp
-    src/core/ProviderRouter.cpp
     src/core/RateLimiter.cpp
     src/core/SpokenCommandProcessor.cpp
     src/core/Onboarding.cpp
@@ -314,7 +313,6 @@ add_executable(lwf_tests
     tests/test_overlay_settings_ui.cpp
     tests/test_resilience.cpp
     tests/test_privacy.cpp
-    tests/test_router.cpp
     tests/test_spoken.cpp
     tests/test_streaming.cpp
     tests/test_settings.cpp
@@ -336,7 +334,6 @@ add_executable(lwf_tests
     tests/apppaths_test.cpp
     tests/fsm_test.cpp
     tests/preroll_test.cpp
-    tests/router_test.cpp
     tests/test_atomicfile.cpp
     tests/test_chunked.cpp
     tests/test_history_page.cpp
