@@ -292,6 +292,8 @@ add_executable(lwf_tests
     tests/test_appcontext.cpp
     tests/test_config_compat.cpp
     tests/consent_test.cpp
+    # Issue #40: dictionary-upload opt-out pins (pure seam + schema row).
+    tests/test_cloud_keyterms.cpp
     tests/secrets_redaction_test.cpp
     tests/gnani_provider_test.cpp
     tests/stt_router_test.cpp
