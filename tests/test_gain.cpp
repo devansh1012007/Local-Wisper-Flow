@@ -65,3 +65,11 @@ TEST_CASE("low speech ratio and disabled flag skip the boost") {
     std::vector<float> near_silence(4000, 0.0001f);
     CHECK(AudioGain::NormalizeLoudness(near_silence, true, 0.8) == near_silence);
 }
+
+TEST_CASE("a transient lowers the gain instead of being clipped") {
+    std::vector<float> pcm = QuietTone(16000);
+    pcm[100] = 0.5f;
+    const std::vector<float> boosted = AudioGain::NormalizeLoudness(pcm, true, 0.8);
+    CHECK(std::fabs(boosted[100]) <= 0.9500001f);
+    CHECK(boosted[100] / pcm[100] == doctest::Approx(boosted[50] / pcm[50]));
+}
