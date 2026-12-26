@@ -34,7 +34,7 @@ const struct {
       "streaming_min_segment_ms", "streaming_pause_ms", "mic_device"}},
     {"Dictation behavior",
      {"dictation_enabled", "min_hold_ms", "max_recording_ms", "hands_free_silence_ms",
-      "sound_enabled", "sound_volume", "inject_delay_ms"}},
+      "release_hangover_ms", "sound_enabled", "sound_volume", "inject_delay_ms"}},
     {"Cleanup & commands",
      {"cleanup_enabled", "llm_model_path", "cleanup_min_words", "cleanup_timeout_ms",
       "cleanup_language_policy", "spoken_commands_aggressive", "dictionary_fuzzy",
