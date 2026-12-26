@@ -315,6 +315,11 @@ add_executable(lwf_tests
     tests/test_errors.cpp
     tests/test_log.cpp
     tests/test_dictionary.cpp
+    # Issue #24: the dictionary-to-whisper prompt prefix seam
+    # (src/stt/DictionaryPrompt.h compiles in every build; the FULL-only
+    # LocalWhisperProvider wiring is pinned as source text here because it
+    # needs a whisper model to run).
+    tests/dictionary_prompt_test.cpp
     tests/test_onboarding.cpp
     tests/test_overlay_settings_ui.cpp
     tests/test_resilience.cpp
