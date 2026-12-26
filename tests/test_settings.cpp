@@ -379,3 +379,66 @@ TEST_CASE("release_hangover_ms is a persisted schema row with default and clamps
         CHECK(store.GetInt("release_hangover_ms") == 0);
     }
 }
+
+TEST_CASE("silence trim rows are persisted schema rows with defaults and clamps") {
+    // Issue #51: shape first - an opt-in Bool (silence_trim_enabled, default
+    // false, mirroring the EngineSettings default) and an Int pad
+    // (silence_trim_pad_ms, default 150, clamp 0..500). Both restart-only on
+    // Linux (hot_apply false: the daemon builds EngineSettings at startup;
+    // the SIGHUP reload does not push engine settings into the running
+    // engine) - the same class as release_hangover_ms.
+    bool found_enabled = false;
+    bool found_pad = false;
+    for (const SettingsStore::SchemaEntry& entry : SettingsStore::Schema()) {
+        if (std::string(entry.key) == "silence_trim_enabled") {
+            found_enabled = true;
+            CHECK(entry.type == SettingsStore::Type::Bool);
+            CHECK(entry.default_value == 0.0);
+            CHECK(entry.hot_apply == false);
+        }
+        if (std::string(entry.key) == "silence_trim_pad_ms") {
+            found_pad = true;
+            CHECK(entry.type == SettingsStore::Type::Int);
+            CHECK(entry.default_value == 150.0);
+            CHECK(entry.min_value == 0.0);
+            CHECK(entry.max_value == 500.0);
+            CHECK(entry.hot_apply == false);
+        }
+    }
+    REQUIRE(found_enabled);
+    REQUIRE(found_pad);
+
+    // Behavior: the defaults load on a fresh store, edits persist through a
+    // save/load round trip, and out-of-range pad values clamp to the schema
+    // bounds with the key reported by ClampedOnLastLoad.
+    const std::string dir = TempDir("silencetrim");
+    const std::string cfg = (std::filesystem::path(dir) / "config.json").string();
+    {
+        SettingsStore store(cfg);
+        CHECK(store.HasKey("silence_trim_enabled"));
+        CHECK(store.GetBool("silence_trim_enabled") == false);
+        CHECK(store.HasKey("silence_trim_pad_ms"));
+        CHECK(store.GetInt("silence_trim_pad_ms") == 150);
+        store.SetBool("silence_trim_enabled", true);
+        store.SetInt("silence_trim_pad_ms", 300);
+        store.Save();
+    }
+    {
+        SettingsStore store(cfg);
+        CHECK(store.GetBool("silence_trim_enabled") == true);
+        CHECK(store.GetInt("silence_trim_pad_ms") == 300);
+    }
+    {
+        WriteFile(cfg, R"({"silence_trim_pad_ms": 9000})");
+        SettingsStore store(cfg);
+        CHECK(store.GetInt("silence_trim_pad_ms") == 500);
+        const std::vector<std::string> clamped = store.ClampedOnLastLoad();
+        REQUIRE(clamped.size() == 1);
+        CHECK(clamped[0] == "silence_trim_pad_ms");
+    }
+    {
+        WriteFile(cfg, R"({"silence_trim_pad_ms": -40})");
+        SettingsStore store(cfg);
+        CHECK(store.GetInt("silence_trim_pad_ms") == 0);
+    }
+}

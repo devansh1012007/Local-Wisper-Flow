@@ -153,6 +153,8 @@ TEST_CASE("per-key group membership is pinned (W09-1)") {
         {"release_hangover_ms", "Dictation behavior"},  // issue #25 tail window
         {"preroll_enabled", "Dictation behavior"},  // issue #47 pre-roll
         {"preroll_ms", "Dictation behavior"},       // issue #47 pre-roll window
+        {"silence_trim_enabled", "Dictation behavior"},  // issue #51 silence trim
+        {"silence_trim_pad_ms", "Dictation behavior"},   // issue #51 trim padding
         {"sound_volume", "Dictation behavior"},
         {"cleanup_enabled", "Cleanup & commands"},
         {"command_timeout_ms", "Cleanup & commands"},

@@ -317,6 +317,10 @@ add_executable(lwf_tests
     tests/test_crash.cpp
     tests/test_engine.cpp
     tests/test_quiet_speech.cpp
+    # Issue #51: fake-driven pins for the silence trim - pure slicing math
+    # (SttTrimRange in EngineTypes.h) plus the engine's STT egress points
+    # (one-shot buffer, release-hangover tail, first streamed segment).
+    tests/test_silence_trim.cpp
     tests/test_worker.cpp
     tests/test_fsm.cpp
     tests/test_gain.cpp

@@ -171,6 +171,8 @@ unknown keys are preserved on save. The important rows:
 | `release_hangover_ms` | 200 | mic tail kept after key release so the utterance's last syllable is not clipped (0 = stop immediately) |
 | `preroll_enabled` | false | opt-in pre-roll buffer — the mic stays open between dictations and the last `preroll_ms` of pre-press audio is prepended to the next session, so speech that starts as the key goes down survives (in-memory only, never written to disk) |
 | `preroll_ms` | 350 | pre-roll window in ms (0–1000; 0 disables the ring and keeps the mic closed between sessions) |
+| `silence_trim_enabled` | false | trim leading/trailing silence from the audio handed to STT, sliced at the recorded VAD speech boundaries (opt-in; the too-short gates and quiet-speech ratio still run on the raw recording) |
+| `silence_trim_pad_ms` | 150 | head/tail padding kept around the VAD speech span when `silence_trim_enabled` is on (0-500) |
 | `avoid_altgr_conflict` | true | keep shortcuts off AltGr chords |
 | `whisper_model_path` | `ggml-base.en.bin` | local STT model |
 | `whisper_language` | `auto` | local whisper language |

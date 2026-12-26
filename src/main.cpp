@@ -461,6 +461,11 @@ int main() {
         // schema row).
         settings.preroll_enabled = config.Store().GetBool("preroll_enabled");
         settings.preroll_ms = config.Store().GetInt("preroll_ms");
+        // Issue #51: opt-in trim of leading/trailing silence from the
+        // STT-bound audio at the recorded VAD speech span (with the pad
+        // below kept around it). Off by default.
+        settings.silence_trim_enabled = config.Store().GetBool("silence_trim_enabled");
+        settings.silence_trim_pad_ms = config.Store().GetInt("silence_trim_pad_ms");
 
         DictationFSM fsm;
         fsm.SetTransitionListener([](State, Trigger, State current) {
@@ -597,6 +602,11 @@ int main() {
                         new_settings.preroll_enabled =
                             config.Store().GetBool("preroll_enabled");
                         new_settings.preroll_ms = config.Store().GetInt("preroll_ms");
+                        // Issue #51: same lockstep for the silence trim pair.
+                        new_settings.silence_trim_enabled =
+                            config.Store().GetBool("silence_trim_enabled");
+                        new_settings.silence_trim_pad_ms =
+                            config.Store().GetInt("silence_trim_pad_ms");
                         engine.SetSettings(new_settings);
                         // Issue #49: the GUI's VAD sensitivity slider writes
                         // vad_threshold; push it into the running engine the
@@ -1177,6 +1187,12 @@ int RunDaemon() {
     // running engine (FR-16), same class as the other engine keys.
     settings.preroll_enabled = config.Store().GetBool("preroll_enabled");
     settings.preroll_ms = config.Store().GetInt("preroll_ms");
+    // Issue #51: opt-in trim of leading/trailing silence from the STT-bound
+    // audio at the recorded VAD speech span; the pad is kept around it.
+    // Restart-only class like the other engine settings (see the reload log
+    // below) - the SIGHUP reload does not push EngineSettings.
+    settings.silence_trim_enabled = config.Store().GetBool("silence_trim_enabled");
+    settings.silence_trim_pad_ms = config.Store().GetInt("silence_trim_pad_ms");
     // Post-fix FB contract keys (2026-12-21, cluster FB pins the
     // EngineSettings side): wire the schema rows the engine consumes -
     // quiet_speech_boost (schema row restored by FB; the field existed but
@@ -1430,7 +1446,8 @@ int RunDaemon() {
                     "applied: engine settings (min_hold_ms, max_recording_ms, "
                     "hands_free_silence_ms, release_hangover_ms, streaming_*, "
                     "quiet_speech_boost, command_timeout_ms, dictionary_fuzzy, "
-                    "debug_log_transcripts, preroll_enabled, preroll_ms), "
+                    "debug_log_transcripts, preroll_enabled, preroll_ms, "
+                    "silence_trim_enabled, silence_trim_pad_ms), "
                     "sound_*, history_*, cleanup_min_words, "
                     "cleanup_timeout_ms, model/stt paths, dictionary "
                     "enforcement");

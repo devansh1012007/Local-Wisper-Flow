@@ -132,15 +132,21 @@ private:
     // Quit teardown in Run().
     void TeardownCapture();
     void MaybeCommitStreamingSegment();
-    std::vector<float> TakeTail();  // requires commit_mutex_ held by the caller
-    bool ScoreVadWindows(const float* samples, std::size_t frame_count, bool armed);
+    std::vector<float> TakeTail(const EngineSettings& settings);  // requires commit_mutex_ held by the caller
+    bool ScoreVadWindows(const float* samples, std::size_t frame_count, bool armed,
+                          std::int64_t raw_base, SpeechSpan& observed_span);
     // Issue #22 helpers: the 512-sample reassembly is shared by the VAD and
     // the null-VAD paths so both count windows in one unit, and the ratio
     // helper keeps the streaming-segment and StopAndTranscribe call sites
-    // on the same computation.
-    void StageVadSamples(const float* samples, std::size_t frame_count);
-    bool PopVadWindow(std::vector<float>& window);
-    void CountAmplitudeWindows(const float* samples, std::size_t frame_count);
+    // on the same computation. Issue #51 adds the raw_base/observed_span
+    // plumbing: every staged callback carries the raw recorded index of its
+    // first scored sample so each popped window knows its raw position, and
+    // the scoring paths report the speech windows they saw for the session
+    // span merge in OnAudioChunk.
+    void StageVadSamples(const float* samples, std::size_t frame_count, std::int64_t raw_base);
+    bool PopVadWindow(std::vector<float>& window, std::int64_t& raw_start);
+    void CountAmplitudeWindows(const float* samples, std::size_t frame_count,
+                                std::int64_t raw_base, SpeechSpan& observed_span);
     double SpeechWindowRatio() const;
     void ClearCommandMode();
     // Issue #19: the shared enabled->disabled edge action of SetSettings /
@@ -153,9 +159,6 @@ private:
     // the StartTone spec; non-zero only when the tone actually plays at
     // BeginCapture (sound enabled and a tone feedback attached).
     std::int64_t ToneWindowSamples(const EngineSettings& settings) const;
-    // IB-33 (#33): drop the session tone window from the head of a pcm slice
-    // handed toward STT, clamped to the slice length.
-    std::vector<float> TrimToneWindowHead(const std::vector<float>& pcm) const;
     // Issue #47: rolling pre-roll management at IDLE (Tick): open the capture
     // in rolling mode when the pre-roll is on, close it when it is off or
     // dictation is paused. Rate-limits reopen attempts after a failure.
@@ -207,6 +210,23 @@ private:
     // without the mask the beep would ride the NEXT session's pre-roll into
     // STT. Mirrors ToneWindowSamples' guards; worker-thread only.
     void ArmPreRollToneMask(const EngineSettings& settings);
+    // Issue #51: glue around the pure SttTrimRange (EngineTypes.h) - the raw
+    // range of the STT-bound content for the candidate slice [begin, end):
+    // the #33 tone-window head drop folded with the #51 speech-span trim
+    // when enabled and a span exists. With trimming disabled the result is
+    // exactly the legacy trim (tone drop off the session head; later slices
+    // untouched), so the disabled path needs no separate branch.
+    std::pair<std::int64_t, std::int64_t> SttBoundRange(std::int64_t begin, std::int64_t end,
+                                                         const SpeechSpan& span,
+                                                         const EngineSettings& settings) const;
+    // Issue #51: slice a recording to a raw [begin, end) range with clamps
+    // (an over-trimmed range collapses to empty, never inverted).
+    static std::vector<float> SlicePcm(const std::vector<float>& pcm, std::int64_t begin,
+                                       std::int64_t end);
+    // Issue #51: the session speech span snapshot. Safe unclamped only
+    // where the audio thread is known quiet (after capture_.Stop()) or
+    // under commit_mutex_, which serializes the audio thread's span merges.
+    SpeechSpan SpeechSpanSnapshot() const;
 
     IAudioCapture& capture_;
     IVadProvider* vad_;
@@ -261,6 +281,14 @@ private:
     // the first tone-window samples of the session are dropped before VAD
     // scoring so the beep cannot trip onset detection.
     std::atomic<std::int64_t> tone_skip_samples_{0};
+    // Issue #51: the session's speech span in raw recorded sample space -
+    // the first sample of the first speech window and the end of the last
+    // one (-1 = no speech window scored yet). Written on the audio thread
+    // inside the commit_mutex_ block of OnAudioChunk (merged there so the
+    // pair can never tear against the streaming commit's reads), reset in
+    // BeginCapture(), read by the STT egress points.
+    std::atomic<std::int64_t> first_speech_sample_{-1};
+    std::atomic<std::int64_t> last_speech_end_sample_{-1};
     std::unique_ptr<StreamingDictator> streamer_;
     CommandModeController* command_ = nullptr;
     IToneFeedback* tones_ = nullptr;
@@ -293,8 +321,11 @@ private:
     // R20-1: the audio thread delivers arbitrary frame counts; the VAD
     // contract is fixed-size windows. Frames that do not fill a window yet
     // wait here (guarded - the worker resets it in BeginCapture()).
+    // Issue #51: vad_leftover_start_ carries the raw recorded index of the
+    // leftover's first sample so every popped window knows its raw span.
     std::mutex vad_mutex_;
     std::vector<float> vad_leftover_;
+    std::int64_t vad_leftover_start_ = 0;
     static constexpr std::size_t kVadWindowSamples = 512;
 
     // Issue #47 (pre-roll): true while a session is open for audio - chunks

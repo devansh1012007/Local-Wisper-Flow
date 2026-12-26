@@ -164,6 +164,22 @@ const std::vector<SettingsStore::SchemaEntry>& BuildSchema() {
         // its own ApplySettings -> SetSettings path, which does not read
         // this flag.
         {"quiet_speech_boost", SettingsStore::Type::Bool, 0, "", 0, 0, false},
+        // Issue #51: opt-in trim of leading/trailing silence from the
+        // STT-bound audio, sliced at the recorded VAD speech span with
+        // head/tail padding (less audio -> less latency and fewer
+        // silence-fed hallucinations; the too-short gates and the
+        // quiet-speech ratio keep running on the raw recording). Default
+        // false mirrors the EngineTypes default (opt-in like the issue's
+        // spirit). hot_apply false: the Linux daemon builds EngineSettings
+        // at startup only and the SIGHUP reload does not push engine
+        // settings into the running engine - the same restart-only class as
+        // min_hold_ms / release_hangover_ms. The Windows GUI applies it
+        // live through its own ApplySettings -> SetSettings rebuild.
+        {"silence_trim_enabled", SettingsStore::Type::Bool, 0, "", 0, 0, false},
+        // Issue #51: the head/tail padding kept around the speech span, in
+        // milliseconds (default 150, clamp 0-500). Restart-only for the same
+        // reason as silence_trim_enabled above.
+        {"silence_trim_pad_ms", SettingsStore::Type::Int, 150, "", 0, 500, false},
     };
     return schema;
 }
