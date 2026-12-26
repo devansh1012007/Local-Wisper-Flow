@@ -77,6 +77,9 @@ public:
     float AudioLevel() const noexcept;
 
     void SetHandsFree(bool enabled);
+    // Read-only view of the hands-free session flag, so callers (and tests)
+    // can pin that session-abort paths leave no stale flag behind.
+    bool HandsFree() const noexcept;
     void SetCommandController(CommandModeController* controller);
     void SetToneFeedback(IToneFeedback* tones);
     std::string LastText() const;

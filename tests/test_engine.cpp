@@ -239,6 +239,65 @@ TEST_CASE("armed timeout stops the mic and clears hands-free") {
     CHECK(h.fsm.GetCurrentState() == State::CAPTURING);  // stale flag would auto-stop
 }
 
+TEST_CASE("mic start failure during hands-free clears the flag and frees the next session") {
+    // Issue #44: a toggle arms a hands-free session, but when BeginCapture's
+    // capture start threw, the MicUnavailable catch left the flag set - the
+    // NEXT push-to-talk session was then auto-ended by the silence timer.
+    Harness h;
+    h.settings.hands_free_silence_ms = 200;
+    auto engine = MakeEngine(h);
+
+    h.capture.fail_start.store(true);
+    engine->PostEvent(EngineEventType::Toggle);
+    engine->ProcessOne(0);
+
+    CHECK(h.fsm.GetCurrentState() == State::IDLE);
+    CHECK(h.capture.start_count.load() == 1);  // the start was attempted
+    REQUIRE(h.sink.errors.size() == 1);
+    CHECK(h.sink.errors[0] == ErrorCode::MicUnavailable);
+    CHECK(!engine->HandsFree());  // the flag must not outlive the failed session
+
+    // The mic recovers: the next push-to-talk session must run past a silence
+    // longer than hands_free_silence_ms without being auto-stopped.
+    h.capture.fail_start.store(false);
+    engine->PostEvent(EngineEventType::PttPress);
+    engine->ProcessOne(0);
+    h.Speak();
+    h.clock.Advance(250);  // past hands_free_silence_ms
+    engine->ProcessOne(0);
+    CHECK(h.fsm.GetCurrentState() == State::CAPTURING);  // stale flag would auto-stop
+
+    engine->PostEvent(EngineEventType::PttRelease);
+    engine->ProcessOne(0);
+    REQUIRE(h.injector.injected.size() == 1);
+    CHECK(h.injector.injected[0] == "hello world");
+    CHECK(h.fsm.GetCurrentState() == State::IDLE);
+}
+
+TEST_CASE("hands-free flag stays live during a session and clears on silence auto-stop") {
+    // Regression pin for the #44 fix: clearing the flag on the failure path
+    // must not touch the untouched behavior - a real hands-free session still
+    // auto-stops on silence and finishes the dictation.
+    Harness h;
+    h.settings.hands_free_silence_ms = 200;
+    auto engine = MakeEngine(h);
+
+    engine->PostEvent(EngineEventType::Toggle);
+    engine->ProcessOne(0);
+    REQUIRE(h.fsm.GetCurrentState() == State::ARMED);
+    CHECK(engine->HandsFree());  // live for the session in progress
+
+    h.Speak();
+    CHECK(h.fsm.GetCurrentState() == State::CAPTURING);
+    h.clock.Advance(250);  // past hands_free_silence_ms
+    engine->ProcessOne(0);
+
+    REQUIRE(h.injector.injected.size() == 1);
+    CHECK(h.injector.injected[0] == "hello world");
+    CHECK(h.fsm.GetCurrentState() == State::IDLE);
+    CHECK(!engine->HandsFree());  // cleared by the auto-stop exit
+}
+
 TEST_CASE("cancel during capturing discards audio and injects nothing") {
     Harness h;
     auto engine = MakeEngine(h);
