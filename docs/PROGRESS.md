@@ -278,3 +278,9 @@ docs/agent-ops/20261129-ubuntu-prod/baseline.txt.
 | ID | Description | Status | Commit(s) | Evidence | On-box? | Notes |
 |---|---|---|---|---|---|---|
 | IB-20 | issue #20: SttRouter reads provider + consent live per utterance (provider_source/consent_source callbacks like api_key_source; ConsentGate stays the single authority); revocation applies at the next utterance; re-grant honestly restart-bound; UI restart banner corrected | DONE | 7cdfbe4 0d8c56d 33c5c48 d3b3e10 | G1 0 new warnings; G2 616 cases / 13,613 assertions (+11/+46); G3 n/a; G4 OK; light-gates.sh ALL GREEN; le-tsan.sh 0 races; review APPROVE-AFTER-P1 -> P1 fixed -> re-review clean | no | Windows wiring main.cpp-only (CI leg); vendor-swap-stays-local documented; evidence docs/agent-ops/20261226-issue20/ |
+
+## Issue burn-down (IB series, 2026-12-26) — wave 2
+
+| ID | Description | Status | Commit(s) | Evidence | On-box? | Notes |
+|---|---|---|---|---|---|---|
+| IB-33 | issue #33: the start-tone window (StartTone duration) is masked from the recording before VAD scoring (beep cannot trip onset) and trimmed from the head of the first streamed segment / one-shot buffer / degenerate tail before STT; armed only when the tone actually plays; too-short discard still runs on raw audio | DONE | 7344b17 c2f5bd1 | G1 0 new warnings; G2 623 cases / 13,651 assertions (+7/+38); G3 n/a; G4 OK; light-gates.sh ALL GREEN; le-tsan.sh 0 races; review APPROVE (P2s applied) | no | time-based mask; playback latency smear noted as limitation |
