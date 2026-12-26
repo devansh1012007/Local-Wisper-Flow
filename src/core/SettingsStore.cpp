@@ -114,7 +114,16 @@ const std::vector<SettingsStore::SchemaEntry>& BuildSchema() {
         {"stt_language", SettingsStore::Type::String, 0, "indic-auto", 0, 0, false},
         {"stt_timeout_ms", SettingsStore::Type::Int, 15000, "", 1000, 60000, false},
         {"stt_max_clips", SettingsStore::Type::Int, 40, "", 1, 200, false},
-        {"mic_device", SettingsStore::Type::String, 0, "", 0, 0, false},
+        // #48 (mic picker): hot_apply TRUE now - the Linux daemon's SIGHUP
+        // reload applies a changed mic_device live on FULL builds (the
+        // engine re-opens the capture before the next dictation, see
+        // DictationEngine::SetMicDevice), so the TUI's [applies now] label
+        // and MarkSaved's restart list tell the truth. Light builds have no
+        // capture at all (the key is inert there - neither reload nor
+        // restart does anything), and the E-10 null-capture degrade path
+        // stays restart-only; the TUI picker only exists where
+        // enumeration does, i.e. FULL builds.
+        {"mic_device", SettingsStore::Type::String, 0, "", 0, 0, true},
         {"sound_enabled", SettingsStore::Type::Bool, 1, "", 0, 0, false},
         {"sound_volume", SettingsStore::Type::Double, 0.3, "", 0.0, 1.0, false},
         {"reduce_motion", SettingsStore::Type::Bool, 0, "", 0, 0, false},

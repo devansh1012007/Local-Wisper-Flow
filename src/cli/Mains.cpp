@@ -11,6 +11,7 @@
 #include "cli/SetupFlow.h"
 #include "cli/StatusCommand.h"
 #include "cli/TriggerSocket.h"
+#include "audio/CaptureDevices.h"
 #include "core/AppVersion.h"
 #include "core/ConfigManager.h"
 #include "core/HistoryStore.h"
@@ -119,30 +120,9 @@ bool SoundCardsPresent() {
     return false;
 }
 
-#ifdef LWF_BUILD_FULL
-// #30: the capture device names via a miniaudio context enumeration - the
-// app-only, FULL-build-only side of the doctor inputs and the setup mic
-// test (the pure layers only compare strings). Mirrors the enumeration in
-// MiniaudioCapture's ctor; the device ids stay owned by the context, so
-// only the names cross this boundary.
-std::vector<std::string> EnumerateCaptureDevices() {
-    std::vector<std::string> names;
-    ma_context context;
-    if (ma_context_init(nullptr, 0, nullptr, &context) != MA_SUCCESS) {
-        return names;
-    }
-    ma_device_info* capture_infos = nullptr;
-    ma_uint32 capture_count = 0;
-    if (ma_context_get_devices(&context, nullptr, nullptr, &capture_infos,
-                               &capture_count) == MA_SUCCESS) {
-        for (ma_uint32 i = 0; i < capture_count; ++i) {
-            names.emplace_back(capture_infos[i].name);
-        }
-    }
-    ma_context_uninit(&context);
-    return names;
-}
-#endif
+// #48: capture device enumeration moved to the shared seam
+// (src/audio/CaptureDevices.cpp) so setup, doctor and the TUI mic picker
+// enumerate through ONE function instead of an app-only helper here.
 
 std::string ModelState(const std::string& model_path, bool* exists) {
     *exists = std::filesystem::is_regular_file(model_path);
@@ -210,9 +190,10 @@ DoctorInputs GatherDoctorInputs(const std::string& data_dir,
 #ifdef LWF_BUILD_FULL
     in.build_has_engine = true;
     in.build_has_capture = true;
-    // #30: the enumerated capture device names doctor compares mic_device
-    // against (the daemon's own resolution path).
-    in.capture_devices = EnumerateCaptureDevices();
+    // #30/#48: the enumerated capture device names doctor compares mic_device
+    // against (the daemon's own resolution path) - via the shared seam so the
+    // TUI picker enumerates identically.
+    in.capture_devices = lwf::audio::EnumerateCaptureDevices();
 #endif
     in.data_dir = data_dir;
     in.config_path = config_path;
@@ -746,7 +727,7 @@ int setup::SetupMain() {
         // happens to be while dictation opens the configured device, so the
         // old test could report OK for a device dictation never used.
         const std::string mic_device = config.Store().GetString("mic_device");
-        const std::vector<std::string> devices = EnumerateCaptureDevices();
+        const std::vector<std::string> devices = lwf::audio::EnumerateCaptureDevices();
         const bool configured_found =
             std::find(devices.begin(), devices.end(), mic_device) != devices.end();
         if (!mic_device.empty() && !configured_found) {

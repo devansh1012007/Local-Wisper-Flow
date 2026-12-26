@@ -200,6 +200,12 @@ if(CMAKE_SYSTEM_NAME STREQUAL "Linux")
         src/cli/SetupFlow.cpp
         src/cli/StatusCommand.cpp
         src/cli/TriggerSocket.cpp
+        # #48 (mic picker): the portable capture-device enumeration seam -
+        # compiled into the app in BOTH build flavors so doctor, setup and
+        # the TUI pickers share one function. FULL builds (the define below
+        # plus the miniaudio link) enumerate; light builds compile the
+        # honest empty list.
+        src/audio/CaptureDevices.cpp
         src/os/LinuxDownloader.cpp
         src/os/LinuxKeysym.cpp
         src/os/LinuxProcess.cpp
@@ -426,6 +432,11 @@ if(CMAKE_SYSTEM_NAME STREQUAL "Linux")
         # D-11/D-1 (review 2026-12-21): downloader helpers compiled into the
         # tests WITHOUT LWF_HAVE_CURL - see the block comment above.
         src/os/LinuxDownloader.cpp
+        # #48 (mic picker): the enumeration seam + its light-build degrade
+        # pin, and the engine mic-switch tests (FakeAudioCapture drives both
+        # through the test harness in tests/EngineHarness.h).
+        src/audio/CaptureDevices.cpp
+        tests/test_micpicker.cpp
         src/ui/tui/SettingsMenuModel.cpp
         tests/test_linux_keysym.cpp
         tests/test_linux_process.cpp

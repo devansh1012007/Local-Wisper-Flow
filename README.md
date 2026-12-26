@@ -174,7 +174,7 @@ unknown keys are preserved on save. The important rows:
 | `whisper_model_path` | `ggml-base.en.bin` | local STT model |
 | `whisper_language` | `auto` | local whisper language |
 | `vad_threshold` | 0.6 | Silero VAD speech threshold |
-| `mic_device` | (empty) | capture device name — empty = system default (web GUI: Speech; takes effect after restart) |
+| `mic_device` | (empty) | capture device name — empty = system default (web GUI: Speech; the Linux settings TUI has a device picker — a change applies at the next dictation; the Windows app reads it once at startup) |
 | `quiet_speech_boost` | false | extra gain for quiet speech (web GUI: Speech) |
 | `llm_model_path` | (empty) | cleanup LLM model; empty disables cleanup |
 | `cleanup_enabled` | true | LLM cleanup of dictated text |
@@ -244,8 +244,10 @@ transcript. Dictionary contents are never written to logs.
 
 - **Microphone blocked**: if the level meter stays empty, the app may lack mic
   permission, or the device is exclusive-mode capture. Pick another input in
-  Settings > Speech (`mic_device` — empty = system default) and restart; the
-  capture device is read once at startup.
+  the Linux settings TUI's device picker (it carries a live level meter) or
+  set `mic_device` — empty = system default — in Settings > Speech: the Linux
+  daemon applies the change at the next dictation; the Windows app reads the
+  capture device once at startup, so it needs a restart.
 - **Admin (elevated) apps ignore injection**: UIPI blocks synthetic input into
   higher-integrity windows. Run the app elevated to dictate into elevated apps.
 - **Slow STT**: pick a smaller whisper model; keep `cleanup` off on weak

@@ -11,6 +11,11 @@
 //     the session-recording gate and the BeginRolling call counter)
 //   FakeAudioCapture::start_failures / reinit_count / reinit_result
 //     (#26 mic-recovery scripting - atomics, see the members below)
+//   FakeAudioCapture::set_device_count (atomic; #48 mic-switch pin);
+//     FakeAudioCapture::device_name is written by SetDeviceName on the
+//     ENGINE WORKER thread (BeginCapture applies the pending switch) - read
+//     it only after a synchronous ProcessOne() return or once the engine
+//     is joined, same discipline as FakeStt::prompts
 //   FakeAudioCapture::Start/Stop/start_count/stop_count/capturing/fail_start
 //     (fail_start makes Start() throw - staging the engine's MicUnavailable
 //     path - and flips back to let the next session succeed)
@@ -130,6 +135,16 @@ public:
         return ok;
     }
 
+    // #48 (mic switch): mirrors MiniaudioCapture's shape - records the
+    // requested device name, then re-opens through Reinitialize(), so the
+    // existing reinit_result scripting also drives the switch verdict.
+    // device_name is the observable "the device this capture is on now".
+    bool SetDeviceName(const std::string& name) override {
+        set_device_count.fetch_add(1, std::memory_order_relaxed);
+        device_name = name;  // worker-thread write; see the contract above
+        return Reinitialize();
+    }
+
     void Stop() override {
         // RV-W7 N-5 nit: capture the flag (release) before the release counter bump.
         capturing.store(false, std::memory_order_release);
@@ -227,6 +242,11 @@ public:
     std::atomic<int> start_failures{0};
     std::atomic<int> reinit_count{0};
     std::atomic<bool> reinit_result{false};
+    // #48 (mic switch): SetDeviceName call count (atomic), plus the capture's
+    // current device - written by SetDeviceName on the engine worker thread
+    // (read after the engine settles, per the contract at the top).
+    std::atomic<int> set_device_count{0};
+    std::string device_name;
     // Make the next Start() throw (atomic: the engine worker calls Start()).
     std::atomic<bool> fail_start{false};
     // Issue #25: the release-hangover arm and Tick()'s mic-lost poll both

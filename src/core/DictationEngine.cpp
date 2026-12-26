@@ -493,6 +493,68 @@ void DictationEngine::SetDictationEnabled(bool enabled) {
     }
 }
 
+void DictationEngine::SetMicDevice(const std::string& device_name) {
+    // #48 (mic picker): only STORE the requested device here - the switch is
+    // applied at the next BeginCapture (ApplyPendingMicDevice), the single
+    // between-sessions point where the capture is guaranteed stopped. The
+    // daemon's reload block calls this from its main thread while the worker
+    // may be mid-session; the mutex keeps the pending value race-free.
+    const std::lock_guard<std::mutex> lock(mic_device_mutex_);
+    pending_mic_device_ = device_name;
+    mic_device_pending_ = true;
+}
+
+void DictationEngine::ApplyPendingMicDevice() {
+    std::string requested;
+    {
+        const std::lock_guard<std::mutex> lock(mic_device_mutex_);
+        if (!mic_device_pending_) {
+            return;
+        }
+        mic_device_pending_ = false;
+        requested = pending_mic_device_;
+    }
+    bool switched = false;
+    // #48 + #47 reconciliation: the switch routes through Reinitialize(),
+    // whose contract requires the device NOT to be running. With the pre-roll
+    // active the capture keeps ROLLING between sessions, so a pending mic
+    // switch would otherwise re-init a live device (the audio-callback race
+    // the contract exists to avoid). Close the rolling device first - the
+    // next BeginCapture re-opens it (BeginRolling() when a session opens, and
+    // ManageRollingCapture re-arms it between sessions after this switch).
+    if (rolling_open_) {
+        try {
+            capture_.Stop();
+            rolling_open_ = false;
+            rolling_retry_after_ms_ = 0;
+        } catch (const std::exception& e) {
+            lwf::Log::Debug(std::string("capture stop before mic switch failed: ") +
+                            e.what());
+        }
+    }
+    try {
+        // MiniaudioCapture::SetDeviceName routes through Reinitialize(); a
+        // capture without the switch seam (the light build's null capture,
+        // IAudioCapture's default) returns false and keeps its device - the
+        // dictation then starts on the current capture, exactly as before.
+        switched = capture_.SetDeviceName(requested);
+    } catch (const std::exception& e) {
+        // A throwing switch must never take the session down with it: the
+        // Start() below still runs on whatever device the capture holds.
+        lwf::Log::Warning(std::string("mic switch to '") + requested +
+                          "' failed: " + e.what() + " - the session starts on the current "
+                          "device");
+    }
+    if (switched) {
+        lwf::Log::Info("capture re-opened on mic_device '" +
+                       (requested.empty() ? std::string("(session default)") : requested) +
+                       "'");
+    } else {
+        lwf::Log::Warning("mic_device '" + requested + "' was not applied - this capture "
+                          "does not support live switching (light build?)");
+    }
+}
+
 void DictationEngine::CancelPausedSession() {
     // Issue #19: a pause landing while a session is active behaves exactly
     // like the cancel hotkey - PostEvent(Cancel) flips cancel_requested_
@@ -1144,6 +1206,11 @@ void DictationEngine::BeginCapture(std::int64_t now_ms) {
     if (streamer_) {
         streamer_->Begin();
     }
+    // #48 (mic picker): consume a pending mic switch BEFORE the device
+    // starts - this is the one moment between sessions where the capture is
+    // guaranteed stopped, so the re-open (SetDeviceName -> Reinitialize)
+    // cannot race the audio callback. See SetMicDevice().
+    ApplyPendingMicDevice();
     const EngineSettings settings = SettingsSnapshot();
     // IB-33 (#33): the start tone plays while the capture is already
     // recording, so on open speakers the beep lands at the head of the

@@ -26,7 +26,9 @@ export interface SettingsState {
   // engine master switch (SettingsStore: {"dictation_enabled", Bool, 1})
   dictation_enabled: boolean;
   // capture device (SettingsStore: {"mic_device", String, ""} — empty = system
-  // default; read once at engine startup, so changes need a restart)
+  // default. #48: the Linux daemon's reload applies a changed name at the
+  // next dictation; the Windows app still reads it once at startup, so a
+  // change there needs a restart)
   mic_device: string;
   // speech
   whisper_model_path: string;
