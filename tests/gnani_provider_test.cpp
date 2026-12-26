@@ -202,16 +202,26 @@ TEST_CASE("provider honors cancellation between clips") {
     CHECK(transport.Requests().size() == 1);
 }
 
-TEST_CASE("provider stops after the configured clip budget") {
+TEST_CASE("provider fails instead of truncating when the clip budget runs out") {
+    // Issue #36: audio needs 3 clips but the budget allows 2. The provider
+    // used to break out and return the 2-clip text as success - a silent
+    // truncation. It must fail with the dedicated category so the router
+    // falls back to local for the full audio.
     FakeTransport transport({ScriptedResponse{200, R"({"transcript":"one"})"},
                              ScriptedResponse{200, R"({"transcript":"two"})"}});
     GnaniProviderSettings settings = Settings();
     settings.max_clips = 2;
     GnaniProvider provider(transport, settings);
     const SttTranscription result = provider.Transcribe(ConstantAudio(1040000), {});
-    CHECK(result.success);
-    CHECK(result.text == "one two");
+    CHECK(!result.success);
+    CHECK(result.error == SttErrorCategory::ClipBudgetExceeded);
+    CHECK(!result.cancelled);
+    CHECK(result.text.empty());
+    // Only the budgeted clips hit the wire; the kept attempts are the two
+    // that succeeded (the budget stop itself is not a wire attempt).
     CHECK(transport.Requests().size() == 2);
+    REQUIRE(result.attempts.size() == 2);
+    CHECK(result.attempts[0].error == SttErrorCategory::None);
 }
 
 TEST_CASE("provider skips the transport for empty audio") {

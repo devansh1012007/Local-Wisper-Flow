@@ -80,7 +80,20 @@ SttTranscription MuseProvider::Transcribe(const std::vector<float>& audio_pcm,
     std::size_t requests = 0;
     for (const AudioClip& clip : clips) {
         if (requests >= settings_.max_clips) {
-            break;
+            // Issue #36: audio is left but the stt_max_clips budget is spent.
+            // Muse only splits past the ~10-minute vendor cap (kMaxClipMs =
+            // 595 s), so this needs an extreme session or a very small
+            // stt_max_clips - but when it happens, returning the partial text
+            // as success was a silent truncation. Fail instead so the router
+            // re-transcribes the FULL audio on local Whisper. The warning
+            // carries counts only, never transcript content.
+            lwf::Log::Warning("[stt] provider=muse error=clip_budget_exceeded clips=" +
+                              std::to_string(clips.size()) +
+                              " budget=" + std::to_string(settings_.max_clips) +
+                              " untranscribed_clips=" + std::to_string(clips.size() - requests));
+            result.error = SttErrorCategory::ClipBudgetExceeded;
+            result.text.clear();
+            return result;
         }
         if (cancel_check && cancel_check()) {
             result.cancelled = true;
