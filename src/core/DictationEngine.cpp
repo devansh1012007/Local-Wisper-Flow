@@ -272,8 +272,39 @@ void DictationEngine::SetToneFeedback(IToneFeedback* tones) {
 }
 
 void DictationEngine::SetSettings(const EngineSettings& settings) {
-    std::lock_guard<std::mutex> lock(settings_mutex_);
-    settings_ = settings;
+    bool paused_now = false;
+    {
+        std::lock_guard<std::mutex> lock(settings_mutex_);
+        // Issue #19: only the enabled->disabled edge needs action; a re-run
+        // of the same snapshot (or a re-enable) must not re-cancel anything.
+        paused_now = settings_.dictation_enabled && !settings.dictation_enabled;
+        settings_ = settings;
+    }
+    if (paused_now) {
+        CancelPausedSession();
+    }
+}
+
+void DictationEngine::SetDictationEnabled(bool enabled) {
+    bool paused_now = false;
+    {
+        std::lock_guard<std::mutex> lock(settings_mutex_);
+        paused_now = settings_.dictation_enabled && !enabled;
+        settings_.dictation_enabled = enabled;
+    }
+    if (paused_now) {
+        CancelPausedSession();
+    }
+}
+
+void DictationEngine::CancelPausedSession() {
+    // Issue #19: a pause landing while a session is active behaves exactly
+    // like the cancel hotkey - PostEvent(Cancel) flips cancel_requested_
+    // immediately (W01-1) so any in-flight StopAndTranscribe discards its
+    // result, and the queued event performs the state cleanup on the worker
+    // thread (discard, no injection, "cancelled" notice). With no session
+    // active, HandleCancel is a no-op on IDLE.
+    PostEvent(EngineEventType::Cancel);
 }
 
 EngineSettings DictationEngine::SettingsSnapshot() const {
@@ -389,6 +420,27 @@ std::vector<float> DictationEngine::TakeTail() {
 }
 
 void DictationEngine::HandleEvent(const EngineEvent& event) {
+    // Issue #19: the single dictation_enabled gate. While dictation is
+    // paused the engine drops the session-starting events here - PttPress
+    // and Toggle would open the mic, CommandMode arms a selection capture,
+    // PasteLast injects the last transcript - so the Windows main loop and
+    // the Linux daemon post every hotkey event ungated. PttRelease and
+    // Cancel always pass: a release racing the pause still ends its session
+    // cleanly (the pause itself posted a Cancel), and Quit is the shutdown
+    // path, never a dictation action.
+    if (!SettingsSnapshot().dictation_enabled) {
+        switch (event.type) {
+            case EngineEventType::PttPress:
+            case EngineEventType::Toggle:
+            case EngineEventType::CommandMode:
+            case EngineEventType::PasteLast:
+                return;
+            case EngineEventType::PttRelease:
+            case EngineEventType::Cancel:
+            case EngineEventType::Quit:
+                break;
+        }
+    }
     switch (event.type) {
         case EngineEventType::PttPress:
             HandlePress(event.timestamp_ms);
