@@ -59,6 +59,24 @@ const std::vector<SettingsStore::SchemaEntry>& BuildSchema() {
         // as min_hold_ms. The Windows GUI applies it live through its own
         // ApplySettings -> SetSettings rebuild.
         {"release_hangover_ms", SettingsStore::Type::Int, 200, "", 0, 500, false},
+        // Issue #47: opt-in pre-roll buffer - when on, the engine keeps the
+        // capture device open BETWEEN dictations (rolling capture) and
+        // prepends the last preroll_ms of pre-press audio to the next
+        // session's STT input so speech that starts as the key goes down
+        // survives. Off by default (the classic flow stops the mic at each
+        // session end); the mic-stays-open indicator rides the engine's
+        // status line. hot_apply false - same restart-only class as the other
+        // EngineSettings keys (the Linux daemon builds EngineSettings at
+        // startup only; the SIGHUP reload does not push engine settings into
+        // the running engine, while the Windows GUI applies them live through
+        // its own ApplySettings -> SetSettings rebuild).
+        {"preroll_enabled", SettingsStore::Type::Bool, 0, "", 0, 0, false},
+        // Issue #47: the pre-roll window in milliseconds (350 default; 0..1000).
+        // 0 disables the window - no ring is kept and the mic is never held
+        // open - even with preroll_enabled on. The ring lives only in engine
+        // memory: pre-roll audio is never written to disk and never
+        // VAD-scored (it only feeds STT; it cannot arm the FSM).
+        {"preroll_ms", SettingsStore::Type::Int, 350, "", 0, 1000, false},
         {"avoid_altgr_conflict", SettingsStore::Type::Bool, 1, "", 0, 0, false},
         {"whisper_model_path", SettingsStore::Type::String, 0, "ggml-base.en.bin", 0, 0, false},
         {"whisper_language", SettingsStore::Type::String, 0, "auto", 0, 0, false},

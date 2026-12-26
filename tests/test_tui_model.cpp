@@ -126,6 +126,8 @@ TEST_CASE("per-key group membership is pinned (W09-1)") {
         {"mic_device", "Speech & STT"},         // last key of the spec row
         {"dictation_enabled", "Dictation behavior"},
         {"release_hangover_ms", "Dictation behavior"},  // issue #25 tail window
+        {"preroll_enabled", "Dictation behavior"},  // issue #47 pre-roll
+        {"preroll_ms", "Dictation behavior"},       // issue #47 pre-roll window
         {"sound_volume", "Dictation behavior"},
         {"cleanup_enabled", "Cleanup & commands"},
         {"command_timeout_ms", "Cleanup & commands"},
@@ -526,6 +528,11 @@ TEST_CASE("apply-mode labels mirror the daemon's live reload set (FR-16)") {
     CHECK_FALSE(SettingsMenuModel::LinuxKeyAppliesOnReload("vad_threshold"));
     CHECK_FALSE(SettingsMenuModel::LinuxKeyAppliesOnReload("whisper_model_path"));
     CHECK_FALSE(SettingsMenuModel::LinuxKeyAppliesOnReload("history_max_entries"));
+    // Issue #47: the pre-roll keys are engine settings - the daemon builds
+    // EngineSettings at startup only, so a reload cannot flip the mic's
+    // keep-open mode under a running session.
+    CHECK_FALSE(SettingsMenuModel::LinuxKeyAppliesOnReload("preroll_enabled"));
+    CHECK_FALSE(SettingsMenuModel::LinuxKeyAppliesOnReload("preroll_ms"));
 
     // and the rows actually carry the label
     const std::string path = TempConfigPath("labels");

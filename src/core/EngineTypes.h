@@ -71,6 +71,20 @@ struct EngineSettings {
     // and a pause landing mid-session cancels it like the cancel hotkey
     // (SetSettings/SetDictationEnabled post the Cancel on the transition).
     bool dictation_enabled = true;
+    // Issue #47: opt-in pre-roll buffer. When true the engine keeps the
+    // capture device open BETWEEN dictations (rolling capture) and feeds the
+    // last preroll_ms of audio into an in-memory ring; the snapshot is
+    // prepended to the next session's audio so speech that starts as the key
+    // goes down survives (the first word is never lost). Off by default - the
+    // classic flow stops the mic at each session end. Default and clamp range
+    // mirror the schema rows (SettingsStore.cpp: preroll_enabled, Bool,
+    // default false; preroll_ms, Int, default 350, range 0-1000).
+    bool preroll_enabled = false;
+    // Issue #47: pre-roll window kept in memory, in milliseconds. 0 disables
+    // the window (no ring is kept) even with preroll_enabled true. The ring
+    // lives only in engine memory - pre-roll audio is never written to disk
+    // and never VAD-scored (it only feeds STT; it cannot arm the FSM).
+    int preroll_ms = 350;
 };
 
 // W01-2: clamp for EngineSettings.command_timeout_ms, kept next to the field
@@ -82,4 +96,14 @@ inline int ClampCommandTimeoutMs(int ms) {
     constexpr int kMaxCommandTimeoutMs = 60000;
     return ms < kMinCommandTimeoutMs ? kMinCommandTimeoutMs
                                       : (ms > kMaxCommandTimeoutMs ? kMaxCommandTimeoutMs : ms);
+}
+
+// Issue #47: clamp for EngineSettings.preroll_ms, kept next to the field the
+// same way ClampCommandTimeoutMs guards command_timeout_ms, so the schema
+// range (0..1000) and the engine's ring sizing cannot drift.
+inline int ClampPrerollMs(int ms) {
+    constexpr int kMinPrerollMs = 0;
+    constexpr int kMaxPrerollMs = 1000;
+    return ms < kMinPrerollMs ? kMinPrerollMs
+                              : (ms > kMaxPrerollMs ? kMaxPrerollMs : ms);
 }
