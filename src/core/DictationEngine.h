@@ -78,11 +78,11 @@ private:
     void HandleEvent(const EngineEvent& event);
     void HandlePress(const EngineEvent& event);
     void HandleRelease(const EngineEvent& event);
-    void HandleToggle(std::int64_t now_ms);
+    void HandleToggle(const EngineEvent& event);
     void HandleCancel();
     void BeginCapture(std::int64_t now_ms);
     void StopAndTranscribe(std::int64_t now_ms, bool timeout_fired);
-    void HandleCommandMode(std::int64_t now_ms);
+    void HandleCommandMode(const EngineEvent& event);
     void HandlePasteLast();
     void EmitError(ErrorCode code, const std::string& detail);
     void PlayTone(const ToneGenerator::ToneSpec& spec);

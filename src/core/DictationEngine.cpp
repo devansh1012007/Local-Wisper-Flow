@@ -176,24 +176,52 @@ void DictationEngine::PostEvent(EngineEventType type) {
     EngineEvent event;
     event.type = type;
     event.timestamp_ms = clock_.NowMs();
-    // Issue #27: a PTT press that lands while the worker is busy finishing a
-    // dictation cannot be popped until that session returns to IDLE.
+    // Issue #27: a hotkey event that lands while the worker is busy finishing
+    // a dictation cannot be popped until that session returns to IDLE.
     // Pre-fix the stale pair was processed only afterwards: HandlePress saw
     // IDLE and started capture after the user had finished speaking, and
     // the queued release immediately discarded it - the next dictation was
-    // lost with no feedback. The busy window now answers the press itself,
-    // at post time: exactly one visible cue per press, emitted on whichever
-    // thread calls PostEvent (the production hotkey poller; both sink
-    // implementations are cross-thread-safe - Log's mutex, AttentionBox's
-    // mutex). The press/release pair is also marked so the handlers drain
-    // it as a no-op later instead of acting on audio that was never
-    // captured.
-    if (type == EngineEventType::PttPress || type == EngineEventType::PttRelease) {
-        if (IsBusyFinishing(fsm_.CurrentState())) {
-            event.queued_while_busy = true;
-            if (type == EngineEventType::PttPress) {
+    // lost with no feedback. The busy window now answers the event itself,
+    // at post time: exactly one visible cue per posted event, emitted on
+    // whichever thread calls PostEvent (the production hotkey poller; both
+    // sink implementations are cross-thread-safe - Log's mutex,
+    // AttentionBox's mutex). The events are also marked so the handlers
+    // drain them as a no-op later instead of acting on audio that was never
+    // recorded.
+    //
+    // P2 extension, same bug class: a hands-free TOGGLE pressed while busy
+    // would pop after IDLE and start a stale hands-free session over audio
+    // the user never spoke; a COMMAND-MODE hotkey would capture a stale
+    // selection and hijack the next dictation into an LLM edit. Both get the
+    // same mark and the same one-per-event cue. PasteLast is deliberately
+    // NOT marked: it touches no session state (no FSM transition, no
+    // capture, no session flags) and reads last_text_, which by the time it
+    // drains holds the just-completed transcript - a delayed paste simply
+    // re-injects the freshest text, which is exactly what the user asked
+    // for, so dropping it would LOSE an action, not protect one.
+    if (IsBusyFinishing(fsm_.CurrentState())) {
+        switch (type) {
+            case EngineEventType::PttPress:
+                event.queued_while_busy = true;
                 sink_.OnStatus("busy during transcription, press ignored");
-            }
+                break;
+            case EngineEventType::PttRelease:
+                // The release half of a busy pair stays silent: the press
+                // half already carried the pair's one cue.
+                event.queued_while_busy = true;
+                break;
+            case EngineEventType::Toggle:
+                event.queued_while_busy = true;
+                sink_.OnStatus("busy during transcription, toggle ignored");
+                break;
+            case EngineEventType::CommandMode:
+                event.queued_while_busy = true;
+                sink_.OnStatus("busy during transcription, command mode ignored");
+                break;
+            default:
+                // Cancel and Quit must never be dropped; PasteLast is safe
+                // when delayed (see the comment above).
+                break;
         }
     }
     queue_.Push(event);
@@ -324,7 +352,15 @@ void DictationEngine::PlayTone(const ToneGenerator::ToneSpec& spec) {
     }
 }
 
-void DictationEngine::HandleCommandMode(std::int64_t now_ms) {
+void DictationEngine::HandleCommandMode(const EngineEvent& event) {
+    // Issue #27: a command-mode hotkey observed in the busy window already
+    // got its cue at post time; draining it here keeps a stale selection
+    // capture from hijacking a session that never began. The IDLE-guard
+    // below stays as defense in depth.
+    if (event.queued_while_busy) {
+        return;
+    }
+    const std::int64_t now_ms = event.timestamp_ms;
     if (CurrentState(fsm_) != State::IDLE || command_ == nullptr) {
         return;
     }
@@ -425,10 +461,10 @@ void DictationEngine::HandleEvent(const EngineEvent& event) {
             HandleRelease(event);
             break;
         case EngineEventType::Toggle:
-            HandleToggle(event.timestamp_ms);
+            HandleToggle(event);
             break;
         case EngineEventType::CommandMode:
-            HandleCommandMode(event.timestamp_ms);
+            HandleCommandMode(event);
             break;
         case EngineEventType::PasteLast:
             HandlePasteLast();
@@ -458,7 +494,14 @@ void DictationEngine::HandlePress(const EngineEvent& event) {
     BeginCapture(event.timestamp_ms);
 }
 
-void DictationEngine::HandleToggle(std::int64_t now_ms) {
+void DictationEngine::HandleToggle(const EngineEvent& event) {
+    // Issue #27: a toggle observed while the engine was busy already got its
+    // cue at post time. Popping it after the session returned to IDLE would
+    // start a stale hands-free session over audio the user never spoke.
+    if (event.queued_while_busy) {
+        return;
+    }
+    const std::int64_t now_ms = event.timestamp_ms;
     const State state = CurrentState(fsm_);
     if (state == State::IDLE) {
         SetHandsFree(true);
