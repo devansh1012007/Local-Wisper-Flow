@@ -111,10 +111,40 @@ private:
     bool pending_ = false;
 };
 
+// Issue #52 (live partial transcript): same single-slot shape as
+// AttentionBox for the partial line. The engine's streaming path writes on
+// the StreamingDictator worker thread (the latest committed text wins; an
+// empty write is the clear callback) and the main loop drains it into the
+// overlay, so every UI call stays on the main thread.
+class PartialTranscriptBox {
+public:
+    void Set(std::string text) {
+        std::lock_guard<std::mutex> lock(mutex_);
+        text_ = std::move(text);
+        pending_ = true;
+    }
+
+    bool Take(std::string& out) {
+        std::lock_guard<std::mutex> lock(mutex_);
+        if (!pending_) {
+            return false;
+        }
+        pending_ = false;
+        out = text_;
+        return true;
+    }
+
+private:
+    std::mutex mutex_;
+    std::string text_;
+    bool pending_ = false;
+};
+
 class EngineBridge final : public IEngineSink {
 public:
-    EngineBridge(AttentionBox& attention, WindowsTray& tray, HistoryStore& history)
-        : attention_(attention), tray_(tray), history_(history) {}
+    EngineBridge(AttentionBox& attention, PartialTranscriptBox& partial,
+                 WindowsTray& tray, HistoryStore& history)
+        : attention_(attention), partial_(partial), tray_(tray), history_(history) {}
 
     void OnStatus(const std::string& message) override {
         lwf::Log::Info("engine: " + message);
@@ -138,8 +168,16 @@ public:
     // loss safety net (FR-10). Appends are gated by the store itself.
     void OnDictationResult(const HistoryEntry& entry) override { history_.Append(entry); }
 
+    // Issue #52 (live partial transcript): the overlay's live line - the
+    // committed streaming text, or empty to clear (cancel / session end).
+    // Deliberately NOT logged: the partial is transcript payload and the
+    // log surface stays transcript-free (transcript logging is the
+    // opt-in-gated Log::Transcript path only).
+    void OnPartialTranscript(const std::string& text) override { partial_.Set(text); }
+
 private:
     AttentionBox& attention_;
+    PartialTranscriptBox& partial_;
     WindowsTray& tray_;
     HistoryStore& history_;
 };
@@ -318,6 +356,9 @@ int main() {
 
         UiBus ui_bus;
         AttentionBox attention;
+        // Issue #52: the overlay's live partial line, drained into the
+        // overlay below.
+        PartialTranscriptBox partial_transcript;
         Overlay overlay;
         WindowsTray tray(ui_bus, config.Store());
 
@@ -523,7 +564,7 @@ int main() {
                              config.Store().GetInt("history_max_entries"),
                              config.Store().GetInt("history_max_age_days"));
 
-        EngineBridge bridge(attention, tray, history);
+        EngineBridge bridge(attention, partial_transcript, tray, history);
         for (const auto& notice : startup_errors) {
             bridge.OnError(notice.first, notice.second);
         }
@@ -764,6 +805,14 @@ int main() {
             }
             previous_state = state;
 
+            // Issue #52 (live partial transcript): drain the latest committed
+            // streaming text (or its clear) into the badge's partial line,
+            // main-thread only like the state calls above.
+            std::string partial_text;
+            if (partial_transcript.Take(partial_text)) {
+                overlay.SetPartialTranscript(partial_text);
+            }
+
             full.SetLastTranscript(engine.LastText());
             full.RunOnce(1.0f / 60.0f);
             full.TakeCloseRequest();  // close hides; the tray owns Quit
@@ -934,6 +983,14 @@ public:
 
 // Engine surface for the daemon: log everything, toast the user-visible
 // transitions, keep history.
+//
+// Issue #52 (live partial transcript): this bridge deliberately does NOT
+// override IEngineSink::OnPartialTranscript. The partial text is transcript
+// payload for surfaces that already render transcripts (the Windows overlay,
+// the future web GUI host); the Linux daemon surface is status-only by the
+// privacy rule - notifier toasts never carry transcripts, and D1 (no GUI
+// windows on Linux) leaves no on-screen overlay to render a line. The
+// default no-op keeps this sink transcript-free.
 class DaemonBridge final : public IEngineSink {
 public:
     DaemonBridge(LinuxNotifier& notifier, HistoryStore& history, StatsStore& stats)

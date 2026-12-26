@@ -41,6 +41,10 @@ public:
     void SetState(OverlayModel::PillState state, const std::string& message);
     void PushLevel(float level);
     void SetReduceMotion(bool reduce);
+    // Issue #52 (live partial transcript): the latest committed streaming
+    // text for the line under the status word, or an empty string to clear
+    // it (cancel / session end). Main-thread only, like every other setter.
+    void SetPartialTranscript(const std::string& text);
     // Explicit work area override (e.g. a monitor change signalled by the
     // host); it wins over the OS-polled work area until further notice.
     void SetWorkArea(const OverlayModel::Rect& area, double dpi_scale);
@@ -73,6 +77,8 @@ private:
     ImGuiContext* imgui_context_ = nullptr;
     OverlayModel::PillState state_ = OverlayModel::PillState::Ready;
     std::string message_;
+    // Issue #52: the live partial line; empty means nothing is showing.
+    std::string partial_transcript_;
     OverlayModel::WaveformRing waveform_{64};
     OverlayModel::Rect work_area_;
     // True while the work area is (re-)read from the OS at each clamp point,
