@@ -221,6 +221,7 @@ void DictationEngine::OnAudioChunk(const float* samples, std::size_t frame_count
             speech = ScoreVadWindows(samples + (frame_count - scored), scored,
                                      state == State::ARMED);
         }
+        // scored==0 keeps speech=true: onset still needs real VAD speech (no-VAD mirror).
     }
     {
         // R21-1: the silence marker writes must not interleave with the
@@ -532,7 +533,8 @@ void DictationEngine::BeginCapture(std::int64_t now_ms) {
     speech_started_.store(false);
     cancel_requested_.store(false);
     // IB-33 (#33): reset the session tone window before the device can
-    // deliver audio; it is (re)armed below exactly where the tone plays.
+    // deliver audio; it is (re)armed below before the capture starts so
+    // even a chunk delivered in the Start() gap is already masked.
     tone_window_samples_.store(0, std::memory_order_relaxed);
     tone_skip_samples_.store(0, std::memory_order_relaxed);
     {
@@ -552,18 +554,21 @@ void DictationEngine::BeginCapture(std::int64_t now_ms) {
         streamer_->Begin();
     }
     const EngineSettings settings = SettingsSnapshot();
+    // IB-33 (#33): the start tone plays while the capture is already
+    // recording, so on open speakers the beep lands at the head of the
+    // session audio. Mask it instead of delaying the capture start
+    // (first-word latency matters; pre-roll is issue #47): record the
+    // tone window here - non-zero only when the tone actually plays -
+    // and drop it from VAD scoring (OnAudioChunk) and from the head of
+    // every STT-bound slice (TrimToneWindowHead). Arming BEFORE
+    // capture_.Start() is what closes the race: a chunk delivered in
+    // the sub-millisecond gap between Start() and a post-Start() store
+    // would otherwise be scored unmasked.
+    const std::int64_t tone_window = ToneWindowSamples(settings);
+    tone_window_samples_.store(tone_window, std::memory_order_relaxed);
+    tone_skip_samples_.store(tone_window, std::memory_order_relaxed);
     try {
         capture_.Start();
-        // IB-33 (#33): the start tone plays while the capture is already
-        // recording, so on open speakers the beep lands at the head of the
-        // session audio. Mask it instead of delaying the capture start
-        // (first-word latency matters; pre-roll is issue #47): record the
-        // tone window here - non-zero only when the tone actually plays -
-        // and drop it from VAD scoring (OnAudioChunk) and from the head of
-        // every STT-bound slice (TrimToneWindowHead).
-        const std::int64_t tone_window = ToneWindowSamples(settings);
-        tone_window_samples_.store(tone_window, std::memory_order_relaxed);
-        tone_skip_samples_.store(tone_window, std::memory_order_relaxed);
         if (settings.sound_enabled) {
             PlayTone(ToneGenerator::StartTone());
         }
