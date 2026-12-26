@@ -257,6 +257,22 @@ TEST_CASE("elevenlabs provider fails instead of truncating when the clip budget 
     CHECK(result.attempts[0].error == SttErrorCategory::None);
 }
 
+TEST_CASE("elevenlabs provider succeeds when every clip fits the budget exactly") {
+    // Boundary from the other side: the same 3-clip audio with a budget of
+    // 3 uploads every clip - unchanged success, no budget error.
+    FakeTransport transport({ScriptedResponse{200, R"({"text":"one"})"},
+                             ScriptedResponse{200, R"({"text":"two"})"},
+                             ScriptedResponse{200, R"({"text":"three"})"}});
+    ElevenLabsProviderSettings settings = Settings();
+    settings.max_clips = 3;
+    ElevenLabsProvider provider(transport, settings);
+    const SttTranscription result = provider.Transcribe(ConstantAudio(1040000), {});
+    CHECK(result.success);
+    CHECK(result.error == SttErrorCategory::None);
+    CHECK(result.text == "one two three");
+    CHECK(transport.Requests().size() == 3);
+}
+
 TEST_CASE("elevenlabs provider skips the transport for empty audio") {
     FakeTransport transport({});
     ElevenLabsProvider provider(transport, Settings());

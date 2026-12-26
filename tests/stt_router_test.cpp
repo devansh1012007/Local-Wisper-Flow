@@ -129,6 +129,23 @@ TEST_CASE("router falls back to local after a cloud failure") {
     CHECK(h.local->transcribe_calls == 1);
 }
 
+TEST_CASE("router falls back to local when the cloud clip budget is exhausted") {
+    // Issue #36: the budget failure is a FAILURE category like auth or
+    // timeout - the router re-transcribes the full audio on local Whisper
+    // instead of accepting truncated cloud text. Deliberately distinct from
+    // the empty-transcript success rule, which never falls back.
+    RouterHarness h("gnani", true, "key-1");
+    h.cloud->script = [] {
+        SttTranscription failure;
+        failure.success = false;
+        failure.error = SttErrorCategory::ClipBudgetExceeded;
+        return failure;
+    };
+    CHECK(h.router.Transcribe(std::vector<float>(1600, 0.1f)) == "local");
+    CHECK(h.cloud->calls == 1);
+    CHECK(h.local->transcribe_calls == 1);
+}
+
 TEST_CASE("router returns an empty transcript for a cancelled cloud utterance") {
     RouterHarness h("gnani", true, "key-1");
     h.cloud->script = [] {

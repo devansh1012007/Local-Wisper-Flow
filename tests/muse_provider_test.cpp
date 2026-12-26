@@ -174,6 +174,28 @@ TEST_CASE("muse provider splits audio past the ten-minute vendor cap") {
     CHECK(result.attempts[1].request_id == "s2");
 }
 
+TEST_CASE("muse provider fails instead of truncating when the clip budget runs out") {
+    // Issue #36, per-provider reality: Muse clips only past the ~10-minute
+    // vendor cap (kMaxClipMs = 595 s), so the budget bites only for extreme
+    // sessions or a small stt_max_clips - here 2 clips with a budget of 1.
+    // The provider used to break out and return the first clip's text as
+    // success - a silent truncation. It must fail with the dedicated
+    // category so the router falls back to local for the full audio.
+    FakeTransport transport({ScriptedResponse{200, R"({"transcript":"one","sessionId":"s1"})"}});
+    MuseProviderSettings settings = Settings();
+    settings.max_clips = 1;
+    MuseProvider provider(transport, settings);
+    const SttTranscription result = provider.Transcribe(ConstantAudio(9700000), {});
+    CHECK(!result.success);
+    CHECK(result.error == SttErrorCategory::ClipBudgetExceeded);
+    CHECK(!result.cancelled);
+    CHECK(result.text.empty());
+    CHECK(transport.Requests().size() == 1);
+    REQUIRE(result.attempts.size() == 1);
+    CHECK(result.attempts[0].error == SttErrorCategory::None);
+    CHECK(result.attempts[0].request_id == "s1");
+}
+
 TEST_CASE("muse provider aborts remaining clips after an error status") {
     FakeTransport transport(
         {ScriptedResponse{429, R"({"message":"tenant rate limit reached"})"}});
