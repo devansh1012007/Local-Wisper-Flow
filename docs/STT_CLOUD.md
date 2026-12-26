@@ -161,7 +161,8 @@ id, status, category, byte counts, and latency.
 ## Latency and cost model (S6)
 
 `lwf-cloud-bench` (Linux, portable) measures what can be measured without the live API:
-WAV encode ~3 ms and request build ~5 ms per 30 s clip, clip splitting free, the
+WAV encode ~3 ms and request build ~5 ms per 30 s clip, clip splitting a bounded
+quiet-point scan of the last 2.5 s of each overflowing clip (~0.4 ms, issue #37), the
 router/consent gate sub-0.1 ms, and a round-trip of roughly `clips x (rtt + server_ms)`
 through a loopback transport. Numbers and the reading are in `docs/BENCHMARKS.md`; the
 server-side half of the equation lands here after the first live run against the
