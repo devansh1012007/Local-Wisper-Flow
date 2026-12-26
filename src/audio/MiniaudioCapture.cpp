@@ -21,7 +21,18 @@ constexpr float kLevelDecay = 0.8f;
 
 MiniaudioCapture::MiniaudioCapture(std::uint32_t sample_rate, std::uint32_t channels,
                                    const std::string& device_name)
-    : sample_rate_(sample_rate), channels_(channels) {
+    : sample_rate_(sample_rate), channels_(channels), device_name_(device_name) {
+    if (!OpenDevice()) {
+        throw std::runtime_error("MiniaudioCapture: device init failed: " + init_error_);
+    }
+}
+
+// W08-1/#26: shared by the ctor and Reinitialize(). Mirrors the original
+// ctor flow verbatim: build the capture config, resolve the optional
+// mic_device name (empty = session default, the previous behavior), then
+// ma_device_init. Every miss path falls back to the default device WITH a
+// logged warning - an explicit setting must never be a silent no-op.
+bool MiniaudioCapture::OpenDevice() {
     ma_device_config config = ma_device_config_init(ma_device_type_capture);
     config.capture.format = ma_format_f32;
     config.capture.channels = channels_;
@@ -30,29 +41,27 @@ MiniaudioCapture::MiniaudioCapture(std::uint32_t sample_rate, std::uint32_t chan
     config.stopCallback = &MiniaudioCapture::StopCallback;
     config.pUserData = this;
 
-    // W08-1: resolve the optional preferred capture device by name (the
-    // `mic_device` setting; empty = session default, the previous behavior).
-    // The enumerated device ids are owned by the temporary ma_context, so
-    // the match is copied into selected_device_, which outlives
-    // ma_device_init below. Every miss path falls back to the default
-    // device WITH a logged warning - an explicit setting must never be a
-    // silent no-op.
-    if (!device_name.empty()) {
+    // W08-1: resolve the preferred capture device by name (the
+    // `mic_device` setting). The enumerated device ids are owned by the
+    // temporary ma_context, so the match is copied into selected_device_,
+    // which outlives ma_device_init below.
+    selected_device_.reset();
+    if (!device_name_.empty()) {
         ma_context context;
         if (ma_context_init(nullptr, 0, nullptr, &context) != MA_SUCCESS) {
-            lwf::Log::Warning("mic_device '" + device_name + "' could not be resolved "
+            lwf::Log::Warning("mic_device '" + device_name_ + "' could not be resolved "
                              "(audio context init failed); using the session default");
         } else {
             ma_device_info* capture_infos = nullptr;
             ma_uint32 capture_count = 0;
             if (ma_context_get_devices(&context, nullptr, nullptr, &capture_infos,
                                        &capture_count) != MA_SUCCESS) {
-                lwf::Log::Warning("mic_device '" + device_name + "' could not be resolved "
+                lwf::Log::Warning("mic_device '" + device_name_ + "' could not be resolved "
                                  "(device enumeration failed); using the session default");
             } else {
                 std::string available;
                 for (ma_uint32 i = 0; i < capture_count; ++i) {
-                    if (device_name == capture_infos[i].name) {
+                    if (device_name_ == capture_infos[i].name) {
                         selected_device_ = capture_infos[i].id;
                         break;
                     }
@@ -62,9 +71,9 @@ MiniaudioCapture::MiniaudioCapture(std::uint32_t sample_rate, std::uint32_t chan
                     available += capture_infos[i].name;
                 }
                 if (selected_device_.has_value()) {
-                    lwf::Log::Info("capture device: " + device_name);
+                    lwf::Log::Info("capture device: " + device_name_);
                 } else {
-                    lwf::Log::Warning("mic_device '" + device_name +
+                    lwf::Log::Warning("mic_device '" + device_name_ +
                                      "' matched no capture device (" +
                                      std::to_string(capture_count) + " available: " +
                                      (available.empty() ? "none" : available) +
@@ -80,9 +89,44 @@ MiniaudioCapture::MiniaudioCapture(std::uint32_t sample_rate, std::uint32_t chan
 
     const ma_result result = ma_device_init(nullptr, &config, &device_);
     if (result != MA_SUCCESS) {
-        throw std::runtime_error("MiniaudioCapture: device init failed: " + DescribeResult(result));
+        init_error_ = DescribeResult(result);
+        return false;
     }
     device_initialized_ = true;
+    init_error_.clear();
+    return true;
+}
+
+bool MiniaudioCapture::Reinitialize() {
+    // #26 (mic recovery): a hot-unplugged device (or one whose backend
+    // restarted) ends up stopped and stale. Tear it fully down and redo the
+    // ctor's selection/init so the next Start() runs on whatever capture
+    // device exists NOW - mic_device honoured again, default fallback and
+    // warnings included. The engine calls this only after a Start() failure,
+    // so the device is never running here and no audio callback can race
+    // the teardown. The chunk sink pointer survives (DataCallback still
+    // routes through pUserData = this), and a fresh recording buffer keeps
+    // the recovered session starting clean.
+    capturing_.store(false, std::memory_order_relaxed);
+    level_.store(0.0f, std::memory_order_relaxed);
+    device_lost_.store(false, std::memory_order_relaxed);
+    if (device_initialized_) {
+        ma_device_uninit(&device_);
+        device_initialized_ = false;
+    }
+    {
+        std::lock_guard<std::mutex> lock(mutex_);
+        recording_.clear();
+    }
+    if (!OpenDevice()) {
+        lwf::Log::Warning("capture device reinitialization failed: " + init_error_ +
+                         " - retrying on the next dictation press");
+        return false;
+    }
+    lwf::Log::Info("capture device reinitialized" +
+                   (device_name_.empty() ? std::string()
+                                         : " (mic_device '" + device_name_ + "')"));
+    return true;
 }
 
 MiniaudioCapture::~MiniaudioCapture() {
