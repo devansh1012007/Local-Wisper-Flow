@@ -311,6 +311,10 @@ add_executable(lwf_tests
     tests/elevenlabs_provider_test.cpp
     tests/language_map_test.cpp
     tests/muse_provider_test.cpp
+    # Issue #31: the RT->worker SPSC sample transport's own unit pins
+    # (ordering across wraparound, drop-new overflow policy, cross-thread
+    # transport) - the engine and capture rework build on this component.
+    tests/test_audioring.cpp
     # N-3 (review 2026-12-21): the OpenRouter provider was compile-clean but
     # behavior-unpinned - wired test through the IHttpTransport fake seam.
     tests/test_openrouter.cpp

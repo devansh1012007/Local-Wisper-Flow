@@ -51,7 +51,6 @@ public:
         throw std::runtime_error("no capture device");
     }
     void Stop() override {}
-    std::vector<float> GetRecordedAudio() override { return {}; }
 };
 
 TEST_CASE("mic lost during capturing transcribes the partial audio and emits miclost") {
@@ -81,6 +80,11 @@ TEST_CASE("mic lost during capturing transcribes the partial audio and emits mic
         clock.Advance(60);
         capture.Append(voiced);
     }
+    // Issue #31: the drain point - the six voiced chunks sit in the
+    // transport ring until an engine turn drains them (production: the
+    // worker's <=20 ms cadence), so one turn here reaches the scored speech
+    // before the partial-audio assertion.
+    engine.ProcessOne(0);
     REQUIRE(fsm.GetCurrentState() == State::CAPTURING);
     capture.lost = true;
     engine.ProcessOne(0);

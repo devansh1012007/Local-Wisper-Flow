@@ -213,6 +213,11 @@ TEST_CASE("release keeps capturing through the hangover window and transcribes t
     engine->PostEvent(EngineEventType::PttPress);
     engine->ProcessOne(0);
     h.Speak();
+    // Issue #31: the ARMED->CAPTURING transition that used to ride the audio
+    // callback (instant with Append) now rides the engine's drain cadence
+    // (the worker's <=20 ms turn in production) - the deterministic drive
+    // needs one engine turn here to reach the drain before the assertion.
+    engine->ProcessOne(0);
     REQUIRE(h.fsm.GetCurrentState() == State::CAPTURING);
 
     engine->PostEvent(EngineEventType::PttRelease);
@@ -386,6 +391,11 @@ TEST_CASE("hands-free silence auto-stop finishes the dictation") {
     engine->PostEvent(EngineEventType::Toggle);
     engine->ProcessOne(0);
     h.Speak();
+    // Issue #31: the drain point - the speech windows must be scored (and
+    // last_speech_ms_ stamped) while the fake clock still reads capture
+    // time, like the <=20 ms worker cadence does in production; only then
+    // can the 250 ms silence below elapse past the auto-stop deadline.
+    engine->ProcessOne(0);
     h.clock.Advance(250);
     engine->ProcessOne(0);
 
@@ -407,6 +417,10 @@ TEST_CASE("second toggle while capturing stops and transcribes (issue #28)") {
     engine->ProcessOne(0);
     REQUIRE(h.fsm.GetCurrentState() == State::ARMED);
     h.Speak();
+    // Issue #31: the drain point (see the hangover twin above) - one engine
+    // turn reaches the drain before the mid-session assertion, standing in
+    // for the worker's <=20 ms drain cadence.
+    engine->ProcessOne(0);
     REQUIRE(h.fsm.GetCurrentState() == State::CAPTURING);
 
     engine->PostEvent(EngineEventType::Toggle);
@@ -537,6 +551,10 @@ TEST_CASE("hands-free flag stays live during a session and clears on silence aut
     CHECK(engine->HandsFree());  // live for the session in progress
 
     h.Speak();
+    // Issue #31: the drain point - the speech that will anchor the silence
+    // deadline must be scored while the clock still reads capture time
+    // (production: the worker drains within <=20 ms of arrival).
+    engine->ProcessOne(0);
     CHECK(h.fsm.GetCurrentState() == State::CAPTURING);
     h.clock.Advance(250);  // past hands_free_silence_ms
     engine->ProcessOne(0);
@@ -603,7 +621,13 @@ TEST_CASE("two hundred consecutive dictations leave thread count and buffers fla
 
     const int threads_after = CountThreads();
     CHECK(threads_after == threads_before);
-    CHECK(h.capture.RecordedSampleCount() == static_cast<std::size_t>(4 * kChunkSamples));
+    // Issue #31: the capture-side recording this pin used to read is gone -
+    // the engine worker owns the session audio now. The no-leak equivalent
+    // is the transport ring fully drained after the last session (the drain
+    // runs on every engine turn, so nothing can sit behind it) plus the
+    // start-counter discipline above staying flat.
+    CHECK(h.capture.RingSize() == 0);
+    CHECK(h.capture.DroppedAudioFrames() == 0);
 #else
     CHECK(true);
 #endif
@@ -647,6 +671,9 @@ TEST_CASE("double tap ptt activates hands-free mode through the tracker") {
     CHECK(h.fsm.GetCurrentState() == State::ARMED);
 
     h.Speak();
+    // Issue #31: the drain point (see the hands-free twins above) - the
+    // speech anchor is scored while the clock still reads capture time.
+    engine->ProcessOne(0);
     CHECK(h.fsm.GetCurrentState() == State::CAPTURING);
     h.clock.Advance(250);
     engine->ProcessOne(0);
@@ -845,6 +872,9 @@ TEST_CASE("pausing dictation mid-capture cancels the active session") {
     engine->PostEvent(EngineEventType::PttPress);
     engine->ProcessOne(0);
     h.Speak();
+    // Issue #31: the drain point - one engine turn stands in for the
+    // worker's <=20 ms drain cadence before the mid-session assertion.
+    engine->ProcessOne(0);
     REQUIRE(h.fsm.GetCurrentState() == State::CAPTURING);
 
     engine->SetDictationEnabled(false);  // badge flips to Paused mid-recording
@@ -865,6 +895,9 @@ TEST_CASE("set settings with dictation disabled cancels the active session") {
     engine->PostEvent(EngineEventType::PttPress);
     engine->ProcessOne(0);
     h.Speak();
+    // Issue #31: the drain point - one engine turn stands in for the
+    // worker's <=20 ms drain cadence before the mid-session assertion.
+    engine->ProcessOne(0);
     REQUIRE(h.fsm.GetCurrentState() == State::CAPTURING);
 
     EngineSettings paused = h.settings;
@@ -884,6 +917,9 @@ TEST_CASE("a release posted while paused passes the gate and is consumed") {
     engine->PostEvent(EngineEventType::PttPress);
     engine->ProcessOne(0);
     h.Speak();
+    // Issue #31: the drain point - one engine turn stands in for the
+    // worker's <=20 ms drain cadence before the mid-session assertion.
+    engine->ProcessOne(0);
     REQUIRE(h.fsm.GetCurrentState() == State::CAPTURING);
 
     engine->SetDictationEnabled(false);             // pause posts the cancel
@@ -1137,9 +1173,15 @@ TEST_CASE("tone window is excluded from vad onset detection") {
     h.vad.SetSpeech(true);
     h.capture.Append(std::vector<float>(kChunkSamples, 0.3f));
     h.capture.Append(std::vector<float>(kChunkSamples, 0.3f));
+    // Issue #31: the drain point - the chunks sit in the transport ring
+    // until an engine turn drains them; one turn here (the deterministic
+    // stand-in for the worker's <=20 ms cadence) makes the ARMED check
+    // below a real scored-and-masked observation instead of a vacuous one.
+    engine->ProcessOne(0);
     CHECK(h.fsm.GetCurrentState() == State::ARMED);
     // A third chunk completes the first post-window VAD window: onset fires.
     h.capture.Append(std::vector<float>(kChunkSamples, 0.3f));
+    engine->ProcessOne(0);
     CHECK(h.fsm.GetCurrentState() == State::CAPTURING);
     engine->PostEvent(EngineEventType::PttRelease);
     engine->ProcessOne(0);
@@ -1156,6 +1198,8 @@ TEST_CASE("tone window is excluded from vad onset detection") {
     engine2->ProcessOne(0);
     h2.vad.SetSpeech(true);
     h2.capture.Append(std::vector<float>(kChunkSamples, 0.3f));
+    // Issue #31: the drain point (see the masked twin above).
+    engine2->ProcessOne(0);
     CHECK(h2.fsm.GetCurrentState() == State::CAPTURING);
     engine2->PostEvent(EngineEventType::PttRelease);
     engine2->ProcessOne(0);

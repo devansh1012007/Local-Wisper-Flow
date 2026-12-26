@@ -29,12 +29,12 @@ namespace ToneGenerator {
 struct ToneSpec;
 }
 
-class DictationEngine final : public IAudioChunkSink {
+class DictationEngine final {
 public:
     DictationEngine(IAudioCapture& capture, IVadProvider* vad, IInferenceProvider& stt,
                     TextPipeline& pipeline, ITextInjector& injector, DictationFSM& fsm,
                     const IClock& clock, IEngineSink& sink, const EngineSettings& settings);
-    ~DictationEngine() override;
+    ~DictationEngine();
 
     DictationEngine(const DictationEngine&) = delete;
     DictationEngine& operator=(const DictationEngine&) = delete;
@@ -96,7 +96,11 @@ public:
     // SetThreshold serializes against concurrent window scoring.
     void SetVadThreshold(float threshold);
 
-    void OnAudioChunk(const float* samples, std::size_t frame_count) override;
+    // Issue #31: the drain observability - the capture-side dropped-frame
+    // counter is read by the drain (see DrainCaptureAudio) and surfaces
+    // through the log; AudioLevel() reports the peak of the last drained
+    // chunk (the drain replaced the audio-callback chunk path, so the level
+    // follows the worker's drain cadence, at worst one turn behind).
     float AudioLevel() const noexcept;
 
     void SetHandsFree(bool enabled);
@@ -135,6 +139,21 @@ private:
     std::vector<float> TakeTail(const EngineSettings& settings);  // requires commit_mutex_ held by the caller
     bool ScoreVadWindows(const float* samples, std::size_t frame_count, bool armed,
                           std::int64_t raw_base, SpeechSpan& observed_span);
+    // Issue #31: the worker-side drain of the capture's transport ring - the
+    // replacement for the old audio-callback entry (OnAudioChunk). Pops the
+    // ring into the preallocated drain scratch (one VAD window at a time)
+    // and runs ProcessAudioChunk per block; drain_mutex_ serializes the
+    // drains (the worker's Run/Tick and any caller-driven ProcessOne) so the
+    // ring keeps its single-consumer invariant. Called at the head of every
+    // engine turn (Run, ProcessOne, Tick) and once more inside
+    // EndSessionCapture to keep issue #25's in-flight tail.
+    void DrainCaptureAudio();
+    // Issue #31: the old OnAudioChunk body, verbatim semantics, executed on
+    // the drain thread instead of the real-time audio callback: level,
+    // pre-roll routing, session energy, session accumulation (the engine owns
+    // the recording for every session now), tone-window skip, VAD scoring,
+    // span anchors, silence markers and FSM speech triggers.
+    void ProcessAudioChunk(const float* samples, std::size_t frame_count);
     // Issue #22 helpers: the 512-sample reassembly is shared by the VAD and
     // the null-VAD paths so both count windows in one unit, and the ratio
     // helper keeps the streaming-segment and StopAndTranscribe call sites
@@ -190,7 +209,7 @@ private:
     // rolling session (the capture streams without recording while rolling),
     // the capture's recording for a classic session. Worker-thread only.
     std::vector<float> SessionRecording() const;
-    // Issue #47: ring feed for between-session chunks (audio thread) - a
+    // Issue #47: ring feed for between-session chunks (drain thread) - a
     // no-op while the pre-roll is off (no ring exists).
     void FeedPreRoll(const float* samples, std::size_t frame_count);
     // Issue #47: take the pre-roll snapshot (oldest-first, bounded by
@@ -202,8 +221,8 @@ private:
     // only.
     std::vector<float> PrependPreRoll(std::vector<float> pcm) const;
     // Issue #47: (re)build the pre-roll ring to the current window. Called
-    // from the ctor and SetSettings (both non-audio threads); preroll_mutex_
-    // serializes against the audio thread's ring writes.
+    // from the ctor and SetSettings (both non-drain threads); preroll_mutex_
+    // serializes against the drain thread's ring writes.
     void RebuildPreRollRing(const EngineSettings& settings);
     // Issue #47 (with #33): arm the stop-tone window mask over the ring feed -
     // the rolling mic is open while the stop tone plays at session end, so
@@ -224,8 +243,8 @@ private:
     static std::vector<float> SlicePcm(const std::vector<float>& pcm, std::int64_t begin,
                                        std::int64_t end);
     // Issue #51: the session speech span snapshot. Safe unclamped only
-    // where the audio thread is known quiet (after capture_.Stop()) or
-    // under commit_mutex_, which serializes the audio thread's span merges.
+    // where the drain thread is known quiet (after capture_.Stop()) or
+    // under commit_mutex_, which serializes the drain thread's span merges.
     SpeechSpan SpeechSpanSnapshot() const;
 
     IAudioCapture& capture_;
@@ -239,6 +258,15 @@ private:
     EngineSettings settings_;  // guarded by settings_mutex_
     mutable std::mutex settings_mutex_;
 
+    // Issue #31: the drain state. drain_mutex_ serializes every
+    // DrainCaptureAudio() call (the ring's single-consumer contract) across
+    // the worker's Run()/Tick() and a caller-driven ProcessOne(); the
+    // scratch is the preallocated per-block buffer the ring pops into; the
+    // last-seen drop counter lets the drain log each stall batch once.
+    std::mutex drain_mutex_;
+    std::vector<float> drain_scratch_;
+    std::uint64_t dropped_audio_last_ = 0;
+
     EventQueue<EngineEvent> queue_;
     std::thread worker_;
     std::atomic<bool> running_{false};
@@ -249,15 +277,16 @@ private:
     std::atomic<float> audio_level_{0.0f};
     // #32: true once any chunk of the current session carried a sample above
     // kVadAmplitudeFloor (the null-VAD energy bar). Written on the audio
-    // thread where that chunk's peak is already computed, reset in
+    // drain where that chunk's peak is already computed, reset in
     // BeginCapture(), read by HandleRelease's vad-never-fires fallback.
     std::atomic<bool> audio_energy_{false};
     std::atomic<std::int64_t> total_samples_{0};
     std::atomic<std::int64_t> silence_start_samples_{-1};
     std::atomic<std::int64_t> committed_samples_{0};
     std::atomic<bool> speech_seen_{false};
-    // R06-3/R01-3/R20-3/R28-3: written on the audio thread, read on the
-    // worker/test thread - atomics like the sibling counters above.
+    // R06-3/R01-3/R20-3/R28-3: written on the drain thread (issue #31 -
+    // the old audio thread's chunk path), read on the worker/test thread -
+    // atomics like the sibling counters above.
     std::atomic<std::int64_t> last_speech_ms_{0};
     // Issue #22: the quiet-speech ratio's numerator and denominator share
     // one unit - 512-sample windows scored. speech_window_count_ is the
@@ -277,16 +306,16 @@ private:
     // played). Read by the head-trim sites (first streamed segment, tail,
     // one-shot transcription buffer).
     std::atomic<std::int64_t> tone_window_samples_{0};
-    // IB-33 (#33): audio-thread consumption budget mirroring the window -
+    // IB-33 (#33): drain-thread consumption budget mirroring the window -
     // the first tone-window samples of the session are dropped before VAD
     // scoring so the beep cannot trip onset detection.
     std::atomic<std::int64_t> tone_skip_samples_{0};
     // Issue #51: the session's speech span in raw recorded sample space -
     // the first sample of the first speech window and the end of the last
-    // one (-1 = no speech window scored yet). Written on the audio thread
-    // inside the commit_mutex_ block of OnAudioChunk (merged there so the
-    // pair can never tear against the streaming commit's reads), reset in
-    // BeginCapture(), read by the STT egress points.
+    // one (-1 = no speech window scored yet). Written on the drain thread
+    // inside the commit_mutex_ block of ProcessAudioChunk (merged there so
+    // the pair can never tear against the streaming commit's reads), reset
+    // in BeginCapture(), read by the STT egress points.
     std::atomic<std::int64_t> first_speech_sample_{-1};
     std::atomic<std::int64_t> last_speech_end_sample_{-1};
     std::unique_ptr<StreamingDictator> streamer_;
@@ -309,16 +338,16 @@ private:
     // clamps the min_hold_ms gate's recorded contribution to this snapshot
     // so frames delivered inside the hangover window cannot satisfy the gate
     // a hold alone could not (W01-3). Worker-thread only, like the two fields
-    // above - it snapshots the audio-thread counter total_samples_ at the
+    // above - it snapshots the drain-thread counter total_samples_ at the
     // release; BeginCapture() and the session end reset it.
     std::int64_t hangover_release_samples_ = -1;
 
     // R21-1: serializes the streaming-commit check-then-act (worker + any
-    // concurrent Tick thread) with the audio thread's speech/silence marker
+    // concurrent Tick thread) with the drain thread's speech/silence marker
     // updates and with StopAndTranscribe()'s tail claim, so one pause can
     // never commit twice and segment + tail stay disjoint.
     std::mutex commit_mutex_;
-    // R20-1: the audio thread delivers arbitrary frame counts; the VAD
+    // R20-1: the real-time side delivers arbitrary frame counts; the VAD
     // contract is fixed-size windows. Frames that do not fill a window yet
     // wait here (guarded - the worker resets it in BeginCapture()).
     // Issue #51: vad_leftover_start_ carries the raw recorded index of the
@@ -328,22 +357,16 @@ private:
     std::int64_t vad_leftover_start_ = 0;
     static constexpr std::size_t kVadWindowSamples = 512;
 
-    // Issue #47 (pre-roll): true while a session is open for audio - chunks
-    // arriving with this false are between-session (pre-roll) input and feed
+    // Issue #47 (pre-roll): true while a session is open for audio - drained
+    // frames with this false are between-session (pre-roll) input and feed
     // the ring; with it true they take the session path. Worker stores
     // (BeginCapture opens it before the capture call, EndSessionCapture
-    // closes it after the capture call so a classic Stop() still drains its
-    // in-flight frames through the session path), audio thread loads with
-    // acquire. This - not the FSM state - is the routing signal: while the
-    // mic stays open between dictations the FSM sits in IDLE for long
-    // stretches while chunks keep flowing.
+    // closes it after the capture call - and its final drain - so a classic
+    // Stop()'s in-flight frames still land through the session path), the
+    // drain thread loads with acquire. This - not the FSM state - is the
+    // routing signal: while the mic stays open between dictations the FSM
+    // sits in IDLE for long stretches while frames keep flowing.
     std::atomic<bool> session_capture_open_{false};
-    // Issue #47: true while the open session runs in rolling mode (the
-    // pre-roll enabled at BeginCapture): the engine-side session_pcm_ is the
-    // session audio, not the capture's recording. Stored by the worker in
-    // BeginCapture before session_capture_open_ flips true (the acquire read
-    // of the open flag orders it), loaded by the audio thread.
-    std::atomic<bool> session_rolling_{false};
     // Issue #47: true while the capture device is held open in rolling mode
     // (the "mic stays open" state). Worker-thread only: Tick's manager opens
     // and closes it, BeginCapture's rolling branch confirms it, and the
@@ -355,7 +378,7 @@ private:
     std::int64_t rolling_retry_after_ms_{0};
     // Issue #47: the pre-roll ring - the last preroll_ms of audio kept in
     // memory. Exists only while the pre-roll is enabled (RebuildPreRollRing);
-    // the audio thread writes (FeedPreRoll), the worker snapshots and swaps
+    // the drain thread writes (FeedPreRoll), the worker snapshots and swaps
     // (TakePreRollSnapshot / RebuildPreRollRing), both under preroll_mutex_.
     // Never written to disk.
     std::unique_ptr<PreRollBuffer> preroll_ring_;
@@ -366,21 +389,19 @@ private:
     std::vector<float> preroll_audio_;
     // Issue #47 (with #33): the stop-tone window mask over the ring feed -
     // ArmPreRollToneMask stores the window (non-zero only when the stop tone
-    // will actually play), the audio thread's FeedPreRoll consumes it off the
+    // will actually play), the drain thread's FeedPreRoll consumes it off the
     // first between-session chunks so the beep cannot ride the next session's
     // pre-roll into STT. The fetch_sub residue can go negative exactly like
     // tone_skip_samples_' - the positive guards treat that as exhausted.
     // BeginCapture resets it: the mask is a per-session-end artifact.
     std::atomic<std::int64_t> preroll_tone_skip_samples_{0};
-    // Issue #47: rolling sessions own their audio here - the capture device
-    // streams without recording while rolling, so the engine is the single
-    // session bookkeeper and the capture-side recording head and the
-    // engine-side counters can never skew apart (the session boundary is one
-    // atomic flag flip, not two objects racing). Audio thread appends under
-    // session_pcm_mutex_; the worker reads via SessionRecording() (lock
-    // order with commit_mutex_ is always commit_mutex_ ->
-    // session_pcm_mutex_; OnAudioChunk takes them sequentially, never
-    // nested).
+    // Issue #31/#47: THE session recording, for every session - classic ones
+    // included (the capture only transports frames now). The drain thread
+    // appends under session_pcm_mutex_ (the buffer is cleared and reserved to
+    // the max_recording window at BeginCapture, so the appends do not
+    // allocate); the worker reads via SessionRecording() (lock order with
+    // commit_mutex_ is always commit_mutex_ -> session_pcm_mutex_;
+    // ProcessAudioChunk takes them sequentially, never nested).
     std::vector<float> session_pcm_;
     mutable std::mutex session_pcm_mutex_;
 

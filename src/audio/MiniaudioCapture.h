@@ -1,14 +1,14 @@
 #pragma once
 
+#include "audio/AudioRing.h"
 #include "core/IAudioCapture.h"
 
 #include <atomic>
 #include <cstddef>
 #include <cstdint>
-#include <mutex>
+#include <memory>
 #include <optional>
 #include <string>
-#include <vector>
 
 #include "miniaudio.h"
 
@@ -20,6 +20,10 @@ public:
     // call site is unaffected. A name that matches no capture device falls
     // back to the default device with a logged warning naming what was
     // available, so an explicit setting is never a silent no-op.
+    //
+    // Issue #31: the real-time transport ring (bounded by the default
+    // max_recording window, 30 s) is preallocated here; the engine grows it
+    // through ReserveAudioTransportMs() when its max_recording_ms says so.
     explicit MiniaudioCapture(std::uint32_t sample_rate = 16000, std::uint32_t channels = 1,
                               const std::string& device_name = "");
     ~MiniaudioCapture() override;
@@ -29,22 +33,28 @@ public:
 
     void Start() override;
     void Stop() override;
-    std::vector<float> GetRecordedAudio() override;
 
     // Issue #47 (pre-roll): open the device for ROLLING capture - it stays
-    // open between dictations and keeps delivering chunks to the chunk sink
-    // (the engine feeds its in-memory pre-roll ring from between-session
-    // audio), while NOTHING accumulates in the session recording: the
-    // engine owns the session audio while rolling, and the recording is
-    // never written to disk. Calling it on an already-running device keeps
-    // it running and only closes the recording side (the ended session's
-    // audio stays readable for the caller's GetRecordedAudio() read that
-    // follows; the next Start() resets the recording head). Returns true
-    // always - this capture has a rolling path. Fails like Start() when the
-    // device cannot run.
+    // open between dictations and keeps delivering frames into the transport
+    // ring (the engine's worker drains them: between sessions they feed its
+    // in-memory pre-roll ring), while NOTHING accumulates on the capture
+    // side. Calling it on an already-running device keeps it running.
+    // Returns true always - this capture has a rolling path. Fails like
+    // Start() when the device cannot run.
     bool BeginRolling() override;
 
-    void SetChunkSink(IAudioChunkSink* sink) override;
+    // Issue #31: worker-side drain of the transport ring. Single consumer:
+    // the caller must serialize its drains (the engine wraps every call in
+    // drain_mutex_).
+    std::size_t DrainAudio(float* dst, std::size_t max_samples) override;
+    // Issue #31: grow the transport ring for up to `capacity_ms` of audio
+    // (only upwards - a smaller request keeps the current, larger bound).
+    // Contract: only call while the device is NOT running; the engine does
+    // so at construction, before its first Start()/BeginRolling().
+    void ReserveAudioTransportMs(int capacity_ms) override;
+    // Issue #31: frames the real-time callback dropped (ring full).
+    std::uint64_t DroppedAudioFrames() const override;
+
     float AudioLevel() const noexcept override;
     int SampleRate() const override { return static_cast<int>(sample_rate_); }
     bool DeviceLost() const override { return device_lost_.load(std::memory_order_relaxed); }
@@ -54,8 +64,8 @@ public:
     // configured mic_device name (default fallback + the same warning the
     // ctor logs), then re-init. Returns true when the device was
     // re-initialized so the caller may retry Start(); false when it failed
-    // (the caller keeps its degraded behavior). The chunk sink pointer and
-    // the sample rate/channels config survive the reinit, so a successful
+    // (the caller keeps its degraded behavior). The sample rate/channels
+    // config and the transport ring survive the reinit, so a successful
     // Start() afterwards delivers audio exactly as before the loss.
     // Engine contract: called only after a Start() failure, i.e. while the
     // device is not running.
@@ -87,6 +97,11 @@ private:
                              ma_uint32 frame_count);
     static void StopCallback(ma_device* device);
 
+    // Issue #31: the real-time entry - level bookkeeping (atomic peak with
+    // decay) plus a lock-free TryWrite into the preallocated ring, and
+    // nothing else. No mutex, no allocation, no sink call, no recording
+    // growth: everything the callback used to do runs on the consumer side
+    // of the ring (DictationEngine's worker drain).
     void AppendFrames(const float* frames, ma_uint32 frame_count);
 
     // W08-1/#26: the ctor and Reinitialize() share this - build the capture
@@ -94,6 +109,12 @@ private:
     // Returns false with the failure recorded in init_error_ (the ctor
     // throws on it; Reinitialize() reports and returns false).
     bool OpenDevice();
+
+    // Issue #31: the RT->worker sample transport, preallocated for
+    // kDefaultTransportMs of audio (grown by ReserveAudioTransportMs, never
+    // resized while the device runs). The callback is the single producer;
+    // the drain (engine worker / calibrator thread) is the single consumer.
+    std::unique_ptr<AudioRing> ring_;
 
     std::uint32_t sample_rate_;
     std::uint32_t channels_;
@@ -111,16 +132,6 @@ private:
     bool device_initialized_ = false;
     std::string init_error_;  // last OpenDevice() failure description
     std::atomic<bool> capturing_{false};
-    // Issue #47: the session-recording side of the device. capturing_ is
-    // "the device runs and delivers chunks"; session_recording_ is "frames
-    // append to the recording". Start() arms both; Stop() closes both
-    // (after the drain, preserving #25's in-flight tail); BeginRolling()
-    // opens or keeps the device with the recording side closed so rolling
-    // keeps bounded memory while the chunk sink keeps receiving.
-    std::atomic<bool> session_recording_{false};
     std::atomic<bool> device_lost_{false};
     std::atomic<float> level_{0.0f};
-    IAudioChunkSink* chunk_sink_ = nullptr;
-    std::mutex mutex_;
-    std::vector<float> recording_;
 };

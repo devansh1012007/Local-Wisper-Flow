@@ -1,14 +1,15 @@
 #pragma once
 
-// Test fakes' concurrency contract (kink 4, 2026-12-19 - extends P1-5):
+// Test fakes' concurrency contract (kink 4, 2026-12-19 - extends P1-5;
+// issue #31 moved the chunk path onto the engine's drain thread):
 //
 // SAFE TO TOUCH WHILE THE ENGINE WORKER THREAD RUNS:
 //   FakeClock::Advance            (atomic now_ms_)
-//   FakeAudioCapture::Append      (mutex-guarded buffer_, atomic counters)
-//   FakeAudioCapture::RecordedAudio / RecordedSampleCount / GetRecordedAudio
-//   FakeAudioCapture::Start/Stop/start_count/stop_count/capturing
-//   FakeAudioCapture::recording/rolling_count (#47 rolling-capture pins -
-//     the session-recording gate and the BeginRolling call counter)
+//   FakeAudioCapture::Append      (the real-time callback stand-in: an SPSC
+//     ring TryWrite + atomics - the fake mirrors MiniaudioCapture's slimmed
+//     callback; the engine worker drains it via DrainAudio)
+//   FakeAudioCapture::Start/Stop/start_count/stop_count/capturing/rolling_count
+//     (#47 rolling-capture pins - the BeginRolling call counter)
 //   FakeAudioCapture::start_failures / reinit_count / reinit_result
 //     (#26 mic-recovery scripting - atomics, see the members below)
 //   FakeAudioCapture::set_device_count (atomic; #48 mic-switch pin);
@@ -19,7 +20,6 @@
 //   FakeAudioCapture::Start/Stop/start_count/stop_count/capturing/fail_start
 //     (fail_start makes Start() throw - staging the engine's MicUnavailable
 //     path - and flips back to let the next session succeed)
-//   FakeAudioCapture::SetChunkSink (mutex-guarded sink_)
 //   ScriptedVad::SetSpeech        (atomic speech_)
 //   ScriptedVad::Reset / reset_count (atomic resets_, issue #21 pin)
 //   FakeStt::transcribe_count / fail_transcribe (atomics)
@@ -28,7 +28,6 @@
 //     them after a synchronous ProcessOne() return or once the engine and
 //     its streamer are joined/destroyed, same as RecordingSink::statuses)
 //   FakeAudioCapture::device_lost (atomic; DeviceLost() reads it)
-//   FakeAudioCapture::SetChunkSink (mutex-guarded sink_)
 //   ScriptedVad::SetSpeech        (atomic speech_)
 //   FakeStt::transcribe_count / fail_transcribe / last_pcm_samples (atomics)
 //   FakeStt::prompts              (pushed on the caller's thread only)
@@ -46,9 +45,8 @@
 //     whichever thread calls PostEvent, so a test that posts from another
 //     thread must treat the vectors accordingly)
 //   ScriptedLlm::reply / fail / call_count / last_text / last_prompt
-//   FakeAudioCapture::buffer_ is shared with the worker only via the
-//     mutex-guarded methods above.
 
+#include "audio/AudioRing.h"
 #include "core/ErrorCode.h"
 #include "core/IAudioCapture.h"
 #include "core/IClock.h"
@@ -96,7 +94,7 @@ public:
         start_count.fetch_add(1, std::memory_order_relaxed);
         // #26 mic-recovery scripting: consume one scripted failure before
         // any state flips, so a failed Start() leaves the capture exactly
-        // like a real device-start failure (not capturing, buffer intact).
+        // like a real device-start failure (not capturing, transport intact).
         // Zero (default) keeps every pre-#26 test's Start() behavior.
         if (start_failures.load(std::memory_order_relaxed) > 0) {
             start_failures.fetch_sub(1, std::memory_order_relaxed);
@@ -110,11 +108,6 @@ public:
             throw std::runtime_error("no microphone");
         }
         capturing.store(true, std::memory_order_relaxed);
-        // #47: Start() is the classic session begin - arm the session
-        // recording (Append appends again) and reset its head.
-        recording.store(true, std::memory_order_relaxed);
-        const std::lock_guard<std::mutex> lock(mutex_);
-        buffer_.clear();
     }
 
     // #26 mic-recovery scripting: counts calls and returns the scripted
@@ -148,92 +141,61 @@ public:
     void Stop() override {
         // RV-W7 N-5 nit: capture the flag (release) before the release counter bump.
         capturing.store(false, std::memory_order_release);
-        // #47: Stop() closes the session-recording side with the device,
-        // after the drain (the in-flight frames a Stop() delivers while the
-        // engine still has the session path open still append, mirroring
-        // MiniaudioCapture's #25 ordering).
-        recording.store(false, std::memory_order_release);
         stop_count.fetch_add(1, std::memory_order_release);
     }
 
     // Issue #47 (pre-roll): the rolling-capture mirror of MiniaudioCapture's
-    // BeginRolling() - the device stays "on" (capturing true, chunks keep
-    // flowing to the sink so the engine's pre-roll ring keeps filling) while
-    // nothing accumulates in the recorded buffer (the engine owns the
-    // session audio while rolling). The cold path (device was stopped)
-    // opens it and clears the buffer; the already-running path only closes
-    // the recording side and leaves the buffer alone, so the ended
-    // session's audio stays readable exactly like the real capture's.
+    // BeginRolling() - the device stays "on" (capturing true, frames keep
+    // flowing into the transport ring so the engine's worker drains them
+    // between sessions and feeds its pre-roll ring). The cold path (device
+    // was stopped) opens it; the already-running path is a no-op success.
     bool BeginRolling() override {
         rolling_count.fetch_add(1, std::memory_order_relaxed);
-        if (!capturing.load(std::memory_order_relaxed)) {
-            capturing.store(true, std::memory_order_relaxed);
-            const std::lock_guard<std::mutex> lock(mutex_);
-            buffer_.clear();
-        }
-        recording.store(false, std::memory_order_relaxed);
+        capturing.store(true, std::memory_order_relaxed);
         return true;
     }
 
-    std::vector<float> GetRecordedAudio() override {
-        const std::lock_guard<std::mutex> lock(mutex_);
-        return buffer_;
-    }
-
-    void SetChunkSink(IAudioChunkSink* sink) override {
-        const std::lock_guard<std::mutex> lock(mutex_);
-        sink_ = sink;
-    }
+    // Issue #31: the capture keeps no recording - it transports frames only
+    // (the interface's GetRecordedAudio recording contract is deleted; the
+    // engine owns the session audio, and the calibrator accumulates through
+    // DrainAudio).
 
     // SampleRate is read by the engine worker thread; atomic so a test can
     // retarget it without racing (kink 4).
     int SampleRate() const override { return sample_rate.load(std::memory_order_relaxed); }
 
-    // Test-thread drive hook: appends the chunk to the recording and then
-    // hands it to the engine's chunk sink. A started engine's worker thread
-    // calls GetRecordedAudio()/Start() concurrently with this, so the buffer
-    // itself is guarded by a mutex (P1-5).
-    void Append(const std::vector<float>& samples) {
-        {
-            const std::lock_guard<std::mutex> lock(mutex_);
-            // #47: the session-recording gate mirrors MiniaudioCapture -
-            // chunks land in the recorded buffer only while a classic
-            // session has it armed; while rolling (or stopped) the chunk
-            // still flows to the sink, which is what feeds the engine's
-            // pre-roll ring between sessions.
-            if (recording.load(std::memory_order_relaxed)) {
-                buffer_.insert(buffer_.end(), samples.begin(), samples.end());
-            }
-        }
-        IAudioChunkSink* sink = nullptr;
-        {
-            const std::lock_guard<std::mutex> lock(mutex_);
-            sink = sink_;
-        }
-        if (sink != nullptr) {
-            sink->OnAudioChunk(samples.data(), samples.size());
+    // Issue #31: the real-time callback stand-in - exactly the slimmed
+    // MiniaudioCapture::AppendFrames shape: a lock-free TryWrite into the
+    // preallocated SPSC ring (and nothing else). The engine's drain
+    // (worker or the caller-driven ProcessOne - serialized by the engine's
+    // drain_mutex_) pops the frames back out, so the whole existing suite
+    // exercises the production transport instead of a synchronous sink
+    // shortcut. Deliberately NOT gated on `capturing`: tests use Append as
+    // the universal audio-source hook even while the device is "off" (the
+    // pre-roll tests feed pre-press audio before the first open, exactly
+    // like the old fake delivered to the sink unconditionally); the routing
+    // decision is the engine's drain-time business.
+    virtual void Append(const std::vector<float>& samples) {
+        if (!samples.empty()) {
+            ring_.TryWrite(samples.data(), samples.size());
         }
     }
 
-    // Test-thread readout helpers; snapshot under the same mutex the engine
-    // thread's Start()/GetRecordedAudio() path takes.
-    std::vector<float> RecordedAudio() const {
-        const std::lock_guard<std::mutex> lock(mutex_);
-        return buffer_;
+    // Issue #31: the worker-side drain - mirror of MiniaudioCapture's.
+    std::size_t DrainAudio(float* dst, std::size_t max_samples) override {
+        return ring_.Read(dst, max_samples);
     }
-    std::size_t RecordedSampleCount() const {
-        const std::lock_guard<std::mutex> lock(mutex_);
-        return buffer_.size();
-    }
+
+    // Issue #31: frames the ring dropped (a full ring means nobody drained
+    // in time) - observable stall pin.
+    std::uint64_t DroppedAudioFrames() const override { return ring_.Dropped(); }
+
+    // Issue #31: approximate ring occupancy for drain assertions.
+    std::size_t RingSize() const { return ring_.Size(); }
 
     std::atomic<int> start_count{0};
     std::atomic<int> stop_count{0};
     std::atomic<bool> capturing{false};
-    // #47: the session-recording gate (true = Append accumulates the
-    // buffer; Start arms it, Stop/BeginRolling close it). True by default so
-    // a fake that is never Started keeps the pre-#47 append behavior for
-    // tests that drive it bare.
-    std::atomic<bool> recording{true};
     // #47: BeginRolling() call counter, for pins that the engine keeps the
     // mic open between dictations.
     std::atomic<int> rolling_count{0};
@@ -260,9 +222,13 @@ public:
     }
 
 private:
-    mutable std::mutex mutex_;
-    std::vector<float> buffer_;
-    IAudioChunkSink* sink_ = nullptr;
+    // Issue #31: the RT->worker transport, sized for the default
+    // max_recording window (30 s at the fake's 16 kHz) so no test burst can
+    // overflow it while the drain runs; a stalled-drain test can pin
+    // DroppedAudioFrames(). Fixed on purpose (the engine's
+    // ReserveAudioTransportMs is the production seam; the fake needs a
+    // generous bound, not fidelity to the reserve path).
+    AudioRing ring_{524288};
 };
 
 class ScriptedVad final : public IVadProvider {
