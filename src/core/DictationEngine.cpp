@@ -199,7 +199,29 @@ void DictationEngine::OnAudioChunk(const float* samples, std::size_t frame_count
         }
         last_speech_ms_.store(clock_.NowMs(), std::memory_order_relaxed);
     } else {
-        speech = ScoreVadWindows(samples, frame_count, state == State::ARMED);
+        // IB-33 (#33): the first tone-window samples of the session are the
+        // captured start tone (it plays while the capture is already open),
+        // so they are dropped before any VAD scoring - without this the beep
+        // could trip onset detection on open speakers. The budget is consumed
+        // atomically and clamped to the chunk; sample bookkeeping above
+        // (total_samples_/silence markers) stays in raw recorded space, which
+        // is what the streaming offsets index into.
+        std::size_t scored = frame_count;
+        const std::int64_t skip = tone_skip_samples_.load(std::memory_order_relaxed);
+        if (skip > 0) {
+            const std::int64_t claimed = tone_skip_samples_.fetch_sub(
+                static_cast<std::int64_t>(frame_count), std::memory_order_relaxed);
+            if (claimed > 0) {
+                const std::int64_t drop =
+                    std::min(claimed, static_cast<std::int64_t>(frame_count));
+                scored = frame_count - static_cast<std::size_t>(drop);
+            }
+        }
+        if (scored > 0) {
+            speech = ScoreVadWindows(samples + (frame_count - scored), scored,
+                                     state == State::ARMED);
+        }
+        // scored==0 keeps speech=true: onset still needs real VAD speech (no-VAD mirror).
     }
     {
         // R21-1: the silence marker writes must not interleave with the
@@ -394,7 +416,18 @@ void DictationEngine::MaybeCommitStreamingSegment() {
         if (silence_start > static_cast<std::int64_t>(all.size())) {
             return;
         }
-        segment.assign(all.begin() + static_cast<std::ptrdiff_t>(committed),
+        std::int64_t head = committed;
+        if (committed == 0) {
+            // IB-33 (#33): the first committed segment originates at the
+            // session head (sample 0), so it is the slice that must drop the
+            // captured start tone's window - clamped to the segment length.
+            // Later segments and the tail start past a committed offset that
+            // already spans the window, so they are untouched. Offsets stay
+            // in raw recorded space; only the STT-bound content is trimmed.
+            head += std::min(tone_window_samples_.load(std::memory_order_relaxed),
+                             silence_start - committed);
+        }
+        segment.assign(all.begin() + static_cast<std::ptrdiff_t>(head),
                        all.begin() + static_cast<std::ptrdiff_t>(silence_start));
         committed_samples_.store(silence_start);
         silence_start_samples_.store(-1);
@@ -415,12 +448,46 @@ std::vector<float> DictationEngine::TakeTail() {
     const std::vector<float> all = capture_.GetRecordedAudio();
     const std::int64_t committed = committed_samples_.load();
     if (committed <= 0) {
-        return all;
+        // IB-33 (#33): a tail that originates at the session head (the
+        // degenerate case where nothing but the tone window was committed)
+        // is a head slice and must drop the tone window like the one-shot
+        // path.
+        return TrimToneWindowHead(all);
     }
     if (committed >= static_cast<std::int64_t>(all.size())) {
         return {};
     }
     return std::vector<float>(all.begin() + static_cast<std::ptrdiff_t>(committed), all.end());
+}
+
+std::int64_t DictationEngine::ToneWindowSamples(const EngineSettings& settings) const {
+    // IB-33 (#33): only mask a window when the start tone actually plays at
+    // BeginCapture - the same condition PlayTone() itself acts on (sound
+    // enabled in the settings snapshot and a tone feedback attached). With
+    // no tone feedback there is no beep in the recording, and trimming would
+    // eat the user's first real samples instead.
+    if (!settings.sound_enabled || tones_ == nullptr) {
+        return 0;
+    }
+    int rate = capture_.SampleRate();
+    if (rate <= 0) {
+        rate = 16000;
+    }
+    const std::int64_t duration_ms = ToneGenerator::StartTone().duration_ms;
+    return duration_ms * rate / 1000;
+}
+
+std::vector<float> DictationEngine::TrimToneWindowHead(const std::vector<float>& pcm) const {
+    // IB-33 (#33): clamp to the slice length - a session that ends inside
+    // the tone window simply hands STT whatever follows the window, down to
+    // an empty buffer; the too-short discard paths above run on the raw
+    // recording and stay unchanged.
+    const std::int64_t window = tone_window_samples_.load(std::memory_order_relaxed);
+    if (window <= 0) {
+        return pcm;
+    }
+    const std::int64_t trim = std::min<std::int64_t>(window, static_cast<std::int64_t>(pcm.size()));
+    return std::vector<float>(pcm.begin() + static_cast<std::ptrdiff_t>(trim), pcm.end());
 }
 
 void DictationEngine::HandleEvent(const EngineEvent& event) {
@@ -526,6 +593,11 @@ void DictationEngine::BeginCapture(std::int64_t now_ms) {
     speech_chunk_count_.store(0, std::memory_order_relaxed);
     speech_started_.store(false);
     cancel_requested_.store(false);
+    // IB-33 (#33): reset the session tone window before the device can
+    // deliver audio; it is (re)armed below before the capture starts so
+    // even a chunk delivered in the Start() gap is already masked.
+    tone_window_samples_.store(0, std::memory_order_relaxed);
+    tone_skip_samples_.store(0, std::memory_order_relaxed);
     {
         // R21-1/R06-3: reset the shared stream state under the same lock the
         // audio thread's marker updates and the commit decision use.
@@ -543,6 +615,19 @@ void DictationEngine::BeginCapture(std::int64_t now_ms) {
         streamer_->Begin();
     }
     const EngineSettings settings = SettingsSnapshot();
+    // IB-33 (#33): the start tone plays while the capture is already
+    // recording, so on open speakers the beep lands at the head of the
+    // session audio. Mask it instead of delaying the capture start
+    // (first-word latency matters; pre-roll is issue #47): record the
+    // tone window here - non-zero only when the tone actually plays -
+    // and drop it from VAD scoring (OnAudioChunk) and from the head of
+    // every STT-bound slice (TrimToneWindowHead). Arming BEFORE
+    // capture_.Start() is what closes the race: a chunk delivered in
+    // the sub-millisecond gap between Start() and a post-Start() store
+    // would otherwise be scored unmasked.
+    const std::int64_t tone_window = ToneWindowSamples(settings);
+    tone_window_samples_.store(tone_window, std::memory_order_relaxed);
+    tone_skip_samples_.store(tone_window, std::memory_order_relaxed);
     try {
         // #26 (mic recovery): one bounded recovery attempt per press. A
         // Start() failure (device unplugged since the last session, audio
@@ -669,7 +754,11 @@ void DictationEngine::StopAndTranscribe(std::int64_t now_ms, bool timeout_fired)
         }
     }
     if (!used_streaming && !cancel_requested_.load()) {
-        std::vector<float> pcm = full;
+        // IB-33 (#33): the start tone was captured into the head of the
+        // recording, so drop its window before any loudness boost or STT
+        // call. The min_tap_samples / min_hold gates above ran on the raw
+        // recording on purpose - the too-short discard behavior is unchanged.
+        std::vector<float> pcm = TrimToneWindowHead(full);
         if (settings.quiet_speech_boost) {
             pcm = AudioGain::NormalizeLoudness(pcm, true, speech_ratio);
         }

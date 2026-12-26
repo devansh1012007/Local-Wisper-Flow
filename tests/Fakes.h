@@ -15,9 +15,10 @@
 //   FakeAudioCapture::SetChunkSink (mutex-guarded sink_)
 //   ScriptedVad::SetSpeech        (atomic speech_)
 //   FakeStt::transcribe_count / fail_transcribe (atomics)
-//   FakeStt::prompts              (pushed on the caller's thread only)
-//   FakeStt::last_audio           (assigned on the caller's thread only; the
-//                                 #23 LocalProviderStack pin reads it)
+//   FakeStt::prompts / last_audio / received_pcm (pushed on the caller's
+//     thread only: the engine worker or the StreamingDictator thread - read
+//     them after a synchronous ProcessOne() return or once the engine and
+//     its streamer are joined/destroyed, same as RecordingSink::statuses)
 //   ScriptedHttpTransport::Requests / Release / WaitForEntered / entered
 //     (mutex- or atomic-guarded; the script and steps are set-before-use)
 //
@@ -191,7 +192,8 @@ public:
     std::atomic<bool> fail_transcribe{false};
     std::atomic<int> transcribe_count{0};
 
-    std::string Transcribe(const std::vector<float>&) override {
+    std::string Transcribe(const std::vector<float>& pcm) override {
+        received_pcm.push_back(pcm);
         transcribe_count.fetch_add(1, std::memory_order_relaxed);
         if (fail_transcribe.load(std::memory_order_relaxed)) {
             throw std::runtime_error("stt exploded");
@@ -215,6 +217,10 @@ public:
     std::function<void()> on_transcribe;
     std::vector<std::string> prompts;
     std::vector<float> last_audio;
+    // IB-33 (#33): pcm copies of every Transcribe/TranscribeWithPrompt call
+    // so tests can pin the exact sample counts (and head content) the engine
+    // hands to STT. Push discipline per the contract at the top of this file.
+    std::vector<std::vector<float>> received_pcm;
 };
 
 class PassthroughLlm final : public ILlmProvider {
