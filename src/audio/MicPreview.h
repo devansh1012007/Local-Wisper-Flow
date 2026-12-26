@@ -16,6 +16,9 @@
 // Depends only on the IAudioCapture interface, so it builds in the light
 // build (MiniaudioCapture itself is FULL-build only). Pure in-memory: no
 // file or network APIs (src/audio hygiene).
+//
+// Threading: not thread-safe - Start(), Stop(), Level() and destruction are
+// all invoked from a single thread, the UI render thread.
 class MicPreview {
 public:
     // `device_name` is the mic_device setting the caller resolved the capture

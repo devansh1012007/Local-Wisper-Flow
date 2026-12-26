@@ -3,6 +3,7 @@
 #include "core/Log.h"
 
 #include <algorithm>
+#include <cmath>
 #include <string>
 #include <utility>
 
@@ -45,7 +46,13 @@ float MicPreview::Level() const {
     if (!running_) {
         return 0.0f;
     }
-    return std::clamp(capture_->AudioLevel(), 0.0f, 1.0f);
+    // Belt-and-braces: std::clamp passes a NaN through (its comparisons are
+    // all false), so a non-finite capture level reads as a silent meter.
+    const float level = capture_->AudioLevel();
+    if (!std::isfinite(level)) {
+        return 0.0f;
+    }
+    return std::clamp(level, 0.0f, 1.0f);
 }
 
 bool MicPreview::Running() const {
