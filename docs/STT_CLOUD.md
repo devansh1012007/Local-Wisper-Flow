@@ -19,7 +19,12 @@ Cloud STT is used only when **all three** hold:
 Anything else routes to the existing local chain (Whisper, or the gRPC remote
 when `use_remote=true`). When cloud is selected but fails — auth, rate limit,
 timeout, network, 5xx, malformed response — the router retries nothing and
-**falls back to local for that utterance**. The reverse never happens: local
+**falls back to local for that utterance**. The clip budget running out is
+one more failure category (`clip_budget_exceeded`): when the audio needs more
+clips than `stt_max_clips` allows, the provider refuses to return the partial
+transcript and fails instead — a client-side budget of ours, not a vendor
+contract — so the router re-transcribes the full audio on local Whisper
+rather than silently truncating the text. The reverse never happens: local
 is never upgraded to cloud mid-utterance. Two results never fall back:
 
 - an empty cloud transcript (per the Gnani contract, empty is a success), and
@@ -37,7 +42,7 @@ Cloud tab all consume the same verdict.
 | `stt_consent_accepted` | `false` | Consent gate; cloud is refused without it |
 | `stt_language` | `indic-auto` | Provider-neutral language hint: ISO code or comma list (e.g. `kn,hi`); mapped per provider by `LanguageMap` |
 | `stt_timeout_ms` | `15000` | Per-request timeout (clamped to 1000-60000) |
-| `stt_max_clips` | `40` | Request budget per dictation (clamped 1-200; ~30 s Gnani/ElevenLabs clips, ~10 min Muse clips) |
+| `stt_max_clips` | `40` | Request budget per dictation (clamped 1-200; ~30 s Gnani/ElevenLabs clips, ~10 min Muse clips). Audio needing more clips than the budget fails with `clip_budget_exceeded` (counts-only warning, then local fallback) instead of returning truncated text |
 
 All keys are additive and type-tolerant like every other optional key: wrong
 types produce a warning and keep the default; out-of-range values are clamped.
@@ -194,7 +199,10 @@ on 2026-11-04:
   optional `keywords` (vocabulary biasing, capped at 200 by us).
 - Vendor caps: audio ≤ 10 minutes and body ≤ 32 MB per request (413/400
   otherwise), so `MuseContract::kMaxClipMs` is 595000 - one clip covers a
-  normal dictation and only extreme sessions split.
+  normal dictation and only extreme sessions split. The `stt_max_clips`
+  budget therefore only bites past that same boundary (budget × ~10 min of
+  audio); when it does, the same `clip_budget_exceeded` failure and local
+  fallback apply as for the other providers.
 - Success body: `transcript` (complete text in every mode) plus `sessionId`,
   `audioDurationMs`, `turns`; we use `transcript` and record `sessionId` as
   the request id. Failures: 413 → payload_too_large, 400 → invalid_request,

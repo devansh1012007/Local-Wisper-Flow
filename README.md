@@ -187,7 +187,7 @@ unknown keys are preserved on save. The important rows:
 | `stt_consent_accepted` | false | consent gate for cloud STT; cloud stays off until accepted (Settings > Cloud) |
 | `stt_language` | `indic-auto` | provider-neutral language hint: ISO code or comma list; per-provider mapping in docs/STT_CLOUD.md |
 | `stt_timeout_ms` | 15000 | per-request cloud timeout (failures fall back to local) |
-| `stt_max_clips` | 40 | cloud request budget per dictation (30 s clips, Gnani/ElevenLabs; Muse uses one request up to 10 min) |
+| `stt_max_clips` | 40 | cloud request budget per dictation (30 s clips, Gnani/ElevenLabs; Muse uses one request up to 10 min); audio past the budget fails over to local instead of returning truncated text |
 | `inject_delay_ms` | 0 | extra delay before paste for slow apps |
 | `streaming_stt` | true | commit long dictations in segments at pauses |
 | `streaming_min_segment_ms` | 3000 | minimum audio before a segment may commit |
@@ -216,8 +216,9 @@ comes from the environment - never from config.json, and never written to logs:
 | ElevenLabs Scribe | `elevenlabs` | `ELEVENLABS_API_KEY` | `api.elevenlabs.io/v1/speech-to-text` |
 | Meta Muse Voice | `muse` | `META_MODEL_API_KEY` | `api.meta.ai/v1/asr/transcribe` |
 
-When a cloud request fails - auth, rate limit, timeout, network, malformed response -
-that utterance falls back to local Whisper; local is never upgraded to cloud mid-utterance.
+When a cloud request fails - auth, rate limit, timeout, network, malformed response, clip
+budget exceeded - that utterance falls back to local Whisper; local is never upgraded to
+cloud mid-utterance.
 Audio is encoded in memory and never touches disk; logs carry provider, request id,
 status, error category, byte counts and latency only. Before trusting a cloud path, run
 the first live dictation on a machine with a real key and check it against the
