@@ -306,6 +306,10 @@ add_executable(lwf_tests
     # Issue #40: dictionary-upload opt-out pins (pure seam + schema row).
     tests/test_cloud_keyterms.cpp
     tests/secrets_redaction_test.cpp
+    # Issue #37: quiet-point clip splitting pins (ClipSplitter is pure and
+    # provider-independent - every provider test keeps its own budget and
+    # exact-fit cases).
+    tests/clip_splitter_test.cpp
     tests/gnani_provider_test.cpp
     tests/stt_router_test.cpp
     tests/elevenlabs_provider_test.cpp
