@@ -61,7 +61,7 @@ TEST_CASE("the model groups cover every schema key exactly once") {
         CHECK(walker.page() == SettingsMenuModel::Page::Groups);
     }
     // R17-3 (plan D-3): use_remote/remote_endpoint are reserved and not
-    // wired (the remote gRPC provider is not instantiated in the daemon) -
+    // wired (the remote gRPC client was removed, issue #42) -
     // the menu hides them. W06-9: reduce_motion/mini_x/mini_y/first_run
     // are Windows-GUI-only (mini badge position/motion + the first-run
     // wizard flag; nothing on Linux reads them), so the menu hides them

@@ -9,7 +9,8 @@
 //   W07-5  provider attempt stats and the router's per-decision summary
 //          reach the lwf::Log file sink (what `report`/doctor read)
 //   W07-6  a non-empty streaming prompt dropped on the cloud path is
-//          surfaced with a debug log (GrpcInferenceProvider parity)
+//          surfaced with a debug log (parity with the removed gRPC
+//          provider, R17-5)
 //   W03-5  a failed cloud attempt blocks cloud for the REST of the
 //          utterance; a new utterance starts clean (README's fallback
 //          promise), local serving every segment meanwhile

@@ -61,10 +61,10 @@ store. Engine-key coverage per page:
 — both persist through the settings store.
 
 The remote-engine keys (`use_remote`/`remote_endpoint`) are reserved and not
-editable here: the engine never instantiates the remote gRPC provider, and
-the TUI hides them with the same reserved note. `hotkey_code` is also
-intentionally absent — it is the engine-side legacy Windows vkey fallback;
-the GUI captures hotkey strings instead.
+editable here: the gRPC client was removed (issue #42) so the engine has no
+remote provider to instantiate, and the TUI hides them with the same reserved
+note. `hotkey_code` is also intentionally absent — it is the engine-side
+legacy Windows vkey fallback; the GUI captures hotkey strings instead.
 
 ## CI
 

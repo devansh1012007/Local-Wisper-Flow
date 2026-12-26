@@ -15,14 +15,15 @@ ctest --test-dir build
 ```
 
 - `LWF_BUILD_FULL=ON` (forced on Windows) builds whisper/llama/miniaudio
-  and gRPC and links the real providers. Windows always builds full.
+  and links the real providers. Windows always builds full.
 - Windows-only sources (`src/os/*`, `src/ui/*`, `_WIN32` main) are type-checked with
   `zig c++ -fsyntax-only -target x86_64-windows-gnu -Isrc <file>` where zig exists.
 - Gates beyond the build: `scripts/check_hygiene.sh` (comment/OS-header/TODO lint;
   `--self-test` plants offenders and verifies they are caught) and
-  `scripts/check_no_network.sh` (network APIs only in src/stt/GrpcInferenceProvider.*,
-  src/os/WindowsDownloader.*, src/os/LinuxDownloader.* and
-  src/stt/cloud/WindowsHttpClient.*; file-write APIs banned in
+  `scripts/check_no_network.sh` (network APIs only in src/os/WindowsDownloader.*,
+  src/os/LinuxDownloader.* and src/stt/cloud/WindowsHttpClient.* — the gRPC
+  inference client allowlist entry went with the removed client, issue #42;
+  file-write APIs banned in
   src/audio|stt|vad|llm and most of core; cloud endpoint names only in
   src/stt/cloud/*). CI (.github/workflows/ci.yml) runs three legs:
   ubuntu-24.04 core + linux-port (G1 warning gate, G2 ctest, G4 hygiene,
@@ -48,9 +49,11 @@ ctest --test-dir build
 ## Dependencies (offline recipe)
 
 - Offline dependency tarballs are NOT in git anymore (`_deps-cache/` ignored).
-  `scripts/fetch_deps.sh` / `fetch_deps.ps1` rebuild them: llama + grpc tag tarballs,
-  six submodule tarballs at pinned SHAs injected into grpc's third_party/, re-tarred as
-  one artifact, passed via `-DGRPC_URL=file://...` (same pattern for the llama tarball).
+  `scripts/fetch_deps.sh` / `fetch_deps.ps1` rebuild the llama tag tarball,
+  passed via `-DLLAMA_URL=file://...`. The scripts also still rebuild the grpc
+  tag + submodule tarball set from before issue #42 removed the gRPC client:
+  CMake no longer declares `GRPC_URL`, so that artifact is unused by the build,
+  and `tests/test_fix_ft.cpp` (W09-2) pins the .sh/.ps1 parity that keeps it.
 - **whisper needs a patch**: `patches/whisper-v1.9.3-ggml-alias.patch` guards its
   unconditional `ggml::ggml` ALIAS so llama's installed package can define that
   namespace first. Applied by idempotent `patches/apply_vendor_patch.cmake`
@@ -60,15 +63,14 @@ ctest --test-dir build
   `third_party/onnxruntime/{include,lib}` (override with `-DONNXRUNTIME_DIR=<path>`).
   Missing dir => configure still succeeds; VAD targets are just skipped with a status
   message.
-- **gRPC `v1.71.0` (FetchContent, hard-required)** builds abseil/protobuf/re2/cares/zlib/
-  boringssl from IN-TREE `third_party/` dirs — the GitHub auto-archive omits those
-  submodules and dies in `cmake/cares.cmake`. Recipe: download tag tarball + inject
-  submodule sources at their pinned SHAs into
-  `third_party/{cares/cares,boringssl-with-bazel,abseil-cpp,protobuf,re2,zlib}`, re-tar,
-  pass via `-DGRPC_URL=file://...`. Also needs `-DCMAKE_POLICY_VERSION_MINIMUM=3.5`
-  (CMake 4 vs old dep minimums), `protobuf_INSTALL=OFF`, `utf8_range_ENABLE_INSTALL=OFF`.
-  Stub generation uses in-tree `protoc` + `grpc_cpp_plugin` targets into
-  `build/generated/`, compiled as `lwf_proto`.
+- **gRPC was REMOVED (issue #42)**: the never-constructed
+  `src/stt/GrpcInferenceProvider.*` client, its FetchContent fetch, the
+  protoc/grpc_cpp_plugin stub generation into `build/generated/` and the
+  `lwf_proto` library are gone — the client used insecure credentials,
+  exceeded gRPC's 4 MB default receive limit on long dictation clips and
+  collapsed every failure into "gRPC failed". `proto/inference.proto` and
+  `server/` stay as the wire contract for a future TLS-based remote engine;
+  `use_remote`/`remote_endpoint` stay reserved config keys.
 
 ## Config and data
 

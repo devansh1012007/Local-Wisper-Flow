@@ -98,8 +98,9 @@ cmake --build build-full -j$(nproc)
 ctest --test-dir build-full
 ```
 
-`LWF_BUILD_FULL=ON` pulls whisper.cpp + llama.cpp + miniaudio + gRPC via
-FetchContent (see AGENTS.md for the offline tarball recipes and the
+`LWF_BUILD_FULL=ON` pulls whisper.cpp + llama.cpp + miniaudio via
+FetchContent (the gRPC fetch went with the removed inference client,
+issue #42; see AGENTS.md for the offline tarball recipes and the
 `patches/whisper-v1.9.3-ggml-alias.patch` vendor patch). Without it the daemon
 still runs and exercises the hotkey/injector/notifier/TUI planes with a clear
 "built with LWF_BUILD_FULL=OFF" notice.

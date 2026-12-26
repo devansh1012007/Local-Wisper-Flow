@@ -182,8 +182,8 @@ unknown keys are preserved on save. The important rows:
 | `dictionary_fuzzy` | true | fuzzy matching for personal-dictionary triggers (web GUI: Dictionary) |
 | `snippet_mode` | `whole` | snippet expansion: `whole` replaces the full spoken phrase; `contains` expands triggers inline after whole words |
 | `command_timeout_ms` | 8000 | budget for command-mode LLM edits |
-| `use_remote` | false | reserved — the remote gRPC engine is not wired engine-side (never instantiated); hidden in both GUIs |
-| `remote_endpoint` | `localhost:50051` | reserved — gRPC target for the unwired remote engine |
+| `use_remote` | false | reserved — the gRPC client was removed (issue #42); a future remote engine would reintroduce it under TLS with proper limits; hidden in both GUIs |
+| `remote_endpoint` | `localhost:50051` | reserved — gRPC target for a future remote engine (the gRPC client was removed, issue #42) |
 | `stt_provider` | `local` | `local` keeps Whisper on-device; `gnani`, `elevenlabs`, or `muse` route through cloud STT |
 | `stt_consent_accepted` | false | consent gate for cloud STT; cloud stays off until accepted (Settings > Cloud) |
 | `stt_cloud_dictionary_off` | false | opt-out (issue #40): stop attaching personal-dictionary terms to cloud STT requests — audio still goes; applies after restart (web GUI: Cloud) |
