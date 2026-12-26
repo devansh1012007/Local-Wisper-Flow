@@ -65,6 +65,14 @@ public:
     // tone volume follow the current settings without a restart.
     void SetSettings(const EngineSettings& settings);
 
+    // Issue #19: live pause switch for callers that toggle dictation_enabled
+    // without rebuilding a whole EngineSettings snapshot (the Windows
+    // SetEnabled UI command, the Linux daemon reload). Same semantics as
+    // SetSettings carrying dictation_enabled: the gate in HandleEvent starts
+    // dropping the session-starting events, and a pause landing while a
+    // session is active cancels it like the cancel hotkey.
+    void SetDictationEnabled(bool enabled);
+
     void OnAudioChunk(const float* samples, std::size_t frame_count) override;
     float AudioLevel() const noexcept;
 
@@ -98,6 +106,9 @@ private:
     std::vector<float> TakeTail();  // requires commit_mutex_ held by the caller
     bool ScoreVadWindows(const float* samples, std::size_t frame_count, bool armed);
     void ClearCommandMode();
+    // Issue #19: the shared enabled->disabled edge action of SetSettings /
+    // SetDictationEnabled (posts the pause-cancel).
+    void CancelPausedSession();
     EngineSettings SettingsSnapshot() const;
 
     IAudioCapture& capture_;

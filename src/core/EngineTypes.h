@@ -45,6 +45,14 @@ struct EngineSettings {
     // on and the log level is Debug - the engine-side flag alone never
     // writes anything.
     bool debug_log_transcripts = false;
+    // Issue #19: the pause switch behind the tray/badge "Enable dictation"
+    // toggle (schema row dictation_enabled, default true). The engine is the
+    // single gate authority: while false, HandleEvent drops the
+    // session-starting events (PttPress/Toggle/CommandMode/PasteLast) so no
+    // caller-side gate is needed; PttRelease and Cancel always pass through;
+    // and a pause landing mid-session cancels it like the cancel hotkey
+    // (SetSettings/SetDictationEnabled post the Cancel on the transition).
+    bool dictation_enabled = true;
 };
 
 // W01-2: clamp for EngineSettings.command_timeout_ms, kept next to the field
