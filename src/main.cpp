@@ -520,6 +520,9 @@ int main() {
         settings.streaming_stt = config.Store().GetBool("streaming_stt");
         settings.streaming_min_segment_ms = config.Store().GetInt("streaming_min_segment_ms");
         settings.streaming_pause_ms = config.Store().GetInt("streaming_pause_ms");
+        // Issue #19: the pause switch rides the EngineSettings snapshot so
+        // the engine (not this loop) is the gate authority for hotkey events.
+        settings.dictation_enabled = config.Store().GetBool("dictation_enabled");
 
         DictationFSM fsm;
         fsm.SetTransitionListener([](State, Trigger, State current) {
@@ -601,6 +604,12 @@ int main() {
                         break;
                     case UiCommandType::SetEnabled:
                         config.Store().SetBool("dictation_enabled", command.payload == "1");
+                        // Issue #19: push the pause switch into the engine -
+                        // the tray menu, the GUI toggle row and the badge all
+                        // funnel through this command, and the engine's own
+                        // gate (plus its pause-cancel) needs the live value or
+                        // a Paused badge would still record.
+                        engine.SetDictationEnabled(command.payload == "1");
                         break;
                     case UiCommandType::StartLearnHotkey:
                         hotkey.BeginLearnMode();
@@ -635,6 +644,11 @@ int main() {
                             config.Store().GetInt("streaming_min_segment_ms");
                         new_settings.streaming_pause_ms =
                             config.Store().GetInt("streaming_pause_ms");
+                        // Issue #19: keep the live pause switch in the rebuilt
+                        // snapshot too (SetSettings applies the same gate and
+                        // pause-cancel semantics as SetDictationEnabled).
+                        new_settings.dictation_enabled =
+                            config.Store().GetBool("dictation_enabled");
                         engine.SetSettings(new_settings);
                         spoken.SetAggressive(
                             config.Store().GetBool("spoken_commands_aggressive"));
@@ -661,6 +675,10 @@ int main() {
 
             EngineEvent event;
             while (hotkey.PollEvent(event)) {
+                // Issue #19: every hotkey event goes to the engine ungated -
+                // the engine's own dictation_enabled gate drops the
+                // session-starting events while paused and always lets the
+                // release/cancel through.
                 engine.PostEvent(event.type);
             }
 
