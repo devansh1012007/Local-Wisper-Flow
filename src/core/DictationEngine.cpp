@@ -446,6 +446,22 @@ void DictationEngine::HandleToggle(std::int64_t now_ms) {
 void DictationEngine::HandleRelease(std::int64_t now_ms) {
     const State state = CurrentState(fsm_);
     if (state == State::CAPTURING) {
+        // Issue #25: stopping the capture at the release discarded the
+        // frames still in flight plus any tail audio after the release,
+        // clipping the last syllable of an utterance. While the mic is
+        // still healthy, arm the release hangover instead: the device stays
+        // hot through the window (in-flight/tail frames keep landing in
+        // the recording), and Tick() fires the same StopAndTranscribe once
+        // the deadline passes. A zero hangover, a lost mic or any other
+        // session exit (Cancel, timeout, shutdown) ends the session
+        // immediately exactly like before - nothing here blocks the audio
+        // callback.
+        const int hangover_ms = SettingsSnapshot().release_hangover_ms;
+        if (hangover_ms > 0 && !capture_.DeviceLost()) {
+            hangover_deadline_ms_ = now_ms + hangover_ms;
+            hangover_release_ms_ = now_ms;
+            return;
+        }
         StopAndTranscribe(now_ms, false);
         return;
     }
@@ -460,6 +476,9 @@ void DictationEngine::HandleRelease(std::int64_t now_ms) {
 void DictationEngine::BeginCapture(std::int64_t now_ms) {
     press_ms_ = now_ms;
     capture_start_ms_ = now_ms;
+    // Issue #25: a fresh session must not inherit a stale hangover window.
+    hangover_deadline_ms_ = 0;
+    hangover_release_ms_ = 0;
     last_speech_ms_.store(now_ms, std::memory_order_relaxed);
     chunk_count_.store(0, std::memory_order_relaxed);
     speech_chunk_count_.store(0, std::memory_order_relaxed);
@@ -500,6 +519,10 @@ void DictationEngine::BeginCapture(std::int64_t now_ms) {
 
 void DictationEngine::StopAndTranscribe(std::int64_t now_ms, bool timeout_fired) {
     (void)timeout_fired;
+    // Issue #25: the session is ending now - retire any armed release
+    // hangover so a later Tick cannot resurrect it.
+    hangover_deadline_ms_ = 0;
+    hangover_release_ms_ = 0;
     // R01-4: every session exit clears hands-free, or a later push-to-talk
     // session would be auto-ended by the stale flag.
     SetHandsFree(false);
@@ -721,6 +744,9 @@ void DictationEngine::StopAndTranscribe(std::int64_t now_ms, bool timeout_fired)
 }
 
 void DictationEngine::DiscardCapture(const char* reason) {
+    // Issue #25: the session is over - a pending hangover deadline must not
+    // outlive it.
+    hangover_deadline_ms_ = 0;
     // R01-4: the session is over - a stale hands-free flag would auto-end a
     // later push-to-talk session.
     SetHandsFree(false);
@@ -771,6 +797,10 @@ void DictationEngine::HandleCancel() {
     if (state == State::IDLE || state == State::EMITTING) {
         return;
     }
+    // Issue #25: a Cancel during an armed hangover discards immediately -
+    // the existing cancel path must not wait out the tail window, and the
+    // stale deadline must not resurrect the discarded session.
+    hangover_deadline_ms_ = 0;
     // R01-4: cancel ends the session - drop hands-free or a later
     // push-to-talk session is auto-ended by the stale flag.
     SetHandsFree(false);
@@ -790,6 +820,8 @@ void DictationEngine::HandleCancel() {
 }
 
 void DictationEngine::HandleMicLost() {
+    // Issue #25: no tail window can complete on a dead mic - retire it.
+    hangover_deadline_ms_ = 0;
     // R01-2: the session is over - a stale command-mode flag would hijack the
     // NEXT dictation into an LLM edit. R01-4: same for hands-free.
     SetHandsFree(false);
@@ -823,6 +855,21 @@ void DictationEngine::Tick() {
     const bool speech = speech_started_.load();
     if (state == State::CAPTURING) {
         MaybeCommitStreamingSegment();
+        // Issue #25: a PttRelease armed the tail window - the mic stays hot
+        // until the deadline passes, then the session ends exactly like a
+        // plain release. Streaming commits keep running inside the window
+        // (the tail claim in StopAndTranscribe stays disjoint, R21-1); the
+        // hands-free and max-recording checks below wait it out - the
+        // window is bounded by the 0-500 ms schema clamp.
+        if (hangover_deadline_ms_ > 0) {
+            if (now >= hangover_deadline_ms_) {
+                // Pass the RELEASE timestamp, not the deadline: the
+                // min_hold_ms gate below must measure the user's key hold
+                // (W01-3), not hold + tail window.
+                StopAndTranscribe(hangover_release_ms_, false);
+            }
+            return;
+        }
         if (hands_free && settings.hands_free_silence_ms > 0 && speech &&
             now - last_speech_ms_.load(std::memory_order_relaxed) >=
                 settings.hands_free_silence_ms) {
