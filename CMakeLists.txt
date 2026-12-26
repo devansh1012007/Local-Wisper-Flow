@@ -166,6 +166,12 @@ set(LWF_CORE_SOURCES
     # FULL builds feed the harness a MiniaudioCapture from the calibrate CLI.
     src/core/VadCalibration.cpp
     src/audio/VadCalibrator.cpp
+    # Issue #50: the local DSP stage (noise suppression + AGC) is portable
+    # pure signal math (FFT spectral subtraction + adaptive gain; no
+    # miniaudio, no file writes, no network) - the engine consumes it in
+    # lwf_core, the tests drive it with synthetic vectors, the FULL build
+    # runs it on the real capture stream.
+    src/audio/Dsp.cpp
 )
 
 add_library(lwf_core STATIC ${LWF_CORE_SOURCES})
@@ -321,6 +327,12 @@ add_executable(lwf_tests
     # (SttTrimRange in EngineTypes.h) plus the engine's STT egress points
     # (one-shot buffer, release-hangover tail, first streamed segment).
     tests/test_silence_trim.cpp
+    # Issue #50: pins for the local DSP stage - the pure stage (noise
+    # suppression convergence/strength monotonicity, AGC bounds and
+    # anti-pump, count preservation, determinism) plus the engine's
+    # wiring (STT receives the processed stream, the classic session-end
+    # flush, the tone-window arithmetic staying valid).
+    tests/test_dsp.cpp
     tests/test_worker.cpp
     tests/test_fsm.cpp
     tests/test_gain.cpp
@@ -475,6 +487,16 @@ endif()
 add_executable(lwf-bench bench/lwf_bench.cpp)
 target_link_libraries(lwf-bench PRIVATE lwf_core)
 lwf_enable_warnings(lwf-bench)
+
+# Issue #50: the DSP stage's offline benchmark - deterministic synthetic
+# noisy speech (sine bursts + band noise + white floor), measuring SNR
+# delta per strength, AGC gain behavior and per-call latency percentiles.
+# This is the "benchmarked before enabling" evidence the issue asks for;
+# word-error-rate needs a real speech corpus this repo does not have (see
+# docs/BENCHMARKS.md for the honest statement).
+add_executable(lwf-dsp-bench bench/lwf_dsp_bench.cpp)
+target_link_libraries(lwf-dsp-bench PRIVATE lwf_core)
+lwf_enable_warnings(lwf-dsp-bench)
 
 add_executable(lwf-cloud-bench bench/lwf_cloud_bench.cpp)
 target_link_libraries(lwf-cloud-bench PRIVATE lwf_core)

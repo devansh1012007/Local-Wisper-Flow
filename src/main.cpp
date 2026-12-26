@@ -466,8 +466,14 @@ int main() {
         // below kept around it). Off by default.
         settings.silence_trim_enabled = config.Store().GetBool("silence_trim_enabled");
         settings.silence_trim_pad_ms = config.Store().GetInt("silence_trim_pad_ms");
-
-        DictationFSM fsm;
+        // Issue #50: optional local DSP stage (noise suppression + AGC) on
+        // the capture stream, before VAD and STT. Off by default; the
+        // engine applies the flags per session (BeginCapture snapshot).
+        settings.noise_suppression_enabled =
+            config.Store().GetBool("noise_suppression_enabled");
+        settings.noise_suppression_strength =
+            config.Store().GetInt("noise_suppression_strength");
+        settings.agc_enabled = config.Store().GetBool("agc_enabled");
         fsm.SetTransitionListener([](State, Trigger, State current) {
             g_fsm_diag.store(static_cast<int>(current), std::memory_order_relaxed);
         });
@@ -607,6 +613,14 @@ int main() {
                             config.Store().GetBool("silence_trim_enabled");
                         new_settings.silence_trim_pad_ms =
                             config.Store().GetInt("silence_trim_pad_ms");
+                        // Issue #50: keep the DSP stage's keys in the same
+                        // SetSettings rebuild (the engine re-applies them at
+                        // the next session's BeginCapture).
+                        new_settings.noise_suppression_enabled =
+                            config.Store().GetBool("noise_suppression_enabled");
+                        new_settings.noise_suppression_strength =
+                            config.Store().GetInt("noise_suppression_strength");
+                        new_settings.agc_enabled = config.Store().GetBool("agc_enabled");
                         engine.SetSettings(new_settings);
                         // Issue #49: the GUI's VAD sensitivity slider writes
                         // vad_threshold; push it into the running engine the
@@ -1193,6 +1207,15 @@ int RunDaemon() {
     // below) - the SIGHUP reload does not push EngineSettings.
     settings.silence_trim_enabled = config.Store().GetBool("silence_trim_enabled");
     settings.silence_trim_pad_ms = config.Store().GetInt("silence_trim_pad_ms");
+    // Issue #50: optional local DSP stage (noise suppression + AGC) on the
+    // capture stream, before VAD and STT (src/audio/Dsp.h). Restart-only
+    // class like the other engine settings (the SIGHUP reload does not push
+    // EngineSettings; the engine applies the flags per session at
+    // BeginCapture).
+    settings.noise_suppression_enabled = config.Store().GetBool("noise_suppression_enabled");
+    settings.noise_suppression_strength =
+        config.Store().GetInt("noise_suppression_strength");
+    settings.agc_enabled = config.Store().GetBool("agc_enabled");
     // Post-fix FB contract keys (2026-12-21, cluster FB pins the
     // EngineSettings side): wire the schema rows the engine consumes -
     // quiet_speech_boost (schema row restored by FB; the field existed but
