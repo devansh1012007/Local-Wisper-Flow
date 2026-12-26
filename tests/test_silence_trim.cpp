@@ -26,6 +26,7 @@
 
 #include <algorithm>
 #include <atomic>
+#include <cmath>
 #include <cstddef>
 #include <cstdint>
 #include <memory>
@@ -136,6 +137,50 @@ void FeedWindows(Harness& h, DictationEngine& engine, std::size_t windows,
         h.capture.Append(std::vector<float>(kVadSamples, WindowValue(first_window + w)));
         engine.ProcessOne(0);
     }
+}
+
+// Feeds arbitrary `chunk_samples`-sized callbacks over `audio` (the final
+// chunk may be shorter) and ticks the engine after every callback, like the
+// worker loop would. The VAD window reassembly must absorb any chunking,
+// so the span the trim slices at stays in absolute raw-window units no
+// matter how the device sizes its callbacks.
+void FeedAudio(Harness& h, DictationEngine& engine, const std::vector<float>& audio,
+               std::size_t chunk_samples) {
+    std::size_t offset = 0;
+    while (offset < audio.size()) {
+        const std::size_t take = std::min(chunk_samples, audio.size() - offset);
+        h.clock.Advance(static_cast<std::int64_t>(take) * 1000 / 16000);
+        h.capture.Append(std::vector<float>(
+            audio.begin() + static_cast<std::ptrdiff_t>(offset),
+            audio.begin() + static_cast<std::ptrdiff_t>(offset + take)));
+        engine.ProcessOne(0);
+        offset += take;
+    }
+}
+
+// Quiet 220 Hz sine at 0.02 amplitude (mirrors test_quiet_speech's
+// QuietTone): RMS ~0.0141 sits between AudioGain's noise floor (0.002) and
+// target (0.1), so NormalizeLoudness amplifies it (gain ~7) whenever the
+// speech ratio clears the 0.15 threshold - and leaves it untouched below.
+std::vector<float> QuietSine(std::size_t samples) {
+    std::vector<float> pcm;
+    pcm.reserve(samples);
+    for (std::size_t i = 0; i < samples; ++i) {
+        const double t = static_cast<double>(i) / 16000.0;
+        pcm.push_back(static_cast<float>(0.02 * std::sin(2.0 * 3.14159265358979 * 220.0 * t)));
+    }
+    return pcm;
+}
+
+double RmsOf(const std::vector<float>& pcm) {
+    if (pcm.empty()) {
+        return 0.0;
+    }
+    double sum = 0.0;
+    for (const float sample : pcm) {
+        sum += static_cast<double>(sample) * static_cast<double>(sample);
+    }
+    return std::sqrt(sum / static_cast<double>(pcm.size()));
 }
 
 // One scripted push-to-talk session over `windows` windows, returning the
@@ -289,6 +334,58 @@ TEST_CASE("silence trim defaults are off with a 150 ms pad") {
     CHECK(settings.silence_trim_pad_ms == 150);
 }
 
+TEST_CASE("over-range and negative pad values clamp at the engine seam") {
+    // ClampSilenceTrimPadMs is pinned in the pure section above; this pins
+    // the engine seam - SttBoundRange must feed the clamped pad into the
+    // slice math (500 ms -> 8000 samples at 16 kHz; negative -> 0), not the
+    // raw field value. Span [4096, 8192) of a 16384-sample recording.
+    const auto script = Verdicts(8, 8, 16);
+    const auto over = RunScriptSession(script, true, 9999);
+    REQUIRE(over.size() == 1);
+    // [max(0, 4096 - 8000), min(16384, 8192 + 8000)) = [0, 16192): an
+    // unclamped 9999 ms pad would swallow the whole tail and hand STT the
+    // full 16384.
+    REQUIRE(over[0].size() == 16384 - 192);
+    CHECK(over[0].front() == doctest::Approx(WindowValue(0)));
+    CHECK(over[0].back() == doctest::Approx(WindowValue(31)));
+    // A negative pad would cut INTO speech - treated as 0, so the buffer is
+    // exactly the speech span.
+    const auto negative = RunScriptSession(script, true, -300);
+    REQUIRE(negative.size() == 1);
+    REQUIRE(negative[0].size() == 8 * kVadSamples);
+    CHECK(negative[0].front() == doctest::Approx(WindowValue(8)));
+    CHECK(negative[0].back() == doctest::Approx(WindowValue(15)));
+}
+
+TEST_CASE("pad scales with the capture sample rate") {
+    // 150 ms of padding must be converted with the capture's own rate: at
+    // 8 kHz it is 1200 samples, not the 16 kHz 2400. Span [4096, 8192) of
+    // the 8192-sample recording, so the head is the only discriminating
+    // bound: [2896, 8192) vs a wrong-rate [1696, 8192).
+    Harness h;
+    h.settings.silence_trim_enabled = true;
+    h.settings.silence_trim_pad_ms = 150;
+    h.capture.sample_rate.store(8000);
+    const auto script = Verdicts(8, 8, 0);
+    ScriptVad vad{script};
+    RecordingPcmStt stt;
+    auto engine = std::make_unique<DictationEngine>(h.capture, &vad, stt, h.pipeline, h.injector,
+                                                    h.fsm, h.clock, h.sink, h.settings);
+    engine->PostEvent(EngineEventType::PttPress);
+    engine->ProcessOne(0);
+    FeedWindows(h, *engine, 16);
+    engine->PostEvent(EngineEventType::PttRelease);
+    engine->ProcessOne(0);
+    FinishReleaseHangover(h, *engine);
+
+    const auto transcribed = stt.Transcribed();
+    REQUIRE(transcribed.size() == 1);
+    REQUIRE(transcribed[0].size() == 8192 - 2896);
+    // 2896 sits inside window 5 ([2560, 3072)); the head is mid-window.
+    CHECK(transcribed[0].front() == doctest::Approx(WindowValue(5)));
+    CHECK(transcribed[0].back() == doctest::Approx(WindowValue(15)));
+}
+
 TEST_CASE("leading-silence-heavy session hands STT the trimmed head") {
     // 8 silence windows (256 ms) then 8 speech windows. The span starts at
     // raw 4096; with the default 150 ms pad (2400 samples) the one-shot
@@ -314,6 +411,36 @@ TEST_CASE("silence trim off by default hands STT the full recording") {
     const auto transcribed = RunScriptSession(script, false, 150);
     REQUIRE(transcribed.size() == 1);
     CHECK(transcribed[0].size() == 16 * kVadSamples);
+}
+
+TEST_CASE("span tracking survives non-window-aligned callback chunking") {
+    // The raw anchor plumbing (StageVadSamples/PopVadWindow) must keep the
+    // span in absolute 512-window units no matter how the device sizes its
+    // callbacks: the same 8 silence + 8 speech session fed as 160-sample
+    // chunks must trim to exactly the same raw bounds. A mis-anchored
+    // leftover would shift the span and land the slice inside the wrong
+    // windows, changing the surviving sample values.
+    const auto script = Verdicts(8, 8, 0);
+    Harness h;
+    h.settings.silence_trim_enabled = true;
+    h.settings.silence_trim_pad_ms = 150;
+    ScriptVad vad{script};
+    RecordingPcmStt stt;
+    auto engine = std::make_unique<DictationEngine>(h.capture, &vad, stt, h.pipeline, h.injector,
+                                                    h.fsm, h.clock, h.sink, h.settings);
+    engine->PostEvent(EngineEventType::PttPress);
+    engine->ProcessOne(0);
+    FeedAudio(h, *engine, WindowAudio(16), 160);
+    engine->PostEvent(EngineEventType::PttRelease);
+    engine->ProcessOne(0);
+    FinishReleaseHangover(h, *engine);
+
+    const auto transcribed = stt.Transcribed();
+    REQUIRE(transcribed.size() == 1);
+    // Same [1696, 8192) slice as the window-aligned feed above.
+    REQUIRE(transcribed[0].size() == 16 * kVadSamples - 1696);
+    CHECK(transcribed[0].front() == doctest::Approx(0.2f));  // window 3 value
+    CHECK(transcribed[0].back() == doctest::Approx(WindowValue(15)));
 }
 
 TEST_CASE("trailing hangover silence past the pad is trimmed from the tail") {
@@ -375,6 +502,40 @@ TEST_CASE("zero pad trims the hangover tail to exactly the speech span") {
     CHECK(transcribed[0].back() == doctest::Approx(WindowValue(11)));
 }
 
+TEST_CASE("speech delivered inside the hangover window extends the span") {
+    // #25 interplay, the opposite tail: the user keeps talking past the
+    // release, so the last speech windows land INSIDE the hangover window.
+    // OnAudioChunk keeps scoring while the mic is hot, so the span extends
+    // into the tail and the trim keeps every spoken window - only a span
+    // frozen at the release would cut the trailing words here.
+    Harness h;
+    h.settings.silence_trim_enabled = true;
+    h.settings.silence_trim_pad_ms = 0;
+    h.settings.release_hangover_ms = 500;
+    const auto script = Verdicts(8, 12, 0);  // 16 pre-release + 4 tail speech
+    ScriptVad vad{script};
+    RecordingPcmStt stt;
+    auto engine = std::make_unique<DictationEngine>(h.capture, &vad, stt, h.pipeline, h.injector,
+                                                    h.fsm, h.clock, h.sink, h.settings);
+    engine->PostEvent(EngineEventType::PttPress);
+    engine->ProcessOne(0);
+    FeedWindows(h, *engine, 16);
+    engine->PostEvent(EngineEventType::PttRelease);
+    engine->ProcessOne(0);
+    CHECK(h.capture.capturing.load() == true);  // the hangover keeps the mic hot
+    FeedWindows(h, *engine, 4, 16);  // 128 ms of speech inside the 500 ms window
+    FinishReleaseHangover(h, *engine);
+
+    const auto transcribed = stt.Transcribed();
+    REQUIRE(transcribed.size() == 1);
+    // Span [4096, 10240) of the 10240-sample recording: the whole tail
+    // (windows 16..19) is span, so pad 0 still keeps it - a span frozen at
+    // the release point would have handed STT only [4096, 8192).
+    REQUIRE(transcribed[0].size() == 12 * kVadSamples);
+    CHECK(transcribed[0].front() == doctest::Approx(WindowValue(8)));
+    CHECK(transcribed[0].back() == doctest::Approx(WindowValue(19)));
+}
+
 TEST_CASE("vad-never-fires rescue session is not trimmed") {
     // #32 interplay: a quiet voice that never crosses the VAD threshold
     // transcribes anyway - and with no speech window scored there is no
@@ -422,6 +583,94 @@ TEST_CASE("too-short discard still runs on the raw recording with trimming on") 
     CHECK(stt.Transcribed().empty());
     CHECK(h.injector.injected.empty());
     CHECK(h.fsm.GetCurrentState() == State::IDLE);
+}
+
+TEST_CASE("min_hold gate still discards a too-short raw hold with trimming on") {
+    // The other too-short gate: a 224 ms hold (7 windows) clears
+    // min_tap_samples but sits under the default min_hold_ms (250), and the
+    // wall-clock hold is exactly what the gate measures - trimming cannot
+    // rescue it because the gate runs on the raw session before any slicing.
+    Harness h;
+    h.settings.silence_trim_enabled = true;
+    h.settings.silence_trim_pad_ms = 0;
+    ScriptVad vad{Verdicts(0, 7, 0)};
+    RecordingPcmStt stt;
+    auto engine = std::make_unique<DictationEngine>(h.capture, &vad, stt, h.pipeline, h.injector,
+                                                    h.fsm, h.clock, h.sink, h.settings);
+    engine->PostEvent(EngineEventType::PttPress);
+    engine->ProcessOne(0);
+    FeedWindows(h, *engine, 7);  // 224 ms hold, 3584 samples > min_tap
+    engine->PostEvent(EngineEventType::PttRelease);
+    engine->ProcessOne(0);
+    FinishReleaseHangover(h, *engine);
+
+    CHECK(HasStatus(h.sink.statuses, "tap ignored: shorter than min_hold_ms"));
+    CHECK(stt.Transcribed().empty());
+    CHECK(h.injector.injected.empty());
+    CHECK(h.fsm.GetCurrentState() == State::IDLE);
+}
+
+TEST_CASE("quiet-speech ratio still sees the raw recording with trimming on") {
+    // 18 silence + 2 speech windows of a quiet sine: the raw session ratio
+    // is 2/20 = 0.1, under the 0.15 boost threshold, so NormalizeLoudness
+    // leaves the buffer alone and STT receives the exact trimmed slice of
+    // the original samples. The trimmed content is pure speech - a ratio
+    // computed on the sliced pcm would be 1.0 and amplify it, which is
+    // exactly what this pin forbids (the boost's contract stays on the raw
+    // audio, same as the too-short gates).
+    Harness h;
+    h.settings.silence_trim_enabled = true;
+    h.settings.silence_trim_pad_ms = 0;
+    h.settings.quiet_speech_boost = true;
+    ScriptVad vad{Verdicts(18, 2, 0)};
+    RecordingPcmStt stt;
+    auto engine = std::make_unique<DictationEngine>(h.capture, &vad, stt, h.pipeline, h.injector,
+                                                    h.fsm, h.clock, h.sink, h.settings);
+    engine->PostEvent(EngineEventType::PttPress);
+    engine->ProcessOne(0);
+    FeedAudio(h, *engine, QuietSine(20 * kVadSamples), kVadSamples);
+    engine->PostEvent(EngineEventType::PttRelease);
+    engine->ProcessOne(0);
+    FinishReleaseHangover(h, *engine);
+
+    const auto transcribed = stt.Transcribed();
+    REQUIRE(transcribed.size() == 1);
+    const std::vector<float> audio = QuietSine(20 * kVadSamples);
+    const std::vector<float> expected(audio.begin() + 18 * static_cast<std::ptrdiff_t>(kVadSamples),
+                                      audio.end());
+    REQUIRE(transcribed[0].size() == expected.size());
+    CHECK(transcribed[0] == expected);  // bit-exact: the boost never touched it
+}
+
+TEST_CASE("trimming does not disable the quiet-speech boost on the sliced pcm") {
+    // The other side of the interplay: with the raw ratio over the 0.15
+    // threshold (8 speech / 8 silence = 0.5) the boost still amplifies - and
+    // it amplifies the SLICED buffer, so STT gets the trimmed speech, boosted.
+    Harness h;
+    h.settings.silence_trim_enabled = true;
+    h.settings.silence_trim_pad_ms = 0;
+    h.settings.quiet_speech_boost = true;
+    ScriptVad vad{Verdicts(8, 8, 0)};
+    RecordingPcmStt stt;
+    auto engine = std::make_unique<DictationEngine>(h.capture, &vad, stt, h.pipeline, h.injector,
+                                                    h.fsm, h.clock, h.sink, h.settings);
+    engine->PostEvent(EngineEventType::PttPress);
+    engine->ProcessOne(0);
+    FeedAudio(h, *engine, QuietSine(16 * kVadSamples), kVadSamples);
+    engine->PostEvent(EngineEventType::PttRelease);
+    engine->ProcessOne(0);
+    FinishReleaseHangover(h, *engine);
+
+    const auto transcribed = stt.Transcribed();
+    REQUIRE(transcribed.size() == 1);
+    // The slice is exactly the speech span, then amplified (RMS 0.0141 ->
+    // ~0.1, gain ~7 under the 12 cap) - comfortably past a 2x delta.
+    REQUIRE(transcribed[0].size() == 8 * kVadSamples);
+    const std::vector<float> audio = QuietSine(16 * kVadSamples);
+    const std::vector<float> expected(audio.begin() + 8 * static_cast<std::ptrdiff_t>(kVadSamples),
+                                      audio.end());
+    CHECK(RmsOf(transcribed[0]) > 2.0 * RmsOf(expected));
+    CHECK(RmsOf(transcribed[0]) < 0.2);  // below AudioGain's peak limit
 }
 
 TEST_CASE("null-vad session trims at the amplitude-window span") {
@@ -567,4 +816,41 @@ TEST_CASE("streaming with trimming disabled keeps the legacy segment shapes") {
     REQUIRE(transcribed[1].size() == static_cast<std::size_t>(30 * kVadSamples));
     CHECK(transcribed[0].size() + transcribed[1].size() ==
           static_cast<std::size_t>(138 * kVadSamples));
+}
+
+TEST_CASE("over-trimmed streaming tail collapses to an empty last segment") {
+    // The same session with pad 0: the speech span ends exactly at the
+    // commit boundary (the segment trim's tail equals silence_start), so
+    // the release tail [55296, 70656) is entirely past span end + pad and
+    // collapses to an empty slice. The engine must survive that: the empty
+    // tail makes no extra STT call, Finish joins on the committed segment's
+    // partial and the session still injects the streamed text.
+    Harness h;
+    h.settings.silence_trim_enabled = true;
+    h.settings.silence_trim_pad_ms = 0;
+    h.settings.streaming_stt = true;
+    h.settings.streaming_min_segment_ms = 3000;
+    h.settings.streaming_pause_ms = 700;
+    const auto script = Verdicts(8, 100, 30);
+    ScriptVad vad{script};
+    RecordingPcmStt stt;
+    auto engine = std::make_unique<DictationEngine>(h.capture, &vad, stt, h.pipeline, h.injector,
+                                                    h.fsm, h.clock, h.sink, h.settings);
+    engine->PostEvent(EngineEventType::PttPress);
+    engine->ProcessOne(0);
+    FeedWindows(h, *engine, script.size());
+    engine->PostEvent(EngineEventType::PttRelease);
+    engine->ProcessOne(0);
+    FinishReleaseHangover(h, *engine);
+
+    REQUIRE(engine->StreamedSegments() == 1);
+    const auto transcribed = stt.Transcribed();
+    // One STT call only - the committed first segment, trimmed to the span
+    // [4096, 55296); the tail contributed no audio and no call.
+    REQUIRE(transcribed.size() == 1);
+    REQUIRE(transcribed[0].size() == 100 * kVadSamples);
+    CHECK(transcribed[0].front() == doctest::Approx(WindowValue(8)));
+    CHECK(transcribed[0].back() == doctest::Approx(WindowValue(107)));
+    REQUIRE_FALSE(h.injector.injected.empty());
+    CHECK(h.fsm.GetCurrentState() == State::IDLE);
 }
