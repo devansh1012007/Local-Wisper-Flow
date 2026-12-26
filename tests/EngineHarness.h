@@ -51,6 +51,21 @@ struct Harness {
             capture.Append(chunk);
         }
     }
+
+    // #32: quiet audio - the VAD never scores it as speech, but the samples
+    // carry energy above the shared null-VAD amplitude floor (the same bar
+    // VadGate's fallback heuristic and the engine's release fallback use).
+    // Mirrors Speak()'s cadence (4 x 80 ms = 320 ms) so a full Quiet() spans
+    // both the default minimum hold and min_tap_samples; pass a smaller
+    // amplitude to drop below the floor.
+    void Quiet(int chunks = 4, float amplitude = kVadAmplitudeFloor * 1.25f) {
+        vad.SetSpeech(false);
+        const std::vector<float> chunk(kChunkSamples, amplitude);
+        for (int i = 0; i < chunks; ++i) {
+            clock.Advance(80);
+            capture.Append(chunk);
+        }
+    }
 };
 
 inline std::unique_ptr<DictationEngine> MakeEngine(Harness& h) {

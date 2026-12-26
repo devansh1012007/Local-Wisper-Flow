@@ -115,6 +115,73 @@ TEST_CASE("silence-only recording is discarded") {
     CHECK(HasStatus(h.sink.statuses, "discarded"));
 }
 
+TEST_CASE("armed release with quiet audio transcribes despite vad never firing") {
+    // #32: a quiet voice or weak mic that never crosses the VAD threshold used
+    // to lose the whole recording as "no speech detected" - quiet_speech_boost
+    // runs only after this gate, so it could never help. Audio above the
+    // shared amplitude floor plus a real hold must transcribe anyway.
+    Harness h;
+    auto engine = MakeEngine(h);
+
+    engine->PostEvent(EngineEventType::PttPress);
+    engine->ProcessOne(0);
+    h.Quiet();  // 320 ms hold, energy above the floor, vad says silence
+    engine->PostEvent(EngineEventType::PttRelease);
+    engine->ProcessOne(0);
+
+    REQUIRE(h.injector.injected.size() == 1);
+    CHECK(h.injector.injected[0] == "hello world");
+    CHECK(h.stt.transcribe_count == 1);
+    CHECK(h.fsm.GetCurrentState() == State::IDLE);
+    CHECK(HasStatus(h.sink.statuses, "no vad speech; transcribing audio anyway"));
+}
+
+TEST_CASE("armed release with below-floor audio still discards as no speech") {
+    // #32: the fallback only rescues audio that carried real energy - a buffer
+    // below the amplitude floor is silence and keeps the existing discard.
+    Harness h;
+    auto engine = MakeEngine(h);
+
+    engine->PostEvent(EngineEventType::PttPress);
+    engine->ProcessOne(0);
+    h.Quiet(4, kVadAmplitudeFloor * 0.75f);  // same hold, below the floor
+    engine->PostEvent(EngineEventType::PttRelease);
+    engine->ProcessOne(0);
+
+    CHECK(h.injector.injected.empty());
+    CHECK(h.stt.transcribe_count == 0);
+    CHECK(h.fsm.GetCurrentState() == State::IDLE);
+    CHECK(HasStatus(h.sink.statuses, "no speech detected"));
+    CHECK(!HasStatus(h.sink.statuses, "transcribing audio anyway"));
+}
+
+TEST_CASE("short tap with quiet audio is still discarded as a short tap") {
+    // #32: energy above the floor does not bypass the minimum hold gate -
+    // a 160 ms hold stays a tap even with quiet audio in the buffer.
+    Harness h;
+    h.settings.min_hold_ms = 250;
+    auto engine = MakeEngine(h);
+
+    engine->PostEvent(EngineEventType::PttPress);
+    engine->ProcessOne(0);
+    h.Quiet(2);  // 2 x 80 ms = 160 ms hold, energy above the floor
+    engine->PostEvent(EngineEventType::PttRelease);
+    engine->ProcessOne(0);
+
+    CHECK(h.injector.injected.empty());
+    CHECK(h.stt.transcribe_count == 0);
+    CHECK(h.fsm.GetCurrentState() == State::IDLE);
+    CHECK(HasStatus(h.sink.statuses, "tap shorter than the minimum hold time"));
+    CHECK(!HasStatus(h.sink.statuses, "transcribing audio anyway"));
+}
+
+TEST_CASE("null-vad amplitude floor stays pinned at the historical value") {
+    // #32: the floor is shared by VadGate's null-VAD heuristic and the
+    // engine's release fallback; a deliberate change (calibration work) must
+    // update this pin consciously, not drift it.
+    CHECK(kVadAmplitudeFloor == 0.002f);
+}
+
 TEST_CASE("stt failure returns fsm to idle and emits an error event") {
     Harness h;
     h.stt.fail_transcribe = true;

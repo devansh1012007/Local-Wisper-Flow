@@ -184,6 +184,13 @@ void DictationEngine::OnAudioChunk(const float* samples, std::size_t frame_count
         peak = std::max(peak, std::fabs(samples[i]));
     }
     audio_level_.store(peak, std::memory_order_relaxed);
+    // #32: remember whether ANY chunk of this session carried energy above
+    // the shared amplitude floor - the same bar VadGate's null-VAD heuristic
+    // applies per chunk. A release while ARMED with no VAD speech consults
+    // this to tell a too-quiet recording from actual silence.
+    if (peak > kVadAmplitudeFloor) {
+        audio_energy_.store(true, std::memory_order_relaxed);
+    }
 
     const State state = CurrentState(fsm_);
     if (state != State::ARMED && state != State::CAPTURING) {
@@ -580,6 +587,22 @@ void DictationEngine::HandleRelease(std::int64_t now_ms) {
     if (state == State::ARMED) {
         const bool too_short = (now_ms - press_ms_) < SettingsSnapshot().min_hold_ms;
         SetHandsFree(false);
+        // #32: a quiet voice or weak mic that never crosses the VAD threshold
+        // used to lose the whole recording here as "no speech detected" -
+        // quiet_speech_boost cannot help because it runs after this gate. A
+        // real hold over audio that carries energy above the shared amplitude
+        // floor is far more likely a too-quiet mic than silence: transcribe the
+        // buffered audio through the normal path and say so. The VAD_SPEECH
+        // trigger moves ARMED to CAPTURING so StopAndTranscribe() takes its
+        // usual release path (min_tap_samples, min_hold_ms and cleanup all
+        // still apply). Silence (no energy) keeps the existing discard.
+        if (!too_short && audio_energy_.load(std::memory_order_relaxed)) {
+            sink_.OnStatus("no vad speech; transcribing audio anyway");
+            speech_started_.store(true);
+            fsm_.TriggerEvent(Trigger::VAD_SPEECH);
+            StopAndTranscribe(now_ms, false);
+            return;
+        }
         DiscardCapture(too_short ? "tap shorter than the minimum hold time"
                                  : "no speech detected");
     }
@@ -592,6 +615,9 @@ void DictationEngine::BeginCapture(std::int64_t now_ms) {
     chunk_count_.store(0, std::memory_order_relaxed);
     speech_chunk_count_.store(0, std::memory_order_relaxed);
     speech_started_.store(false);
+    // #32: per-session energy marker - a stale true would rescue the next
+    // silent hold as "transcribing audio anyway".
+    audio_energy_.store(false, std::memory_order_relaxed);
     cancel_requested_.store(false);
     // IB-33 (#33): reset the session tone window before the device can
     // deliver audio; it is (re)armed below before the capture starts so
