@@ -1,0 +1,47 @@
+=== G1: configure (core build, platform layer on) ===
+-- Using the multi-header code from /home/z/my-project/wt24/build/_deps/json-src/include/
+CMake Warning (deprecated) at build/_deps/doctest-src/CMakeLists.txt:1 (cmake_minimum_required):
+  Compatibility with CMake < 3.10 will be removed from a future version of
+  CMake.
+
+  Update the VERSION argument <min> value.  Or, use the <min>...<max> syntax
+  to tell CMake that the project requires at least <min> but has been updated
+  to work with policies introduced by <max> or earlier.
+This warning is for project developers.  Use -Wno-author or -Wno-deprecated
+to suppress it.
+
+-- libcurl found: model install downloads enabled
+-- ncurses not found: the interactive TUI is disabled (banner mode only)
+-- Configuring done (0.3s)
+-- Generating done (0.0s)
+-- Build files have been written to: /home/z/my-project/wt24/build
+=== G1: build (tee to light-gates-build.log; -eo pipefail so a failed build cannot hide) ===
+[ 30%] Built target lwf_core
+[ 42%] Built target local-wisper-flow
+[ 43%] Built target lwf-bench
+[ 44%] Built target lwf-cloud-bench
+[100%] Built target lwf_tests
+=== G1: warning check ===
+G1: OK
+=== G2: ctest (light suite) ===
+Test project /home/z/my-project/wt24/build
+    Start 1: lwf-tests
+1/1 Test #1: lwf-tests ........................   Passed   18.88 sec
+
+100% tests passed out of 1
+
+Total Test time (real) =  18.88 sec
+G2: OK
+=== G4: hygiene gate ===
+hygiene: OK
+G4: OK
+=== privacy: no-network gate ===
+no-network: OK
+privacy: OK
+=== smoke (L0 banner contract) ===
+Local WisperFlow core build: hotkey=165 model=ggml-base.en.bin stt_provider=local stt_consent=false
+smoke: OK
+=== daemon headless smoke (start, SIGHUP, SIGTERM) ===
+daemon headless smoke: OK
+
+light-gates: ALL GREEN (G1/G2/G4/privacy/smoke/daemon)
