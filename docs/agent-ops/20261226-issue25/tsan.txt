@@ -1,0 +1,64 @@
+=== configure (TSan build) ===
+-- Using the multi-header code from /home/z/my-project/wt25/build-tsan/_deps/json-src/include/
+CMake Warning (deprecated) at build-tsan/_deps/doctest-src/CMakeLists.txt:1 (cmake_minimum_required):
+  Compatibility with CMake < 3.10 will be removed from a future version of
+  CMake.
+
+  Update the VERSION argument <min> value.  Or, use the <min>...<max> syntax
+  to tell CMake that the project requires at least <min> but has been updated
+  to work with policies introduced by <max> or earlier.
+This warning is for project developers.  Use -Wno-author or -Wno-deprecated
+to suppress it.
+
+-- libcurl found: model install downloads enabled
+-- ncurses not found: the interactive TUI is disabled (banner mode only)
+-- Configuring done (0.3s)
+-- Generating done (0.0s)
+-- Build files have been written to: /home/z/my-project/wt25/build-tsan
+=== build ===
+[  0%] Building CXX object CMakeFiles/lwf_core.dir/src/core/DictationEngine.cpp.o
+[  0%] Building CXX object CMakeFiles/lwf_core.dir/src/core/SettingsStore.cpp.o
+[  1%] Linking CXX static library liblwf_core.a
+[ 31%] Built target lwf_core
+[ 31%] Building CXX object CMakeFiles/local-wisper-flow.dir/src/main.cpp.o
+[ 32%] Building CXX object CMakeFiles/lwf_tests.dir/src/ui/tui/SettingsMenuModel.cpp.o
+[ 33%] Building CXX object CMakeFiles/lwf_tests.dir/tests/test_appcontext.cpp.o
+[ 34%] Building CXX object CMakeFiles/local-wisper-flow.dir/src/ui/tui/SettingsMenuModel.cpp.o
+[ 35%] Building CXX object CMakeFiles/lwf_tests.dir/tests/test_chunked.cpp.o
+[ 36%] Linking CXX executable local-wisper-flow
+[ 46%] Built target local-wisper-flow
+[ 47%] Linking CXX executable lwf-bench
+[ 47%] Built target lwf-bench
+[ 47%] Linking CXX executable lwf-cloud-bench
+[ 48%] Built target lwf-cloud-bench
+[ 49%] Building CXX object CMakeFiles/lwf_tests.dir/tests/test_cleanup.cpp.o
+[ 49%] Building CXX object CMakeFiles/lwf_tests.dir/tests/test_command.cpp.o
+[ 50%] Building CXX object CMakeFiles/lwf_tests.dir/tests/test_engine.cpp.o
+[ 50%] Building CXX object CMakeFiles/lwf_tests.dir/tests/test_errors.cpp.o
+[ 51%] Building CXX object CMakeFiles/lwf_tests.dir/tests/test_fix_fb.cpp.o
+[ 52%] Building CXX object CMakeFiles/lwf_tests.dir/tests/test_fix_fg.cpp.o
+[ 53%] Building CXX object CMakeFiles/lwf_tests.dir/tests/test_openrouter.cpp.o
+[ 54%] Building CXX object CMakeFiles/lwf_tests.dir/tests/test_privacy.cpp.o
+[ 54%] Building CXX object CMakeFiles/lwf_tests.dir/tests/test_resilience.cpp.o
+[ 55%] Building CXX object CMakeFiles/lwf_tests.dir/tests/test_spoken.cpp.o
+[ 55%] Building CXX object CMakeFiles/lwf_tests.dir/tests/test_streaming.cpp.o
+[ 56%] Building CXX object CMakeFiles/lwf_tests.dir/tests/test_tone_volume_live.cpp.o
+[ 57%] Building CXX object CMakeFiles/lwf_tests.dir/tests/test_tui_model.cpp.o
+[ 57%] Building CXX object CMakeFiles/lwf_tests.dir/tests/test_worker.cpp.o
+[ 58%] Linking CXX executable lwf_tests
+[100%] Built target lwf_tests
+=== test (G2 under TSan) ===
+Test project /home/z/my-project/wt25/build-tsan
+    Start 1: lwf-tests
+1/1 Test #1: lwf-tests ........................   Passed   27.29 sec
+
+100% tests passed out of 1
+
+Total Test time (real) =  27.29 sec
+=== daemon headless smoke (start, SIGHUP, SIGTERM, under TSan) ===
+daemon headless smoke (TSan): OK
+=== TSan findings (fail on any race) ===
+TSan race reports: suite=0 daemon=0 total=0
+TSan findings: none
+
+le-tsan: GREEN (suite + daemon smoke, 0 race reports)

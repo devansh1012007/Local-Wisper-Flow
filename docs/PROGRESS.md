@@ -278,3 +278,9 @@ docs/agent-ops/20261129-ubuntu-prod/baseline.txt.
 | ID | Description | Status | Commit(s) | Evidence | On-box? | Notes |
 |---|---|---|---|---|---|---|
 | IB-20 | issue #20: SttRouter reads provider + consent live per utterance (provider_source/consent_source callbacks like api_key_source; ConsentGate stays the single authority); revocation applies at the next utterance; re-grant honestly restart-bound; UI restart banner corrected | DONE | 7cdfbe4 0d8c56d 33c5c48 d3b3e10 | G1 0 new warnings; G2 616 cases / 13,613 assertions (+11/+46); G3 n/a; G4 OK; light-gates.sh ALL GREEN; le-tsan.sh 0 races; review APPROVE-AFTER-P1 -> P1 fixed -> re-review clean | no | Windows wiring main.cpp-only (CI leg); vendor-swap-stays-local documented; evidence docs/agent-ops/20261226-issue20/ |
+
+## Issue burn-down (IB series, 2026-12-26) — wave 2
+
+| ID | Description | Status | Commit(s) | Evidence | On-box? | Notes |
+|---|---|---|---|---|---|---|
+| IB-25 | issue #25: release hangover keeps the mic hot release_hangover_ms (default 200, clamp 0-500, additive schema + README + TUI group) after key release so the utterance tail is not clipped; cancel/dead-mic skip the wait; the tail cannot satisfy the min-hold gate (release-point clamp); MiniaudioCapture::Stop drains in-flight frames before clearing capturing_ | DONE | ea9ee45 ed43fb4 f1c67fa b3e96a3 1df6004 33a47f2 32c8e76 a284a3a 4d3aef0 | G1 0 new warnings; G2 623 cases / 13,673 assertions (+7/+60); G3 n/a; G4 OK; light-gates.sh ALL GREEN; le-tsan.sh 0 races; review APPROVE (P2 fixed in-branch) | no | MiniaudioCapture stop-ordering verified by reading + CI full leg |
