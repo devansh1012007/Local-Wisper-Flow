@@ -125,6 +125,10 @@ set(LWF_CORE_SOURCES
     src/stt/cloud/MuseRequest.cpp
     src/stt/cloud/MuseResponse.cpp
     src/stt/cloud/MuseProvider.cpp
+    # Issue #38: portable retry + utterance-deadline decorator around any
+    # IHttpTransport (the providers call BeginUtterance at their clip-loop
+    # start; main wraps the real client with it).
+    src/stt/cloud/RetryingTransport.cpp
     src/core/DictationCleanup.cpp
     src/core/DictationEngine.cpp
     src/core/CrashReporter.cpp
@@ -311,6 +315,9 @@ add_executable(lwf_tests
     tests/elevenlabs_provider_test.cpp
     tests/language_map_test.cpp
     tests/muse_provider_test.cpp
+    # Issue #38: retry-once + total-deadline wrapper pins (fake inner
+    # transport, plus a provider-through-the-wrapper integration case).
+    tests/retrying_transport_test.cpp
     # N-3 (review 2026-12-21): the OpenRouter provider was compile-clean but
     # behavior-unpinned - wired test through the IHttpTransport fake seam.
     tests/test_openrouter.cpp
