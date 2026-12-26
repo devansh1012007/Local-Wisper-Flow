@@ -5,6 +5,7 @@
 #include <condition_variable>
 #include <cstdint>
 #include <deque>
+#include <functional>
 #include <mutex>
 #include <string>
 #include <thread>
@@ -28,7 +29,20 @@ public:
 
 class StreamingDictator {
 public:
-    explicit StreamingDictator(IInferenceProvider& stt);
+    // Issue #52 (live partial transcript): optional observer notified each
+    // time a committed segment's transcription lands, with the accumulated
+    // text of the session's committed segments (the same string Finish()
+    // will hand back for the streaming part). Called on this class's worker
+    // thread, WITH the internal mutex held - that lock is what orders the
+    // notifications against Cancel()/Begin(), so a sink can never see a
+    // partial after its clear callback. The observer must not call back
+    // into StreamingDictator (self-deadlock on the held mutex). Passed at
+    // construction so the worker thread can never observe a mid-session
+    // swap; a default (unset) observer keeps every pre-#52 behavior.
+    using PartialObserver = std::function<void(const std::string&)>;
+
+    explicit StreamingDictator(IInferenceProvider& stt,
+                                PartialObserver partial_observer = {});
     ~StreamingDictator();
 
     StreamingDictator(const StreamingDictator&) = delete;
@@ -53,6 +67,10 @@ private:
     // Begin() then flags the new utterance so the provider can reset its
     // per-utterance state (SttRouter's cloud latch).
     IUtteranceListener* utterance_listener_ = nullptr;
+    // Issue #52: see PartialObserver above; read on the worker thread only
+    // (segments - and therefore notifications - only exist between Begin()
+    // and Cancel/Finish, and the engine installs it at construction).
+    PartialObserver partial_observer_;
     std::thread thread_;
     mutable std::mutex mutex_;
     std::condition_variable ready_;

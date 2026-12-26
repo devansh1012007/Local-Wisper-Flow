@@ -100,6 +100,15 @@ private:
     void DiscardCapture(const char* reason);
     void ReturnToIdle(const char* status);
     void HandleMicLost();
+    // Issue #52 (live partial transcript): the streamer-thread half -
+    // forwards a committed-segment partial to the sink and latches that the
+    // live line is showing (see the .cpp for the ordering argument).
+    void EmitPartialTranscript(const std::string& text);
+    // Issue #52: the worker-thread half - clears the live partial line;
+    // only a session that actually surfaced a partial emits the clear, so
+    // one-shot sessions (streaming off) never see a transcript-shaped
+    // callback at all.
+    void ClearPartialTranscript();
     // N-5: the device-side half of an engine shutdown - stop the capture,
     // then detach the chunk sink, in that order (once the device is stopped
     // no callback can race the detach). Shared by Stop() and the worker's
@@ -184,6 +193,13 @@ private:
     // the first tone-window samples of the session are dropped before VAD
     // scoring so the beep cannot trip onset detection.
     std::atomic<std::int64_t> tone_skip_samples_{0};
+    // Issue #52: true while the sink's partial line is showing text. Stored
+    // by EmitPartialTranscript on the streamer thread (inside the streamer's
+    // locked notification region) and loaded by ClearPartialTranscript on
+    // the worker/test thread after RequestCancel() has acquired that same
+    // lock - the mutex handoff carries the happens-before, so relaxed
+    // ordering is sufficient.
+    std::atomic<bool> partial_live_{false};
     std::unique_ptr<StreamingDictator> streamer_;
     CommandModeController* command_ = nullptr;
     IToneFeedback* tones_ = nullptr;

@@ -177,6 +177,58 @@ TEST_CASE("begin resets state between sessions") {
     CHECK(out2.empty());
 }
 
+TEST_CASE("partial observer reports the accumulated committed text per segment") {
+    // Issue #52 (#52 live partial transcript), streamer level: one
+    // notification per committed segment, carrying the accumulated text of
+    // the segments committed so far (never the in-flight segment, never
+    // the tail). Finish() drains the queue before returning and the
+    // observer runs inside the streamer's locked region, so every
+    // notification has landed by the time Finish() returns; the destructor
+    // joins the worker before the assertions read the vector.
+    ScriptedSegmentStt stt;
+    stt.replies = {"alpha", "beta", "gamma"};
+    std::vector<std::string> observed;
+    {
+        StreamingDictator dictator(stt, [&observed](const std::string& text) {
+            observed.push_back(text);
+        });
+        dictator.Begin();
+        dictator.CommitSegment(std::vector<float>(512, 0.1f));
+        dictator.CommitSegment(std::vector<float>(512, 0.2f));
+        dictator.CommitSegment(std::vector<float>(512, 0.3f));
+        std::string out;
+        CHECK(dictator.Finish({}, out));
+        CHECK(out == "alpha beta gamma");
+        CHECK(dictator.CommittedCount() == 3);
+    }
+    REQUIRE(observed.size() == 3);
+    CHECK(observed[0] == "alpha");
+    CHECK(observed[1] == "alpha beta");
+    CHECK(observed[2] == "alpha beta gamma");
+}
+
+TEST_CASE("cancelled in-flight segment never reaches the partial observer") {
+    // Issue #52: the cancel guard is what makes the clear final - once
+    // Cancel() has taken the streamer's lock, the in-flight result is
+    // discarded instead of notified, so no partial can arrive after it.
+    ScriptedSegmentStt stt;
+    stt.replies = {"slow"};
+    stt.sleep_ms = {200};
+    std::vector<std::string> observed;
+    {
+        StreamingDictator dictator(stt, [&observed](const std::string& text) {
+            observed.push_back(text);
+        });
+        dictator.Begin();
+        dictator.CommitSegment(std::vector<float>(512, 0.1f));
+        dictator.Cancel();
+        std::string out;
+        CHECK_FALSE(dictator.Finish({}, out));
+    }  // destructor joins: the in-flight transcription has returned and been
+       // discarded by the cancel guard - the observer saw nothing.
+    CHECK(observed.empty());
+}
+
 TEST_CASE("long utterance with a pause commits a segment and joins with the tail") {
     Harness h;
     h.stt.transcript = "hello world";
@@ -296,6 +348,145 @@ TEST_CASE("streaming disabled keeps the one-shot path") {
 
     CHECK(engine->StreamedSegments() == 0);
     CHECK(h.stt.transcribe_count == 1);
+    REQUIRE_FALSE(h.injector.injected.empty());
+}
+
+// Issue #52 (#52 live partial transcript), engine level: bounded poll for
+// committed-segment partials. The streamer transcribes on its own thread, so
+// a mid-session partial (the issue's done-criterion: text appears while the
+// dictation is still running, before the release) is awaited through the
+// mutex-guarded RecordingSink::Partials() snapshot.
+bool WaitForPartialCount(RecordingSink& sink, std::size_t non_empty_wanted,
+                         int max_ms = 2000) {
+    const auto deadline = std::chrono::steady_clock::now() +
+                          std::chrono::milliseconds(max_ms);
+    while (std::chrono::steady_clock::now() < deadline) {
+        std::size_t non_empty = 0;
+        for (const std::string& text : sink.Partials()) {
+            if (!text.empty()) {
+                ++non_empty;
+            }
+        }
+        if (non_empty >= non_empty_wanted) {
+            return true;
+        }
+        std::this_thread::sleep_for(std::chrono::milliseconds(1));
+    }
+    return false;
+}
+
+TEST_CASE("live partial transcripts arrive per committed segment and only the final result is injected") {
+    // Issue #52 engine pin: a long dictation split by pauses surfaces one
+    // partial per committed segment (accumulated, mid-session), the session
+    // end clears the line with an empty callback, and the injection path is
+    // untouched - exactly one injection carrying the joined final result
+    // (the partial text itself is never injected).
+    Harness h;
+    h.stt.transcript = "hello world";
+    h.settings.streaming_stt = true;
+    h.settings.streaming_min_segment_ms = 3000;
+    h.settings.streaming_pause_ms = 700;
+    auto engine = MakeEngine(h);
+
+    engine->PostEvent(EngineEventType::PttPress);
+    engine->ProcessOne(0);
+    h.vad.SetSpeech(true);
+    const std::vector<float> voiced(kChunkSamples, 0.3f);
+    for (int i = 0; i < 100; ++i) {
+        h.capture.Append(voiced);
+        engine->ProcessOne(0);
+    }
+    h.vad.SetSpeech(false);
+    const std::vector<float> silent(kChunkSamples, 0.0f);
+    for (int i = 0; i < 26; ++i) {
+        h.capture.Append(silent);
+        engine->ProcessOne(0);
+    }
+    CHECK(engine->StreamedSegments() == 1);
+    // Text appears while the dictation is still running (before the release).
+    REQUIRE(WaitForPartialCount(h.sink, 1));
+    h.vad.SetSpeech(true);
+    for (int i = 0; i < 100; ++i) {
+        h.capture.Append(voiced);
+        engine->ProcessOne(0);
+    }
+    h.vad.SetSpeech(false);
+    for (int i = 0; i < 26; ++i) {
+        h.capture.Append(silent);
+        engine->ProcessOne(0);
+    }
+    CHECK(engine->StreamedSegments() == 2);
+    REQUIRE(WaitForPartialCount(h.sink, 2));
+    engine->PostEvent(EngineEventType::PttRelease);
+    engine->ProcessOne(0);
+    FinishReleaseHangover(h, *engine);
+
+    const std::vector<std::string> partials = h.sink.Partials();
+    REQUIRE(partials.size() == 3);
+    CHECK(partials[0] == "hello world");
+    CHECK(partials[1] == "hello world hello world");
+    CHECK(partials[2].empty());  // session-end clear, before the injection
+    // Final injection unaffected: one shot, the joined final text only.
+    REQUIRE(h.injector.injected.size() == 1);
+    CHECK(h.injector.injected[0] == "hello world hello world hello world");
+    CHECK(h.stt.transcribe_count == 3);  // two committed segments plus the tail
+}
+
+TEST_CASE("cancel clears the live partial line and no partial follows the clear") {
+    // Issue #52 done-criterion, cancel half: after a mid-session cancel the
+    // sink observes the explicit clear callback (empty text) plus the
+    // existing "cancelled" status, and no further partial arrives.
+    Harness h;
+    h.stt.transcript = "hello world";
+    h.settings.streaming_stt = true;
+    h.settings.streaming_min_segment_ms = 3000;
+    h.settings.streaming_pause_ms = 700;
+    auto engine = MakeEngine(h);
+
+    engine->PostEvent(EngineEventType::PttPress);
+    engine->ProcessOne(0);
+    h.vad.SetSpeech(true);
+    const std::vector<float> voiced(kChunkSamples, 0.3f);
+    for (int i = 0; i < 100; ++i) {
+        h.capture.Append(voiced);
+        engine->ProcessOne(0);
+    }
+    h.vad.SetSpeech(false);
+    const std::vector<float> silent(kChunkSamples, 0.0f);
+    for (int i = 0; i < 26; ++i) {
+        h.capture.Append(silent);
+        engine->ProcessOne(0);
+    }
+    CHECK(engine->StreamedSegments() == 1);
+    REQUIRE(WaitForPartialCount(h.sink, 1));
+
+    engine->PostEvent(EngineEventType::Cancel);
+    engine->ProcessOne(0);
+
+    const std::vector<std::string> partials = h.sink.Partials();
+    REQUIRE(partials.size() == 2);
+    CHECK(partials[0] == "hello world");
+    CHECK(partials[1].empty());  // the explicit clear callback
+    CHECK(HasStatus(h.sink.statuses, "cancelled"));
+    // The clear is final: driving the (canceled) engine produces no further
+    // partial, non-empty or otherwise.
+    for (int i = 0; i < 20; ++i) {
+        engine->ProcessOne(0);
+        std::this_thread::sleep_for(std::chrono::milliseconds(1));
+    }
+    CHECK(h.sink.Partials().size() == 2);
+}
+
+TEST_CASE("one-shot session without streaming never surfaces a partial callback") {
+    // Issue #52: with streaming off nothing commits a segment, so the sink
+    // sees no partial at all - not even the clear (the engine gates the
+    // clear on a partial actually having been shown).
+    Harness h;
+    h.settings.streaming_stt = false;
+    auto engine = MakeEngine(h);
+    PressAndSpeak(h, *engine);
+    CHECK(h.sink.Partials().empty());
+    CHECK(engine->StreamedSegments() == 0);
     REQUIRE_FALSE(h.injector.injected.empty());
 }
 

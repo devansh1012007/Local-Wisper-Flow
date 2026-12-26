@@ -38,6 +38,11 @@
 //     issue #27 busy cue is the one status pushed synchronously by
 //     whichever thread calls PostEvent, so a test that posts from another
 //     thread must treat the vectors accordingly)
+//   RecordingSink::Partials() / OnPartialTranscript (issue #52: partial
+//     transcripts are pushed by the StreamingDictator worker thread - NOT
+//     the engine thread - so the list is mutex-guarded and read through the
+//     Partials() snapshot; safe to poll while a session runs, and an empty
+//     entry is the clear callback)
 //   ScriptedLlm::reply / fail / call_count / last_text / last_prompt
 //   FakeAudioCapture::buffer_ is shared with the worker only via the
 //     mutex-guarded methods above.
@@ -286,6 +291,23 @@ public:
     }
 
     void OnDictationResult(const HistoryEntry& entry) override { results.push_back(entry); }
+
+    // Issue #52 (#52 live partial transcript): arrives on the streamer
+    // thread, so the list is guarded and read via the snapshot below; an
+    // empty entry is the clear callback (cancel / session end).
+    void OnPartialTranscript(const std::string& text) override {
+        const std::lock_guard<std::mutex> lock(partials_mutex_);
+        partials_.push_back(text);
+    }
+
+    std::vector<std::string> Partials() const {
+        const std::lock_guard<std::mutex> lock(partials_mutex_);
+        return partials_;
+    }
+
+private:
+    mutable std::mutex partials_mutex_;
+    std::vector<std::string> partials_;
 };
 
 class ScriptedLlm final : public ILlmProvider {

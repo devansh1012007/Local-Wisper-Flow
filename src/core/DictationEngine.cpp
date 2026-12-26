@@ -61,7 +61,8 @@ DictationEngine::DictationEngine(IAudioCapture& capture, IVadProvider* vad,
       clock_(clock),
       sink_(sink),
       settings_(settings),
-      streamer_(std::make_unique<StreamingDictator>(stt)) {
+      streamer_(std::make_unique<StreamingDictator>(
+          stt, [this](const std::string& text) { EmitPartialTranscript(text); })) {
     capture_.SetChunkSink(this);
 }
 
@@ -502,6 +503,27 @@ std::size_t DictationEngine::StreamedSegments() const {
     return streamer_ ? streamer_->CommittedCount() : 0;
 }
 
+void DictationEngine::EmitPartialTranscript(const std::string& text) {
+    // Issue #52 (live partial transcript): runs on the StreamingDictator
+    // worker thread, inside the streamer's locked notification region - see
+    // StreamingDictation.cpp for why that lock is the ordering guarantee
+    // against Cancel()/Begin(). Latch BEFORE the sink call so any sink that
+    // observes the partial is guaranteed to have the clear callback armed.
+    partial_live_.store(true, std::memory_order_relaxed);
+    sink_.OnPartialTranscript(text);
+}
+
+void DictationEngine::ClearPartialTranscript() {
+    // Issue #52: cancel / session end clears the live partial line with an
+    // empty-text callback. Gated on partial_live_ so a session that never
+    // surfaced a partial (streaming off, one-shot path) emits nothing: the
+    // partial surface stays transcript-only, and sinks that do not render
+    // it see no extra chatter.
+    if (partial_live_.exchange(false, std::memory_order_relaxed)) {
+        sink_.OnPartialTranscript("");
+    }
+}
+
 void DictationEngine::MaybeCommitStreamingSegment() {
     const EngineSettings settings = SettingsSnapshot();
     if (!settings.streaming_stt || streamer_ == nullptr) {
@@ -807,6 +829,11 @@ void DictationEngine::BeginCapture(std::int64_t now_ms) {
         vad_->Reset();
     }
     if (streamer_) {
+        // Issue #52: belt-and-braces - a fresh session starts with an empty
+        // live partial line. Every session end (StopAndTranscribe, discard,
+        // cancel) already cleared it, so this only ever fires after an
+        // abnormal end (e.g. an engine Stop() mid-session) left one behind.
+        ClearPartialTranscript();
         streamer_->Begin();
     }
     const EngineSettings settings = SettingsSnapshot();
@@ -988,6 +1015,12 @@ void DictationEngine::StopAndTranscribe(std::int64_t now_ms, bool timeout_fired)
         }
     }
 
+    // Issue #52: the session's streaming phase has drained (Finish() waits
+    // for the segment queue, and the streamer notifies under its lock, so
+    // every committed partial has been delivered by this point) - clear the
+    // live line before the final result takes over, whatever its outcome.
+    ClearPartialTranscript();
+
     if (cancel_requested_.load()) {
         sink_.OnStatus("cancelled during transcription, result discarded");
         ClearCommandMode();
@@ -1124,6 +1157,10 @@ void DictationEngine::DiscardCapture(const char* reason) {
     // an LLM edit; drop the pending selection like HandleCancel does.
     ClearCommandMode();
     RequestCancel();
+    // Issue #52: the discarded session's live partial line must not outlive
+    // it - and RequestCancel() above already ordered this clear behind any
+    // in-flight streamer notification, so no partial can follow it.
+    ClearPartialTranscript();
     try {
         capture_.Stop();
     } catch (const std::exception& e) {
@@ -1178,6 +1215,10 @@ void DictationEngine::HandleCancel() {
         command_->CancelPending();
     }
     RequestCancel();
+    // Issue #52: the cancel path clears the live partial line. RequestCancel()
+    // above took the streamer's lock, so any in-flight notification has
+    // completed and none can follow - the clear is final.
+    ClearPartialTranscript();
     try {
         capture_.Stop();
     } catch (const std::exception& e) {
