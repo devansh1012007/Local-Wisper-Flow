@@ -124,7 +124,14 @@ std::vector<std::pair<std::string, std::string>> ParseResponseHeaders(const std:
 
 }  // namespace
 
-WindowsHttpClient::~WindowsHttpClient() = default;
+WindowsHttpClient::~WindowsHttpClient() {
+    // Issue #38: the session handle is closed exactly once, with the client
+    // (connections and request handles were already closed per call).
+    if (session_ != nullptr) {
+        WinHttpCloseHandle(static_cast<HINTERNET>(session_));
+        session_ = nullptr;
+    }
+}
 
 HttpResponse WindowsHttpClient::Post(const HttpRequest& request) {
     return Post(request, nullptr);
@@ -141,10 +148,20 @@ HttpResponse WindowsHttpClient::Get(const HttpRequest& request) {
 HttpResponse WindowsHttpClient::Execute(const HttpRequest& request, const wchar_t* verb,
                                         const std::atomic<bool>* cancel) {
     const int timeout_ms = request.timeout_ms > 0 ? request.timeout_ms : 15000;
-    HINTERNET session = nullptr;
     HINTERNET connection = nullptr;
     HINTERNET handle = nullptr;
     CancelWatcher watcher(cancel);
+
+    // Issue #38: the session is owned by the client (created once, on the
+    // first request) instead of being opened and torn down per Post.
+    // WinHTTP pools keep-alive connections per session handle, so every
+    // request after the first reuses the server's TLS connection. If the
+    // open fails, session_ stays null and the next Execute retries it.
+    if (session_ == nullptr) {
+        session_ = WinHttpOpen(L"LocalWisperFlow", WINHTTP_ACCESS_TYPE_DEFAULT_PROXY,
+                               WINHTTP_NO_PROXY_NAME, WINHTTP_NO_PROXY_BYPASS, 0);
+    }
+    const HINTERNET session = static_cast<HINTERNET>(session_);
 
     auto fail = [&](HttpTransportErrorKind kind, const char* context) {
         // Capture the error before any close call can clobber it.
@@ -156,9 +173,9 @@ HttpResponse WindowsHttpClient::Execute(const HttpRequest& request, const wchar_
         if (connection != nullptr) {
             WinHttpCloseHandle(connection);
         }
-        if (session != nullptr) {
-            WinHttpCloseHandle(session);
-        }
+        // Issue #38: the session handle is deliberately NOT closed here -
+        // it is owned by the client and the next request reuses its pooled
+        // connections; only this request's handles die with the failure.
         // R18-1: a WinHTTP timeout (12002) must surface as Timeout - the
         // providers branch on the kind to pick their retry/error category.
         if (kind == HttpTransportErrorKind::Network && error == ERROR_WINHTTP_TIMEOUT) {
@@ -168,8 +185,6 @@ HttpResponse WindowsHttpClient::Execute(const HttpRequest& request, const wchar_
                                                  std::to_string(error) + ")");
     };
 
-    session = WinHttpOpen(L"LocalWisperFlow", WINHTTP_ACCESS_TYPE_DEFAULT_PROXY,
-                          WINHTTP_NO_PROXY_NAME, WINHTTP_NO_PROXY_BYPASS, 0);
     if (session == nullptr) {
         fail(HttpTransportErrorKind::Network, "WinHttpOpen");
     }
@@ -259,6 +274,7 @@ HttpResponse WindowsHttpClient::Execute(const HttpRequest& request, const wchar_
         WinHttpCloseHandle(handle);
     }
     WinHttpCloseHandle(connection);
-    WinHttpCloseHandle(session);
+    // Issue #38: the session handle stays open for the client's lifetime so
+    // the next clip's request can reuse its pooled connection.
     return response;
 }

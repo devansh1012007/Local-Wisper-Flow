@@ -43,6 +43,7 @@
 #include "stt/cloud/GnaniProvider.h"
 #include "stt/cloud/LanguageMap.h"
 #include "stt/cloud/MuseProvider.h"
+#include "stt/cloud/RetryingTransport.h"
 #include "stt/cloud/WindowsHttpClient.h"
 #include "stt/DictionaryPrompt.h"
 #include "stt/LocalProviderStack.h"
@@ -344,6 +345,23 @@ int main() {
                                     config.Store().GetBool(kSttCloudDictionaryOffKey));
         std::unique_ptr<ISttProvider> cloud_provider;
         WindowsHttpClient http_client;
+        // Issue #38: one retry/deadline wrapper around the client, alive for
+        // the whole run (the providers hold the reference for their
+        // lifetime, so one wrapper - and one HTTP session inside the
+        // client - serves every clip of every utterance; the providers call
+        // BeginUtterance() at their clip-loop start to re-arm the deadline).
+        // The total budget derives from the settings the per-request budget
+        // already comes from: every clip may spend its full stt_timeout_ms,
+        // so the utterance deadline is stt_timeout_ms * (stt_max_clips + 1)
+        // - the pre-#38 worst case plus one request's worth of slack for the
+        // single retry - while the per-phase drift and retry overhead that
+        // used to compound unbounded past it is now hard-capped. The backoff
+        // is a fixed 250 ms (no jitter; the 429 Retry-After header is not
+        // parsed - see docs/STT_CLOUD.md).
+        const int retry_total_ms = config.SttTimeoutMs() * (config.SttMaxClips() + 1);
+        RetryingTransport stt_transport(http_client,
+                                         std::chrono::milliseconds(retry_total_ms),
+                                         std::chrono::milliseconds(250));
         if (IsKnownCloudProvider(stt_provider_name)) {
             const char* key_env = ApiKeyEnvFor(stt_provider_name);
             const char* key_value = key_env != nullptr ? std::getenv(key_env) : nullptr;
@@ -363,7 +381,7 @@ int main() {
                 gnani_settings.timeout_ms = config.SttTimeoutMs();
                 gnani_settings.max_clips = static_cast<std::size_t>(config.SttMaxClips());
                 gnani_settings.keyterms = cloud_keyterms;
-                cloud_provider = std::make_unique<GnaniProvider>(http_client, gnani_settings);
+                cloud_provider = std::make_unique<GnaniProvider>(stt_transport, gnani_settings);
                 lwf::Log::Info("cloud provider gnani enabled (language " + config.SttLanguage() +
                                ")");
             } else if (stt_provider_name == "elevenlabs") {
@@ -375,7 +393,7 @@ int main() {
                 elevenlabs_settings.max_clips = static_cast<std::size_t>(config.SttMaxClips());
                 elevenlabs_settings.keyterms = cloud_keyterms;
                 cloud_provider =
-                    std::make_unique<ElevenLabsProvider>(http_client, elevenlabs_settings);
+                    std::make_unique<ElevenLabsProvider>(stt_transport, elevenlabs_settings);
                 lwf::Log::Info("cloud provider elevenlabs enabled");
             } else if (stt_provider_name == "muse") {
                 MuseProviderSettings muse_settings;
@@ -384,7 +402,7 @@ int main() {
                 muse_settings.keywords = cloud_keyterms;
                 muse_settings.timeout_ms = config.SttTimeoutMs();
                 muse_settings.max_clips = static_cast<std::size_t>(config.SttMaxClips());
-                cloud_provider = std::make_unique<MuseProvider>(http_client, muse_settings);
+                cloud_provider = std::make_unique<MuseProvider>(stt_transport, muse_settings);
                 lwf::Log::Info("cloud provider muse enabled");
             }
         } else if (stt_provider_name != "local") {
