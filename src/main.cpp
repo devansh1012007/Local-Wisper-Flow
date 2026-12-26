@@ -45,6 +45,7 @@
 #include "stt/cloud/MuseProvider.h"
 #include "stt/cloud/WindowsHttpClient.h"
 #include "stt/GrpcInferenceProvider.h"
+#include "stt/LocalProviderStack.h"
 #include "stt/LocalWhisperProvider.h"
 #include "ui/MainWindow.h"
 #include "ui/Overlay.h"
@@ -162,31 +163,6 @@ private:
 class PassthroughLlm final : public ILlmProvider {
 public:
     std::string Process(const std::string& text, const std::string&) override { return text; }
-};
-
-class LocalProviderStack final : public IInferenceProvider {
-public:
-    LocalProviderStack(IInferenceProvider& stt, ILlmProvider& llm) : stt_(stt), llm_(llm) {}
-
-    std::string Transcribe(const std::vector<float>& audio_pcm) override {
-        return stt_.Transcribe(audio_pcm);
-    }
-
-    std::string ProcessText(const std::string& text, const std::string& system_prompt) override {
-        return llm_.Process(text, system_prompt);
-    }
-
-    // W07-1 (2026-12-21 post-fix review): forward the router's cancel to
-    // the local provider. Without this override the no-op default from
-    // IInferenceProvider swallowed SttRouter::RequestCancel, so the R17-2
-    // abort machinery never fired in either production wiring - a cancel
-    // (Escape / --trigger cancel / app quit) ran whisper_full to
-    // completion and StreamingDictation's dtor join could block on it.
-    void RequestCancel() override { stt_.RequestCancel(); }
-
-private:
-    IInferenceProvider& stt_;
-    ILlmProvider& llm_;
 };
 
 class RouterLlm final : public ILlmProvider {
@@ -782,6 +758,7 @@ int main() {
 #include "core/SttRouter.h"
 #include "core/TextPipeline.h"
 #include "core/UnavailableProviders.h"
+#include "stt/LocalProviderStack.h"
 #ifdef LWF_BUILD_FULL
 #include "llm/LocalLlamaProvider.h"
 #include "stt/LocalWhisperProvider.h"
@@ -889,31 +866,6 @@ public:
 class PassthroughLlm final : public ILlmProvider {
 public:
     std::string Process(const std::string& text, const std::string&) override { return text; }
-};
-
-class LocalProviderStack final : public IInferenceProvider {
-public:
-    LocalProviderStack(IInferenceProvider& stt, ILlmProvider& llm) : stt_(stt), llm_(llm) {}
-
-    std::string Transcribe(const std::vector<float>& audio_pcm) override {
-        return stt_.Transcribe(audio_pcm);
-    }
-
-    std::string ProcessText(const std::string& text, const std::string& system_prompt) override {
-        return llm_.Process(text, system_prompt);
-    }
-
-    // W07-1 (2026-12-21 post-fix review): forward the router's cancel to
-    // the local provider. Without this override the no-op default from
-    // IInferenceProvider swallowed SttRouter::RequestCancel, so the R17-2
-    // abort machinery never fired in either production wiring - a cancel
-    // (Escape / --trigger cancel / app quit) ran whisper_full to
-    // completion and StreamingDictation's dtor join could block on it.
-    void RequestCancel() override { stt_.RequestCancel(); }
-
-private:
-    IInferenceProvider& stt_;
-    ILlmProvider& llm_;
 };
 
 // Engine surface for the daemon: log everything, toast the user-visible
