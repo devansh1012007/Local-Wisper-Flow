@@ -198,6 +198,7 @@ TEST_CASE("cancel during transcribing prevents injection even if stt returns lat
     h.Speak();
     engine->PostEvent(EngineEventType::PttRelease);
     engine->ProcessOne(0);
+    FinishReleaseHangover(h, *engine);
 
     CHECK(h.injector.injected.empty());
     CHECK(h.stt.transcribe_count == 1);
@@ -219,6 +220,9 @@ TEST_CASE("two hundred consecutive dictations leave thread count and buffers fla
         h.Speak(4);
         engine->PostEvent(EngineEventType::PttRelease);
         engine->ProcessOne(0);
+        // Issue #25: end the session through the tail window like production
+        // (the worker's Tick fires it once the clock passes the deadline).
+        FinishReleaseHangover(h, *engine);
         REQUIRE(h.injector.injected.size() == static_cast<std::size_t>(i + 1));
         CHECK(h.capture.start_count == i + 1);
     }
@@ -298,6 +302,7 @@ TEST_CASE("cancel fires the fsm cancel trigger from capturing and transcribing")
         h.Speak();
         engine->PostEvent(EngineEventType::PttRelease);
         engine->ProcessOne(0);
+        FinishReleaseHangover(h, *engine);
         CHECK(h.fsm.GetCurrentState() == State::IDLE);
         CHECK(HasStatus(h.sink.statuses, "cancelled"));
     }

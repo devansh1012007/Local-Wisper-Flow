@@ -153,6 +153,11 @@ struct CommandHarness {
         SpeakInstruction();
         engine->PostEvent(EngineEventType::PttRelease);
         engine->ProcessOne(0);
+        // Issue #25: the release arms the default 200 ms tail window; push
+        // the fake clock past it and run one more engine turn so the
+        // command edit completes here (this harness keeps its own clock).
+        clock.Advance(201);
+        engine->ProcessOne(0);
     }
 };
 
@@ -340,6 +345,7 @@ TEST_CASE("a cancel posted during transcription suppresses the inject") {
     h.Speak();
     engine->PostEvent(EngineEventType::PttRelease);
     engine->ProcessOne(0);
+    FinishReleaseHangover(h, *engine);
 
     CHECK(h.stt.transcribe_count == 1);  // transcription had started...
     CHECK(h.injector.injected.empty());  // ...but nothing was injected
@@ -376,6 +382,7 @@ TEST_CASE("min_hold_ms discards a speech-capturing release that is too short") {
         REQUIRE(h.fsm.GetCurrentState() == State::CAPTURING);
         engine->PostEvent(EngineEventType::PttRelease);
         engine->ProcessOne(0);
+        FinishReleaseHangover(h, *engine);
 
         // 4 x 512 = 2048 samples clears min_tap_samples (1600), so only the
         // min_hold gate can explain the discard.
@@ -397,6 +404,7 @@ TEST_CASE("min_hold_ms discards a speech-capturing release that is too short") {
         }
         engine->PostEvent(EngineEventType::PttRelease);
         engine->ProcessOne(0);
+        FinishReleaseHangover(h, *engine);
         REQUIRE(h.injector.injected.size() == 1);
         CHECK(h.fsm.GetCurrentState() == State::IDLE);
     }
@@ -416,6 +424,7 @@ TEST_CASE("min_hold_ms discards a speech-capturing release that is too short") {
         }
         engine->PostEvent(EngineEventType::PttRelease);
         engine->ProcessOne(0);
+        FinishReleaseHangover(h, *engine);
         REQUIRE(h.injector.injected.size() == 1);
         CHECK(h.fsm.GetCurrentState() == State::IDLE);
     }

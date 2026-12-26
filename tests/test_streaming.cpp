@@ -212,6 +212,7 @@ TEST_CASE("long utterance with a pause commits a segment and joins with the tail
     }
     engine->PostEvent(EngineEventType::PttRelease);
     engine->ProcessOne(0);
+    FinishReleaseHangover(h, *engine);
 
     REQUIRE_FALSE(h.injector.injected.empty());
     CHECK(h.injector.injected.back() == "hello world hello world");
@@ -264,6 +265,7 @@ TEST_CASE("pause shorter than the configured threshold does not commit a segment
     }
     engine->PostEvent(EngineEventType::PttRelease);
     engine->ProcessOne(0);
+    FinishReleaseHangover(h, *engine);
 
     CHECK(engine->StreamedSegments() == 0);
     CHECK(h.stt.transcribe_count == 1);
@@ -290,6 +292,7 @@ TEST_CASE("streaming disabled keeps the one-shot path") {
     }
     engine->PostEvent(EngineEventType::PttRelease);
     engine->ProcessOne(0);
+    FinishReleaseHangover(h, *engine);
 
     CHECK(engine->StreamedSegments() == 0);
     CHECK(h.stt.transcribe_count == 1);
@@ -355,6 +358,10 @@ TEST_CASE("segment failure falls back to one-shot transcription of the full buff
         engine.ProcessOne(0);
     }
     engine.PostEvent(EngineEventType::PttRelease);
+    engine.ProcessOne(0);
+    // Issue #25: raw-fixture twin of FinishReleaseHangover - end the
+    // session through the default 200 ms tail window.
+    clock.Advance(201);
     engine.ProcessOne(0);
 
     CHECK(engine.StreamedSegments() == 2);
@@ -524,13 +531,11 @@ TEST_CASE("started worker commits a pause exactly once and preserves the tail") 
     REQUIRE(engine.StreamedSegments() == 1);
 
     engine.PostEvent(EngineEventType::PttRelease);
-    const auto idle_deadline = std::chrono::steady_clock::now() + std::chrono::seconds(2);
-    while (fsm.GetCurrentState() != State::IDLE &&
-           std::chrono::steady_clock::now() < idle_deadline) {
-        engine.ProcessOne(0);
-        std::this_thread::sleep_for(std::chrono::milliseconds(1));
-    }
-    REQUIRE(fsm.GetCurrentState() == State::IDLE);
+    // Issue #25: the release arms the tail window; only the worker's own
+    // Tick() can end the session once the deadline passes, and the fake
+    // clock never advances on its own - keep nudging it (atomic, safe while
+    // the worker runs) until the FSM settles in IDLE.
+    REQUIRE(AdvanceClockUntilIdle(clock, fsm));
     engine.Stop();
 
     // One streamed segment + one tail, disjoint, covering every sample. A
@@ -592,7 +597,9 @@ TEST_CASE("quit stops the engine and start after quit restarts it") {
     h.Speak();
     REQUIRE(WaitForState(h.fsm, State::CAPTURING, std::chrono::seconds(2)));
     engine->PostEvent(EngineEventType::PttRelease);
-    REQUIRE(WaitForState(h.fsm, State::IDLE, std::chrono::seconds(2)));
+    // Issue #25: keep nudging the fake clock past the tail-window deadline
+    // until the worker's Tick ends the session.
+    REQUIRE(AdvanceClockUntilIdle(h.clock, h.fsm));
 
     engine->PostEvent(EngineEventType::Quit);
     // The release path already stopped the device once; the Quit teardown
@@ -611,7 +618,9 @@ TEST_CASE("quit stops the engine and start after quit restarts it") {
     h.Speak();
     REQUIRE(WaitForState(h.fsm, State::CAPTURING, std::chrono::seconds(2)));
     engine->PostEvent(EngineEventType::PttRelease);
-    REQUIRE(WaitForState(h.fsm, State::IDLE, std::chrono::seconds(2)));
+    // Issue #25: keep nudging the fake clock past the tail-window deadline
+    // until the worker's Tick ends the session.
+    REQUIRE(AdvanceClockUntilIdle(h.clock, h.fsm));
 
     engine->Stop();  // joins the restarted worker; Fakes.h read barrier
     REQUIRE(h.injector.injected.size() == 2);
@@ -664,7 +673,9 @@ TEST_CASE("quit during capture releases the mic like stop does and stays restart
     h.Speak();
     REQUIRE(WaitForState(h.fsm, State::CAPTURING, std::chrono::seconds(2)));
     engine->PostEvent(EngineEventType::PttRelease);
-    REQUIRE(WaitForState(h.fsm, State::IDLE, std::chrono::seconds(2)));
+    // Issue #25: keep nudging the fake clock past the tail-window deadline
+    // until the worker's Tick ends the session.
+    REQUIRE(AdvanceClockUntilIdle(h.clock, h.fsm));
     engine->Stop();
 
     REQUIRE(h.injector.injected.size() == 1);
