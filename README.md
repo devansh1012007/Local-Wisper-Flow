@@ -87,7 +87,7 @@ microphone test and autostart. The command surface:
 | `local-wisper-flow model install\|list\|remove` | model management (consent + hash check) |
 | `local-wisper-flow autostart enable\|disable\|status` | systemd --user unit |
 | `local-wisper-flow --daemon` | run the daemon in the foreground |
-| `local-wisper-flow --trigger toggle\|cancel\|paste-last` | drive the running daemon (Wayland fallback) |
+| `local-wisper-flow --trigger toggle\|cancel\|paste-last\|retry` | drive the running daemon (Wayland fallback; `retry` recovers the last failed dictation from memory - no re-speaking, no disk) |
 | `local-wisper-flow` | the settings TUI (F2 saves + SIGHUPs the daemon) |
 
 Every setting shows `[applies now]` (live on daemon reload) or `[restart]`.
