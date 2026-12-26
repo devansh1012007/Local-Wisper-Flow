@@ -55,13 +55,57 @@ std::string StripSurroundingBrackets(std::string text) {
     return text;
 }
 
+// Removes square-bracket markers wherever they appear. Parenthesised words stay
+// when mixed with speech, because people do dictate them.
+std::string EraseBracketMarkers(std::string text) {
+    for (const char* marker : kHallucinationMarkers) {
+        if (marker[0] != '[') {
+            continue;
+        }
+        const std::string needle(marker);
+        std::size_t at = ToLowerAscii(text).find(needle);
+        while (at != std::string::npos) {
+            std::size_t begin = at;
+            std::size_t end = at + needle.size();
+            // Take one neighbouring space so no double space is left behind.
+            if (begin > 0 && text[begin - 1] == ' ') {
+                --begin;
+            } else if (end < text.size() && text[end] == ' ') {
+                ++end;
+            }
+            text.erase(begin, end - begin);
+            at = ToLowerAscii(text).find(needle);
+        }
+    }
+    return text;
+}
+
+// True when the text is nothing but a run of known markers.
+bool IsMarkerRun(std::string text) {
+    while (!text.empty()) {
+        bool matched = false;
+        for (const char* marker : kHallucinationMarkers) {
+            const std::string needle(marker);
+            if (text.compare(0, needle.size(), needle) == 0) {
+                text = TrimCopy(text.substr(needle.size()));
+                matched = true;
+                break;
+            }
+        }
+        if (!matched) {
+            return false;
+        }
+    }
+    return true;
+}
+
 }  // namespace
 
 namespace WhisperText {
 
 bool IsOnlyHallucination(const std::string& transcript) {
     std::string candidate = ToLowerAscii(TrimCopy(transcript));
-    if (candidate.empty()) {
+    if (candidate.empty() || IsMarkerRun(candidate)) {
         return true;
     }
     for (const char* marker : kHallucinationMarkers) {
@@ -82,7 +126,7 @@ std::string FilterHallucinations(const std::string& transcript) {
     if (IsOnlyHallucination(transcript)) {
         return {};
     }
-    return TrimCopy(transcript);
+    return TrimCopy(EraseBracketMarkers(transcript));
 }
 
 }  // namespace WhisperText
