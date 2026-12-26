@@ -16,13 +16,6 @@ Build-system dependencies (compiled into the shipped exe):
 | ggml (bundled in whisper.cpp / llama.cpp builds) | vendored | MIT | https://github.com/ggml-org/ggml |
 | llama.cpp | b10603 | MIT | https://github.com/ggml-org/llama.cpp (pinned tarball, `scripts/fetch_deps.sh`) |
 | miniaudio | 0.11.25 | MIT-0 / Public Domain (dual) | https://github.com/mackron/miniaudio |
-| gRPC | v1.71.0 | Apache-2.0 | https://github.com/grpc/grpc (pinned full tarball with in-tree third_party) |
-| abseil-cpp | pinned in gRPC v1.71.0 | Apache-2.0 | https://github.com/abseil/abseil-cpp |
-| protobuf | pinned in gRPC v1.71.0 | BSD-3-Clause | https://github.com/protocolbuffers/protobuf |
-| re2 | pinned in gRPC v1.71.0 | BSD-3-Clause | https://github.com/google/re2 |
-| c-ares | pinned in gRPC v1.71.0 | MIT-style (c-ares license) | https://github.com/c-ares/c-ares |
-| zlib | pinned in gRPC v1.71.0 | zlib | https://github.com/madler/zlib |
-| BoringSSL | pinned in gRPC v1.71.0 | OpenSSL-style + Apache-2.0 (mixed, see upstream) | https://boringssl.googlesource.com/boringssl |
 | Dear ImGui | v1.92.9b | MIT | https://github.com/ocornut/imgui |
 | GLFW | 3.4 | zlib | https://github.com/glfw/glfw |
 | nlohmann/json | v3.12.0 | MIT | https://github.com/nlohmann/json |

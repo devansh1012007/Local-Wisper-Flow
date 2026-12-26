@@ -9,8 +9,8 @@
  *    (README "Cloud speech-to-text", docs/STT_CLOUD.md).
  *
  *  W5-R4-F2: there is no Remote engine section. use_remote/remote_endpoint
- *  are schema keys the engine never consumes (GrpcInferenceProvider has no
- *  callers; ConfigManager::UseRemote() is unused), so editable controls here
+ *  are schema keys the engine never consumes (the gRPC client was removed,
+ *  issue #42; ConfigManager::UseRemote() is unused), so editable controls here
  *  would promise routing that cannot happen — one static reserved note
  *  replaces them, mirroring the TUI's R17-3 "reserved, not wired" stance.
  */
@@ -155,10 +155,10 @@ function render(root) {
     const failure = reveal(c.section('Failure behavior', 'How cloud requests fail, and what to check before trusting one.'));
     failure.append(c.row('On failure', c.statusBadge('ok', 'Falls back'), 'That utterance falls back to local Whisper'), c.row('Mid-utterance', c.statusBadge('idle', 'Never'), 'Local is never upgraded to cloud mid-utterance'), c.row('First live check', c.statusBadge('warn', 'Manual'), 'Do it on a machine with a real key before trusting a cloud path — see the cloud STT guide in the repository docs'));
     sec.append(providerRow, muted, consentRow);
-    /* ================== Remote engine (gRPC) ============================= */
+    /* ================== Remote engine (reserved) ======================== */
     /* W5-R4-F2: use_remote/remote_endpoint keep their schema entries
      * (settings defaults/types carry them for the future wiring) but get NO
-     * controls — the engine never instantiates the remote gRPC provider, so
+     * controls — the gRPC client was removed (issue #42), so
      * the honest page says so in one muted line (TUI precedent: R17-3,
      * src/ui/tui/SettingsMenuModel.cpp hides both keys as reserved). */
     const reserved = document.createElement('p');

@@ -34,10 +34,10 @@ Local WisperFlow is a local-first dictation app:
   same log redaction - until then, treat any `api_keys.json` you find as
   stale data, not something this app wrote.
 - A privacy gate in CI (`scripts/check_no_network.sh`) fails the build when
-  network APIs appear outside the four allowlisted files the gate itself names
-  (the optional gRPC inference client, the explicit Windows and Linux model
-  downloaders, and the cloud STT HTTP client) or when cloud endpoint names
-  appear outside `src/stt/cloud/`.
+  network APIs appear outside the three allowlisted files the gate itself
+  names (the explicit Windows and Linux model downloaders, and the cloud STT
+  HTTP client — the fourth, the optional gRPC inference client, was removed
+  with issue #42) or when cloud endpoint names appear outside `src/stt/cloud/`.
 
 ## Verify a release download
 

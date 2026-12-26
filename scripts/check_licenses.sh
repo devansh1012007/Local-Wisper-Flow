@@ -96,7 +96,7 @@ fi
 
 # --- every pinned dependency is named in NOTICE.md
 NOTICE="$ROOT/NOTICE.md"
-for dep in whisper.cpp llama.cpp miniaudio grpc Dear\ ImGui GLFW nlohmann doctest "ONNX Runtime"; do
+for dep in whisper.cpp llama.cpp miniaudio Dear\ ImGui GLFW nlohmann doctest "ONNX Runtime"; do
     if ! grep -qi "$dep" "$NOTICE"; then
         fail "NOTICE.md does not mention pinned dependency: $dep"
     fi

@@ -31,7 +31,7 @@ audio capture in `src/audio/`, VAD in `src/vad/`. `<windows.h>` appears only in
     |  StreamingDictator (core, worker thread, strict FIFO)
     |      |  TranscribeWithPrompt(pcm, rolling 200-char context)
     |      v
-    |  LocalWhisperProvider (stt) ---- GrpcInferenceProvider (optional, use_remote)
+    |  LocalWhisperProvider (stt)
     |      |  at release: Finish(tail) or one-shot full-buffer fallback
     |      v
     |  TextPipeline (core, fixed order):
@@ -98,10 +98,11 @@ diagnostic state, last 200 log lines) via the portable `CrashReporter`.
 - Linux default: `lwf_core` + `lwf_tests` (doctest) + the `local-wisper-flow`
   daemon/CLI/TUI binary (light engine: it refuses to transcribe until
   `LWF_BUILD_FULL=ON` links whisper) + `lwf-bench` + `lwf-cloud-bench`.
-- `LWF_BUILD_FULL=ON` (forced on Windows): adds miniaudio, whisper.cpp, llama.cpp
-  (ExternalProject, two-phase configure, single shared ggml), gRPC (vendored submodule
-  sources via `scripts/fetch_deps.*`), ONNX Runtime (preinstalled under
-  `third_party/onnxruntime`, optional), VAD selftest. On Windows the GUI frontend is
+- `LWF_BUILD_FULL=ON` (forced on Windows): adds miniaudio, whisper.cpp,
+  llama.cpp (ExternalProject, two-phase configure, single shared ggml), ONNX
+  Runtime (preinstalled under `third_party/onnxruntime`, optional), VAD
+  selftest. (The gRPC fetch and `lwf_proto` stub library went with the
+  removed gRPC client, issue #42.) On Windows the GUI frontend is
   additionally gated behind `LWF_GUI` (parked, KINK-10) - without it only the portable
   core + tests build under MSVC.
 - CI (`.github/workflows/ci.yml`): three legs - ubuntu-24.04 core + linux-port

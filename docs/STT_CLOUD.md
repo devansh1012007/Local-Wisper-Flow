@@ -16,11 +16,12 @@ Cloud STT is used only when **all three** hold:
 3. the provider's key environment variable is set
    (`GNANI_API_KEY` / `ELEVENLABS_API_KEY` / `META_MODEL_API_KEY`).
 
-Anything else routes to the existing local chain (Whisper, or the gRPC remote
-when `use_remote=true`). When cloud is selected but fails — auth, rate limit,
-timeout, network, 5xx, malformed response — the router retries nothing and
-**falls back to local for that utterance**. The reverse never happens: local
-is never upgraded to cloud mid-utterance. Two results never fall back:
+Anything else routes to the existing local chain (Whisper; `use_remote` is
+reserved — the gRPC client was removed with issue #42). When cloud is selected
+but fails — auth, rate limit, timeout, network, 5xx, malformed response — the
+router retries nothing and **falls back to local for that utterance**. The
+reverse never happens: local is never upgraded to cloud mid-utterance. Two
+results never fall back:
 
 - an empty cloud transcript (per the Gnani contract, empty is a success), and
 - a cancelled cloud transcription (the user asked to stop).
@@ -77,8 +78,9 @@ commas/line breaks), mirroring the local initial-prompt hint.
 - **Logs carry only**: provider name, request id, HTTP status, error category,
   byte counts, latency in ms. Never the API key, the audio, or the transcript.
 - **Network allowlist** (`scripts/check_no_network.sh`): direct network APIs
-  may only live in `src/stt/GrpcInferenceProvider.*`, `src/os/WindowsDownloader.*`,
-  `src/os/LinuxDownloader.*` and `src/stt/cloud/WindowsHttpClient.*`; cloud
+  may only live in `src/os/WindowsDownloader.*`, `src/os/LinuxDownloader.*`
+  and `src/stt/cloud/WindowsHttpClient.*` — the gRPC inference client that
+  was the fourth allowlisted file was removed with issue #42; cloud
   endpoint names may only appear in `src/stt/cloud/` (the endpoint confinement
   is mirrored by `scripts/check_hygiene.sh`, which also guards the OS-header
   rules).

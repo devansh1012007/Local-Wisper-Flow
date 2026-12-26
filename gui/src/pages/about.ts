@@ -59,7 +59,7 @@ function render(root: HTMLElement): void {
       textValue('Web front-end — HTML, CSS, TypeScript'),
       'This preview runs in a browser; the Windows app hosts it in WebView2',
     ),
-    c.row('Engine', textValue('C++17 · whisper.cpp · llama.cpp · gRPC')),
+    c.row('Engine', textValue('C++17 · whisper.cpp · llama.cpp')),
     c.row('License', inline(textValue('MIT'), extLink('View LICENSE', LICENSE_URL))),
     c.row('Repository', extLink('github.com/devansh1012007/Local-Wisper-Flow', REPO_URL)),
   );

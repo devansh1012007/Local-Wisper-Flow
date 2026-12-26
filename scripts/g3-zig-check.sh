@@ -1,7 +1,7 @@
 #!/bin/bash
 # G3: zig type-check of the Windows-only adapter TUs (AGENTS.md gate ledger).
 #
-# Scope: the WIN32-only TUs that need no vendor closure (no grpc/whisper/
+# Scope: the WIN32-only TUs that need no vendor closure (no whisper/
 # llama/imgui headers) - WindowsDownloader, WindowsHotkeyListener,
 # WindowsTextInjector, WindowsTray (un-wired
 # orphan, checked anyway), FileDialogs, WindowStyles, WindowsHttpClient.
