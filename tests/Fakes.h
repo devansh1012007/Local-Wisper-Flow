@@ -6,7 +6,9 @@
 //   FakeClock::Advance            (atomic now_ms_)
 //   FakeAudioCapture::Append      (mutex-guarded buffer_, atomic counters)
 //   FakeAudioCapture::RecordedAudio / RecordedSampleCount / GetRecordedAudio
-//   FakeAudioCapture::Start/Stop/start_count/stop_count/capturing
+//   FakeAudioCapture::Start/Stop/start_count/stop_count/capturing/fail_start
+//     (fail_start makes Start() throw - staging the engine's MicUnavailable
+//     path - and flips back to let the next session succeed)
 //   FakeAudioCapture::SetChunkSink (mutex-guarded sink_)
 //   ScriptedVad::SetSpeech        (atomic speech_)
 //   FakeStt::transcribe_count / fail_transcribe (atomics)
@@ -70,6 +72,13 @@ class FakeAudioCapture : public IAudioCapture {
 public:
     void Start() override {
         start_count.fetch_add(1, std::memory_order_relaxed);
+        // Mic-unavailable staging (#44): a device that cannot open throws from
+        // Start(), routing the engine into its MicUnavailable failure path.
+        // The counter counts attempts, failed or not, so tests can also pin
+        // that a failed start was actually attempted.
+        if (fail_start.load(std::memory_order_relaxed)) {
+            throw std::runtime_error("no microphone");
+        }
         capturing.store(true, std::memory_order_relaxed);
         const std::lock_guard<std::mutex> lock(mutex_);
         buffer_.clear();
@@ -129,6 +138,8 @@ public:
     std::atomic<int> stop_count{0};
     std::atomic<bool> capturing{false};
     std::atomic<int> sample_rate{16000};
+    // Make the next Start() throw (atomic: the engine worker calls Start()).
+    std::atomic<bool> fail_start{false};
 
 private:
     mutable std::mutex mutex_;
