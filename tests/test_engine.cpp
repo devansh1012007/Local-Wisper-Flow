@@ -2,6 +2,7 @@
 
 #include "EngineHarness.h"
 
+#include "core/CommandModeController.h"
 #include "core/DictationEngine.h"
 #include "core/IToneFeedback.h"
 #include "core/ToneGenerator.h"
@@ -25,6 +26,22 @@ public:
 
     std::vector<ToneGenerator::ToneSpec> specs;
     std::vector<double> volumes;
+};
+
+// Issue #19 coverage needs a selection-capable command controller; the fake
+// mirrors tests/test_command.cpp's FakeSelectionCapture (kept local so the
+// shared Fakes.h stays engine-only).
+class GateSelectionCapture final : public ISelectionCapture {
+public:
+    std::optional<std::string> selection = std::string("the selected sentence goes here");
+    int capture_count = 0;
+
+    std::optional<std::string> CaptureSelection() override {
+        ++capture_count;
+        return selection;
+    }
+
+    void RestoreClipboard() override {}
 };
 
 #ifdef __linux__
@@ -363,4 +380,233 @@ TEST_CASE("set settings applies live without a restart") {
     CHECK(tones.volumes[2] == doctest::Approx(0.95));
     CHECK(HasStatus(h.sink.statuses, "tap shorter than the minimum hold time"));
     CHECK(h.injector.injected.size() == 1);  // only the first dictation
+}
+
+// Issue #19: the paused-dictation gate. dictation_enabled lives in the
+// engine's settings snapshot and the engine itself is the single gate
+// authority - press/toggle/command/paste events are dropped inside
+// HandleEvent while paused, release and cancel always pass through, and a
+// pause landing mid-session cancels it like the cancel hotkey.
+
+TEST_CASE("dictation disabled ignores the ptt press hotkey") {
+    Harness h;
+    h.settings.dictation_enabled = false;
+    auto engine = MakeEngine(h);
+
+    engine->PostEvent(EngineEventType::PttPress);
+    engine->ProcessOne(0);
+
+    CHECK(h.fsm.GetCurrentState() == State::IDLE);
+    CHECK(h.capture.start_count == 0);  // mic never opened
+    CHECK(h.stt.transcribe_count == 0);
+    CHECK(h.injector.injected.empty());
+}
+
+TEST_CASE("a press queued before the pause never starts capture") {
+    Harness h;
+    auto engine = MakeEngine(h);
+
+    engine->PostEvent(EngineEventType::PttPress);   // queued while still enabled
+    engine->SetDictationEnabled(false);            // pause lands first
+    engine->ProcessOne(0);                          // press gated after the pause
+
+    CHECK(h.fsm.GetCurrentState() == State::IDLE);
+    CHECK(h.capture.start_count == 0);
+    CHECK(h.injector.injected.empty());
+}
+
+TEST_CASE("dictation disabled ignores the toggle hotkey") {
+    Harness h;
+    h.settings.dictation_enabled = false;
+    auto engine = MakeEngine(h);
+
+    engine->PostEvent(EngineEventType::Toggle);
+    engine->ProcessOne(0);
+
+    CHECK(h.fsm.GetCurrentState() == State::IDLE);
+    CHECK(h.capture.start_count == 0);  // hands-free never armed the mic
+    CHECK(h.stt.transcribe_count == 0);
+    CHECK(h.injector.injected.empty());
+}
+
+TEST_CASE("dictation disabled ignores command mode and never arms a selection") {
+    Harness h;
+    h.settings.dictation_enabled = false;
+    auto engine = MakeEngine(h);
+    GateSelectionCapture selection;
+    ScriptedLlm command_llm;
+    CommandModeController controller(selection, &command_llm, h.injector);
+    engine->SetCommandController(&controller);
+
+    engine->PostEvent(EngineEventType::CommandMode);
+    engine->ProcessOne(0);
+
+    CHECK(h.fsm.GetCurrentState() == State::IDLE);
+    CHECK(selection.capture_count == 0);  // no clipboard grab while paused
+    CHECK(h.capture.start_count == 0);
+    CHECK(command_llm.call_count == 0);
+}
+
+TEST_CASE("dictation disabled ignores paste last") {
+    Harness h;
+    auto engine = MakeEngine(h);
+    PressAndSpeak(h, *engine);
+    REQUIRE(h.injector.injected.size() == 1);
+
+    engine->SetDictationEnabled(false);
+    engine->PostEvent(EngineEventType::PasteLast);
+    engine->ProcessOne(0);  // pause-cancel (no-op while idle)
+    engine->ProcessOne(0);  // paste-last dropped by the gate
+    CHECK(h.injector.injected.size() == 1);
+}
+
+TEST_CASE("pausing dictation mid-capture cancels the active session") {
+    Harness h;
+    auto engine = MakeEngine(h);
+    engine->PostEvent(EngineEventType::PttPress);
+    engine->ProcessOne(0);
+    h.Speak();
+    REQUIRE(h.fsm.GetCurrentState() == State::CAPTURING);
+
+    engine->SetDictationEnabled(false);  // badge flips to Paused mid-recording
+    engine->ProcessOne(0);               // drains the pause-cancel
+
+    CHECK(h.fsm.GetCurrentState() == State::IDLE);
+    CHECK(h.capture.capturing.load() == false);  // mic stopped at once
+    CHECK(h.stt.transcribe_count == 0);
+    CHECK(h.injector.injected.empty());
+    CHECK(HasStatus(h.sink.statuses, "cancelled"));
+}
+
+TEST_CASE("set settings with dictation disabled cancels the active session") {
+    // The Windows ApplySettings path pauses through SetSettings, not through
+    // SetDictationEnabled; both must carry the pause-cancel.
+    Harness h;
+    auto engine = MakeEngine(h);
+    engine->PostEvent(EngineEventType::PttPress);
+    engine->ProcessOne(0);
+    h.Speak();
+    REQUIRE(h.fsm.GetCurrentState() == State::CAPTURING);
+
+    EngineSettings paused = h.settings;
+    paused.dictation_enabled = false;
+    engine->SetSettings(paused);
+    engine->ProcessOne(0);
+
+    CHECK(h.fsm.GetCurrentState() == State::IDLE);
+    CHECK(h.capture.capturing.load() == false);
+    CHECK(h.injector.injected.empty());
+    CHECK(HasStatus(h.sink.statuses, "cancelled"));
+}
+
+TEST_CASE("a release posted while paused passes the gate and is consumed") {
+    Harness h;
+    auto engine = MakeEngine(h);
+    engine->PostEvent(EngineEventType::PttPress);
+    engine->ProcessOne(0);
+    h.Speak();
+    REQUIRE(h.fsm.GetCurrentState() == State::CAPTURING);
+
+    engine->SetDictationEnabled(false);             // pause posts the cancel
+    engine->PostEvent(EngineEventType::PttRelease);  // release while paused
+
+    CHECK(engine->ProcessOne(0));  // pause-cancel ends the session
+    CHECK(engine->ProcessOne(0));  // release consumed, not dropped by the gate
+    CHECK_FALSE(engine->ProcessOne(0));  // queue fully drained
+
+    CHECK(h.fsm.GetCurrentState() == State::IDLE);
+    CHECK(h.capture.capturing.load() == false);
+    CHECK(h.injector.injected.empty());
+}
+
+TEST_CASE("a pause landing before the release discards the transcription") {
+    Harness h;
+    auto engine = MakeEngine(h);
+    engine->PostEvent(EngineEventType::PttPress);
+    engine->ProcessOne(0);
+    h.Speak();
+    engine->PostEvent(EngineEventType::PttRelease);  // queued, not yet processed
+    engine->SetDictationEnabled(false);              // pause wins the race
+
+    engine->ProcessOne(0);  // release runs, but the result is discarded
+    CHECK(h.fsm.GetCurrentState() == State::IDLE);
+    CHECK(h.stt.transcribe_count == 0);
+    CHECK(h.injector.injected.empty());
+    CHECK(HasStatus(h.sink.statuses, "cancelled"));
+
+    engine->ProcessOne(0);  // the pause-cancel itself (a no-op on idle now)
+    CHECK(h.fsm.GetCurrentState() == State::IDLE);
+    CHECK(h.injector.injected.empty());
+}
+
+TEST_CASE("re-enabling dictation restores the capture flow") {
+    Harness h;
+    auto engine = MakeEngine(h);
+
+    engine->SetDictationEnabled(false);
+    engine->PostEvent(EngineEventType::PttPress);
+    engine->ProcessOne(0);  // pause-cancel (no-op while idle)
+    engine->ProcessOne(0);  // press gated
+    CHECK(h.capture.start_count == 0);
+
+    engine->SetDictationEnabled(true);
+    PressAndSpeak(h, *engine);
+
+    REQUIRE(h.injector.injected.size() == 1);
+    CHECK(h.injector.injected[0] == "hello world");
+    CHECK(h.fsm.GetCurrentState() == State::IDLE);
+}
+
+TEST_CASE("a repeated pause posts only one cancel") {
+    // Only the enabled->disabled edge acts; re-running the paused snapshot
+    // (SetSettings with dictation_enabled=false) or repeating the switch must
+    // not stack extra Cancel events on the queue.
+    Harness h;
+    auto engine = MakeEngine(h);
+
+    engine->SetDictationEnabled(false);  // the edge: one pause-cancel
+    EngineSettings still_paused = h.settings;
+    still_paused.dictation_enabled = false;
+    engine->SetSettings(still_paused);  // false -> false: no edge
+    engine->SetDictationEnabled(false);  // already paused: no edge
+
+    CHECK(engine->ProcessOne(0));  // exactly the one pause-cancel
+    CHECK_FALSE(engine->ProcessOne(0));  // queue drained - no duplicate cancels
+}
+
+TEST_CASE("pausing while armed cancels the pending session") {
+    // The press went through while enabled but no speech started yet; the
+    // pause must still close the mic immediately instead of letting the
+    // armed session run to max_recording_ms.
+    Harness h;
+    auto engine = MakeEngine(h);
+    engine->PostEvent(EngineEventType::PttPress);
+    engine->ProcessOne(0);
+    REQUIRE(h.fsm.GetCurrentState() == State::ARMED);
+    REQUIRE(h.capture.capturing.load() == true);
+
+    engine->SetDictationEnabled(false);
+    engine->ProcessOne(0);  // pause-cancel
+
+    CHECK(h.fsm.GetCurrentState() == State::IDLE);
+    CHECK(h.capture.capturing.load() == false);
+    CHECK(h.stt.transcribe_count == 0);
+    CHECK(h.injector.injected.empty());
+    CHECK(HasStatus(h.sink.statuses, "cancelled"));
+}
+
+TEST_CASE("a pause landing mid-transcription discards the result") {
+    // The pause flips cancel_requested_ the moment it is posted (W01-1), so a
+    // transcription already in flight is discarded at the post-work checkpoint
+    // even though the stt call itself runs to completion.
+    Harness h;
+    auto engine = MakeEngine(h);
+    h.stt.on_transcribe = [&] { engine->SetDictationEnabled(false); };
+
+    PressAndSpeak(h, *engine);
+
+    CHECK(h.stt.transcribe_count == 1);  // the call itself completed
+    CHECK(h.injector.injected.empty());  // ...but its result was discarded
+    CHECK(h.fsm.GetCurrentState() == State::IDLE);
+    CHECK(HasStatus(h.sink.statuses, "cancelled during transcription"));
 }
