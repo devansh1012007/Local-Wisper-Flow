@@ -97,6 +97,14 @@ private:
     void MaybeCommitStreamingSegment();
     std::vector<float> TakeTail();  // requires commit_mutex_ held by the caller
     bool ScoreVadWindows(const float* samples, std::size_t frame_count, bool armed);
+    // Issue #22 helpers: the 512-sample reassembly is shared by the VAD and
+    // the null-VAD paths so both count windows in one unit, and the ratio
+    // helper keeps the streaming-segment and StopAndTranscribe call sites
+    // on the same computation.
+    void StageVadSamples(const float* samples, std::size_t frame_count);
+    bool PopVadWindow(std::vector<float>& window);
+    void CountAmplitudeWindows(const float* samples, std::size_t frame_count);
+    double SpeechWindowRatio() const;
     void ClearCommandMode();
     EngineSettings SettingsSnapshot() const;
 
@@ -126,8 +134,19 @@ private:
     // R06-3/R01-3/R20-3/R28-3: written on the audio thread, read on the
     // worker/test thread - atomics like the sibling counters above.
     std::atomic<std::int64_t> last_speech_ms_{0};
-    std::atomic<std::size_t> chunk_count_{0};
-    std::atomic<std::size_t> speech_chunk_count_{0};
+    // Issue #22: the quiet-speech ratio's numerator and denominator share
+    // one unit - 512-sample windows scored. speech_window_count_ is the
+    // numerator (windows scored speech: provider windows, or amplitude-
+    // floor windows in a null-VAD session); vad_window_count_ the
+    // denominator (every window consumed from the reassembly buffer). The
+    // partial window left in vad_leftover_ at session end is excluded from
+    // both sides on purpose: under 32 ms of audio and outside the numerator
+    // too, so the ratio stays unit-pure. Mixing the numerator with device
+    // callbacks (the old chunk_count_ denominator) made the ratio depend on
+    // the callback size - with 160-frame callbacks it could not exceed
+    // 160/512 ~= 0.31, and without a VAD it was always 0.
+    std::atomic<std::size_t> vad_window_count_{0};
+    std::atomic<std::size_t> speech_window_count_{0};
     std::unique_ptr<StreamingDictator> streamer_;
     CommandModeController* command_ = nullptr;
     IToneFeedback* tones_ = nullptr;
