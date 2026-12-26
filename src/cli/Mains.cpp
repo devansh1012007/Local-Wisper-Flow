@@ -765,7 +765,22 @@ int setup::SetupMain() {
                 audio.Start();
                 std::this_thread::sleep_for(std::chrono::seconds(3));
                 audio.Stop();
-                const std::vector<float> samples = audio.GetRecordedAudio();
+                // Issue #31: the capture records nothing itself anymore - the
+                // real-time callback pushes frames into its transport ring and
+                // the consumer owns the accumulation. Drain the ring into a
+                // local buffer (the stopped device means nothing more can
+                // arrive after this loop).
+                std::vector<float> samples;
+                {
+                    float scratch[1024];
+                    for (;;) {
+                        const std::size_t n = audio.DrainAudio(scratch, sizeof(scratch) / sizeof(scratch[0]));
+                        if (n == 0) {
+                            break;
+                        }
+                        samples.insert(samples.end(), scratch, scratch + n);
+                    }
+                }
                 double peak = 0.0;
                 double sum_squares = 0.0;
                 for (const float s : samples) {

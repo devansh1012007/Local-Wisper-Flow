@@ -18,10 +18,13 @@
 // MiniaudioCapture). Pure in-memory: no files, no network (src/audio
 // hygiene).
 //
-// Threading: single-threaded by design - Collect() is called from the CLI
-// / UI thread and the capture's device callback (whatever backs it) fills
-// the recording; the harness itself touches the capture only from its own
-// calling thread.
+// Issue #31: the capture records nothing itself anymore - its real-time
+// callback pushes frames into the preallocated transport ring, and THIS
+// harness drains them on its own (calling) thread: once after every wait
+// slice and once after Stop(), so the phase's audio is owned here exactly
+// like the engine worker owns a session's. Single-threaded by design -
+// Collect() is called from the CLI/UI thread, and the drain is the ring's
+// one consumer.
 #include "core/IAudioCapture.h"
 #include "core/IClock.h"
 #include "core/VadCalibration.h"
@@ -73,19 +76,24 @@ public:
     VadCalibrator& operator=(const VadCalibrator&) = delete;
 
     // Runs the two-segment collection and reduces both segments to stats.
-    // One-shot: Start() clears the capture's recording, so a second Collect
-    // on the same calibrator records over the first (callers build one
-    // calibrator per calibration run). Propagates capture Start()/Stop()
-    // failures to the caller (the CLI reports them like the setup mic test
-    // does); the destructor then best-effort-stops a still-running capture.
+    // One-shot: each phase drains the capture's transport into a fresh
+    // buffer, so a second Collect on the same calibrator records over the
+    // first (callers build one calibrator per calibration run). Propagates
+    // capture Start()/Stop() failures to the caller (the CLI reports them
+    // like the setup mic test does); the destructor then best-effort-stops
+    // a still-running capture.
     Recording Collect(const IClock& clock, const Options& options, const WaitFn& wait,
                       const ProgressFn& progress = nullptr);
 
 private:
     // Records one segment: Start, wait until the budget elapses on `clock`
-    // (bounded), Stop, return the recorded samples.
+    // (bounded) while draining the transport ring into the phase buffer,
+    // Stop, one final drain, return the accumulated samples.
     std::vector<float> CollectPhase(const IClock& clock, std::chrono::milliseconds budget,
                                      std::chrono::milliseconds slice, const WaitFn& wait);
+    // Issue #31: pops everything the real-time side pushed into the capture's
+    // transport ring into `pcm` (the calibrator's own accumulation).
+    void DrainInto(std::vector<float>& pcm);
 
     std::unique_ptr<IAudioCapture> capture_;
     bool running_ = false;  // capture running on behalf of this calibrator

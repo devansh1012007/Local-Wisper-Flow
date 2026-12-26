@@ -653,7 +653,6 @@ class NoRollingCapture final : public IAudioCapture {
 public:
     void Start() override { ++start_count; }
     void Stop() override { ++stop_count; }
-    std::vector<float> GetRecordedAudio() override { return {}; }
 
     int start_count = 0;
     int stop_count = 0;

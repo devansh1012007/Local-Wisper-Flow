@@ -520,6 +520,22 @@ TEST_CASE("started worker commits a pause exactly once and preserves the tail") 
     for (int i = 0; i < 100; ++i) {
         capture.Append(voiced);
     }
+    // Issue #31: the chunks sit in the transport ring until the worker's
+    // Run() loop drains them (<=20 ms cadence). The fake VAD's speech flag
+    // IS the chunk content, so it must stay speech until the drain has
+    // scored EVERY voiced window: waiting for the ring to empty (with the
+    // FSM already past onset) is the worker-side twin of the drain-point
+    // turns the deterministic tests insert - only then may the flag flip
+    // to the 26-chunk pause without misclassifying still-queued speech.
+    {
+        const auto drained = std::chrono::steady_clock::now() + std::chrono::seconds(2);
+        while ((fsm.GetCurrentState() != State::CAPTURING || capture.RingSize() > 0) &&
+               std::chrono::steady_clock::now() < drained) {
+            std::this_thread::sleep_for(std::chrono::milliseconds(1));
+        }
+        REQUIRE(fsm.GetCurrentState() == State::CAPTURING);
+        REQUIRE(capture.RingSize() == 0);
+    }
     vad.SetSpeech(false);
     const std::vector<float> silent(kChunkSamples, 0.0f);
     for (int i = 0; i < 26; ++i) {
