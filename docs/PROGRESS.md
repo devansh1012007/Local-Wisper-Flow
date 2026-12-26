@@ -278,3 +278,9 @@ docs/agent-ops/20261129-ubuntu-prod/baseline.txt.
 | ID | Description | Status | Commit(s) | Evidence | On-box? | Notes |
 |---|---|---|---|---|---|---|
 | IB-20 | issue #20: SttRouter reads provider + consent live per utterance (provider_source/consent_source callbacks like api_key_source; ConsentGate stays the single authority); revocation applies at the next utterance; re-grant honestly restart-bound; UI restart banner corrected | DONE | 7cdfbe4 0d8c56d 33c5c48 d3b3e10 | G1 0 new warnings; G2 616 cases / 13,613 assertions (+11/+46); G3 n/a; G4 OK; light-gates.sh ALL GREEN; le-tsan.sh 0 races; review APPROVE-AFTER-P1 -> P1 fixed -> re-review clean | no | Windows wiring main.cpp-only (CI leg); vendor-swap-stays-local documented; evidence docs/agent-ops/20261226-issue20/ |
+
+## Issue burn-down (IB series, 2026-12-26) — wave 2
+
+| ID | Description | Status | Commit(s) | Evidence | On-box? | Notes |
+|---|---|---|---|---|---|---|
+| IB-22 | issue #22: the quiet_speech_boost speech ratio is now counted in 512-sample VAD windows on both sides (vad_window_count_/speech_window_count_ + one shared SpeechWindowRatio() helper for segment + tail sites); the no-VAD case counts amplitude windows against the shared kVadAmplitudeFloor; 160-frame callback tests pin the old ~0.31 cap bug | DONE | 08d8687 ff8b0c4 201cf26 | G1 0 new warnings; G2 626 cases / 13,655 assertions (+10/+42); G3 n/a; G4 OK; light-gates.sh ALL GREEN; le-tsan.sh 0 races; review APPROVE | no | threshold 0.15 left uncalibrated (issue was units); null-VAD is energy-based, same floor as VadGate |
