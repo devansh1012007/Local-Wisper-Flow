@@ -46,5 +46,14 @@ private:
     std::mutex whisper_mutex_;
     std::mutex language_mutex_;
     std::string language_;  // guarded by language_mutex_
-    std::string prompt_prefix_;
+    // #24: SetPromptPrefix became hot-reloadable (the Linux SIGHUP reload
+    // and the Windows ApplySettings rebuild swap it from the settings
+    // thread while the worker transcribes), so the prefix gets the same
+    // small dedicated mutex the language hint uses - whisper_mutex_ cannot
+    // be taken here, it would serialize a settings write behind an
+    // in-flight whisper_full. RunWhisper takes whisper_mutex_ first and this
+    // mutex only for a copy, and SetPromptPrefix never takes whisper_mutex_,
+    // so the two locks are only ever acquired in that one order.
+    std::mutex prompt_prefix_mutex_;
+    std::string prompt_prefix_;  // guarded by prompt_prefix_mutex_
 };
