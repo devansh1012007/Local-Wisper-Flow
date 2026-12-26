@@ -40,6 +40,11 @@ export interface SettingsState {
   // cloud STT (consent-gated)
   stt_provider: 'local' | 'gnani' | 'elevenlabs' | 'muse';
   stt_consent_accepted: boolean;
+  // Issue #40: opt-out for attaching personal-dictionary terms to cloud STT
+  // requests (Gnani/ElevenLabs send them as "keyterms", Muse as "keywords").
+  // false = the pre-#40 behavior: terms ride along with the audio. Mirrors
+  // the engine schema row of the same name (SettingsStore BuildSchema).
+  stt_cloud_dictionary_off: boolean;
   stt_language: string;
   stt_timeout_ms: number;
   stt_max_clips: number;

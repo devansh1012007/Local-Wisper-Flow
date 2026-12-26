@@ -783,8 +783,9 @@ void MainWindow::DrawCloudPage(float scale) {
             ImGui::EndCombo();
         }
         ImGui::TextWrapped("Local Whisper keeps every recording on this machine. A cloud "
-                           "provider sends recordings to that provider's servers for "
-                           "transcription.");
+                           "provider sends recordings, and the terms in your personal "
+                           "dictionary as transcription hints unless you exclude them, "
+                           "to that provider's servers.");
         // Issue #20: switching to local is honored live by the router (the
         // provider is read per utterance); a switch to a DIFFERENT cloud
         // vendor still needs the restart that builds that vendor's client.
@@ -819,8 +820,13 @@ void MainWindow::DrawCloudPage(float scale) {
                                "Cloud is active only while the provider API key is present in "
                                "the environment.");
             ImGui::TextWrapped("The API key is read from the environment and is never written "
-                               "to config.json, logs, or history. If a cloud request fails, "
-                               "that utterance falls back to local Whisper.");
+                               "to config.json, logs, or history. Cloud requests also carry "
+                               "the terms in your personal dictionary (up to 200) as "
+                               "transcription hints; set stt_cloud_dictionary_off in "
+                               "config.json (or the web GUI's Cloud page) to send audio "
+                               "only - applied after restart. Dictionary contents are never "
+                               "written to logs. If a cloud request fails, that utterance "
+                               "falls back to local Whisper.");
         }
     }
     EndCard(scale);

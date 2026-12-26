@@ -101,6 +101,9 @@ set(LWF_CORE_SOURCES
     src/core/CommandModeController.cpp
     src/core/ConfigManager.cpp
     src/core/ConsentGate.cpp
+    # Issue #40: pure opt-out seam for attaching dictionary terms to cloud
+    # STT requests (no I/O; providers stay in src/stt/cloud).
+    src/core/CloudKeyterms.cpp
     src/core/SttRouter.cpp
     # CR (review 2026-12-21, R19-1): compile the OpenRouter LLM layer into
     # lwf_core so it cannot rot unwired again (header-injection only - the
@@ -289,6 +292,8 @@ add_executable(lwf_tests
     tests/test_appcontext.cpp
     tests/test_config_compat.cpp
     tests/consent_test.cpp
+    # Issue #40: dictionary-upload opt-out pins (pure seam + schema row).
+    tests/test_cloud_keyterms.cpp
     tests/secrets_redaction_test.cpp
     tests/gnani_provider_test.cpp
     tests/stt_router_test.cpp

@@ -40,6 +40,7 @@ Cloud tab all consume the same verdict.
 | --- | --- | --- |
 | `stt_provider` | `local` | `local`, `gnani`, `elevenlabs`, or `muse` (unknown values warn + stay local) |
 | `stt_consent_accepted` | `false` | Consent gate; cloud is refused without it |
+| `stt_cloud_dictionary_off` | `false` | Issue #40 opt-out: stop attaching personal-dictionary terms to cloud requests (audio still goes; applies after restart because the provider pins its term list at construction) |
 | `stt_language` | `indic-auto` | Provider-neutral language hint: ISO code or comma list (e.g. `kn,hi`); mapped per provider by `LanguageMap` |
 | `stt_timeout_ms` | `15000` | Per-request timeout (clamped to 1000-60000) |
 | `stt_max_clips` | `40` | Request budget per dictation (clamped 1-200; ~30 s Gnani/ElevenLabs clips, ~10 min Muse clips). Audio needing more clips than the budget fails with `clip_budget_exceeded` (counts-only warning, then local fallback) instead of returning truncated text |
@@ -73,7 +74,11 @@ written to any file, log, or error message. Do not put it in `config.json`.
    clips on the first failure and records per-request statistics.
 
 Personal dictionary words ride along as `keyterms` (capped at 200, filtered for
-commas/line breaks), mirroring the local initial-prompt hint.
+commas/line breaks), mirroring the local initial-prompt hint. Muse receives the
+same words as a `keywords` array. `stt_cloud_dictionary_off` (issue #40) empties
+the payload for every provider - audio-only requests, local dictionary behavior
+untouched; the consent copy in the GUI and README names the terms instead of
+claiming recordings-only.
 
 ## Privacy rules
 

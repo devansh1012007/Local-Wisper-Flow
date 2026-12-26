@@ -51,7 +51,7 @@ store. Engine-key coverage per page:
 |---|---|---|
 | Home | 1 | `dictation_enabled` (master dictation toggle); the hero shows the configured hotkey |
 | Speech | 21 | hotkey strings (the input helpers teach the engine's grammar: `RightAlt`, no spaces), capture timing, Whisper model + language, VAD, streaming, `mic_device` (text — empty = system default), `quiet_speech_boost`, tones |
-| Cloud | 5 | provider + consent gate, language hint, request timeout, clip budget |
+| Cloud | 6 | provider + consent gate, `stt_cloud_dictionary_off` (issue #40: keep dictionary terms off cloud requests — the consent copy names them), language hint, request timeout, clip budget |
 | Cleanup | 7 | model gate, rules, `snippet_mode` (the engine's two real modes: Whole — full spoken phrase; Contains — inline whole words), command timeout |
 | History | 3 | Retention: `keep_raw_in_history`, `history_max_entries`, `history_max_age_days` |
 | Dictionary | 1 | `dictionary_fuzzy` |

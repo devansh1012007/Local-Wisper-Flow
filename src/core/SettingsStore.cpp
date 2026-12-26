@@ -80,6 +80,19 @@ const std::vector<SettingsStore::SchemaEntry>& BuildSchema() {
         {"streaming_pause_ms", SettingsStore::Type::Int, 700, "", 300, 5000, false},
         {"stt_provider", SettingsStore::Type::String, 0, "local", 0, 0, false},
         {"stt_consent_accepted", SettingsStore::Type::Bool, 0, "", 0, 0, false},
+        // Issue #40: opt-out for attaching personal-dictionary terms to cloud
+        // STT requests (Gnani/ElevenLabs "keyterms", Muse "keywords"). The
+        // default false = the pre-#40 behavior (terms ride along) and that is
+        // a documented choice: an unreadable (absent/corrupt/wrong-typed)
+        // value resolves to this default, and the additive-only contract must
+        // not change existing installs' request shape on upgrade - the
+        // honesty half lives in the consent copy, which now names the
+        // dictionary everywhere it used to claim recordings-only. hot_apply
+        // is false: the cloud provider pins its term list at construction
+        // (startup), so a toggle applies after restart; the payload decision
+        // itself is CloudDictionaryKeyterms (core/CloudKeyterms.h). Inert on
+        // the Linux daemon until a cloud provider lands there.
+        {"stt_cloud_dictionary_off", SettingsStore::Type::Bool, 0, "", 0, 0, false},
         {"stt_language", SettingsStore::Type::String, 0, "indic-auto", 0, 0, false},
         {"stt_timeout_ms", SettingsStore::Type::Int, 15000, "", 1000, 60000, false},
         {"stt_max_clips", SettingsStore::Type::Int, 40, "", 1, 200, false},

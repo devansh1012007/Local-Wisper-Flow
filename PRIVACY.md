@@ -18,7 +18,7 @@ upload, no account.
 
 | Feature | What is sent | Where | How to enable |
 |---|---|---|---|
-| Cloud speech-to-text (Gnani / ElevenLabs / Muse) | the recorded audio clip, language hint, your API key | the provider you chose | Settings > Cloud: accept the consent notice AND set the provider's key in the environment (`GNANI_API_KEY` / `ELEVENLABS_API_KEY` / `META_MODEL_API_KEY` - the app never stores keys) |
+| Cloud speech-to-text (Gnani / ElevenLabs / Muse) | the recorded audio clip, the words in your personal dictionary (up to 200, sent as recognition hints - set `stt_cloud_dictionary_off` to send audio only), language hint, your API key | the provider you chose | Settings > Cloud: accept the consent notice AND set the provider's key in the environment (`GNANI_API_KEY` / `ELEVENLABS_API_KEY` / `META_MODEL_API_KEY` - the app never stores keys) |
 | LLM cleanup via OpenRouter | the dictated text (not audio), your API key | openrouter.ai | Settings > Cleanup: choose OpenRouter, accept consent, set `OPENROUTER_API_KEY` in the environment (never stored) |
 
 Both paths are OFF by default, require two explicit actions (consent + key),

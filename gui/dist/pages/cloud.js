@@ -8,6 +8,11 @@
  *  - API keys are never part of this page — they come from the environment
  *    (README "Cloud speech-to-text", docs/STT_CLOUD.md).
  *
+ *  Issue #40: a cloud request carries more than audio — the personal
+ *  dictionary's terms ride along as provider hints (keyterms/keywords),
+ *  so the consent copy names them and the dictionary row below is the
+ *  stt_cloud_dictionary_off opt-out (audio-only requests).
+ *
  *  W5-R4-F2: there is no Remote engine section. use_remote/remote_endpoint
  *  are schema keys the engine never consumes (GrpcInferenceProvider has no
  *  callers; ConfigManager::UseRemote() is unused), so editable controls here
@@ -56,7 +61,7 @@ function render(root) {
     const page = document.createElement('div');
     page.className = 'cloud-page';
     /* ============ Cloud speech-to-text (provider + consent) ============= */
-    const sec = reveal(c.section('Cloud speech-to-text', 'Dictation stays on-device by default. Cloud providers are opt-in, gated by explicit consent. API keys come from the environment — never from config.json, never logged.'));
+    const sec = reveal(c.section('Cloud speech-to-text', 'Dictation stays on-device by default. Cloud providers are opt-in, gated by explicit consent; an active provider receives your audio and the terms of your personal dictionary (the row below excludes them). API keys come from the environment — never from config.json, never logged.'));
     /* The consent row is ALWAYS rendered so the recorded consent state stays
      * visible in every provider state; this badge marks "a cloud pick is
      * pending consent". */
@@ -137,11 +142,22 @@ function render(root) {
         }
         providerHelper.textContent = PROVIDER_HELPER;
     }
-    const consentRow = c.row('I understand audio will be sent to the provider', c.toggle(s.stt_consent_accepted, (v) => {
+    const consentRow = c.row('I understand audio will be sent to the provider, and personal dictionary terms unless excluded below', c.toggle(s.stt_consent_accepted, (v) => {
         void store.save({ stt_consent_accepted: v })
             .then((merged) => sync(merged))
             .catch(() => sync(store.get()));
-    }), 'Audio is encoded in memory and never touches disk; logs carry metadata only');
+    }), 'Audio is encoded in memory and never touches disk; dictionary terms (up to 200) ride along as recognition hints when included; logs carry metadata only');
+    /* Issue #40 opt-out: stt_cloud_dictionary_off (schema default false =
+     * terms ride along, the pre-#40 behavior). The toggle shows the SEND
+     * sense (on = terms included) and saves the inverted opt-out key. The
+     * engine pins the term list when it builds the provider at startup, so
+     * a change applies after restart — same restart semantics as the
+     * provider pick. */
+    const dictionaryRow = c.row('Send personal dictionary terms', c.toggle(!s.stt_cloud_dictionary_off, (v) => {
+        void store.save({ stt_cloud_dictionary_off: !v })
+            .then((merged) => sync(merged))
+            .catch(() => sync(store.get()));
+    }), 'Cloud requests carry the terms as recognition hints (up to 200, provider-filtered); off sends audio only — applies after restart. Local Whisper never uploads anything; the local dictionary keeps working either way.');
     /* ================== Request shape (cloud providers only) ============ */
     const shape = reveal(c.section('Request shape', 'Per-request knobs for the hosted provider.'));
     shape.append(c.row('Language hint', c.input(s.stt_language, (v) => {
@@ -154,7 +170,7 @@ function render(root) {
     /* ================== Failure behavior (informational) ================ */
     const failure = reveal(c.section('Failure behavior', 'How cloud requests fail, and what to check before trusting one.'));
     failure.append(c.row('On failure', c.statusBadge('ok', 'Falls back'), 'That utterance falls back to local Whisper'), c.row('Mid-utterance', c.statusBadge('idle', 'Never'), 'Local is never upgraded to cloud mid-utterance'), c.row('First live check', c.statusBadge('warn', 'Manual'), 'Do it on a machine with a real key before trusting a cloud path — see the cloud STT guide in the repository docs'));
-    sec.append(providerRow, muted, consentRow);
+    sec.append(providerRow, muted, consentRow, dictionaryRow);
     /* ================== Remote engine (gRPC) ============================= */
     /* W5-R4-F2: use_remote/remote_endpoint keep their schema entries
      * (settings defaults/types carry them for the future wiring) but get NO
