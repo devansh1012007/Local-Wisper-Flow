@@ -13,12 +13,24 @@
 #include <vector>
 
 // How the router should decide between the local Whisper stack and the
-// configured cloud provider. `api_key_source` is read at call time so the
-// gate reflects the live environment instead of a startup snapshot.
+// configured cloud provider. All three inputs are live sources read at call
+// time (the shape `api_key_source` always had), so the gate reflects the
+// current settings/environment instead of a startup snapshot: revoking
+// consent or switching provider takes effect at the next utterance, not at
+// the next launch (issue #20).
 struct SttRoutingConfig {
-    std::string provider;  // "local" | "gnani" | "elevenlabs" | "muse"
-    bool consent_accepted = false;
+    // "local" | "gnani" | "elevenlabs" | "muse". A null source routes local:
+    // audio never leaves the machine without an explicit live provider.
+    std::function<std::string()> provider_source;
+    // Live cloud consent; a null source counts as not consented.
+    std::function<bool()> consent_source;
     std::function<std::string()> api_key_source;
+    // Fixed name of the provider the `cloud` object was constructed for ("")
+    // when the cloud stack is absent. The live provider must still select
+    // it: the instance cannot be swapped mid-run, so a switch to a DIFFERENT
+    // cloud provider routes local until restart - never upload under the
+    // startup vendor's name while the user selected another one.
+    std::string cloud_provider_name;
 };
 
 // Routes dictation STT between the local stack and a cloud provider.
@@ -26,8 +38,11 @@ struct SttRoutingConfig {
 // The engine keeps talking to an IInferenceProvider; this class decides per
 // utterance whether the configured cloud provider is allowed (known provider
 // + recorded consent + key present in the environment, core/ConsentGate.h).
-// A cloud failure, cancellation or missing consent falls back to the local
-// provider for that utterance; cleanup (ProcessText) always stays local.
+// Provider and consent are read live through the config's sources on every
+// call, so a settings change made while the app runs applies at the next
+// utterance; a cloud failure, cancellation or missing consent falls back to
+// the local provider for that utterance; cleanup (ProcessText) always stays
+// local.
 //
 // W03-5: the fallback is scoped to the whole utterance. In streaming mode
 // every committed segment (and the tail) is its own TranscribeWithPrompt
@@ -56,7 +71,11 @@ public:
     void OnUtteranceBegin() override;
 
 private:
-    bool CloudAllowed() const;
+    // The live provider name for this call; a null source means "local".
+    std::string CurrentProvider() const;
+    // The live gate for this call: provider, consent and api key are read
+    // through the config's sources, mirroring api_key_source's live reads.
+    bool CloudAllowed(const std::string& provider) const;
 
     std::unique_ptr<IInferenceProvider> local_;
     std::unique_ptr<ISttProvider> cloud_;

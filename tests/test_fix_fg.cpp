@@ -111,24 +111,37 @@ public:
     std::function<SttTranscription()> script;
 };
 
-SttRoutingConfig Routing(std::string provider, bool consent, std::string key) {
+// Issue #20: provider and consent are live sources. `live` is the mutable
+// state the sources read - tests mutate it between utterances the way the
+// running app's settings writes land in the SettingsStore.
+struct LiveRouting {
+    std::string provider = "gnani";
+    bool consent = true;
+    std::string key = "key-1";
+};
+
+SttRoutingConfig Routing(LiveRouting& live, const std::string& constructed_provider) {
     SttRoutingConfig config;
-    config.provider = std::move(provider);
-    config.consent_accepted = consent;
-    config.api_key_source = [key] { return key; };
+    config.cloud_provider_name = constructed_provider;
+    config.provider_source = [&live] { return live.provider; };
+    config.consent_source = [&live] { return live.consent; };
+    config.api_key_source = [&live] { return live.key; };
     return config;
 }
 
 struct RouterHarness {
-    // Raw observers; the router owns the instances.
+    // Raw observers; the router owns the instances. `live` is declared
+    // before `router` so the sources capture fully-initialized state.
     LocalFake* local;
     CloudFake* cloud;
+    LiveRouting live;
     SttRouter router;
 
-    RouterHarness(const std::string& provider, bool consent, const std::string& key)
+    RouterHarness(std::string provider, bool consent, std::string key)
         : local(new LocalFake()), cloud(new CloudFake()),
+          live{std::move(provider), consent, std::move(key)},
           router(std::unique_ptr<IInferenceProvider>(local),
-                 std::unique_ptr<ISttProvider>(cloud), Routing(provider, consent, key)) {}
+                 std::unique_ptr<ISttProvider>(cloud), Routing(live, live.provider)) {}
 };
 
 SttTranscription CloudFailure(SttErrorCategory category) {
@@ -517,9 +530,10 @@ TEST_CASE("W07-2: SttRouter::RequestCancel unwedges a hung cloud transfer") {
     GnaniProviderSettings settings;
     settings.api_key_id = "fg-key-id";
 
+    LiveRouting live;
     SttRouter router(std::unique_ptr<IInferenceProvider>(new LocalFake()),
                      std::unique_ptr<ISttProvider>(new GnaniProvider(transport, settings)),
-                     Routing("gnani", true, "key-1"));
+                     Routing(live, "gnani"));
 
     std::string out = "unset";
     std::thread worker([&out, &router] { out = router.Transcribe(ConstantAudio(16000)); });

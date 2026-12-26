@@ -750,7 +750,12 @@ void MainWindow::DrawCloudPage(float scale) {
             for (int item = 0; item < 4; ++item) {
                 if (ImGui::Selectable(kProviderItems[item], item == provider_index)) {
                     settings_.SetString("stt_provider", kProviderItems[item]);
-                    restart_needed_ = true;
+                    // Issue #20: only a cloud selection needs the restart
+                    // that builds that vendor's client; switching to local
+                    // is honored live (see the note below).
+                    if (std::string(kProviderItems[item]) != "local") {
+                        restart_needed_ = true;
+                    }
                     ApplyAndSave();
                 }
             }
@@ -759,6 +764,12 @@ void MainWindow::DrawCloudPage(float scale) {
         ImGui::TextWrapped("Local Whisper keeps every recording on this machine. A cloud "
                            "provider sends recordings to that provider's servers for "
                            "transcription.");
+        // Issue #20: switching to local is honored live by the router (the
+        // provider is read per utterance); a switch to a DIFFERENT cloud
+        // vendor still needs the restart that builds that vendor's client.
+        ImGui::TextDisabled(
+            "Switching to local takes effect on the next utterance; a different "
+            "cloud provider applies after a restart.");
     }
     EndCard(scale);
 
@@ -771,7 +782,15 @@ void MainWindow::DrawCloudPage(float scale) {
         bool consent = settings_.GetBool("stt_consent_accepted");
         if (ToggleRow("I understand; enable cloud transcription", consent, nullptr, scale)) {
             settings_.SetBool("stt_consent_accepted", !consent);
-            restart_needed_ = true;
+            // Issue #20: a revocation applies at the next utterance - the
+            // router reads consent live, so no restart banner for turning
+            // cloud off. A re-grant needs a restart: the cloud instance is
+            // only constructed at startup when consent (plus the API key)
+            // passes the gate, so re-granting mid-run still routes local
+            // until relaunch.
+            if (!consent) {
+                restart_needed_ = true;
+            }
             ApplyAndSave();
         }
         if (consent && settings_.GetString("stt_provider") != "local") {
