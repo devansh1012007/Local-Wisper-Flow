@@ -185,6 +185,7 @@ unknown keys are preserved on save. The important rows:
 | `remote_endpoint` | `localhost:50051` | reserved — gRPC target for the unwired remote engine |
 | `stt_provider` | `local` | `local` keeps Whisper on-device; `gnani`, `elevenlabs`, or `muse` route through cloud STT |
 | `stt_consent_accepted` | false | consent gate for cloud STT; cloud stays off until accepted (Settings > Cloud) |
+| `stt_cloud_dictionary_off` | false | opt-out (issue #40): stop attaching personal-dictionary terms to cloud STT requests — audio still goes; applies after restart (web GUI: Cloud) |
 | `stt_language` | `indic-auto` | provider-neutral language hint: ISO code or comma list; per-provider mapping in docs/STT_CLOUD.md |
 | `stt_timeout_ms` | 15000 | per-request cloud timeout (failures fall back to local) |
 | `stt_max_clips` | 40 | cloud request budget per dictation (30 s clips, Gnani/ElevenLabs; Muse uses one request up to 10 min) |
@@ -224,6 +225,17 @@ the first live dictation on a machine with a real key and check it against the
 contract (docs/STT_CLOUD.md) - the request shapes
 are vendor-verified from documentation but not yet exercised against the live endpoints.
 
+What leaves the machine is audio **plus, by default, the words in your personal
+dictionary** (up to 200 terms, provider-filtered) sent as recognition hints -
+Gnani and ElevenLabs attach them as `keyterms` fields, Muse as a `keywords` array -
+so names and internal terms reach the provider together with the recording. Set
+`stt_cloud_dictionary_off` (Settings > Cloud in the web GUI; the TUI lists it under
+Speech & STT) to send audio only; the default `false` keeps the pre-existing request
+shape for existing installs, and the consent notices above now name the dictionary
+instead of claiming recordings-only. Excluding the terms does not change local
+dictionary behavior - recognition of those terms may be less accurate in the cloud
+transcript. Dictionary contents are never written to logs.
+
 ## Troubleshooting
 
 - **Microphone blocked**: if the level meter stays empty, the app may lack mic
@@ -242,7 +254,8 @@ are vendor-verified from documentation but not yet exercised against the live en
 ## Privacy
 
 No telemetry. No network calls except explicit model downloads and, if and
-only if you enable a cloud provider, that provider's transcription requests
+only if you enable a cloud provider, that provider's transcription requests -
+audio plus your personal-dictionary terms unless `stt_cloud_dictionary_off` is set
 (consent + API key required). Transcripts stay on disk only if history is
 enabled; `debug_log_transcripts` writes text to the log and the UI warns when
 it is on. On Linux, `strace` evidence shows zero network syscalls for every
