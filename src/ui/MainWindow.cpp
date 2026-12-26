@@ -759,6 +759,12 @@ void MainWindow::DrawCloudPage(float scale) {
         ImGui::TextWrapped("Local Whisper keeps every recording on this machine. A cloud "
                            "provider sends recordings to that provider's servers for "
                            "transcription.");
+        // Issue #20: switching to local is honored live by the router (the
+        // provider is read per utterance); a switch to a DIFFERENT cloud
+        // vendor still needs the restart that builds that vendor's client.
+        ImGui::TextDisabled(
+            "Switching to local takes effect on the next utterance; a different "
+            "cloud provider applies after a restart.");
     }
     EndCard(scale);
 
@@ -771,7 +777,9 @@ void MainWindow::DrawCloudPage(float scale) {
         bool consent = settings_.GetBool("stt_consent_accepted");
         if (ToggleRow("I understand; enable cloud transcription", consent, nullptr, scale)) {
             settings_.SetBool("stt_consent_accepted", !consent);
-            restart_needed_ = true;
+            // Issue #20: the router reads consent live, per utterance, so a
+            // revocation (or a re-grant) applies at the next utterance - not
+            // after a restart. No restart banner for this toggle.
             ApplyAndSave();
         }
         if (consent && settings_.GetString("stt_provider") != "local") {
