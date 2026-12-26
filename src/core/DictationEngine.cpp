@@ -254,6 +254,10 @@ void DictationEngine::OnAudioChunk(const float* samples, std::size_t frame_count
     }
     const std::int64_t before = total_samples_.fetch_add(static_cast<std::int64_t>(frame_count));
     bool speech = true;
+    // Issue #51: the speech windows this call scores, in raw sample space,
+    // merged into the session span under commit_mutex_ below so the pair
+    // can never tear against the streaming commit's reads.
+    SpeechSpan chunk_span;
     if (vad_ == nullptr) {
         // Issue #22: without a VAD there are no provider windows, but the
         // quiet-speech ratio still needs one unit on both sides - count
@@ -262,7 +266,7 @@ void DictationEngine::OnAudioChunk(const float* samples, std::size_t frame_count
         // energy earns the boost and silence does not. The FSM semantics of
         // this branch are untouched: every callback still counts as speech
         // (arming, silence markers, timeouts).
-        CountAmplitudeWindows(samples, frame_count);
+        CountAmplitudeWindows(samples, frame_count, before, chunk_span);
         if (state == State::ARMED) {
             speech_started_.store(true);
             fsm_.TriggerEvent(Trigger::VAD_SPEECH);
@@ -288,8 +292,13 @@ void DictationEngine::OnAudioChunk(const float* samples, std::size_t frame_count
             }
         }
         if (scored > 0) {
+            // Issue #51: the raw index of the first scored sample (chunk
+            // start plus the skipped head) rides along so the windows popped
+            // below know their raw positions.
             speech = ScoreVadWindows(samples + (frame_count - scored), scored,
-                                     state == State::ARMED);
+                                     state == State::ARMED,
+                                     before + static_cast<std::int64_t>(frame_count - scored),
+                                     chunk_span);
         }
         // scored==0 keeps speech=true: onset still needs real VAD speech (no-VAD mirror).
     }
@@ -300,51 +309,90 @@ void DictationEngine::OnAudioChunk(const float* samples, std::size_t frame_count
         if (speech) {
             speech_seen_.store(true);
             silence_start_samples_.store(-1);
+            // Issue #51: fold this call's speech-window observations into
+            // the session span. Windows pop in chronological order, so the
+            // first speech window of the call sets the span head exactly
+            // once, and later ones extend the span end monotonically.
+            if (chunk_span.first_speech_sample >= 0 &&
+                first_speech_sample_.load(std::memory_order_relaxed) < 0) {
+                first_speech_sample_.store(chunk_span.first_speech_sample,
+                                           std::memory_order_relaxed);
+            }
+            if (chunk_span.last_speech_end_sample >
+                last_speech_end_sample_.load(std::memory_order_relaxed)) {
+                last_speech_end_sample_.store(chunk_span.last_speech_end_sample,
+                                              std::memory_order_relaxed);
+            }
         } else if (speech_seen_.load() && silence_start_samples_.load() == -1) {
             silence_start_samples_.store(before);
         }
     }
 }
 
-void DictationEngine::StageVadSamples(const float* samples, std::size_t frame_count) {
+void DictationEngine::StageVadSamples(const float* samples, std::size_t frame_count,
+                                       std::int64_t raw_base) {
     std::lock_guard<std::mutex> lock(vad_mutex_);
+    // Issue #51: an empty leftover has no position; the first staged sample
+    // of this call re-anchors the buffer in raw recorded space.
+    if (vad_leftover_.empty()) {
+        vad_leftover_start_ = raw_base;
+    }
     vad_leftover_.insert(vad_leftover_.end(), samples, samples + frame_count);
 }
 
-bool DictationEngine::PopVadWindow(std::vector<float>& window) {
+bool DictationEngine::PopVadWindow(std::vector<float>& window, std::int64_t& raw_start) {
     std::lock_guard<std::mutex> lock(vad_mutex_);
     if (vad_leftover_.size() < kVadWindowSamples) {
         return false;
     }
     window.assign(vad_leftover_.begin(), vad_leftover_.begin() + kVadWindowSamples);
     vad_leftover_.erase(vad_leftover_.begin(), vad_leftover_.begin() + kVadWindowSamples);
+    // Issue #51: report the popped window's raw position before advancing
+    // the anchor (the next window starts exactly kVadWindowSamples later).
+    raw_start = vad_leftover_start_;
+    vad_leftover_start_ += static_cast<std::int64_t>(kVadWindowSamples);
     return true;
 }
 
-void DictationEngine::CountAmplitudeWindows(const float* samples, std::size_t frame_count) {
+void DictationEngine::CountAmplitudeWindows(const float* samples, std::size_t frame_count,
+                                            std::int64_t raw_base, SpeechSpan& observed_span) {
     // Issue #22: the null-VAD counterpart of ScoreVadWindows - same 512-
     // sample reassembly, classification via kVadAmplitudeFloor instead of
     // a provider. Both counters stay in window units, so the ratio is
     // identical in shape to the VAD session's.
-    StageVadSamples(samples, frame_count);
+    StageVadSamples(samples, frame_count, raw_base);
     std::vector<float> window;
-    while (PopVadWindow(window)) {
+    std::int64_t window_start = 0;
+    while (PopVadWindow(window, window_start)) {
         vad_window_count_.fetch_add(1, std::memory_order_relaxed);
+        bool window_speech = false;
         for (const float sample : window) {
             if (sample > kVadAmplitudeFloor || sample < -kVadAmplitudeFloor) {
-                speech_window_count_.fetch_add(1, std::memory_order_relaxed);
+                window_speech = true;
                 break;
             }
+        }
+        if (window_speech) {
+            speech_window_count_.fetch_add(1, std::memory_order_relaxed);
+            // Issue #51: same span tracking as ScoreVadWindows below, so the
+            // trim does not care which path classified the windows.
+            if (observed_span.first_speech_sample < 0) {
+                observed_span.first_speech_sample = window_start;
+            }
+            observed_span.last_speech_end_sample =
+                window_start + static_cast<std::int64_t>(kVadWindowSamples);
         }
     }
 }
 
-bool DictationEngine::ScoreVadWindows(const float* samples, std::size_t frame_count, bool armed) {
-    StageVadSamples(samples, frame_count);
+bool DictationEngine::ScoreVadWindows(const float* samples, std::size_t frame_count, bool armed,
+                                       std::int64_t raw_base, SpeechSpan& observed_span) {
+    StageVadSamples(samples, frame_count, raw_base);
     bool speech = false;
     bool still_armed = armed;
     std::vector<float> window;
-    while (PopVadWindow(window)) {
+    std::int64_t window_start = 0;
+    while (PopVadWindow(window, window_start)) {
         // Issue #22: every window consumed here enters the ratio's
         // denominator, so numerator and denominator share one unit (512-
         // sample windows) no matter how the device chunks its callbacks.
@@ -366,6 +414,14 @@ bool DictationEngine::ScoreVadWindows(const float* samples, std::size_t frame_co
         speech = true;
         speech_window_count_.fetch_add(1, std::memory_order_relaxed);
         last_speech_ms_.store(clock_.NowMs(), std::memory_order_relaxed);
+        // Issue #51: windows pop in chronological order, so the first
+        // speech window sets the observed span's head and later ones extend
+        // its end; OnAudioChunk merges this into the session span.
+        if (observed_span.first_speech_sample < 0) {
+            observed_span.first_speech_sample = window_start;
+        }
+        observed_span.last_speech_end_sample =
+            window_start + static_cast<std::int64_t>(kVadWindowSamples);
         if (still_armed) {
             still_armed = false;
             speech_started_.store(true);
@@ -539,18 +595,28 @@ void DictationEngine::MaybeCommitStreamingSegment() {
             return;
         }
         std::int64_t head = committed;
+        std::int64_t segment_end = silence_start;
         if (committed == 0) {
-            // IB-33 (#33): the first committed segment originates at the
-            // session head (sample 0), so it is the slice that must drop the
-            // captured start tone's window - clamped to the segment length.
-            // Later segments and the tail start past a committed offset that
-            // already spans the window, so they are untouched. Offsets stay
-            // in raw recorded space; only the STT-bound content is trimmed.
-            head += std::min(tone_window_samples_.load(std::memory_order_relaxed),
-                             silence_start - committed);
+            // IB-33 (#33) + Issue #51: the first committed segment originates
+            // at the session head (sample 0), so it is the slice that drops
+            // the captured start tone's window and - when silence trimming is
+            // on - the leading silence up to the speech span's padded head
+            // (plus the segment's own trailing pause beyond the pad). Later
+            // segments and the tail start past a committed offset that
+            // already spans the window, so the tone trim never touches them;
+            // interior segments are deliberately also left alone by the
+            // silence trim - their heads are pause boundaries the commit
+            // logic already cut at, and the session-global span only
+            // describes the first and last speech. Offsets stay in raw
+            // recorded space (committed_samples_ below still advances to
+            // silence_start); only the STT-bound content is trimmed.
+            const SpeechSpan span = SpeechSpanSnapshot();
+            const auto range = SttBoundRange(0, silence_start, span, settings);
+            head = range.first;
+            segment_end = range.second;
         }
         segment.assign(all.begin() + static_cast<std::ptrdiff_t>(head),
-                       all.begin() + static_cast<std::ptrdiff_t>(silence_start));
+                       all.begin() + static_cast<std::ptrdiff_t>(segment_end));
         committed_samples_.store(silence_start);
         silence_start_samples_.store(-1);
     }
@@ -563,22 +629,25 @@ void DictationEngine::MaybeCommitStreamingSegment() {
     streamer_->CommitSegment(std::move(segment));
 }
 
-std::vector<float> DictationEngine::TakeTail() {
-    // Caller must hold commit_mutex_ so the committed offset read and the
-    // recording snapshot are claimed atomically against streaming commits.
+std::vector<float> DictationEngine::TakeTail(const EngineSettings& settings) {
+    // Caller must hold commit_mutex_ so the committed offset read, the span
+    // snapshot and the recording claim stay atomic against streaming
+    // commits and the audio thread's span merges.
     const std::vector<float> all = capture_.GetRecordedAudio();
     const std::int64_t committed = committed_samples_.load();
-    if (committed <= 0) {
-        // IB-33 (#33): a tail that originates at the session head (the
-        // degenerate case where nothing but the tone window was committed)
-        // is a head slice and must drop the tone window like the one-shot
-        // path.
-        return TrimToneWindowHead(all);
-    }
     if (committed >= static_cast<std::int64_t>(all.size())) {
         return {};
     }
-    return std::vector<float>(all.begin() + static_cast<std::ptrdiff_t>(committed), all.end());
+    // IB-33 (#33): a tail that originates at the session head (the degenerate
+    // case where nothing was committed) is a head slice and must drop the
+    // tone window like the one-shot path. Issue #51: the tail is the LAST
+    // streaming segment, so when trimming is on its trailing silence - the
+    // release hangover's quiet tail past the speech span plus the pad - is
+    // cut here (speech tail frames inside the span or the pad are kept).
+    const SpeechSpan span = SpeechSpanSnapshot();
+    const auto range = SttBoundRange(committed > 0 ? committed : 0,
+                                     static_cast<std::int64_t>(all.size()), span, settings);
+    return SlicePcm(all, range.first, range.second);
 }
 
 std::int64_t DictationEngine::ToneWindowSamples(const EngineSettings& settings) const {
@@ -609,6 +678,69 @@ std::vector<float> DictationEngine::TrimToneWindowHead(const std::vector<float>&
     }
     const std::int64_t trim = std::min<std::int64_t>(window, static_cast<std::int64_t>(pcm.size()));
     return std::vector<float>(pcm.begin() + static_cast<std::ptrdiff_t>(trim), pcm.end());
+}
+
+SpeechSpan DictationEngine::SpeechSpanSnapshot() const {
+    // Issue #51: plain atomic loads; the pair is consistent wherever the
+    // audio thread is known quiet (after capture_.Stop()) or under
+    // commit_mutex_, which serializes its span merges (see OnAudioChunk).
+    SpeechSpan span;
+    span.first_speech_sample = first_speech_sample_.load(std::memory_order_relaxed);
+    span.last_speech_end_sample = last_speech_end_sample_.load(std::memory_order_relaxed);
+    return span;
+}
+
+std::pair<std::int64_t, std::int64_t> DictationEngine::SttBoundRange(
+    std::int64_t begin, std::int64_t end, const SpeechSpan& span,
+    const EngineSettings& settings) const {
+    // Issue #51/#33 glue around the pure SttTrimRange (EngineTypes.h).
+    // Only a slice that starts at the session head (raw sample 0) can
+    // contain the captured start tone, so the tone drop is armed solely
+    // there - later segments and a committed-past tail start beyond the
+    // window already. With silence trimming disabled the returned range is
+    // exactly the legacy trim's (tone drop off a session-head slice, the
+    // rest kept whole), so callers need no separate disabled branch.
+    std::int64_t tone_drop = 0;
+    if (begin <= 0) {
+        tone_drop = std::min(tone_window_samples_.load(std::memory_order_relaxed), end);
+    }
+    std::int64_t pad_samples = 0;
+    // Issue #51: the speech-span trim applies only when enabled - disabled,
+    // the range must be EXACTLY the legacy tone trim's (a span-less slice
+    // keeps the whole candidate minus the tone drop).
+    SpeechSpan effective_span{};
+    if (settings.silence_trim_enabled) {
+        int rate = capture_.SampleRate();
+        if (rate <= 0) {
+            rate = 16000;
+        }
+        pad_samples =
+            static_cast<std::int64_t>(ClampSilenceTrimPadMs(settings.silence_trim_pad_ms)) *
+            rate / 1000;
+        effective_span = span;
+    }
+    return SttTrimRange(begin, end, effective_span, tone_drop, pad_samples);
+}
+
+std::vector<float> DictationEngine::SlicePcm(const std::vector<float>& pcm, std::int64_t begin,
+                                             std::int64_t end) {
+    // Issue #51: raw-range slicing with clamps on both bounds; an
+    // over-trimmed (empty or inverted) range yields an empty buffer, never
+    // an out-of-range iterator.
+    const std::int64_t size = static_cast<std::int64_t>(pcm.size());
+    std::int64_t b = begin < 0 ? 0 : begin;
+    if (b > size) {
+        b = size;
+    }
+    std::int64_t e = end < 0 ? 0 : end;
+    if (e > size) {
+        e = size;
+    }
+    if (e < b) {
+        e = b;
+    }
+    return std::vector<float>(pcm.begin() + static_cast<std::ptrdiff_t>(b),
+                              pcm.begin() + static_cast<std::ptrdiff_t>(e));
 }
 
 void DictationEngine::HandleEvent(const EngineEvent& event) {
@@ -788,15 +920,23 @@ void DictationEngine::BeginCapture(std::int64_t now_ms) {
     {
         // R21-1/R06-3: reset the shared stream state under the same lock the
         // audio thread's marker updates and the commit decision use.
+        // Issue #51: the speech span resets here too - a stale span would
+        // trim the next session's audio at the previous session's
+        // boundaries.
         std::lock_guard<std::mutex> lock(commit_mutex_);
         total_samples_.store(0);
         silence_start_samples_.store(-1);
         committed_samples_.store(0);
         speech_seen_.store(false);
+        first_speech_sample_.store(-1, std::memory_order_relaxed);
+        last_speech_end_sample_.store(-1, std::memory_order_relaxed);
     }
     {
         std::lock_guard<std::mutex> lock(vad_mutex_);
         vad_leftover_.clear();
+        // Issue #51: the raw anchor is re-armed by the first staged sample of
+        // the session; zero it for hygiene so a stale index is never read.
+        vad_leftover_start_ = 0;
     }
     // issue #21: a recurrent VAD provider (Silero) carries state and a
     // trailing context across utterances; without a reset here the first
@@ -958,7 +1098,7 @@ void DictationEngine::StopAndTranscribe(std::int64_t now_ms, bool timeout_fired)
             // commit another segment into audio the tail already covers.
             std::lock_guard<std::mutex> lock(commit_mutex_);
             silence_start_samples_.store(-1);
-            tail = TakeTail();
+            tail = TakeTail(settings);
         }
         if (settings.quiet_speech_boost && !tail.empty()) {
             tail = AudioGain::NormalizeLoudness(tail, true, speech_ratio);
@@ -974,8 +1114,21 @@ void DictationEngine::StopAndTranscribe(std::int64_t now_ms, bool timeout_fired)
         // recording, so drop its window before any loudness boost or STT
         // call. The min_tap_samples / min_hold gates above ran on the raw
         // recording on purpose - the too-short discard behavior is unchanged.
-        std::vector<float> pcm = TrimToneWindowHead(full);
+        // Issue #51: with trimming on, the same slice computation also cuts
+        // the leading silence before the speech span's padded head and the
+        // trailing silence past its padded tail (the release hangover's
+        // quiet tail beyond the pad included); a span-less session (#32
+        // rescue - no speech window ever scored) keeps the tone-trim-only
+        // behavior. capture_.Stop() above fences the audio thread, so the
+        // span snapshot is consistent here without the commit lock.
+        const SpeechSpan span = SpeechSpanSnapshot();
+        const auto range =
+            SttBoundRange(0, static_cast<std::int64_t>(full.size()), span, settings);
+        std::vector<float> pcm = SlicePcm(full, range.first, range.second);
         if (settings.quiet_speech_boost) {
+            // Issue #22: the boost's speech ratio still sees the raw audio -
+            // same contract as the tone trim; only the STT-bound content is
+            // sliced.
             pcm = AudioGain::NormalizeLoudness(pcm, true, speech_ratio);
         }
         try {

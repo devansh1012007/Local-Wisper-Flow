@@ -1,6 +1,7 @@
 #pragma once
 
 #include <cstdint>
+#include <utility>
 
 enum class EngineEventType {
     PttPress,
@@ -71,6 +72,19 @@ struct EngineSettings {
     // and a pause landing mid-session cancels it like the cancel hotkey
     // (SetSettings/SetDictationEnabled post the Cancel on the transition).
     bool dictation_enabled = true;
+    // Issue #51: trim leading/trailing silence from the STT-bound audio using
+    // the recorded per-window VAD speech span with head/tail padding, so
+    // lead-in silence and the post-speech tail stop costing STT latency and
+    // inviting hallucinations. Default false = opt-in, mirroring the issue's
+    // spirit (and quiet_speech_boost's shape). The too-short discard gates
+    // and the quiet-speech ratio keep running on the raw recording; only the
+    // buffer handed toward STT is sliced.
+    bool silence_trim_enabled = false;
+    // Issue #51: head/tail padding kept around the speech span, in
+    // milliseconds. Default and clamp range mirror the schema row
+    // (SettingsStore.cpp: silence_trim_pad_ms, Int, default 150, range
+    // 0-500).
+    int silence_trim_pad_ms = 150;
 };
 
 // W01-2: clamp for EngineSettings.command_timeout_ms, kept next to the field
@@ -82,4 +96,85 @@ inline int ClampCommandTimeoutMs(int ms) {
     constexpr int kMaxCommandTimeoutMs = 60000;
     return ms < kMinCommandTimeoutMs ? kMinCommandTimeoutMs
                                       : (ms > kMaxCommandTimeoutMs ? kMaxCommandTimeoutMs : ms);
+}
+
+// Issue #51: clamp for EngineSettings.silence_trim_pad_ms, same pattern as
+// ClampCommandTimeoutMs above (schema range 0..500, no <algorithm> include).
+inline int ClampSilenceTrimPadMs(int ms) {
+    constexpr int kMaxSilenceTrimPadMs = 500;
+    return ms < 0 ? 0 : (ms > kMaxSilenceTrimPadMs ? kMaxSilenceTrimPadMs : ms);
+}
+
+// Issue #51: a session's VAD speech span in raw recorded sample space.
+// first_speech_sample is the raw index of the first sample of the first
+// 512-sample window the VAD scored speech; last_speech_end_sample is the raw
+// index just past the last sample of the LAST such window. Both are -1 while
+// no speech window has been scored (#32's rescue sessions stay span-less on
+// purpose - their audio never crossed the VAD, so there is no boundary to
+// trim at and the whole buffer is kept).
+struct SpeechSpan {
+    std::int64_t first_speech_sample = -1;
+    std::int64_t last_speech_end_sample = -1;
+
+    bool HasSpeech() const {
+        return first_speech_sample >= 0 && last_speech_end_sample > first_speech_sample;
+    }
+};
+
+// Issue #51: the pure slicing math for every STT-bound buffer. The candidate
+// slice is the raw range [begin, end); tone_head_drop is the raw count the
+// #33 captured start-tone window already excludes from the session head (0
+// when no tone played); pad_samples is the head/tail padding in samples.
+//
+// Rules, in order:
+//   1. The tone window bounds the head FIRST (the beep precedes speech, #33
+//      ordering): the pad can never reach back into the beep, so a session
+//      whose speech starts right after the tone keeps head = the tone drop.
+//   2. With a valid speech span, the slice becomes
+//      [first - pad, last + pad); without one (#32 rescue / all-silence)
+//      only the tone drop applies and the rest of the slice is kept whole.
+//   3. Every bound is clamped into [begin, end] - a drop or trim past the
+//      slice edge collapses the range to empty at the edge, never to an
+//      inverted or out-of-slice range (e.g. a pure-silence tail past the
+//      last speech window plus its pad).
+//
+// Returns the kept raw range; the caller slices the recording with it (all
+// offsets stay in raw recorded space, mirroring the tone trim's contract -
+// gates and ratios still see the raw audio).
+inline std::pair<std::int64_t, std::int64_t> SttTrimRange(std::int64_t begin,
+                                                          std::int64_t end,
+                                                          const SpeechSpan& span,
+                                                          std::int64_t tone_head_drop,
+                                                          std::int64_t pad_samples) {
+    if (pad_samples < 0) {
+        pad_samples = 0;  // a negative pad would cut INTO speech
+    }
+    // #33 first: the beep sits at the raw head, before any speech.
+    std::int64_t kept_begin = begin;
+    if (tone_head_drop > kept_begin) {
+        kept_begin = tone_head_drop;
+    }
+    std::int64_t kept_end = end;
+    if (span.HasSpeech()) {
+        // #51: pad out from the speech boundaries, clamped to the slice.
+        const std::int64_t span_begin = span.first_speech_sample - pad_samples;
+        if (span_begin > kept_begin) {
+            kept_begin = span_begin;
+        }
+        const std::int64_t span_end = span.last_speech_end_sample + pad_samples;
+        if (span_end < kept_end) {
+            kept_end = span_end;
+        }
+    }
+    if (kept_begin > end) {
+        // The drop consumed the whole slice (also sanitizes a degenerate
+        // end < begin input): empty at the slice edge.
+        kept_begin = end;
+        kept_end = kept_begin;
+    } else if (kept_end < kept_begin) {
+        // Over-trimmed past the head: empty at the head position, never
+        // inverted and never before the slice's own begin.
+        kept_end = kept_begin;
+    }
+    return {kept_begin, kept_end};
 }

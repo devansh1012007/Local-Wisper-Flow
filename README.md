@@ -168,6 +168,8 @@ unknown keys are preserved on save. The important rows:
 | `max_recording_ms` | 30000 | hard recording cap |
 | `hands_free_silence_ms` | 1500 | silence that ends a hands-free utterance |
 | `release_hangover_ms` | 200 | mic tail kept after key release so the utterance's last syllable is not clipped (0 = stop immediately) |
+| `silence_trim_enabled` | false | trim leading/trailing silence from the audio handed to STT, sliced at the recorded VAD speech boundaries (opt-in; the too-short gates and quiet-speech ratio still run on the raw recording) |
+| `silence_trim_pad_ms` | 150 | head/tail padding kept around the VAD speech span when `silence_trim_enabled` is on (0-500) |
 | `avoid_altgr_conflict` | true | keep shortcuts off AltGr chords |
 | `whisper_model_path` | `ggml-base.en.bin` | local STT model |
 | `whisper_language` | `auto` | local whisper language |
