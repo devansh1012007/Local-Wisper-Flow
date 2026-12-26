@@ -33,12 +33,6 @@ public:
 
     void Start() override;
     void Stop() override;
-    // Issue #31: the recording contract moved to the consumer. The callback
-    // pushes frames into the ring; the engine worker (or the calibrator /
-    // setup mic test) drains through DrainAudio() and owns the accumulation -
-    // this returns empty, and GetRecordedAudio()-based callers must drain
-    // instead.
-    std::vector<float> GetRecordedAudio() override { return {}; }
 
     // Issue #47 (pre-roll): open the device for ROLLING capture - it stays
     // open between dictations and keeps delivering frames into the transport

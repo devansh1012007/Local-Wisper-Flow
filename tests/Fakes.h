@@ -155,9 +155,10 @@ public:
         return true;
     }
 
-    // Issue #31: the capture keeps no recording - it transports frames
-    // only. The default GetRecordedAudio() stays empty; the engine owns the
-    // session audio, and the calibrator accumulates through DrainAudio.
+    // Issue #31: the capture keeps no recording - it transports frames only
+    // (the interface's GetRecordedAudio recording contract is deleted; the
+    // engine owns the session audio, and the calibrator accumulates through
+    // DrainAudio).
 
     // SampleRate is read by the engine worker thread; atomic so a test can
     // retarget it without racing (kink 4).

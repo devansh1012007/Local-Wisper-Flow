@@ -51,7 +51,6 @@ public:
         throw std::runtime_error("no capture device");
     }
     void Stop() override {}
-    std::vector<float> GetRecordedAudio() override { return {}; }
 };
 
 TEST_CASE("mic lost during capturing transcribes the partial audio and emits miclost") {

@@ -3,7 +3,6 @@
 #include <cstddef>
 #include <cstdint>
 #include <string>
-#include <vector>
 
 class IAudioCapture {
 public:
@@ -12,15 +11,16 @@ public:
     virtual void Start() = 0;
     virtual void Stop() = 0;
 
-    // Issue #31 (VAD off the real-time audio thread): the capture's session
-    // recording contract moved to the CONSUMER. The real-time callback only
-    // pushes frames into the preallocated SPSC transport ring (AudioRing.h);
-    // whoever wants the audio drains it through DrainAudio() and accumulates
-    // it on its own thread - the engine worker for dictation sessions, the
-    // VAD calibrator for its phases, the setup mic test for its sample
-    // window. This method stays on the interface for callers that predate
-    // the transport; captures without a recording side return empty.
-    virtual std::vector<float> GetRecordedAudio() { return {}; }
+    // Issue #31 (VAD off the real-time audio thread): the capture's old
+    // session-recording contract (GetRecordedAudio) is GONE - the
+    // real-time callback only pushes frames into the preallocated SPSC
+    // transport ring (AudioRing.h); whoever wants the audio drains it
+    // through DrainAudio() and accumulates it on its own thread - the
+    // engine worker for dictation sessions, the VAD calibrator for its
+    // phases, the setup mic test for its sample window. Removing the
+    // virtual (instead of keeping a default-empty stub) breaks every
+    // pre-transport caller at compile time, so no silent empty-audio
+    // caller can survive the contract change.
 
     // Issue #31: worker-side drain of the real-time transport ring. Pops up
     // to `max_samples` frames (oldest first) into `dst` and returns the

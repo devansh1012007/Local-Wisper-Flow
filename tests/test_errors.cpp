@@ -23,7 +23,6 @@ class UnavailableMic final : public IAudioCapture {
 public:
     void Start() override { throw std::runtime_error("no mic device"); }
     void Stop() override {}
-    std::vector<float> GetRecordedAudio() override { return {}; }
 };
 
 }
