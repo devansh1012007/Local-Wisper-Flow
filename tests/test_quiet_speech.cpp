@@ -315,11 +315,13 @@ TEST_CASE("quiet speech boost is off by default") {
 
 TEST_CASE("streaming segment commit uses the same window-unit speech ratio") {
     // 48 (speech, silence) pairs + 23 trailing silence windows = 119
-    // windows = 60928 samples, fed as 160-frame callbacks. The trailing
-    // 24-window silence run is a 768 ms pause after a 3040 ms segment, so
-    // exactly one streaming segment commits (ratio 48/119 = 0.4 -> boosted)
-    // and the StopAndTranscribe tail claims the rest. Pre-fix the commit
-    // saw 48 windows / 381 callbacks = 0.125 and skipped the boost.
+    // windows = 60928 samples, fed as 160-frame callbacks. The 23
+    // inserted silence windows run 736 ms; joined by the final pair's
+    // silence window they form the trailing 24-window, 768 ms pause
+    // after a 3040 ms segment, so exactly one streaming segment commits
+    // (ratio 48/119 = 0.4 -> boosted) and the StopAndTranscribe tail
+    // claims the rest. Pre-fix the commit saw 48 windows / 381
+    // callbacks = 0.125 and skipped the boost.
     Harness h;
     h.settings.quiet_speech_boost = true;
     auto script = Repeat({WindowVerdict::kSpeech, WindowVerdict::kSilence}, 48);
@@ -340,7 +342,7 @@ TEST_CASE("streaming segment commit uses the same window-unit speech ratio") {
     const auto transcribed = stt.Transcribed();
     REQUIRE(transcribed.size() == 2);  // committed segment + tail
     CHECK(transcribed[0].size() + transcribed[1].size() == audio.size());
-    CHECK(transcribed[0].size() > 30 * kVadSamples);  // >= 3000 ms segment
+    CHECK(transcribed[0].size() > 30 * kVadSamples);  // >= 960 ms segment
     CHECK(transcribed[1].size() >= 11200);            // >= 700 ms tail claim
     CheckBoosted(audio, transcribed[0]);
     CheckBoosted(audio, transcribed[1]);
