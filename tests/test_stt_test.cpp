@@ -89,11 +89,14 @@ TEST_CASE("the round-trip reports ok for a green provider answer") {
     CHECK(result.latency_ms >= 0);
     // Exactly one request (0.1 s of silence is a single clip), carrying a
     // WAV - silence, never real audio.
-    REQUIRE(transport.Requests().size() == 1);
-    const std::string body(transport.Requests()[0].body.begin(),
-                           transport.Requests()[0].body.end());
+    // Snapshot once: taking begin()/end() from two separate Requests() calls
+    // would pair iterators from two different temporary copies - formally UB
+    // and an intermittent length_error on some runs.
+    const std::vector<HttpRequest> requests = transport.Requests();
+    REQUIRE(requests.size() == 1);
+    const std::string body(requests[0].body.begin(), requests[0].body.end());
     CHECK(body.find("RIFF") != std::string::npos);
-    CHECK(transport.Requests()[0].host == GnaniContract::kHost);
+    CHECK(requests[0].host == GnaniContract::kHost);
     // The output line shape (latency varies; pin the frame around it).
     const std::vector<std::string> lines = lwf::cli::FormatSttTestLines(result);
     REQUIRE(lines.size() == 1);
