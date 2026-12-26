@@ -295,6 +295,7 @@ add_executable(lwf_tests
     tests/test_openrouter.cpp
     tests/test_crash.cpp
     tests/test_engine.cpp
+    tests/test_quiet_speech.cpp
     tests/test_worker.cpp
     tests/test_fsm.cpp
     tests/test_gain.cpp
