@@ -1419,16 +1419,27 @@ int RunDaemon() {
             const State state = fsm.GetCurrentState();
             switch (trigger_command) {
                 case lwf::cli::trigger::Command::Toggle:
-                    // R16-1/issue #19: the engine's dictation_enabled gate is
-                    // the single authority - a paused daemon's PttPress is
-                    // dropped there, while the PttRelease side is always
-                    // posted so an in-flight session still ends cleanly.
-                    if (state == State::CAPTURING || state == State::ARMED) {
-                        engine.PostEvent(EngineEventType::PttRelease);
-                        lwf::Log::Info("trigger: toggle -> stop and transcribe");
-                    } else {
-                        engine.PostEvent(EngineEventType::PttPress);
+                    // Issue #28: Toggle is the engine's own hands-free
+                    // start/stop event - the same one the hotkey tracker
+                    // posts for a hands-free binding. The old
+                    // PttPress/PttRelease pair left hands_free_ false, so
+                    // the hands-free silence auto-stop never fired while
+                    // the log claimed a hands-free capture, and a second
+                    // toggle behaved like a push-to-talk release. Post
+                    // Toggle and let the engine dispatch on its state: IDLE
+                    // starts hands-free, CAPTURING stops and transcribes,
+                    // ARMED stops with the honest pre-speech discard.
+                    //
+                    // R16-1/issue #19: the trigger path posts ungated - the
+                    // engine's dictation_enabled gate is the single
+                    // authority and drops the Toggle itself while paused.
+                    engine.PostEvent(EngineEventType::Toggle);
+                    if (state == State::IDLE) {
                         lwf::Log::Info("trigger: toggle -> start hands-free capture");
+                    } else if (state == State::CAPTURING || state == State::ARMED) {
+                        lwf::Log::Info("trigger: toggle -> stop hands-free capture");
+                    } else {
+                        lwf::Log::Info("trigger: toggle ignored (engine busy)");
                     }
                     break;
                 case lwf::cli::trigger::Command::Cancel:
