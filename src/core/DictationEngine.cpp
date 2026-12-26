@@ -478,6 +478,14 @@ void DictationEngine::BeginCapture(std::int64_t now_ms) {
         std::lock_guard<std::mutex> lock(vad_mutex_);
         vad_leftover_.clear();
     }
+    // issue #21: a recurrent VAD provider (Silero) carries state and a
+    // trailing context across utterances; without a reset here the first
+    // windows of a new session would be scored against the previous one
+    // (false or missed onsets). Reset once per session; the light build
+    // runs with vad_ == nullptr, so guard like every other VAD call site.
+    if (vad_ != nullptr) {
+        vad_->Reset();
+    }
     if (streamer_) {
         streamer_->Begin();
     }

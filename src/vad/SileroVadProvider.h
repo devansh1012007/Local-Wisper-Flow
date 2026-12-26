@@ -19,6 +19,7 @@ public:
     SileroVadProvider& operator=(const SileroVadProvider&) = delete;
 
     bool IsSpeech(const std::vector<float>& audio_chunk) override;
+    void Reset() override;
 
 private:
     struct Impl;

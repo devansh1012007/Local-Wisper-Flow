@@ -2,6 +2,7 @@
 
 #include <onnxruntime_cxx_api.h>
 
+#include <algorithm>
 #include <cstdint>
 #include <cstring>
 #include <fstream>
@@ -95,6 +96,18 @@ SileroVadProvider::SileroVadProvider(const std::string& model_path, float speech
     : impl_(std::make_unique<Impl>(model_path)), threshold_(speech_threshold) {}
 
 SileroVadProvider::~SileroVadProvider() = default;
+
+void SileroVadProvider::Reset() {
+    // issue #21: clear only what the pimpl initializes at construction - the
+    // recurrent state and the 64-sample trailing context - so the first
+    // windows of a new session are not scored against the previous one. The
+    // ONNX session itself persists across sessions and stays untouched; the
+    // same mutex as IsSpeech() keeps a concurrent window scoring from
+    // interleaving with the zeroing.
+    std::lock_guard<std::mutex> lock(mutex_);
+    std::fill(impl_->state.begin(), impl_->state.end(), 0.0f);
+    std::fill(impl_->context.begin(), impl_->context.end(), 0.0f);
+}
 
 bool SileroVadProvider::IsSpeech(const std::vector<float>& audio_chunk) {
     if (audio_chunk.size() != kRequiredChunkSamples) {
