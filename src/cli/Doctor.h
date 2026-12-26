@@ -60,6 +60,14 @@ struct DoctorInputs {
     std::string data_dir_mode;        // "" when the dir does not exist
     std::string config_mode;           // "" when the file does not exist
     bool sound_cards_present = false; // /proc/asound/cards lists hardware
+    // #30 (mic device selection): the configured mic_device ("" = the session
+    // default, always OK) and the enumerated capture device names. The pure
+    // layer only compares strings - the CLI mains gather both (the
+    // enumeration goes through miniaudio, a FULL-build-only path; a light
+    // build gathers neither, leaving capture_devices empty, and its
+    // microphone row already reports the missing capture support).
+    std::string mic_device;
+    std::vector<std::string> capture_devices;
     // U10 (2026-12-21 review, cheap rows): $TERM ("" when unset) for the
     // settings-TUI cold-open row.
     std::string term;
