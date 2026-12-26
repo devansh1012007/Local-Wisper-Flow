@@ -271,3 +271,13 @@ architecture; this is the mapping, so nobody hunts for ghosts:
 | S7 | ElevenLabs provider + LanguageMap | 3df580e |
 | S8 | Meta Muse provider | 16b6f51 |
 | S9 | documentation pass + hygiene self-test | (this commit) |
+
+### #39 merge notes (recorded for the integrator)
+
+The guarded close in `WindowsHttpClient` guards the eight handle-using call sites in
+`Execute` (the request-handle path after `SetHandle`: timeouts, send, receive, both
+query-headers steps, data-available, the read loop, and the tail). When the #38
+session-per-client restructure merges into this file, drop the session-close lines the
+abort/fail paths carry here (the session must survive an aborted request) and keep the
+`CancelGuard` claim/close gates, the connection close, and every `abort_check` exactly
+as-is.
