@@ -535,7 +535,28 @@ void DictationEngine::BeginCapture(std::int64_t now_ms) {
     }
     const EngineSettings settings = SettingsSnapshot();
     try {
-        capture_.Start();
+        // #26 (mic recovery): one bounded recovery attempt per press. A
+        // Start() failure (device unplugged since the last session, audio
+        // backend restarted) first asks the capture to re-enumerate and
+        // re-initialize its device, then retries Start() exactly once -
+        // never more. A capture without a recovery path (Reinitialize()
+        // returning false, the IAudioCapture default) keeps the previous
+        // single-attempt behavior.
+        try {
+            capture_.Start();
+        } catch (const std::exception& start_error) {
+            bool reinitialized = false;
+            try {
+                reinitialized = capture_.Reinitialize();
+            } catch (const std::exception& reinit_error) {
+                lwf::Log::Debug(std::string("capture reinit after start failure failed: ") +
+                                reinit_error.what());
+            }
+            if (!reinitialized) {
+                throw;  // the original start failure surfaces as MicUnavailable below
+            }
+            capture_.Start();  // single retry; a second failure surfaces below
+        }
         if (settings.sound_enabled) {
             PlayTone(ToneGenerator::StartTone());
         }
@@ -842,9 +863,32 @@ void DictationEngine::HandleCancel() {
 }
 
 void DictationEngine::HandleMicLost() {
-    // R01-2: the session is over - a stale command-mode flag would hijack the
-    // NEXT dictation into an LLM edit. R01-4: same for hands-free.
+    // R01-4: the session is over either way - a stale hands-free flag must
+    // not auto-end a later push-to-talk session.
     SetHandsFree(false);
+    // #26 (mic recovery): the device is gone, but the audio captured so far
+    // is still valid dictation. Signal the loss first (the user must know
+    // why the session ended early), then route the partial audio through
+    // the same stop-and-transcribe path a max-recording timeout takes
+    // (FR-10 no-silent-loss): the partial transcript is delivered like a
+    // normal session end, streaming tail discipline included. The device is
+    // left uninitialized-but-recoverable; the NEXT press retries Start()
+    // through BeginCapture's Reinitialize() seam, which re-enumerates and
+    // re-opens whatever microphone exists by then.
+    EmitError(ErrorCode::MicLost, "microphone was lost or unplugged mid-dictation");
+    const State state = CurrentState(fsm_);
+    if (state == State::CAPTURING) {
+        // CAPTURING implies speech was detected, so the partial recording
+        // is worth transcribing. StopAndTranscribe owns the rest: it stops
+        // the capture, drives the FSM (TIMEOUT from CAPTURING), keeps the
+        // command-mode/hands-free cleanup invariants, and injects the text.
+        StopAndTranscribe(clock_.NowMs(), true);
+        sink_.OnStatus("microphone lost mid-dictation; kept the partial audio");
+        return;
+    }
+    // ARMED: no speech was detected yet, so there is nothing worth keeping -
+    // discard like every other armed session end. R01-2: a stale
+    // command-mode flag would hijack the NEXT dictation into an LLM edit.
     ClearCommandMode();
     RequestCancel();
     try {
@@ -852,11 +896,9 @@ void DictationEngine::HandleMicLost() {
     } catch (const std::exception& e) {
         lwf::Log::Debug(std::string("capture stop after mic loss failed: ") + e.what());
     }
-    const State state = CurrentState(fsm_);
     if (state == State::ARMED || state == State::CAPTURING || state == State::TRANSCRIBING) {
         fsm_.TriggerEvent(Trigger::CANCEL);
     }
-    EmitError(ErrorCode::MicLost, "microphone was lost or unplugged mid-dictation");
     sink_.OnStatus("dictation discarded: microphone lost");
 }
 
