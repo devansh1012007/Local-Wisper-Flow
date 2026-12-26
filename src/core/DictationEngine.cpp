@@ -26,6 +26,14 @@ bool IsCapturingLike(State state) {
     return state == State::ARMED || state == State::CAPTURING;
 }
 
+// Issue #27: the states the worker passes through inside StopAndTranscribe
+// (CAPTURING -> TRANSCRIBING -> POSTPROCESSING -> EMITTING). While the FSM
+// sits in these, the worker cannot pop anything else from the queue.
+bool IsBusyFinishing(State state) {
+    return state == State::TRANSCRIBING || state == State::POSTPROCESSING ||
+           state == State::EMITTING;
+}
+
 void FailToIdle(DictationFSM& fsm) {
     for (int i = 0; i < 4 && fsm.GetCurrentState() != State::IDLE; ++i) {
         fsm.TriggerEvent(Trigger::SST_FAILED);
@@ -168,6 +176,26 @@ void DictationEngine::PostEvent(EngineEventType type) {
     EngineEvent event;
     event.type = type;
     event.timestamp_ms = clock_.NowMs();
+    // Issue #27: a PTT press that lands while the worker is busy finishing a
+    // dictation cannot be popped until that session returns to IDLE.
+    // Pre-fix the stale pair was processed only afterwards: HandlePress saw
+    // IDLE and started capture after the user had finished speaking, and
+    // the queued release immediately discarded it - the next dictation was
+    // lost with no feedback. The busy window now answers the press itself,
+    // at post time: exactly one visible cue per press, emitted on whichever
+    // thread calls PostEvent (the production hotkey poller; both sink
+    // implementations are cross-thread-safe - Log's mutex, AttentionBox's
+    // mutex). The press/release pair is also marked so the handlers drain
+    // it as a no-op later instead of acting on audio that was never
+    // captured.
+    if (type == EngineEventType::PttPress || type == EngineEventType::PttRelease) {
+        if (IsBusyFinishing(fsm_.CurrentState())) {
+            event.queued_while_busy = true;
+            if (type == EngineEventType::PttPress) {
+                sink_.OnStatus("busy during transcription, press ignored");
+            }
+        }
+    }
     queue_.Push(event);
 }
 
@@ -391,10 +419,10 @@ std::vector<float> DictationEngine::TakeTail() {
 void DictationEngine::HandleEvent(const EngineEvent& event) {
     switch (event.type) {
         case EngineEventType::PttPress:
-            HandlePress(event.timestamp_ms);
+            HandlePress(event);
             break;
         case EngineEventType::PttRelease:
-            HandleRelease(event.timestamp_ms);
+            HandleRelease(event);
             break;
         case EngineEventType::Toggle:
             HandleToggle(event.timestamp_ms);
@@ -413,14 +441,21 @@ void DictationEngine::HandleEvent(const EngineEvent& event) {
     }
 }
 
-void DictationEngine::HandlePress(std::int64_t now_ms) {
+void DictationEngine::HandlePress(const EngineEvent& event) {
+    // Issue #27: a press that was observed while the engine was busy
+    // already got its cue at post time. Beginning capture now - after the
+    // user finished speaking, over audio that was never recorded - could
+    // only produce a session that immediately discards.
+    if (event.queued_while_busy) {
+        return;
+    }
     if (CurrentState(fsm_) != State::IDLE) {
         return;
     }
     if (!fsm_.TriggerEvent(Trigger::HOTKEY_PRESS)) {
         return;
     }
-    BeginCapture(now_ms);
+    BeginCapture(event.timestamp_ms);
 }
 
 void DictationEngine::HandleToggle(std::int64_t now_ms) {
@@ -443,7 +478,15 @@ void DictationEngine::HandleToggle(std::int64_t now_ms) {
     }
 }
 
-void DictationEngine::HandleRelease(std::int64_t now_ms) {
+void DictationEngine::HandleRelease(const EngineEvent& event) {
+    // Issue #27: the release half of a pair that arrived while the engine
+    // was busy. The press half was dropped (with its cue), so draining the
+    // release here keeps the pair inert instead of stop-and-transcribing a
+    // session it never started.
+    if (event.queued_while_busy) {
+        return;
+    }
+    const std::int64_t now_ms = event.timestamp_ms;
     const State state = CurrentState(fsm_);
     if (state == State::CAPTURING) {
         StopAndTranscribe(now_ms, false);

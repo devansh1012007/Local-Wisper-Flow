@@ -76,8 +76,8 @@ public:
 
 private:
     void HandleEvent(const EngineEvent& event);
-    void HandlePress(std::int64_t now_ms);
-    void HandleRelease(std::int64_t now_ms);
+    void HandlePress(const EngineEvent& event);
+    void HandleRelease(const EngineEvent& event);
     void HandleToggle(std::int64_t now_ms);
     void HandleCancel();
     void BeginCapture(std::int64_t now_ms);
