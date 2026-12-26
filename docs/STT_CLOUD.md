@@ -43,7 +43,7 @@ Cloud tab all consume the same verdict.
 | `stt_consent_accepted` | `false` | Consent gate; cloud is refused without it |
 | `stt_cloud_dictionary_off` | `false` | Issue #40 opt-out: stop attaching personal-dictionary terms to cloud requests (audio still goes; applies after restart because the provider pins its term list at construction) |
 | `stt_language` | `indic-auto` | Provider-neutral language hint: ISO code or comma list (e.g. `kn,hi`); mapped per provider by `LanguageMap` |
-| `stt_timeout_ms` | `15000` | Per-request timeout (clamped to 1000-60000) |
+| `stt_timeout_ms` | `15000` | Per-request timeout for one clip request (clamped to 1000-60000). Issue #38 additionally derives the whole-utterance deadline from it: `stt_timeout_ms * (stt_max_clips + 1)`, enforced by the retry transport below (the `+1` is one request's worth of slack for the single retry) |
 | `stt_max_clips` | `40` | Request budget per dictation (clamped 1-200; ~30 s Gnani/ElevenLabs clips, ~10 min Muse clips). Audio needing more clips than the budget fails with `clip_budget_exceeded` (counts-only warning, then local fallback) instead of returning truncated text |
 
 All keys are additive and type-tolerant like every other optional key: wrong
@@ -66,10 +66,14 @@ written to any file, log, or error message. Do not put it in `config.json`.
    per-clip transcripts are joined with a single space), encodes each clip
    to an in-memory WAV (`WavEncoder`, 16-bit PCM mono), and builds the
    multipart body from `GnaniContract.h` (`MultipartBuilder`, `GnaniRequest`).
-4. `WindowsHttpClient` (`src/stt/cloud/WindowsHttpClient.*`, one of the two
-   WinHTTP transports allowed by the privacy gate - the other is
-   `src/os/WindowsDownloader.*`) performs the HTTPS POST and returns
-   status/headers/body.
+4. The transport seam is `WindowsHttpClient` (`src/stt/cloud/WindowsHttpClient.*`, one of
+   the two WinHTTP transports allowed by the privacy gate - the other is
+   `src/os/WindowsDownloader.*`), which performs the HTTPS POST and returns
+   status/headers/body. Since issue #38 the client holds one WinHTTP session
+   for its lifetime, so clips after the first reuse the pooled TLS connection
+   instead of re-opening a session per request, and the providers actually see
+   a `RetryingTransport` (`src/stt/cloud/RetryingTransport.*`) wrapped around
+   it - see the retry section below.
 5. `GnaniResponse` parses success and the three documented error body shapes
    and classifies them into `SttErrorCategory`; the provider aborts remaining
    clips on the first failure and records per-request statistics.
@@ -114,6 +118,51 @@ dictation:
    `src/stt/cloud/GnaniContract.h` (single source of truth: field names,
    endpoint, header names) and the tolerant field lookup in
    `src/stt/cloud/GnaniResponse.cpp`, then re-run `ctest`.
+
+## Retry and total deadline (issue #38)
+
+The transport the providers talk to is not the raw client: `RetryingTransport`
+wraps it and adds the retry and deadline policy the providers themselves never
+had (a single 429, 5xx or connection reset used to fail the whole utterance,
+and `WinHttpSetTimeouts` applies per phase, so a slow transfer could outwait
+`stt_timeout_ms`). One wrapper - and one client, one WinHTTP session - serves
+every clip of every utterance for the whole run.
+
+- **Retry, exactly once.** After a retryable failure - a Network-kind
+  transport error (connection reset et al.) or an HTTP 429/5xx response - the
+  wrapper waits a fixed 250 ms (jitter-free; the 429 `Retry-After` header is
+  deliberately not parsed) and re-sends the clip once. A retry that fails
+  again stands: no third attempt, no per-utterance retry counter. 4xx
+  auth/contract responses, Timeout-kind errors and everything unclassified are
+  surfaced unretried, so a bad key costs one request, not two. A cancel signal
+  suppresses the retry as well (the wrapper rethrows and the provider keeps
+  classifying it as Cancelled).
+- **Total deadline.** The wrapper is constructed with one utterance-level
+  budget - `stt_timeout_ms * (stt_max_clips + 1)` on the Windows wiring - and
+  the providers call `BeginUtterance()` at their clip-loop start to re-arm it
+  per utterance (a default no-op seam on `IHttpTransport`, so plain clients
+  and test fakes never notice). Each Post hands the inner transport
+  `min(request.timeout_ms, remaining)` as its timeout, a Post that finds no
+  budget left fails as `timeout` before touching the wire, and any attempt
+  that comes back after the deadline is converted into a `timeout` failure.
+  The budget is spent across ALL clips of the utterance, which is what bounds
+  the per-phase client timeouts a slow transfer can drift past. The envelope
+  is the pre-#38 worst case plus one request's worth of slack for the retry,
+  so no utterance that fit the per-clip budgets regresses; only the
+  compounding beyond it is now hard-capped. Honest limit: an in-flight blocking
+  transfer cannot be preempted portably - the deadline converts the outcome
+  after the fact and the reduced per-request timeout (applied to every WinHTTP
+  phase) is what bounds the wait.
+
+Session/connection reuse is the Windows client's half of the fix: one
+WinHTTP session for the client's lifetime (created lazily on the first
+request, closed in the destructor) instead of session + connection + TLS
+handshake per Post; connection and request handles stay per-request, and
+WinHTTP's per-session connection pool is what actually reuses the TLS
+connection between clips. That TU is Windows-only (never compiled on this
+box; it stays G3 zig type-checked clean). Cloud STT on Linux is still
+deferred, so no Linux transport is wrapped anywhere - the wrapper is
+transport-agnostic and ready for whichever client lands there.
 
 ## Cancellation
 
