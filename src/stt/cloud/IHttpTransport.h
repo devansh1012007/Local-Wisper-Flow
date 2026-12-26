@@ -64,8 +64,9 @@ private:
 };
 
 // The only network seam of the cloud STT stack. Production injects the
-// Windows HTTP client (see WindowsHttpClient.h); tests and the benchmark
-// inject fakes, which is what keeps the no-network gate honest on this box.
+// platform HTTP client (WindowsHttpClient on Windows, CurlHttpClient on
+// Linux - issue #55); tests and the benchmark inject fakes, which is what
+// keeps the no-network gate honest on this box.
 class IHttpTransport {
 public:
     virtual ~IHttpTransport() = default;

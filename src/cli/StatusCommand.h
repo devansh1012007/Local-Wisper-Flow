@@ -44,6 +44,16 @@ struct StatusSnapshot {
     bool config_quarantined = false;
     bool config_bad_lingers = false;
     std::string data_dir;
+    // Issue #55: the honest STT routing verdict. stt_provider is what the
+    // config selects (""/"local" or unset renders as the local default);
+    // a cloud provider only routes when this build carries the libcurl
+    // transport, consent is recorded and the key is in the environment -
+    // the router re-evaluates all of it live per utterance. StatusMain
+    // gathers the four inputs from the same store/env the daemon reads.
+    std::string stt_provider;
+    bool stt_cloud_transport = false;
+    bool stt_consent = false;
+    bool stt_api_key_present = false;
 };
 
 // The one-screen status (pure). Pinned by tests: every line's shape.
