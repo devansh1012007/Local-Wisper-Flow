@@ -544,6 +544,10 @@ int main() {
         // Issue #19: the pause switch rides the EngineSettings snapshot so
         // the engine (not this loop) is the gate authority for hotkey events.
         settings.dictation_enabled = config.Store().GetBool("dictation_enabled");
+        // Issue #25: mic tail kept after a push-to-talk release so the
+        // utterance's last syllable is not clipped (0 = the old immediate
+        // stop).
+        settings.release_hangover_ms = config.Store().GetInt("release_hangover_ms");
 
         DictationFSM fsm;
         fsm.SetTransitionListener([](State, Trigger, State current) {
@@ -670,6 +674,10 @@ int main() {
                         // pause-cancel semantics as SetDictationEnabled).
                         new_settings.dictation_enabled =
                             config.Store().GetBool("dictation_enabled");
+                        // Issue #25: keep the ApplySettings rebuild in
+                        // lockstep with the startup builder above.
+                        new_settings.release_hangover_ms =
+                            config.Store().GetInt("release_hangover_ms");
                         engine.SetSettings(new_settings);
                         spoken.SetAggressive(
                             config.Store().GetBool("spoken_commands_aggressive"));
@@ -1196,6 +1204,9 @@ int RunDaemon() {
     settings.streaming_stt = config.Store().GetBool("streaming_stt");
     settings.streaming_min_segment_ms = config.Store().GetInt("streaming_min_segment_ms");
     settings.streaming_pause_ms = config.Store().GetInt("streaming_pause_ms");
+    // Issue #25: mic tail kept after a push-to-talk release so the
+    // utterance's last syllable is not clipped (0 = the old immediate stop).
+    settings.release_hangover_ms = config.Store().GetInt("release_hangover_ms");
     // Post-fix FB contract keys (2026-12-21, cluster FB pins the
     // EngineSettings side): wire the schema rows the engine consumes -
     // quiet_speech_boost (schema row restored by FB; the field existed but
@@ -1392,8 +1403,9 @@ int RunDaemon() {
                     "inject_delay_ms, spoken_commands_aggressive, snippet_mode, "
                     "cleanup_enabled, dictation_enabled); restart-only keys NOT "
                     "applied: engine settings (min_hold_ms, max_recording_ms, "
-                    "hands_free_silence_ms, streaming_*, quiet_speech_boost, "
-                    "command_timeout_ms, dictionary_fuzzy, debug_log_transcripts), "
+                    "hands_free_silence_ms, release_hangover_ms, streaming_*, "
+                    "quiet_speech_boost, command_timeout_ms, dictionary_fuzzy, "
+                    "debug_log_transcripts), "
                     "sound_*, history_*, cleanup_min_words, cleanup_timeout_ms, "
                     "vad_threshold, model/stt paths");
             }

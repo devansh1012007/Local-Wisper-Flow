@@ -125,6 +125,7 @@ TEST_CASE("per-key group membership is pinned (W09-1)") {
         {"whisper_model_path", "Speech & STT"}, // first key of the spec row
         {"mic_device", "Speech & STT"},         // last key of the spec row
         {"dictation_enabled", "Dictation behavior"},
+        {"release_hangover_ms", "Dictation behavior"},  // issue #25 tail window
         {"sound_volume", "Dictation behavior"},
         {"cleanup_enabled", "Cleanup & commands"},
         {"command_timeout_ms", "Cleanup & commands"},

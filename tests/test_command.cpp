@@ -304,6 +304,11 @@ TEST_CASE("engine command mode edits the selection end to end") {
     }
     engine.PostEvent(EngineEventType::PttRelease);
     engine.ProcessOne(0);
+    // Issue #25: the release arms the default 200 ms tail window; push the
+    // fake clock past it and run one more engine turn so the command edit
+    // completes here.
+    clock.Advance(201);
+    engine.ProcessOne(0);
 
     CHECK(fsm.GetCurrentState() == State::IDLE);
     REQUIRE(injector.injected.size() == 1);

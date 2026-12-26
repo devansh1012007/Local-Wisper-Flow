@@ -153,6 +153,11 @@ struct CommandHarness {
         SpeakInstruction();
         engine->PostEvent(EngineEventType::PttRelease);
         engine->ProcessOne(0);
+        // Issue #25: the release arms the default 200 ms tail window; push
+        // the fake clock past it and run one more engine turn so the
+        // command edit completes here (this harness keeps its own clock).
+        clock.Advance(201);
+        engine->ProcessOne(0);
     }
 };
 
@@ -340,6 +345,7 @@ TEST_CASE("a cancel posted during transcription suppresses the inject") {
     h.Speak();
     engine->PostEvent(EngineEventType::PttRelease);
     engine->ProcessOne(0);
+    FinishReleaseHangover(h, *engine);
 
     CHECK(h.stt.transcribe_count == 1);  // transcription had started...
     CHECK(h.injector.injected.empty());  // ...but nothing was injected
@@ -376,9 +382,44 @@ TEST_CASE("min_hold_ms discards a speech-capturing release that is too short") {
         REQUIRE(h.fsm.GetCurrentState() == State::CAPTURING);
         engine->PostEvent(EngineEventType::PttRelease);
         engine->ProcessOne(0);
+        FinishReleaseHangover(h, *engine);
 
         // 4 x 512 = 2048 samples clears min_tap_samples (1600), so only the
         // min_hold gate can explain the discard.
+        CHECK(h.stt.transcribe_count == 0);
+        CHECK(h.injector.injected.empty());
+        CHECK(HasStatus(h.sink.statuses, "tap ignored: shorter than min_hold_ms"));
+        CHECK(h.fsm.GetCurrentState() == State::IDLE);
+    }
+    SUBCASE("the default hangover tail must not satisfy the min_hold gate") {
+        // Issue #25: the same 120 ms hold, but the release arms the default
+        // 200 ms tail window and the mic stays hot - tail frames keep
+        // landing in the recording, so by the deadline it holds 10 x 32 ms
+        // = 320 ms of audio, past min_hold_ms (250). Audio delivered after
+        // the release is the hangover doing its job, not the user holding
+        // the key, so the gate must still discard the tap.
+        Harness h;
+        auto engine = MakeEngine(h);
+        engine->PostEvent(EngineEventType::PttPress);
+        engine->ProcessOne(0);
+        h.vad.SetSpeech(true);
+        const std::vector<float> chunk(kChunkSamples, 0.3f);
+        for (int i = 0; i < 4; ++i) {  // 120 ms hold, 2048 samples
+            h.clock.Advance(30);
+            h.capture.Append(chunk);
+        }
+        engine->PostEvent(EngineEventType::PttRelease);
+        engine->ProcessOne(0);
+        REQUIRE(h.capture.capturing.load() == true);  // inside the tail window
+
+        // Tail frames land while the mic stays hot: +6 x 512 = 3072
+        // samples, all delivered after the release.
+        for (int i = 0; i < 6; ++i) {
+            h.clock.Advance(30);
+            h.capture.Append(chunk);
+        }
+        FinishReleaseHangover(h, *engine);
+
         CHECK(h.stt.transcribe_count == 0);
         CHECK(h.injector.injected.empty());
         CHECK(HasStatus(h.sink.statuses, "tap ignored: shorter than min_hold_ms"));
@@ -397,6 +438,7 @@ TEST_CASE("min_hold_ms discards a speech-capturing release that is too short") {
         }
         engine->PostEvent(EngineEventType::PttRelease);
         engine->ProcessOne(0);
+        FinishReleaseHangover(h, *engine);
         REQUIRE(h.injector.injected.size() == 1);
         CHECK(h.fsm.GetCurrentState() == State::IDLE);
     }
@@ -416,6 +458,7 @@ TEST_CASE("min_hold_ms discards a speech-capturing release that is too short") {
         }
         engine->PostEvent(EngineEventType::PttRelease);
         engine->ProcessOne(0);
+        FinishReleaseHangover(h, *engine);
         REQUIRE(h.injector.injected.size() == 1);
         CHECK(h.fsm.GetCurrentState() == State::IDLE);
     }

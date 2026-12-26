@@ -149,6 +149,8 @@ TEST_CASE("capture start failure recovers once through reinitialize") {
     h.Speak();
     engine->PostEvent(EngineEventType::PttRelease);
     engine->ProcessOne(0);
+    // Issue #25 interplay: drain the release tail before asserting.
+    FinishReleaseHangover(h, *engine);
 
     REQUIRE(h.injector.injected.size() == 1);
     CHECK(h.injector.injected[0] == "hello world");
@@ -334,6 +336,13 @@ TEST_CASE("one thousand dictations with random failures always return to idle") 
             engine.PostEvent(EngineEventType::PttRelease);
             engine.ProcessOne(0);
         }
+
+        // Issue #25: a release that caught speech now ends the session only
+        // after the release_hangover_ms tail window; push the fake clock past
+        // the deadline and run one more engine turn so the iteration returns
+        // to IDLE here (no-op for the already-discarded ARMED/cancel paths).
+        clock.Advance(settings.release_hangover_ms + 1);
+        engine.ProcessOne(0);
 
         if (fsm.GetCurrentState() != State::IDLE) {
             FAIL("fsm stuck in state ", static_cast<int>(fsm.GetCurrentState()), " at iteration ",

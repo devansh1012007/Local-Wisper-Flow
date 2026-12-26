@@ -47,6 +47,18 @@ const std::vector<SettingsStore::SchemaEntry>& BuildSchema() {
         {"min_hold_ms", SettingsStore::Type::Int, 250, "", 50, 5000, false},
         {"max_recording_ms", SettingsStore::Type::Int, 30000, "", 1000, 120000, false},
         {"hands_free_silence_ms", SettingsStore::Type::Int, 1500, "", 0, 10000, false},
+        // Issue #25: milliseconds the mic stays hot after a push-to-talk
+        // release before the engine stops the capture and transcribes, so
+        // in-flight frames and the utterance tail land in the recording
+        // instead of clipping the last syllable (0 = immediate stop, the
+        // pre-fix behavior). A second press inside the tail window is consumed
+        // by the ongoing session (HandlePress only starts from IDLE) - no
+        // double-start. hot_apply false: the Linux daemon builds
+        // EngineSettings at startup only and the SIGHUP reload does not push
+        // engine settings into the running engine - same restart-only class
+        // as min_hold_ms. The Windows GUI applies it live through its own
+        // ApplySettings -> SetSettings rebuild.
+        {"release_hangover_ms", SettingsStore::Type::Int, 200, "", 0, 500, false},
         {"avoid_altgr_conflict", SettingsStore::Type::Bool, 1, "", 0, 0, false},
         {"whisper_model_path", SettingsStore::Type::String, 0, "ggml-base.en.bin", 0, 0, false},
         {"whisper_language", SettingsStore::Type::String, 0, "auto", 0, 0, false},

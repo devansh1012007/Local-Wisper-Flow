@@ -175,6 +175,161 @@ TEST_CASE("short tap with quiet audio is still discarded as a short tap") {
     CHECK(!HasStatus(h.sink.statuses, "transcribing audio anyway"));
 }
 
+
+// ---------------------------------------------------------------------------
+// Issue #25: the release-tail hangover
+// ---------------------------------------------------------------------------
+
+TEST_CASE("release hangover default matches the schema row") {
+    // EngineTypes must stay in lockstep with the SettingsStore row
+    // (release_hangover_ms, Int, default 200, range 0-500) - the pinned
+    // schema shape lives in tests/test_settings.cpp.
+    EngineSettings settings;
+    CHECK(settings.release_hangover_ms == 200);
+}
+
+TEST_CASE("release keeps capturing through the hangover window and transcribes the tail") {
+    Harness h;
+    h.settings.release_hangover_ms = 200;
+    auto engine = MakeEngine(h);
+
+    engine->PostEvent(EngineEventType::PttPress);
+    engine->ProcessOne(0);
+    h.Speak();
+    REQUIRE(h.fsm.GetCurrentState() == State::CAPTURING);
+
+    engine->PostEvent(EngineEventType::PttRelease);
+    engine->ProcessOne(0);
+
+    // The mic stays hot: the release armed a tail window instead of stopping.
+    CHECK(h.capture.capturing.load() == true);
+    CHECK(h.capture.stop_count.load() == 0);
+    CHECK(h.stt.transcribe_count == 0);
+
+    // Frames delivered inside the window land in the recording.
+    h.Speak(2);  // +160 ms, still before the 200 ms deadline
+    CHECK(h.capture.capturing.load() == true);
+
+    // Past the deadline the session ends - and the tail was transcribed.
+    h.clock.Advance(100);
+    engine->ProcessOne(0);
+    CHECK(h.capture.capturing.load() == false);
+    CHECK(h.capture.stop_count.load() == 1);
+    REQUIRE(h.injector.injected.size() == 1);
+    CHECK(h.stt.transcribe_count == 1);
+    // Speech + tail: all 6 chunks reached the provider.
+    CHECK(h.stt.last_pcm_samples.load() == 6 * kChunkSamples);
+    CHECK(h.fsm.GetCurrentState() == State::IDLE);
+}
+
+TEST_CASE("release with a zero hangover stops the capture immediately") {
+    Harness h;
+    h.settings.release_hangover_ms = 0;
+    auto engine = MakeEngine(h);
+
+    engine->PostEvent(EngineEventType::PttPress);
+    engine->ProcessOne(0);
+    h.Speak();
+    engine->PostEvent(EngineEventType::PttRelease);
+    engine->ProcessOne(0);
+
+    // Back-compat: hangover disabled - the release itself stops + transcribes.
+    CHECK(h.capture.capturing.load() == false);
+    CHECK(h.capture.stop_count.load() == 1);
+    REQUIRE(h.injector.injected.size() == 1);
+    CHECK(h.stt.transcribe_count == 1);
+    CHECK(h.fsm.GetCurrentState() == State::IDLE);
+}
+
+TEST_CASE("cancel during the hangover discards immediately without waiting") {
+    Harness h;
+    h.settings.release_hangover_ms = 200;
+    auto engine = MakeEngine(h);
+
+    engine->PostEvent(EngineEventType::PttPress);
+    engine->ProcessOne(0);
+    h.Speak();
+    engine->PostEvent(EngineEventType::PttRelease);
+    engine->ProcessOne(0);
+    REQUIRE(h.capture.capturing.load() == true);  // inside the tail window
+
+    engine->PostEvent(EngineEventType::Cancel);
+    engine->ProcessOne(0);
+
+    CHECK(h.capture.capturing.load() == false);  // the existing cancel path
+    CHECK(h.stt.transcribe_count == 0);         // nothing transcribed
+    CHECK(h.injector.injected.empty());
+    CHECK(h.fsm.GetCurrentState() == State::IDLE);
+    CHECK(HasStatus(h.sink.statuses, "cancelled"));
+
+    // The stale deadline must not resurrect the discarded session.
+    h.clock.Advance(300);
+    engine->ProcessOne(0);
+    CHECK(h.stt.transcribe_count == 0);
+    CHECK(h.fsm.GetCurrentState() == State::IDLE);
+}
+
+TEST_CASE("release on a lost mic skips the hangover and stops immediately") {
+    Harness h;
+    h.settings.release_hangover_ms = 200;
+    auto engine = MakeEngine(h);
+
+    engine->PostEvent(EngineEventType::PttPress);
+    engine->ProcessOne(0);
+    h.Speak();
+    // The mic dies (unplug mid-utterance) before the key is released.
+    h.capture.device_lost.store(true);
+
+    engine->PostEvent(EngineEventType::PttRelease);
+    engine->ProcessOne(0);
+
+    // A dead mic has no tail worth keeping: the release stops + transcribes
+    // at once (the pre-fix immediate shape) instead of arming a window that
+    // no device can fill.
+    CHECK(h.capture.capturing.load() == false);
+    CHECK(h.capture.stop_count.load() == 1);
+    REQUIRE(h.injector.injected.size() == 1);
+    CHECK(h.stt.transcribe_count == 1);
+    CHECK(h.fsm.GetCurrentState() == State::IDLE);
+}
+
+TEST_CASE("mic lost during the armed hangover keeps the partial and skips the tail") {
+    // Issue #25 armed the release tail; #26 (merged) makes the mic-lost path
+    // KEEP the already-recorded audio and transcribe the partial through the
+    // normal stop-and-transcribe path. Inside the hangover the loss ends the
+    // session at once (no device left to wait out the window), the partial
+    // is delivered, the MicLost error is emitted, and the retired deadline
+    // cannot resurrect the finished session.
+    Harness h;
+    h.settings.release_hangover_ms = 200;
+    auto engine = MakeEngine(h);
+
+    engine->PostEvent(EngineEventType::PttPress);
+    engine->ProcessOne(0);
+    h.Speak();
+    engine->PostEvent(EngineEventType::PttRelease);
+    engine->ProcessOne(0);
+    REQUIRE(h.capture.capturing.load() == true);  // inside the tail window
+
+    h.capture.device_lost.store(true);
+    engine->ProcessOne(0);
+
+    CHECK(h.capture.capturing.load() == false);  // ended at once, no tail wait
+    CHECK(h.stt.transcribe_count == 1);          // the partial was kept (#26)
+    REQUIRE(h.injector.injected.size() == 1);
+    CHECK(h.injector.injected[0] == "hello world");
+    CHECK(h.fsm.GetCurrentState() == State::IDLE);
+    REQUIRE(h.sink.errors.size() == 1);
+    CHECK(h.sink.errors[0] == ErrorCode::MicLost);
+
+    // The stale deadline must not resurrect the finished session.
+    h.clock.Advance(300);
+    engine->ProcessOne(0);
+    CHECK(h.stt.transcribe_count == 1);
+    CHECK(h.fsm.GetCurrentState() == State::IDLE);
+}
+
+
 TEST_CASE("null-vad amplitude floor stays pinned at the historical value") {
     // #32: the floor is shared by VadGate's null-VAD heuristic and the
     // engine's release fallback; a deliberate change (calibration work) must
@@ -343,6 +498,8 @@ TEST_CASE("mic start failure during hands-free clears the flag and frees the nex
 
     engine->PostEvent(EngineEventType::PttRelease);
     engine->ProcessOne(0);
+    // Issue #25 interplay: drain the release tail before asserting.
+    FinishReleaseHangover(h, *engine);
     REQUIRE(h.injector.injected.size() == 1);
     CHECK(h.injector.injected[0] == "hello world");
     CHECK(h.fsm.GetCurrentState() == State::IDLE);
@@ -397,6 +554,7 @@ TEST_CASE("cancel during transcribing prevents injection even if stt returns lat
     h.Speak();
     engine->PostEvent(EngineEventType::PttRelease);
     engine->ProcessOne(0);
+    FinishReleaseHangover(h, *engine);
 
     CHECK(h.injector.injected.empty());
     CHECK(h.stt.transcribe_count == 1);
@@ -418,6 +576,9 @@ TEST_CASE("two hundred consecutive dictations leave thread count and buffers fla
         h.Speak(4);
         engine->PostEvent(EngineEventType::PttRelease);
         engine->ProcessOne(0);
+        // Issue #25: end the session through the tail window like production
+        // (the worker's Tick fires it once the clock passes the deadline).
+        FinishReleaseHangover(h, *engine);
         REQUIRE(h.injector.injected.size() == static_cast<std::size_t>(i + 1));
         CHECK(h.capture.start_count == i + 1);
     }
@@ -497,6 +658,7 @@ TEST_CASE("cancel fires the fsm cancel trigger from capturing and transcribing")
         h.Speak();
         engine->PostEvent(EngineEventType::PttRelease);
         engine->ProcessOne(0);
+        FinishReleaseHangover(h, *engine);
         CHECK(h.fsm.GetCurrentState() == State::IDLE);
         CHECK(HasStatus(h.sink.statuses, "cancelled"));
     }
@@ -743,13 +905,14 @@ TEST_CASE("a pause landing before the release discards the transcription") {
     engine->PostEvent(EngineEventType::PttRelease);  // queued, not yet processed
     engine->SetDictationEnabled(false);              // pause wins the race
 
-    engine->ProcessOne(0);  // release runs, but the result is discarded
+    engine->ProcessOne(0);  // release runs: with #25 it arms the release tail
+    engine->ProcessOne(0);  // the pause-cancel discards the session in flight
     CHECK(h.fsm.GetCurrentState() == State::IDLE);
     CHECK(h.stt.transcribe_count == 0);
     CHECK(h.injector.injected.empty());
     CHECK(HasStatus(h.sink.statuses, "cancelled"));
 
-    engine->ProcessOne(0);  // the pause-cancel itself (a no-op on idle now)
+    engine->ProcessOne(0);  // any remaining pause-cancel (a no-op on idle now)
     CHECK(h.fsm.GetCurrentState() == State::IDLE);
     CHECK(h.injector.injected.empty());
 }
@@ -847,6 +1010,8 @@ TEST_CASE("start tone window is trimmed from the head of the audio handed to stt
     }
     engine->PostEvent(EngineEventType::PttRelease);
     engine->ProcessOne(0);
+    // Issue #25 interplay: the stop tone + STT call land after the tail.
+    FinishReleaseHangover(h, *engine);
 
     // The tone actually played (start + stop) - only then is the window masked.
     REQUIRE(tones.specs.size() == 2);
@@ -916,6 +1081,8 @@ TEST_CASE("tone window trim is clamped when the recording is shorter than the to
     h.capture.Append(std::vector<float>(kChunkSamples, 0.3f));  // 512 < 960
     engine.PostEvent(EngineEventType::PttRelease);
     engine.ProcessOne(0);
+    // Issue #25 interplay: the stop tone + STT call land after the tail.
+    FinishReleaseHangover(h, engine);
 
     REQUIRE(tones.specs.size() == 2);
     REQUIRE(h.stt.received_pcm.size() == 1);
@@ -942,6 +1109,8 @@ TEST_CASE("too-short discard is unchanged with the tone enabled") {
     h.capture.Append(std::vector<float>(kChunkSamples, 0.3f));  // 512 < 1600
     engine.PostEvent(EngineEventType::PttRelease);
     engine.ProcessOne(0);
+    // Issue #25 interplay: the too-short discard fires after the tail.
+    FinishReleaseHangover(h, engine);
 
     CHECK(HasStatus(h.sink.statuses, "tap ignored: recording too short"));
     CHECK(h.stt.transcribe_count == 0);
@@ -972,6 +1141,8 @@ TEST_CASE("tone window is excluded from vad onset detection") {
     CHECK(h.fsm.GetCurrentState() == State::CAPTURING);
     engine->PostEvent(EngineEventType::PttRelease);
     engine->ProcessOne(0);
+    // Issue #25 interplay: the session completes after the release tail.
+    FinishReleaseHangover(h, *engine);
     CHECK(h.fsm.GetCurrentState() == State::IDLE);
 
     // Contrast: with sound disabled nothing is masked and the same first

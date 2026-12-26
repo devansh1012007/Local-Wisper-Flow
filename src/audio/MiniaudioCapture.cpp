@@ -182,12 +182,25 @@ void MiniaudioCapture::Stop() {
     if (!device_initialized_) {
         throw std::runtime_error("MiniaudioCapture: device not initialized");
     }
-    capturing_.store(false);
-    level_.store(0.0f, std::memory_order_relaxed);
+    // Issue #25: stop the device BEFORE clearing capturing_. ma_device_stop
+    // drains the stop: frames the backend delivers while the call is in
+    // progress still reach AppendFrames with capturing_ == true and are
+    // appended to the recording (and scored through the chunk sink), so the
+    // utterance's in-flight tail is kept; once the call returns no further
+    // Data callback can run, so flipping the flag afterwards discards
+    // nothing. The old order (flag first) threw those frames away.
+    //
+    // StopCallback may transiently observe capturing_ == true while the stop
+    // drains and mark device_lost_; the reset below (ordered after the
+    // barrier) clears it before Stop() returns. DeviceLost() is only read
+    // from the engine thread, which is blocked inside this call until then,
+    // so no reader can observe the transient flag.
     const ma_result result = ma_device_stop(&device_);
+    capturing_.store(false);
     if (result != MA_SUCCESS) {
         throw std::runtime_error("MiniaudioCapture: device stop failed: " + DescribeResult(result));
     }
+    level_.store(0.0f, std::memory_order_relaxed);
     device_lost_.store(false, std::memory_order_relaxed);
 }
 

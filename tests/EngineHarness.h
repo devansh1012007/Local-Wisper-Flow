@@ -9,8 +9,10 @@
 #include "core/HotkeyTracker.h"
 #include "core/TextPipeline.h"
 
+#include <chrono>
 #include <memory>
 #include <string>
+#include <thread>
 #include <vector>
 
 namespace lwf_test {
@@ -73,12 +75,44 @@ inline std::unique_ptr<DictationEngine> MakeEngine(Harness& h) {
                                                   h.injector, h.fsm, h.clock, h.sink, h.settings);
 }
 
+// Issue #25: ends a session whose PttRelease armed the tail window, for
+// tests that post the release manually instead of via PressAndSpeak. Safe
+// to call on an already-ended session (a Tick at IDLE is a no-op).
+inline void FinishReleaseHangover(Harness& h, DictationEngine& engine) {
+    h.clock.Advance(h.settings.release_hangover_ms + 1);
+    engine.ProcessOne(0);
+}
+
+// Issue #25: started-worker variant. With a live worker thread only the
+// worker's own Tick() ends the session once the deadline passes, and the
+// FakeClock never advances on its own - so keep nudging the (atomic) fake
+// clock past the deadline until the FSM settles in IDLE. Order-agnostic:
+// it keeps advancing whether or not the worker has handled the release yet.
+inline bool AdvanceClockUntilIdle(FakeClock& clock, DictationFSM& fsm,
+                                  int budget_ms = 2000) {
+    const auto deadline =
+        std::chrono::steady_clock::now() + std::chrono::milliseconds(budget_ms);
+    while (std::chrono::steady_clock::now() < deadline) {
+        if (fsm.GetCurrentState() == State::IDLE) {
+            return true;
+        }
+        clock.Advance(50);
+        std::this_thread::sleep_for(std::chrono::milliseconds(1));
+    }
+    return fsm.GetCurrentState() == State::IDLE;
+}
+
 inline void PressAndSpeak(Harness& h, DictationEngine& engine) {
     engine.PostEvent(EngineEventType::PttPress);
     engine.ProcessOne(0);
     h.Speak();
     engine.PostEvent(EngineEventType::PttRelease);
     engine.ProcessOne(0);
+    // Issue #25: the release above arms the tail window (the default
+    // release_hangover_ms is 200); the fake clock never advances on its own,
+    // so push it past the deadline and run one more engine turn to end the
+    // session - the exact production shape (the worker's Tick fires it).
+    FinishReleaseHangover(h, engine);
 }
 
 inline bool HasStatus(const std::vector<std::string>& statuses, const std::string& needle) {

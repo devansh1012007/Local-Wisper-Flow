@@ -20,6 +20,11 @@
 //     thread only: the engine worker or the StreamingDictator thread - read
 //     them after a synchronous ProcessOne() return or once the engine and
 //     its streamer are joined/destroyed, same as RecordingSink::statuses)
+//   FakeAudioCapture::device_lost (atomic; DeviceLost() reads it)
+//   FakeAudioCapture::SetChunkSink (mutex-guarded sink_)
+//   ScriptedVad::SetSpeech        (atomic speech_)
+//   FakeStt::transcribe_count / fail_transcribe / last_pcm_samples (atomics)
+//   FakeStt::prompts              (pushed on the caller's thread only)
 //   ScriptedHttpTransport::Requests / Release / WaitForEntered / entered
 //     (mutex- or atomic-guarded; the script and steps are set-before-use)
 //
@@ -168,6 +173,15 @@ public:
     std::atomic<bool> reinit_result{false};
     // Make the next Start() throw (atomic: the engine worker calls Start()).
     std::atomic<bool> fail_start{false};
+    // Issue #25: the release-hangover arm and Tick()'s mic-lost poll both
+    // read DeviceLost(); the fake starts healthy and a test flips this to
+    // pin the dead-mic corners (release on a lost mic, mic lost inside an
+    // armed tail window).
+    std::atomic<bool> device_lost{false};
+
+    bool DeviceLost() const override {
+        return device_lost.load(std::memory_order_relaxed);
+    }
 
 private:
     mutable std::mutex mutex_;
@@ -199,10 +213,15 @@ public:
     std::string transcript = "  hello   world  ";  // set-before-start only (see contract above)
     std::atomic<bool> fail_transcribe{false};
     std::atomic<int> transcribe_count{0};
+    // Issue #25: sample count of the last Transcribe call, so a test can pin
+    // exactly how much audio the engine handed to the provider (tail frames
+    // delivered during the release hangover must be included).
+    std::atomic<std::size_t> last_pcm_samples{0};
 
     std::string Transcribe(const std::vector<float>& pcm) override {
         received_pcm.push_back(pcm);
         transcribe_count.fetch_add(1, std::memory_order_relaxed);
+        last_pcm_samples.store(pcm.size(), std::memory_order_relaxed);
         if (fail_transcribe.load(std::memory_order_relaxed)) {
             throw std::runtime_error("stt exploded");
         }

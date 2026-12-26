@@ -176,6 +176,9 @@ std::vector<std::vector<float>> RunSession(IVadProvider* vad, const std::vector<
     Feed(h, *engine, audio, chunk_sizes);
     engine->PostEvent(EngineEventType::PttRelease);
     engine->ProcessOne(0);
+    // Issue #25 interplay: the release arms the hangover tail; drain it so
+    // the session (and its STT call) completes before the caller asserts.
+    FinishReleaseHangover(h, *engine);
     return stt.Transcribed();
 }
 
@@ -337,6 +340,8 @@ TEST_CASE("streaming segment commit uses the same window-unit speech ratio") {
     Feed(h, *engine, audio, {160});
     engine->PostEvent(EngineEventType::PttRelease);
     engine->ProcessOne(0);
+    // Issue #25 interplay: the tail commits after the release window.
+    FinishReleaseHangover(h, *engine);
 
     CHECK(engine->StreamedSegments() == 1);
     const auto transcribed = stt.Transcribed();

@@ -190,6 +190,23 @@ private:
 
     std::int64_t press_ms_ = 0;
     std::int64_t capture_start_ms_ = 0;
+    // Issue #25: wall-clock deadline of the armed release hangover (0 = no
+    // window armed). Set by HandleRelease() while CAPTURING, retired by the
+    // first session end (Tick() deadline pass, StopAndTranscribe, Cancel,
+    // discard, mic loss) and reset by BeginCapture(). Worker-thread only,
+    // like press_ms_/capture_start_ms_ - the audio thread never touches it.
+    // hangover_release_ms_ is the wall clock of the key release itself: the
+    // min_hold_ms gate must measure the user's hold, not hold + tail window.
+    std::int64_t hangover_deadline_ms_ = 0;
+    std::int64_t hangover_release_ms_ = 0;
+    // Issue #25: recorded-sample count at the instant the release armed the
+    // tail window (-1 = no window armed this session). StopAndTranscribe()
+    // clamps the min_hold_ms gate's recorded contribution to this snapshot
+    // so frames delivered inside the hangover window cannot satisfy the gate
+    // a hold alone could not (W01-3). Worker-thread only, like the two fields
+    // above - it snapshots the audio-thread counter total_samples_ at the
+    // release; BeginCapture() and the session end reset it.
+    std::int64_t hangover_release_samples_ = -1;
 
     // R21-1: serializes the streaming-commit check-then-act (worker + any
     // concurrent Tick thread) with the audio thread's speech/silence marker
