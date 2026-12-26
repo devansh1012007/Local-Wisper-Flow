@@ -2,7 +2,7 @@ name: ci
 
 # Linux port CI (plan 2026-11-21, change C10). The Windows full job lives in
 # this file in the operator's repository; when merging this branch, keep the
-# existing windows jobs and add the linux-ubuntu-24 job below to the same
+# existing windows jobs and add the linux-ubuntu-24 and linux-ubuntu-26 jobs below to the same
 # workflow (do not replace them).
 #
 # Supply-chain rule: every `uses:` is pinned to a commit SHA - a moved tag
@@ -27,6 +27,147 @@ jobs:
   linux-ubuntu-24:
     name: ubuntu-24.04 (core + linux port)
     runs-on: ubuntu-24.04
+    # W10-5: observed 31-42 min per leg; ~2x headroom instead of the
+    # 360-min GitHub default a hung fetch/build would burn.
+    timeout-minutes: 90
+    steps:
+      - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
+
+      - name: Install platform dependencies
+        run: |
+          sudo apt-get update -qq
+          # W10-2: libcurl4-openssl-dev matches scripts/install_ubuntu_deps.sh
+          # and the .deb's own Depends (CMakeLists CPACK_DEBIAN_PACKAGE_DEPENDS);
+          # without it CURL_FOUND is false and the model-downloader surface the
+          # release actually ships would never be compiled or gated here.
+          sudo apt-get install -y --no-install-recommends \
+            libx11-dev libxtst-dev libxi-dev libncurses-dev libnotify-bin libcurl4-openssl-dev
+
+      - name: Configure (core build, platform layer on)
+        run: cmake -S . -B build -DCMAKE_BUILD_TYPE=Release
+
+      # P1-14: shell: bash runs with -eo pipefail, so a failed build can no
+      # longer hide behind tee's exit status.
+      - name: Build
+        shell: bash
+        run: cmake --build build -j4 2>&1 | tee build.log
+
+      - name: Check for warnings (G1)
+        run: |
+          # P1-14: fail on a missing/empty log instead of passing vacuously.
+          test -s build.log
+          if grep -iE "warning:" build.log | grep -v "_deps" | grep -vi "deprecat"; then
+            echo "::error::new warnings in the build"
+            exit 1
+          fi
+
+      - name: Test (G2)
+        run: ctest --test-dir build --output-on-failure
+
+      - name: Hygiene gate (G4)
+        run: sh scripts/check_hygiene.sh
+
+      - name: Privacy gate (no-network)
+        run: sh scripts/check_no_network.sh
+
+      - name: Smoke (L0 banner contract)
+        run: |
+          out=$(./build/local-wisper-flow --smoke)
+          echo "$out"
+          case "$out" in
+            *"Local WisperFlow core build:"*) echo "smoke: OK" ;;
+            *) echo "::error::smoke banner missing"; exit 1 ;;
+          esac
+
+      # P1-14: poll with a deadline instead of fixed sleeps. P0-1: the daemon
+      # reports honest state - a light build logs "daemon degraded" (FR-12),
+      # so the gate accepts either state line and fails on neither.
+      # R25-5 (review 2026-12-21): same widened window as the TSan leg below
+      # (ef72c68) for the same flake - a loaded cold runner missed the old
+      # 20s window (run 50651274956, 2026-12-20). 300 x 0.2s polls = 60s.
+      - name: Daemon headless smoke (start, SIGHUP, SIGTERM)
+        env:
+          LWF_HOME: /tmp/lwf-ci-home
+        run: |
+          set -u
+          ./build/local-wisper-flow --daemon &
+          pid=$!
+          state=0
+          for _ in $(seq 1 300); do
+            if grep -qE "daemon (ready|degraded)" "$LWF_HOME/logs/lwf.log" 2>/dev/null; then state=1; break; fi
+            if ! kill -0 $pid 2>/dev/null; then echo "::error::daemon exited early"; exit 1; fi
+            sleep 0.2
+          done
+          if [ "$state" -ne 1 ]; then echo "::error::no daemon state line within 60s"; exit 1; fi
+          kill -HUP $pid
+          reloaded=0
+          for _ in $(seq 1 300); do
+            if grep -q "config reloaded" "$LWF_HOME/logs/lwf.log" 2>/dev/null; then reloaded=1; break; fi
+            if ! kill -0 $pid 2>/dev/null; then echo "::error::daemon exited during reload"; exit 1; fi
+            sleep 0.2
+          done
+          if [ "$reloaded" -ne 1 ]; then echo "::error::no config reloaded line within 60s"; exit 1; fi
+          kill -TERM $pid
+          wait $pid
+          echo "daemon headless smoke: OK"
+
+      - name: Configure full build (whisper/llama/miniaudio/grpc fetch)
+        run: cmake -S . -B build-full -DCMAKE_BUILD_TYPE=Release -DLWF_BUILD_FULL=ON
+
+      # UP-B4: the full build is two-phase by design (see the
+      # "llama.cpp builds during this build" note in CMakeLists.txt): phase 1
+      # builds llama_ext via ExternalProject and its app link fails on the
+      # ggml version closure; phase 2 re-configures so whisper uses llama's
+      # ggml (LLAMA_READY) and the app links. The Windows release pipeline
+      # has always done this; the Linux full leg never reached it before
+      # UP-B1/UP-B3 fixed the gates ahead of it.
+      - name: Build full phase 1 (llama_ext bootstrap)
+        shell: bash
+        run: |
+          set +e
+          cmake --build build-full -j4 2>&1 | tee build-full-phase1.log | tail -5
+          phase1=${PIPESTATUS[0]}
+          set -e
+          if [ "$phase1" -ne 0 ]; then
+            echo "phase 1 exit $phase1 - must be the expected llama-closure link failure"
+            grep -qE "undefined reference to .?ggml_" build-full-phase1.log \
+              || { echo "::error::phase-1 failure is NOT the expected ggml/llama closure failure - inspect build-full-phase1.log"; exit 1; }
+            echo "expected closure failure confirmed; re-configuring for phase 2"
+          fi
+
+      - name: Build full phase 2 (closure re-configure + build)
+        shell: bash
+        run: |
+          cmake -S . -B build-full -DCMAKE_BUILD_TYPE=Release -DLWF_BUILD_FULL=ON
+          cmake --build build-full -j4 2>&1 | tee build-full.log
+
+      # W10-7: G1 now covers the FULL build's log too (the gate used to
+      # inspect only the light build's build.log, leaving the full-only
+      # TUs - LocalWhisperProvider, GrpcInferenceProvider,
+      # LocalLlamaProvider, src/audio/* - compiled with -Wall -Wextra
+      # completely ungated). The light gate's "_deps" and "deprecat"
+      # carve-outs carry over; the full log adds two vendor-pattern
+      # exclusions the light log never has: build-full/generated
+      # (protoc-generated .pb.cc) and llama-install (llama's installed
+      # vendor headers). Phase 1 stays ungated - it is the llama_ext
+      # vendor bootstrap with its own expected link failure.
+      - name: Check for warnings (G1, full build)
+        run: |
+          # P1-14: fail on a missing/empty log instead of passing vacuously.
+          test -s build-full.log
+          if grep -iE "warning:" build-full.log | grep -v "_deps" | grep -vi "deprecat" | grep -v "build-full/generated" | grep -v "llama-install"; then
+            echo "::error::new warnings in the full build"
+            exit 1
+          fi
+
+      - name: Test full
+        run: ctest --test-dir build-full --output-on-failure
+
+  # ubuntu-26.04 leg: mirror of linux-ubuntu-24 (same steps) for the
+  # Ubuntu 26 build check (GitHub issue #108).
+  linux-ubuntu-26:
+    name: ubuntu-26.04 (core + linux port)
+    runs-on: ubuntu-26.04
     # W10-5: observed 31-42 min per leg; ~2x headroom instead of the
     # 360-min GitHub default a hung fetch/build would burn.
     timeout-minutes: 90
