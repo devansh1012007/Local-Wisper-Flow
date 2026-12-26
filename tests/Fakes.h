@@ -84,6 +84,7 @@ public:
         if (start_failures.load(std::memory_order_relaxed) > 0) {
             start_failures.fetch_sub(1, std::memory_order_relaxed);
             throw std::runtime_error("capture device start failed");
+        }
         // Mic-unavailable staging (#44): a device that cannot open throws from
         // Start(), routing the engine into its MicUnavailable failure path.
         // The counter counts attempts, failed or not, so tests can also pin
