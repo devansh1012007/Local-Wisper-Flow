@@ -133,9 +133,6 @@ private:
     // the StartTone spec; non-zero only when the tone actually plays at
     // BeginCapture (sound enabled and a tone feedback attached).
     std::int64_t ToneWindowSamples(const EngineSettings& settings) const;
-    // IB-33 (#33): drop the session tone window from the head of a pcm slice
-    // handed toward STT, clamped to the slice length.
-    std::vector<float> TrimToneWindowHead(const std::vector<float>& pcm) const;
     // Issue #51: glue around the pure SttTrimRange (EngineTypes.h) - the raw
     // range of the STT-bound content for the candidate slice [begin, end):
     // the #33 tone-window head drop folded with the #51 speech-span trim

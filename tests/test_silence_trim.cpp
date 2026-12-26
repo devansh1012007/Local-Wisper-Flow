@@ -250,7 +250,7 @@ TEST_CASE("zero pad keeps exactly the speech span; negative pad is clamped to ze
 
 TEST_CASE("tone drop longer than the slice clamps to an empty slice") {
     // A session that ends inside the beep's window: the clamp consumes the
-    // slice (mirrors TrimToneWindowHead's contract).
+    // slice (mirrors the tone trim's legacy head clamp in SttTrimRange).
     const SpeechSpan span{};  // no speech scored yet
     const auto kept = SttTrimRange(0, 500, span, 960, 0);
     CHECK(kept.first == 500);

@@ -667,19 +667,6 @@ std::int64_t DictationEngine::ToneWindowSamples(const EngineSettings& settings) 
     return duration_ms * rate / 1000;
 }
 
-std::vector<float> DictationEngine::TrimToneWindowHead(const std::vector<float>& pcm) const {
-    // IB-33 (#33): clamp to the slice length - a session that ends inside
-    // the tone window simply hands STT whatever follows the window, down to
-    // an empty buffer; the too-short discard paths above run on the raw
-    // recording and stay unchanged.
-    const std::int64_t window = tone_window_samples_.load(std::memory_order_relaxed);
-    if (window <= 0) {
-        return pcm;
-    }
-    const std::int64_t trim = std::min<std::int64_t>(window, static_cast<std::int64_t>(pcm.size()));
-    return std::vector<float>(pcm.begin() + static_cast<std::ptrdiff_t>(trim), pcm.end());
-}
-
 SpeechSpan DictationEngine::SpeechSpanSnapshot() const {
     // Issue #51: plain atomic loads; the pair is consistent wherever the
     // audio thread is known quiet (after capture_.Stop()) or under
@@ -956,7 +943,7 @@ void DictationEngine::BeginCapture(std::int64_t now_ms) {
     // (first-word latency matters; pre-roll is issue #47): record the
     // tone window here - non-zero only when the tone actually plays -
     // and drop it from VAD scoring (OnAudioChunk) and from the head of
-    // every STT-bound slice (TrimToneWindowHead). Arming BEFORE
+    // every STT-bound slice (SttBoundRange). Arming BEFORE
     // capture_.Start() is what closes the race: a chunk delivered in
     // the sub-millisecond gap between Start() and a post-Start() store
     // would otherwise be scored unmasked.
