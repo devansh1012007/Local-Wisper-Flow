@@ -56,7 +56,7 @@ struct Harness {
 
     // #32: quiet audio - the VAD never scores it as speech, but the samples
     // carry energy above the shared null-VAD amplitude floor (the same bar
-    // VadGate's fallback heuristic and the engine's release fallback use).
+    // the engine's release fallback uses).
     // Mirrors Speak()'s cadence (4 x 80 ms = 320 ms) so a full Quiet() spans
     // both the default minimum hold and min_tap_samples; pass a smaller
     // amplitude to drop below the floor.

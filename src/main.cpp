@@ -11,7 +11,6 @@
 #include "core/DictationCleanup.h"
 #include "core/DictationFSM.h"
 #include "core/EngineTypes.h"
-#include "core/EventQueue.h"
 #include "core/HistoryStore.h"
 #include "core/HotkeyBinding.h"
 #include "core/HotkeyTracker.h"
@@ -144,23 +143,6 @@ private:
     HistoryStore& history_;
 };
 
-class LastTranscriptBox {
-public:
-    void Set(std::string value) {
-        std::lock_guard<std::mutex> lock(mutex_);
-        value_ = std::move(value);
-    }
-
-    std::string Get() {
-        std::lock_guard<std::mutex> lock(mutex_);
-        return value_;
-    }
-
-private:
-    std::mutex mutex_;
-    std::string value_;
-};
-
 class PassthroughLlm final : public ILlmProvider {
 public:
     std::string Process(const std::string& text, const std::string&) override { return text; }
@@ -184,101 +166,6 @@ public:
     void Stop() override {}
     std::vector<float> GetRecordedAudio() override { return {}; }
 };
-
-
-class RouterLlm final : public ILlmProvider {
-public:
-    explicit RouterLlm(IInferenceProvider& provider) : provider_(provider) {}
-
-    std::string Process(const std::string& text, const std::string& system_prompt) override {
-        return provider_.ProcessText(text, system_prompt);
-    }
-
-private:
-    IInferenceProvider& provider_;
-};
-
-std::string TrimCopy(const std::string& text) {
-    const std::size_t begin = text.find_first_not_of(" \t\r\n");
-    if (begin == std::string::npos) {
-        return {};
-    }
-    const std::size_t end = text.find_last_not_of(" \t\r\n");
-    return text.substr(begin, end - begin + 1);
-}
-
-void RunEngine(MiniaudioCapture& audio, IInferenceProvider& stt, ITextInjector& injector,
-               DictationFSM& fsm, EventQueue<EngineEvent>& queue,
-               LastTranscriptBox& last_transcript, const std::atomic<bool>& quit) {
-    constexpr std::size_t kMinSamples = kSampleRate / 10;
-    while (!quit.load()) {
-        std::optional<EngineEvent> event = queue.PopFor(200);
-        if (!event) {
-            continue;
-        }
-        if (event->type == EngineEventType::PttPress) {
-            if (fsm.GetCurrentState() != State::IDLE) {
-                continue;
-            }
-            if (!fsm.TriggerEvent(Trigger::HOTKEY_PRESS)) {
-                continue;
-            }
-            if (!fsm.TriggerEvent(Trigger::VAD_SPEECH)) {
-                fsm.TriggerEvent(Trigger::HOTKEY_RELEASE);
-                continue;
-            }
-            audio.Start();
-            std::cout << "[mic] Recording... release the hotkey to transcribe" << std::endl;
-        }
-        if (event->type == EngineEventType::PttRelease) {
-            if (fsm.GetCurrentState() != State::CAPTURING) {
-                continue;
-            }
-            audio.Stop();
-            const std::vector<float> pcm = audio.GetRecordedAudio();
-            fsm.TriggerEvent(Trigger::HOTKEY_RELEASE);
-
-            bool failed = false;
-            std::string text;
-            if (pcm.size() < kMinSamples) {
-                std::cout << "[mic] Tap shorter than 100 ms ignored" << std::endl;
-                failed = true;
-            } else {
-                std::cout << "[stt] Transcribing..." << std::endl;
-                try {
-                    text = TrimCopy(stt.Transcribe(pcm));
-                } catch (const std::exception& e) {
-                    std::cerr << "[stt] Error: " << e.what() << '\n';
-                    failed = true;
-                }
-            }
-
-            if (failed) {
-                fsm.TriggerEvent(Trigger::SST_FAILED);
-                continue;
-            }
-            if (text.empty()) {
-                std::cout << "[stt] Nothing heard" << std::endl;
-                fsm.TriggerEvent(Trigger::SST_FAILED);
-                continue;
-            }
-
-            fsm.TriggerEvent(Trigger::SST_COMPLETE);
-            const std::string processed = TrimCopy(stt.ProcessText(text, ""));
-            fsm.TriggerEvent(Trigger::SST_COMPLETE);
-
-            try {
-                injector.InjectText(processed);
-            } catch (const std::exception& e) {
-                std::cerr << "[inject] Error: " << e.what() << '\n';
-                fsm.TriggerEvent(Trigger::SST_FAILED);
-                continue;
-            }
-            last_transcript.Set(processed);
-            fsm.TriggerEvent(Trigger::SST_COMPLETE);
-        }
-    }
-}
 
 }  // namespace
 

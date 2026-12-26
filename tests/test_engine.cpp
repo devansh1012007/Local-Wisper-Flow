@@ -6,7 +6,6 @@
 #include "core/DictationEngine.h"
 #include "core/IToneFeedback.h"
 #include "core/ToneGenerator.h"
-#include "core/VadGate.h"
 
 #include <doctest/doctest.h>
 #include <fstream>
@@ -349,9 +348,10 @@ TEST_CASE("mic lost during the armed hangover keeps the partial and skips the ta
 
 
 TEST_CASE("null-vad amplitude floor stays pinned at the historical value") {
-    // #32: the floor is shared by VadGate's null-VAD heuristic and the
-    // engine's release fallback; a deliberate change (calibration work) must
-    // update this pin consciously, not drift it.
+    // #32: the floor is shared by the engine's push-to-talk release
+    // fallback and the null-VAD quiet-speech window scoring; a deliberate
+    // change (calibration work) must update this pin consciously, not drift
+    // it.
     CHECK(kVadAmplitudeFloor == 0.002f);
 }
 
@@ -697,22 +697,6 @@ TEST_CASE("begin capture resets the vad once per session") {
     PressAndSpeak(h, *engine);
     REQUIRE(h.injector.injected.size() == 2);
     CHECK(h.vad.reset_count() == 2);
-}
-
-TEST_CASE("vad gate reset forwards to the provider") {
-    // issue #21 companion: VadGate wraps the provider, so its Reset() must
-    // pass through to IVadProvider::Reset (the gate's own windowing state
-    // clears in the same call), and stay a no-op without a provider - the
-    // light build runs un-gated with vad_ == nullptr.
-    ScriptedVad vad{false};
-    VadGate gate(&vad);
-    CHECK(vad.reset_count() == 0);
-    gate.Reset();
-    CHECK(vad.reset_count() == 1);
-
-    VadGate ungated(nullptr);
-    ungated.Reset();
-    CHECK(vad.reset_count() == 1);
 }
 
 TEST_CASE("paste last re-injects the last cleaned text") {
