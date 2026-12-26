@@ -73,6 +73,13 @@ TEST_CASE("cloud keyterms: an empty dictionary forwards an empty payload either 
 }
 
 TEST_CASE("cloud keyterms: the cap itself is the vendor term cap, no more") {
+    // Value pin, not an include: the three vendor caps this mirror tracks are
+    // GnaniContract.h kKeytermsCap, ElevenLabsContract.h kKeytermsCap, and
+    // MuseContract.h kKeywordsCap, but those contract headers also define
+    // endpoint hosts and paths, and endpoint names are confined to
+    // src/stt/cloud/ (scripts/check_hygiene.sh), so this TU does not include
+    // them and pins the shared value instead - a cap change in any of the
+    // three contracts must deliberately update kCloudKeytermsCap and this pin.
     CHECK(kCloudKeytermsCap == 200);
 }
 

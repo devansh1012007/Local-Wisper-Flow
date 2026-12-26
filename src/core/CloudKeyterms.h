@@ -24,10 +24,13 @@
 constexpr const char* kSttCloudDictionaryOffKey = "stt_cloud_dictionary_off";
 
 // Term bound for the payload handed to providers. It mirrors the per-request
-// term cap the cloud request builders already enforce (200 terms at every
-// vendor), keeping the payload finite before the per-term filters run. The
-// bound is a number only - vendor field and endpoint names stay confined to
-// src/stt/cloud/ (scripts/check_hygiene.sh).
+// term cap the cloud request builders already enforce at every vendor -
+// GnaniContract.h kKeytermsCap, ElevenLabsContract.h kKeytermsCap, and
+// MuseContract.h kKeywordsCap (200 each today) - keeping the payload finite
+// before the per-term filters run, so a future cap change in any of those
+// three contracts is traceable to this mirror. The bound is a number only -
+// vendor field and endpoint names stay confined to src/stt/cloud/
+// (scripts/check_hygiene.sh).
 constexpr std::size_t kCloudKeytermsCap = 200;
 
 // The dictionary words that may ride along on cloud STT requests: the first
