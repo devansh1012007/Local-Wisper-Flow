@@ -154,6 +154,11 @@ set(LWF_CORE_SOURCES
     src/core/ToneGenerator.cpp
     src/core/TransformManager.cpp
     src/core/UiBus.cpp
+    # Issue #29: MicPreview (onboarding mic meter) is portable and depends
+    # only on the IAudioCapture interface (unlike MiniaudioCapture, which is
+    # FULL-build only), so the light build compiles it too - the WIN32
+    # wizard wiring and the lwf_tests fake-driven tests both consume it.
+    src/audio/MicPreview.cpp
 )
 
 add_library(lwf_core STATIC ${LWF_CORE_SOURCES})
@@ -314,6 +319,10 @@ add_executable(lwf_tests
     tests/test_settings.cpp
     tests/test_snippets.cpp
     tests/test_tones.cpp
+    # Issue #29: fake-driven pins for the onboarding mic preview meter
+    # (MicPreview itself lives in lwf_core; the subject is portable, so the
+    # file registers unconditionally).
+    tests/test_micpreview.cpp
     tests/test_transform.cpp
     tests/test_uibus.cpp
     # D-9 (UP-N7): orphan test files wired back into lwf_tests - each
