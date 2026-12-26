@@ -124,6 +124,9 @@ bool MiniaudioCapture::Reinitialize() {
     // from the Start() failure path in BeginCapture, and a Start() throw
     // means the device never came up, so the device is never running here
     // and ma_device_uninit below can never race a live audio callback.
+    // #47: the engine also calls it when a ROLLING device was lost between
+    // sessions (OpenRollingCapture's recovery) - the device is dead, its
+    // callbacks already stopped, so the same no-race premise holds.
     // The chunk sink pointer survives (DataCallback still
     // routes through pUserData = this), and a fresh recording buffer keeps
     // the recovered session starting clean.
@@ -138,6 +141,9 @@ bool MiniaudioCapture::Reinitialize() {
         ma_device_uninit(&device_);
         device_initialized_ = false;
     }
+    // #47: the reinit leaves the device stopped and not recording - the
+    // caller re-opens it through Start() or BeginRolling().
+    session_recording_.store(false, std::memory_order_relaxed);
     {
         std::lock_guard<std::mutex> lock(mutex_);
         recording_.clear();
@@ -170,6 +176,12 @@ void MiniaudioCapture::Start() {
         recording_.clear();
     }
     capturing_.store(true);
+    // #47: Start() is the classic session begin - arm the recording side
+    // along with the device (the engine never calls it on a rolling device:
+    // rolling sessions never Start(), and a classic session closes the
+    // rolling device first, so ma_device_start below never sees a running
+    // device).
+    session_recording_.store(true, std::memory_order_relaxed);
     level_.store(0.0f, std::memory_order_relaxed);
     const ma_result result = ma_device_start(&device_);
     if (result != MA_SUCCESS) {
@@ -197,11 +209,46 @@ void MiniaudioCapture::Stop() {
     // so no reader can observe the transient flag.
     const ma_result result = ma_device_stop(&device_);
     capturing_.store(false);
+    // #47: Stop() closes the session-recording side with the device (the
+    // store sits after the stop call so the frames the drain delivers -
+    // #25's in-flight tail - still append, exactly like capturing_ above).
+    session_recording_.store(false, std::memory_order_relaxed);
     if (result != MA_SUCCESS) {
         throw std::runtime_error("MiniaudioCapture: device stop failed: " + DescribeResult(result));
     }
     level_.store(0.0f, std::memory_order_relaxed);
     device_lost_.store(false, std::memory_order_relaxed);
+}
+
+bool MiniaudioCapture::BeginRolling() {
+    // #47 (pre-roll): the rolling counterpart of Start() - open the device
+    // WITHOUT arming the session recording. Frames keep flowing to the
+    // chunk sink (the engine's pre-roll ring consumes them between
+    // dictations) while recording_ stays untouched: the engine owns the
+    // session audio while rolling, so nothing accumulates and memory stays
+    // bounded by the ring, not by the idle time. On an already-running
+    // device this only closes the recording side - the recording itself is
+    // NOT cleared, so the ended session's audio is still readable for the
+    // GetRecordedAudio() call that follows a session end; the next Start()
+    // resets the head. A device that died while running keeps its
+    // device_lost_ flag - the caller decides whether to Reinitialize().
+    if (!device_initialized_) {
+        throw std::runtime_error("MiniaudioCapture: device not initialized");
+    }
+    if (capturing_.load(std::memory_order_relaxed)) {
+        session_recording_.store(false, std::memory_order_relaxed);
+        return true;
+    }
+    device_lost_.store(false, std::memory_order_relaxed);
+    capturing_.store(true);
+    session_recording_.store(false, std::memory_order_relaxed);
+    level_.store(0.0f, std::memory_order_relaxed);
+    const ma_result result = ma_device_start(&device_);
+    if (result != MA_SUCCESS) {
+        capturing_.store(false);
+        throw std::runtime_error("MiniaudioCapture: device start failed: " + DescribeResult(result));
+    }
+    return true;
 }
 
 float MiniaudioCapture::AudioLevel() const noexcept {
@@ -233,7 +280,11 @@ void MiniaudioCapture::AppendFrames(const float* frames, ma_uint32 frame_count) 
     if (!capturing_.load(std::memory_order_relaxed)) {
         return;
     }
-    {
+    // #47: the device runs (chunks flow) - append only while the session
+    // recording is armed. Classic sessions arm it in Start(); rolling
+    // capture never does (the engine's session_pcm_ and pre-roll ring are
+    // the consumers then).
+    if (session_recording_.load(std::memory_order_relaxed)) {
         std::lock_guard<std::mutex> lock(mutex_);
         recording_.insert(recording_.end(), frames, frames + sample_count);
     }

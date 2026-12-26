@@ -31,6 +31,19 @@ public:
     void Stop() override;
     std::vector<float> GetRecordedAudio() override;
 
+    // Issue #47 (pre-roll): open the device for ROLLING capture - it stays
+    // open between dictations and keeps delivering chunks to the chunk sink
+    // (the engine feeds its in-memory pre-roll ring from between-session
+    // audio), while NOTHING accumulates in the session recording: the
+    // engine owns the session audio while rolling, and the recording is
+    // never written to disk. Calling it on an already-running device keeps
+    // it running and only closes the recording side (the ended session's
+    // audio stays readable for the caller's GetRecordedAudio() read that
+    // follows; the next Start() resets the recording head). Returns true
+    // always - this capture has a rolling path. Fails like Start() when the
+    // device cannot run.
+    bool BeginRolling() override;
+
     void SetChunkSink(IAudioChunkSink* sink) override;
     float AudioLevel() const noexcept override;
     int SampleRate() const override { return static_cast<int>(sample_rate_); }
@@ -86,6 +99,13 @@ private:
     bool device_initialized_ = false;
     std::string init_error_;  // last OpenDevice() failure description
     std::atomic<bool> capturing_{false};
+    // Issue #47: the session-recording side of the device. capturing_ is
+    // "the device runs and delivers chunks"; session_recording_ is "frames
+    // append to the recording". Start() arms both; Stop() closes both
+    // (after the drain, preserving #25's in-flight tail); BeginRolling()
+    // opens or keeps the device with the recording side closed so rolling
+    // keeps bounded memory while the chunk sink keeps receiving.
+    std::atomic<bool> session_recording_{false};
     std::atomic<bool> device_lost_{false};
     std::atomic<float> level_{0.0f};
     IAudioChunkSink* chunk_sink_ = nullptr;
