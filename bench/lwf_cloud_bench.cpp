@@ -137,9 +137,11 @@ int main(int argc, char** argv) {
         auto t4 = Clock::now();
 
         BenchLocal local;
+        // Issue #20: live routing sources; the bench values are constants.
         SttRoutingConfig routing;
-        routing.provider = "gnani";
-        routing.consent_accepted = true;
+        routing.cloud_provider_name = "gnani";
+        routing.provider_source = [] { return std::string("gnani"); };
+        routing.consent_source = [] { return true; };
         routing.api_key_source = [] { return std::string("bench-key"); };
         SttRouter router(std::make_unique<BenchLocal>(),
                          std::make_unique<InstantCloud>(), routing);

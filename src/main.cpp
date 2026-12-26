@@ -464,13 +464,24 @@ int main() {
             lwf::Log::Warning("unknown stt_provider '" + stt_provider_name + "'; using local");
         }
         SttRoutingConfig stt_routing;
-        stt_routing.provider = stt_provider_name;
-        stt_routing.consent_accepted = stt_consent;
+        // Issue #20: provider and consent are live sources reading the same
+        // SettingsStore the settings UI writes (Get* are mutex-guarded, so
+        // the engine thread may read them while the UI thread mutates), so
+        // revoking consent or switching to local applies at the next
+        // utterance instead of the next launch. The cloud instance itself
+        // is built once above, so cloud_provider_name pins the gate to the
+        // vendor that object implements: a mid-run switch to a different
+        // cloud provider routes local until restart.
+        stt_routing.provider_source = [&config] { return config.SttProvider(); };
+        stt_routing.consent_source = [&config] { return config.SttConsentAccepted(); };
         stt_routing.api_key_source = [stt_provider_name] {
             const char* env_name = ApiKeyEnvFor(stt_provider_name);
             const char* key = env_name != nullptr ? std::getenv(env_name) : nullptr;
             return key != nullptr ? std::string(key) : std::string();
         };
+        if (cloud_provider != nullptr) {
+            stt_routing.cloud_provider_name = stt_provider_name;
+        }
         auto local_chain = std::make_unique<LocalProviderStack>(local_stack, passthrough_llm);
         SttRouter stt_router(std::move(local_chain), std::move(cloud_provider), stt_routing);
 
@@ -1088,7 +1099,13 @@ int RunDaemon() {
                           " is not available in the Linux daemon yet; using local");
     }
     SttRoutingConfig stt_routing;
-    stt_routing.provider = "local";
+    // Issue #20: the provider source is a constant "local" (cloud STT is
+    // deferred on Linux and the cloud stack below is null, so nothing ever
+    // uploads), but consent still reads the store live so the daemon's
+    // SIGHUP reload of stt_consent_accepted flows into the routing decision
+    // the day a Linux cloud provider lands.
+    stt_routing.provider_source = [] { return std::string("local"); };
+    stt_routing.consent_source = [&config] { return config.SttConsentAccepted(); };
     PassthroughLlm passthrough_llm;
     auto local_chain = std::make_unique<LocalProviderStack>(local_stack, passthrough_llm);
     SttRouter stt_router(std::move(local_chain), nullptr, stt_routing);

@@ -13,16 +13,16 @@ namespace {
 // actually ran, worst category, total wire latency) so a failed attempt is
 // diagnosable from lwf.log without per-clip spam - the providers' own [stt]
 // lines keep the per-request detail (request ids, byte counts).
-std::string AttemptSummary(const SttRoutingConfig& config, const SttTranscription& result) {
-    std::string provider = config.provider;
+std::string AttemptSummary(const std::string& provider, const SttTranscription& result) {
+    std::string provider_name = provider;
     if (!result.attempts.empty() && !result.attempts[0].provider.empty()) {
-        provider = result.attempts[0].provider;
+        provider_name = result.attempts[0].provider;
     }
     std::chrono::milliseconds latency{0};
     for (const SttAttemptStats& attempt : result.attempts) {
         latency += attempt.latency;
     }
-    return "provider=" + provider + " attempts=" + std::to_string(result.attempts.size()) +
+    return "provider=" + provider_name + " attempts=" + std::to_string(result.attempts.size()) +
            " category=" + std::string(ToString(result.error)) +
            " latency_ms=" + std::to_string(latency.count());
 }
@@ -35,16 +35,36 @@ SttRouter::SttRouter(std::unique_ptr<IInferenceProvider> local,
 
 SttRouter::~SttRouter() = default;
 
-bool SttRouter::CloudAllowed() const {
-    if (config_.provider == "local" || cloud_ == nullptr) {
+std::string SttRouter::CurrentProvider() const {
+    // Issue #20: the provider is a live source, so the router follows a
+    // mid-run settings change (switch to local, vendor change). A null
+    // source is the fail-safe "local" - audio never leaves the machine
+    // without an explicit live provider.
+    return config_.provider_source != nullptr ? config_.provider_source()
+                                              : std::string("local");
+}
+
+bool SttRouter::CloudAllowed(const std::string& provider) const {
+    if (cloud_ == nullptr) {
         return false;
     }
-    if (!IsKnownCloudProvider(config_.provider)) {
+    if (provider == "local" || !IsKnownCloudProvider(provider)) {
         return false;
     }
+    // The cloud object is the instance constructed at startup for
+    // cloud_provider_name; it cannot be swapped mid-run. Routing to it is
+    // only correct while the live provider still selects that name - a
+    // switch to a DIFFERENT cloud provider routes local until restart
+    // instead of uploading under the wrong vendor's name.
+    if (provider != config_.cloud_provider_name) {
+        return false;
+    }
+    // Issue #20: consent is a live source too (like api_key_source), so a
+    // revocation applies at the next utterance. The decision still flows
+    // through ConsentGate - it stays the single consent authority.
     SttConsentInputs inputs;
-    inputs.provider = config_.provider;
-    inputs.consent_accepted = config_.consent_accepted;
+    inputs.provider = provider;
+    inputs.consent_accepted = config_.consent_source != nullptr && config_.consent_source();
     inputs.api_key_present =
         config_.api_key_source != nullptr && !config_.api_key_source().empty();
     return EvaluateCloudConsent(inputs).decision == SttConsentDecision::CloudAllowed;
@@ -57,7 +77,11 @@ std::string SttRouter::Transcribe(const std::vector<float>& audio_pcm) {
 std::string SttRouter::TranscribeWithPrompt(const std::vector<float>& audio_pcm,
                                             const std::string& prompt) {
     cancel_requested_.store(false, std::memory_order_relaxed);
-    if (CloudAllowed()) {
+    // Issue #20: read the provider once per call (per segment/utterance)
+    // from the live source so revoking consent or switching provider while
+    // the app runs reaches this very decision - not the next launch.
+    const std::string provider = CurrentProvider();
+    if (CloudAllowed(provider)) {
         if (cloud_blocked_.load(std::memory_order_relaxed)) {
             // W03-5: an earlier call of THIS utterance already failed in the
             // cloud - keep the whole utterance on local (never upgrade a
@@ -80,12 +104,12 @@ std::string SttRouter::TranscribeWithPrompt(const std::vector<float>& audio_pcm,
             if (result.cancelled) {
                 // A cancelled dictation is not a cloud failure: surface it as an
                 // empty transcript instead of re-running the local model.
-                lwf::Log::Debug("cloud stt decision: " + AttemptSummary(config_, result) +
+                lwf::Log::Debug("cloud stt decision: " + AttemptSummary(provider, result) +
                                 " (cancelled; no local re-run)");
                 return {};
             }
             if (result.success) {
-                lwf::Log::Debug("cloud stt decision: " + AttemptSummary(config_, result) +
+                lwf::Log::Debug("cloud stt decision: " + AttemptSummary(provider, result) +
                                 " (transcribed in the cloud)");
                 return result.text;
             }
@@ -96,7 +120,7 @@ std::string SttRouter::TranscribeWithPrompt(const std::vector<float>& audio_pcm,
             // W07-5: the summary of the failed attempts (provider, worst
             // category, aggregated latency) rides on the existing fallback
             // warning so a failure is diagnosable from lwf.log.
-            lwf::Log::Warning("cloud stt failed: " + AttemptSummary(config_, result) +
+            lwf::Log::Warning("cloud stt failed: " + AttemptSummary(provider, result) +
                               "; falling back to local whisper for this utterance");
         }
     }
