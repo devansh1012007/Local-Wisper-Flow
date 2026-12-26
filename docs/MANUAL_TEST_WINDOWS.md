@@ -186,9 +186,10 @@ Expected: v0 keys unchanged, new keys added with defaults, `config.json.bak` cre
    restarting resumes from the partial file.
 4. Step 1 mic test (issue #29): while the step is visible the meter bar moves
    live with the voice (a preview capture honours `mic_device` like the main
-   capture), the step passes once the level rises above the pass line, and
-   leaving the step (pass/skip/finish or navigating away) stops the preview
-   capture - with no microphone at all the bar stays dead but Skip still works.
+   capture); rising above the pass line only reveals the "Microphone works"
+   button - the step passes once that button is clicked. Leaving the step
+   (pass/skip/finish or navigating away) stops the preview capture - with no
+   microphone at all the bar stays dead but Skip still works.
 
 ```
 [ ] PASS   [ ] FAIL   notes:
