@@ -784,7 +784,8 @@ void MainWindow::DrawCloudPage(float scale) {
         }
         ImGui::TextWrapped("Local Whisper keeps every recording on this machine. A cloud "
                            "provider sends recordings, and the terms in your personal "
-                           "dictionary as transcription hints, to that provider's servers.");
+                           "dictionary as transcription hints unless you exclude them, "
+                           "to that provider's servers.");
         // Issue #20: switching to local is honored live by the router (the
         // provider is read per utterance); a switch to a DIFFERENT cloud
         // vendor still needs the restart that builds that vendor's client.

@@ -166,13 +166,13 @@ function render(root: HTMLElement): void {
     providerHelper.textContent = PROVIDER_HELPER;
   }
 
-  const consentRow = c.row('I understand audio and dictionary terms will be sent to the provider',
+  const consentRow = c.row('I understand audio will be sent to the provider, and personal dictionary terms unless excluded below',
     c.toggle(s.stt_consent_accepted, (v) => {
       void store.save({ stt_consent_accepted: v })
         .then((merged) => sync(merged))
         .catch(() => sync(store.get()));
     }),
-    'Audio is encoded in memory and never touches disk; the dictionary terms (up to 200) ride along as recognition hints; logs carry metadata only');
+    'Audio is encoded in memory and never touches disk; dictionary terms (up to 200) ride along as recognition hints when included; logs carry metadata only');
 
   /* Issue #40 opt-out: stt_cloud_dictionary_off (schema default false =
    * terms ride along, the pre-#40 behavior). The toggle shows the SEND
