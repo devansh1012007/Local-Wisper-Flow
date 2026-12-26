@@ -102,9 +102,11 @@ bool MiniaudioCapture::Reinitialize() {
     // restarted) ends up stopped and stale. Tear it fully down and redo the
     // ctor's selection/init so the next Start() runs on whatever capture
     // device exists NOW - mic_device honoured again, default fallback and
-    // warnings included. The engine calls this only after a Start() failure,
-    // so the device is never running here and no audio callback can race
-    // the teardown. The chunk sink pointer survives (DataCallback still
+    // warnings included. Contract: the engine calls Reinitialize() only
+    // from the Start() failure path in BeginCapture, and a Start() throw
+    // means the device never came up, so the device is never running here
+    // and ma_device_uninit below can never race a live audio callback.
+    // The chunk sink pointer survives (DataCallback still
     // routes through pUserData = this), and a fresh recording buffer keeps
     // the recovered session starting clean.
     capturing_.store(false, std::memory_order_relaxed);

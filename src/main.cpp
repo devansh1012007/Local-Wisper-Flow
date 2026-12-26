@@ -165,12 +165,17 @@ public:
 };
 
 // #26 (mic recovery): placeholder capture for a failed MiniaudioCapture
-// init at startup - the engine then reports E-10 per press (MicUnavailable)
-// instead of the ctor throw killing the app through the fatal handler.
-// Mirrors the Linux daemon's W08-2 degrade shape (NullAudioCapture there,
-// UnavailableStt for missing models here): the tray, overlay and settings
-// keep working, and the next press retries the device through the
-// engine's Reinitialize() seam once a microphone is connected.
+// init at startup - keeps the ctor throw from killing the app through the
+// fatal handler. Mirrors the Linux daemon's W08-2 degrade shape
+// (NullAudioCapture there, UnavailableStt for missing models here): the
+// tray, overlay and settings keep working. Start() is a no-op success, so
+// BeginCapture never throws - there is no per-press E-10, and the engine's
+// Reinitialize() seam (which only fires on a Start() throw) is never
+// reached; each press arms, records nothing and discards as no speech,
+// the same per-press shape as the light build. A degraded app stays
+// degraded until restart: plugging a microphone in mid-run restores
+// nothing, and restarting the app re-runs the capture init and restores
+// dictation.
 class NullAudioCapture final : public IAudioCapture {
 public:
     void Start() override {}
@@ -350,8 +355,11 @@ int main() {
         // like the sibling providers below (a whisper-model failure surfaces
         // a startup notice and the app keeps running) instead of throwing
         // into the fatal handler and exiting. The engine runs on the null
-        // capture until a microphone appears; the startup_errors notice is
-        // surfaced through the bridge below exactly like the model ones.
+        // capture for the rest of the run - presses record nothing and
+        // discard, and connecting a microphone mid-run changes nothing (a
+        // restart re-runs the capture init and restores dictation); the
+        // startup_errors notice is surfaced through the bridge below
+        // exactly like the model ones.
         NullAudioCapture null_audio;
         std::unique_ptr<MiniaudioCapture> audio;
         try {
