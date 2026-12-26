@@ -13,7 +13,10 @@
 //    (same sample count - the classic session-end flush keeps every
 //    raw-space slice aligned), the VAD scores the processed windows, the
 //    #33 tone-window arithmetic stays exact, and the session tail is not
-//    lost to the suppressor's bounded emission lag.
+//    lost to the suppressor's bounded emission lag; the rolling pre-roll
+//    path conserves every delivered sample across the stream boundary
+//    (minus exactly the one in-flight emission lag), and silence trim
+//    slices the same bounds on the processed stream.
 //
 // Every case drives the engine through ProcessOne on the test thread (no
 // started worker - mirrors test_silence_trim.cpp / test_quiet_speech.cpp
@@ -362,6 +365,16 @@ TEST_CASE("the stage is deterministic: same input twice gives identical output")
     CHECK(std::memcmp(first.data(), second.data(), first.size() * sizeof(float)) == 0);
 }
 
+TEST_CASE("ClampNoiseStrength pins the 0..100 schema range") {
+    // Same pin shape as ClampSilenceTrimPadMs / ClampPrerollMs: the
+    // EngineTypes clamp mirrors the noise_suppression_strength schema row.
+    CHECK(ClampNoiseStrength(-5) == 0);
+    CHECK(ClampNoiseStrength(0) == 0);
+    CHECK(ClampNoiseStrength(60) == 60);
+    CHECK(ClampNoiseStrength(100) == 100);
+    CHECK(ClampNoiseStrength(101) == 100);
+}
+
 TEST_CASE("mixed speech+noise: the stage improves the signal-to-noise ratio") {
     // The unit-level SNR pin (the full table with numbers runs in
     // bench/lwf_dsp_bench): the speech bursts' region energy after
@@ -644,4 +657,152 @@ TEST_CASE("the AGC reaches the STT buffer and the quiet-speech ratio still works
     // sits BEFORE the STT-bound accumulation, not on the finished buffer
     // (that post-hoc normalization is quiet_speech_boost's job).
     CHECK(PeakOf(audio) < 0.06f);
+}
+
+TEST_CASE("a rolling session with the stage on keeps the pre-roll arithmetic exact") {
+    // The rolling path never flushes (the device keeps streaming through
+    // the stage between sessions), so the suppressor's emission lag rides
+    // the stream boundary: the pre-press chunk contributes its processed
+    // samples minus the warm-up lag, and the held-back tail emerges into
+    // the next session's stream. The pin: across a full rolling cycle
+    // STT receives every delivered sample exactly once, minus exactly
+    // kLag still in flight - no lost, duplicated or double-counted samples,
+    // so the raw-space pre-roll arithmetic (ring window, snapshot order,
+    // tone-mask budget padding) holds on the processed stream.
+    Harness h;
+    h.settings.preroll_enabled = true;
+    h.settings.noise_suppression_enabled = true;
+    h.settings.agc_enabled = true;
+    ScriptedVad vad{true};
+    RecordingPcmStt stt;
+    auto engine = std::make_unique<DictationEngine>(h.capture, &vad, stt, h.pipeline,
+                                                    h.injector, h.fsm, h.clock, h.sink,
+                                                    h.settings);
+    engine->ProcessOne(0);  // Tick at IDLE opens the rolling capture
+    CHECK(h.capture.capturing.load() == true);
+
+    // Pre-press chunk (loud noise) feeds the stage then the ring. The
+    // first call of a stream is the suppressor's warm-up, so the ring
+    // receives kChunk - kLag samples - the documented one-frame shift.
+    h.capture.Append(std::vector<float>(kChunk, 0.8f));
+    engine->ProcessOne(0);
+
+    engine->PostEvent(EngineEventType::PttPress);
+    engine->ProcessOne(0);
+    for (int i = 0; i < 4; ++i) {  // 4 x 80 ms speech chunks, key down
+        h.clock.Advance(80);
+        h.capture.Append(std::vector<float>(kChunk, 0.3f));
+        engine->ProcessOne(0);
+    }
+    engine->PostEvent(EngineEventType::PttRelease);
+    engine->ProcessOne(0);
+    FinishReleaseHangover(h, *engine);
+
+    REQUIRE(stt.Transcribed().size() == 1);
+    // Ring snapshot (kChunk - kLag) + 4 x kChunk session audio.
+    CHECK(stt.Transcribed()[0].size() ==
+          4 * kChunk + (kChunk - lwf::dsp::NoiseSuppressor::kLag));
+
+    // Between sessions the device keeps rolling: one more chunk streams
+    // through the stage into the fresh ring (steady state emits the full
+    // kChunk), then a second dictation.
+    h.capture.Append(std::vector<float>(kChunk, 0.8f));
+    engine->ProcessOne(0);
+    engine->PostEvent(EngineEventType::PttPress);
+    engine->ProcessOne(0);
+    for (int i = 0; i < 4; ++i) {  // 4 x 80 ms clears the min_hold gate
+        h.clock.Advance(80);
+        h.capture.Append(std::vector<float>(kChunk, 0.3f));
+        engine->ProcessOne(0);
+    }
+    engine->PostEvent(EngineEventType::PttRelease);
+    engine->ProcessOne(0);
+    FinishReleaseHangover(h, *engine);
+
+    const std::vector<std::vector<float>> all = stt.Transcribed();
+    REQUIRE(all.size() == 2);
+    // Ring (full kChunk) + 4 x kChunk session audio.
+    CHECK(all[1].size() == 5 * kChunk);
+    // The second buffer's head is the processed between-session noise
+    // chunk: measurably quieter than the 0.8 raw chunk it came from.
+    CHECK(RmsOf(all[1], 0, kChunk) < 0.5);
+    // Conservation across the rolling boundary: everything the device
+    // delivered reached STT exactly once, except the one emission lag
+    // still in flight inside the stage.
+    const std::size_t delivered = (1 + 4 + 1 + 4) * kChunk;
+    const std::size_t received = all[0].size() + all[1].size();
+    CHECK(delivered - received == lwf::dsp::NoiseSuppressor::kLag);
+    CHECK(h.fsm.GetCurrentState() == State::IDLE);
+}
+
+TEST_CASE("silence trim slices the same sample bounds with the stage on") {
+    // Content-driven verdicts (a window counts as speech when its peak
+    // clears a threshold) so the speech/silence flip lands on the same
+    // WINDOW INDEX in both runs - the processed stream is index-aligned,
+    // digital-zero gaps stay exactly zero through the stage, and burst
+    // windows survive suppression (pinned above), so the span the trim
+    // slices is the same raw positions either way. The pin: silence trim
+    // keeps the same sample bounds on the processed stream - the trim half
+    // of the sample-arithmetic contract. (A wall-clock scripted flip would
+    // land one window off with the stage on: its warm-up emission lag
+    // delays when a window is scored, not which samples it covers.)
+    struct PeakThresholdVad final : IVadProvider {
+        bool IsSpeech(const std::vector<float>& window) override {
+            float peak = 0.0f;
+            for (const float sample : window) {
+                peak = std::max(peak, std::fabs(sample));
+            }
+            ++calls;
+            return peak > 0.01f;
+        }
+        void Reset() override {}
+        int calls = 0;
+    };
+
+    // Speech-like bursts, then a long exact-zero tail so the trim has a
+    // real silence region to cut (burst cadence as SpeechLike: 4 x 350 ms
+    // on / 150 ms off, then 400 ms of digital zeros).
+    std::vector<float> audio = SpeechLike(0, 0.25);
+    audio.insert(audio.end(), 400 * kRate / 1000, 0.0f);
+
+    auto run = [&](bool dsp) {
+        EngineSettings settings;
+        settings.silence_trim_enabled = true;
+        settings.noise_suppression_enabled = dsp;
+        settings.agc_enabled = dsp;
+        PeakThresholdVad vad;
+        RecordingPcmStt stt;
+        Harness h;
+        h.settings = settings;
+        auto engine = std::make_unique<DictationEngine>(h.capture, &vad, stt, h.pipeline,
+                                                        h.injector, h.fsm, h.clock, h.sink,
+                                                        h.settings);
+        engine->PostEvent(EngineEventType::PttPress);
+        engine->ProcessOne(0);
+        std::size_t offset = 0;
+        while (offset < audio.size()) {
+            const std::size_t take = std::min(kChunk, audio.size() - offset);
+            h.clock.Advance(static_cast<std::int64_t>(take) * 1000 / 16000);
+            h.capture.Append(std::vector<float>(
+                audio.begin() + static_cast<std::ptrdiff_t>(offset),
+                audio.begin() + static_cast<std::ptrdiff_t>(offset + take)));
+            engine->ProcessOne(0);
+            offset += take;
+        }
+        engine->PostEvent(EngineEventType::PttRelease);
+        engine->ProcessOne(0);
+        FinishReleaseHangover(h, *engine);
+        REQUIRE(vad.calls > 0);
+        return stt.Transcribed();
+    };
+    const auto off = run(false);
+    const auto with = run(true);
+    REQUIRE(off.size() == 1);
+    REQUIRE(with.size() == 1);
+    // Sanity: both buffers kept the full count (classic session-end flush),
+    // and the trim actually cut the trailing silence...
+    CHECK(off[0].size() < audio.size());
+    // ...by the same bounds: identical trimmed lengths, the trim's
+    // raw-space arithmetic riding the processed stream.
+    CHECK(with[0].size() == off[0].size());
 }

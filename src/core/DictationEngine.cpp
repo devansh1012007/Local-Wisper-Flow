@@ -1495,13 +1495,18 @@ void DictationEngine::BeginCapture(std::int64_t now_ms) {
     // - pad the window by one analysis frame so the mask still covers the
     // whole beep (a frame, not the exact lag, so odd callback sizes that
     // momentarily deepen the lag stay covered too; the extra mask eats
-    // post-beep silence, never speech). A classic session gets no pad:
+    // post-beep silence, never speech). The pad applies only on top of a
+    // real tone window: ToneWindowSamples() is already zero whenever the
+    // tone does not play (sound off / no feedback attached), and padding a
+    // zero window would trim one frame of the user's first real samples
+    // for a beep that never sounded. A classic session gets no pad either:
     // its pipe is ResetPipe'd below, so the processed stream is
     // content-aligned from raw sample 0 and the tone budget covers the
     // beep verbatim like the pre-#50 engine.
+    const std::int64_t tone_base = ToneWindowSamples(settings);
     const std::int64_t tone_window =
-        ToneWindowSamples(settings) +
-        ((rolling && dsp_active_.load(std::memory_order_relaxed))
+        tone_base +
+        ((tone_base > 0 && rolling && dsp_active_.load(std::memory_order_relaxed))
              ? static_cast<std::int64_t>(lwf::dsp::NoiseSuppressor::kFrame)
              : 0);
     tone_window_samples_.store(tone_window, std::memory_order_relaxed);
