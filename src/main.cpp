@@ -26,6 +26,7 @@
 #include "core/SpokenCommandProcessor.h"
 #include "core/TextPipeline.h"
 #include "core/AppVersion.h"
+#include "core/CloudKeyterms.h"
 #include "core/ConsentGate.h"
 #include "core/CrashReporter.h"
 #include "core/SttRouter.h"
@@ -436,6 +437,16 @@ int main() {
 
         const std::string stt_provider_name = config.SttProvider();
         const bool stt_consent = config.SttConsentAccepted();
+        // Issue #40: cloud requests carry the personal dictionary's words as
+        // vendor term hints alongside the audio; stt_cloud_dictionary_off
+        // (additive, default false = pre-#40 behavior) empties that payload
+        // so only audio leaves the machine. Read once here because the
+        // provider instances below pin their term lists at construction -
+        // toggling the opt-out applies at the next launch, the same restart
+        // semantics as switching cloud vendor.
+        const std::vector<std::string> cloud_keyterms =
+            CloudDictionaryKeyterms(dictionary.Words(),
+                                    config.Store().GetBool(kSttCloudDictionaryOffKey));
         std::unique_ptr<ISttProvider> cloud_provider;
         WindowsHttpClient http_client;
         if (IsKnownCloudProvider(stt_provider_name)) {
@@ -456,7 +467,7 @@ int main() {
                 gnani_settings.language = config.SttLanguage();
                 gnani_settings.timeout_ms = config.SttTimeoutMs();
                 gnani_settings.max_clips = static_cast<std::size_t>(config.SttMaxClips());
-                gnani_settings.keyterms = dictionary.Words();
+                gnani_settings.keyterms = cloud_keyterms;
                 cloud_provider = std::make_unique<GnaniProvider>(http_client, gnani_settings);
                 lwf::Log::Info("cloud provider gnani enabled (language " + config.SttLanguage() +
                                ")");
@@ -467,7 +478,7 @@ int main() {
                     sttlang::ElevenLabsLanguageCode(config.SttLanguage());
                 elevenlabs_settings.timeout_ms = config.SttTimeoutMs();
                 elevenlabs_settings.max_clips = static_cast<std::size_t>(config.SttMaxClips());
-                elevenlabs_settings.keyterms = dictionary.Words();
+                elevenlabs_settings.keyterms = cloud_keyterms;
                 cloud_provider =
                     std::make_unique<ElevenLabsProvider>(http_client, elevenlabs_settings);
                 lwf::Log::Info("cloud provider elevenlabs enabled");
@@ -475,7 +486,7 @@ int main() {
                 MuseProviderSettings muse_settings;
                 muse_settings.api_key = api_key;
                 muse_settings.language_bias = sttlang::MuseLanguageBias(config.SttLanguage());
-                muse_settings.keywords = dictionary.Words();
+                muse_settings.keywords = cloud_keyterms;
                 muse_settings.timeout_ms = config.SttTimeoutMs();
                 muse_settings.max_clips = static_cast<std::size_t>(config.SttMaxClips());
                 cloud_provider = std::make_unique<MuseProvider>(http_client, muse_settings);

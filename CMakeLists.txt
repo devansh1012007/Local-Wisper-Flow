@@ -101,6 +101,9 @@ set(LWF_CORE_SOURCES
     src/core/CommandModeController.cpp
     src/core/ConfigManager.cpp
     src/core/ConsentGate.cpp
+    # Issue #40: pure opt-out seam for attaching dictionary terms to cloud
+    # STT requests (no I/O; providers stay in src/stt/cloud).
+    src/core/CloudKeyterms.cpp
     src/core/SttRouter.cpp
     # CR (review 2026-12-21, R19-1): compile the OpenRouter LLM layer into
     # lwf_core so it cannot rot unwired again (header-injection only - the
