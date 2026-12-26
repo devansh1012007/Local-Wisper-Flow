@@ -5,8 +5,8 @@ Implements the two RPCs from inference.proto:
     faster-whisper. The mock stand-in is OPT-IN (LWF_ALLOW_MOCK=1); without
     it, a failed whisper load makes Transcribe fail with UNAVAILABLE
     instead of silently returning stand-in text (R27-7).
-  - ProcessText: applies an LLM transform. Falls back to a simple
-    prefix-based mock unless a real backend is wired in.
+  - ProcessText: applies an LLM transform. With no real backend it returns
+    UNIMPLEMENTED; the prefix mock is OPT-IN (LWF_ALLOW_MOCK=1).
 
 Run locally:
     python -m grpc_tools.protoc -I. --python_out=. --grpc_python_out=. inference.proto
@@ -109,7 +109,12 @@ class InferenceService(inference_pb2_grpc.InferenceServiceServicer):
         LOG.info("ProcessText: %d chars, prompt=%d chars",
                  len(request.text), len(request.system_prompt))
 
-        # Mock transform; swap in a local LLM call here when desired.
+        # No real backend is wired in: fail loudly rather than alter the user's
+        # text, unless mocking was explicitly requested (same rule as Transcribe).
+        if not ALLOW_MOCK:
+            context.abort(grpc.StatusCode.UNIMPLEMENTED,
+                          "no LLM backend; set LWF_ALLOW_MOCK=1 for the mock")
+
         result = f"Remote Processed: {request.text}"
 
         return inference_pb2.ProcessResponse(result=result)
