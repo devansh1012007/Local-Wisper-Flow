@@ -11,6 +11,8 @@
 //   ScriptedVad::SetSpeech        (atomic speech_)
 //   FakeStt::transcribe_count / fail_transcribe (atomics)
 //   FakeStt::prompts              (pushed on the caller's thread only)
+//   FakeStt::last_audio           (assigned on the caller's thread only; the
+//                                 #23 LocalProviderStack pin reads it)
 //   ScriptedHttpTransport::Requests / Release / WaitForEntered / entered
 //     (mutex- or atomic-guarded; the script and steps are set-before-use)
 //
@@ -167,6 +169,9 @@ public:
 
     std::string TranscribeWithPrompt(const std::vector<float>& pcm, const std::string& prompt) override {
         prompts.push_back(prompt);
+        // #23: recorded so wrapper tests can pin verbatim audio forwarding;
+        // same single-caller-thread contract as prompts above.
+        last_audio = pcm;
         return Transcribe(pcm);
     }
 
@@ -174,6 +179,7 @@ public:
 
     std::function<void()> on_transcribe;
     std::vector<std::string> prompts;
+    std::vector<float> last_audio;
 };
 
 class PassthroughLlm final : public ILlmProvider {

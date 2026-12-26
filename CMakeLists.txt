@@ -344,6 +344,11 @@ add_executable(lwf_tests
     # that builds lwf_tests compiles them).
     tests/test_fix_fg.cpp
     tests/test_fix_ft.cpp
+    # #23: LocalProviderStack regression pin - the extracted local-chain
+    # adapter must forward TranscribeWithPrompt to the wrapped stt provider
+    # (the IInferenceProvider default silently dropped the streaming
+    # prompt). Compiles the header directly against tests/Fakes.h.
+    tests/local_provider_stack_test.cpp
 )
 target_include_directories(lwf_tests PRIVATE "${CMAKE_CURRENT_SOURCE_DIR}/src" "${CMAKE_CURRENT_SOURCE_DIR}")
 target_compile_definitions(lwf_tests PRIVATE LWF_SOURCE_DIR="${CMAKE_CURRENT_SOURCE_DIR}")
