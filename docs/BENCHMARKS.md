@@ -74,3 +74,69 @@ verified Muse Voice Transcribe price of $0.18 per audio hour (Meta Model API pri
 page, 2026-11-04), a 30 s utterance costs $0.0015 and 1000 audio hours cost $180.
 Gnani and ElevenLabs pricing is not modeled here - pass a price_per_hour value from
 the vendor's current page when comparing providers.
+
+## DSP stage (lwf-dsp-bench, issue #50)
+
+`lwf-dsp-bench` measures the opt-in local DSP stage (spectral noise suppression +
+AGC, `src/audio/Dsp.h`) on deterministic synthetic signals: speech-like
+amplitude-modulated 3-tone bursts (350 ms on / 150 ms off) mixed with band-shaped
+noise (one-pole ~800 Hz lowpass + ~250 Hz highpass, fan-like) plus a white floor,
+LCG-seeded so every table is byte-reproducible. SNR is the segmental proxy
+(burst-region RMS / gap-region RMS of the same signal, before vs after); the noise
+cut and speech keep columns are that delta's two halves. Run:
+
+```sh
+./build/lwf-dsp-bench [seconds]
+```
+
+Measured on this dev box (same container as above), 2026-12-26, seconds=8:
+
+| input SNR (dB) | strength | SNR in (dB) | SNR out (dB) | delta (dB) | noise cut (dB) | speech keep (dB) |
+|----------------|----------|-------------|--------------|------------|----------------|------------------|
+| 0              | 25       | 2.11        | 3.46         | +1.35      | 6.41           | -5.07            |
+| 0              | 60       | 2.11        | 4.01         | +1.90      | 8.19           | -6.28            |
+| 0              | 100      | 2.11        | 4.56         | +2.45      | 9.72           | -7.28            |
+| 5              | 25       | 3.74        | 4.67         | +0.93      | 4.78           | -3.85            |
+| 5              | 60       | 3.74        | 4.89         | +1.15      | 5.80           | -4.66            |
+| 5              | 100      | 3.74        | 5.08         | +1.34      | 6.65           | -5.31            |
+| 10             | 25       | 5.05        | 5.20         | +0.15      | 3.43           | -3.28            |
+| 10             | 60       | 5.05        | 5.18         | +0.14      | 4.07           | -3.94            |
+| 10             | 100      | 5.05        | 5.21         | +0.17      | 4.64           | -4.48            |
+
+AGC level ride (target peak 0.20, max gain 8x, the settled follower gain):
+
+| input peak | output peak | settled gain |
+|------------|-------------|--------------|
+| 0.02       | 0.072       | 4.56         |
+| 0.05       | 0.113       | 2.88         |
+| 0.20       | 0.227       | 1.44         |
+| 0.80       | 0.634       | 1.00         |
+
+Per-call latency, 60 s of audio through the full stage (suppression + AGC):
+
+| chunk | p50 (us) | p95 (us) | p99 (us) | max (us) | flush (us) |
+|-------|----------|----------|----------|----------|------------|
+| 512   | 27.2     | 31.2     | 35.3     | 49.7     | 12.2       |
+| 480   | 27.0     | 30.6     | 34.4     | 59.4     | 14.0       |
+
+p99 at a 512-sample callback is 0.11% of the 32 ms real-time budget, so the stage
+is safe to run per audio callback. Determinism check: identical byte-for-byte
+across runs; count contract: 64000 in -> 64000 out (Flush drains the 256-sample
+emission lag).
+
+Interpretation, honestly stated:
+
+- The SNR delta is positive at every grid point and grows with strength and with
+  dirtier input (where there is more floor to remove), which is what spectral
+  subtraction is for. The speech-keep column is negative - the stage trades some
+  speech energy for the noise cut, worst at 0 dB input SNR (~5-7 dB speech for
+  6-10 dB noise). That is the classic subtraction trade-off, not a win to hide.
+- The segmental RMS proxy is a signal-level measurement, NOT a perceptual or
+  transcription-quality claim. A measured WORD ERROR RATE improvement on noisy
+  speech - the "done when" of issue #50 - needs a labeled speech corpus plus a
+  live STT run; this repo vendors neither, so no WER number is claimed anywhere.
+  That measurement is the documented follow-up gate before either flag is ever
+  enabled by default.
+- Stationary noise is the target (fans, hum, room tone). Sharp transients
+  (keyboard clacks) are only partially reduced; an RNNoise-class model is the
+  documented follow-up for those, deliberately not vendored here.
