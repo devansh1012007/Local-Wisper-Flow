@@ -62,6 +62,9 @@ MiniaudioCapture::MiniaudioCapture(std::uint32_t sample_rate, std::uint32_t chan
                     available += capture_infos[i].name;
                 }
                 if (selected_device_.has_value()) {
+                    // #30: remember the resolved name so DeviceName() can
+                    // report the device this object actually opened.
+                    device_name_ = device_name;
                     lwf::Log::Info("capture device: " + device_name);
                 } else {
                     lwf::Log::Warning("mic_device '" + device_name +
@@ -83,6 +86,19 @@ MiniaudioCapture::MiniaudioCapture(std::uint32_t sample_rate, std::uint32_t chan
         throw std::runtime_error("MiniaudioCapture: device init failed: " + DescribeResult(result));
     }
     device_initialized_ = true;
+    // #30: remember the name of the device that actually opened for
+    // DeviceName() - the setup mic test reports it instead of assuming the
+    // configured mic_device was used. The resolved name from the block above
+    // is authoritative; otherwise (mic_device unset, or a name that matched
+    // nothing and fell back to the session default) ask the initialized
+    // device, "" when even that query fails.
+    if (device_name_.empty()) {
+        char opened[MA_MAX_DEVICE_NAME_LENGTH + 1] = "";
+        if (ma_device_get_name(&device_, ma_device_type_capture, opened, sizeof(opened),
+                               nullptr) == MA_SUCCESS) {
+            device_name_ = opened;
+        }
+    }
 }
 
 MiniaudioCapture::~MiniaudioCapture() {

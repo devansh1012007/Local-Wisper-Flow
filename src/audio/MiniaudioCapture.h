@@ -36,6 +36,15 @@ public:
     int SampleRate() const override { return static_cast<int>(sample_rate_); }
     bool DeviceLost() const override { return device_lost_.load(std::memory_order_relaxed); }
 
+    // #30 (setup mic test): the name of the capture device this object
+    // opened - the configured mic_device when it resolved, otherwise the
+    // name of the session-default/fallback device that actually opened
+    // ("" when the query fails). Lets the setup mic test report the device
+    // it really tested: when a non-empty mic_device was requested and this
+    // returns a different name, the requested device did not open and the
+    // test fails instead of passing on another device.
+    std::string DeviceName() const { return device_name_; }
+
 private:
     static void DataCallback(ma_device* device, void* output, const void* input,
                              ma_uint32 frame_count);
@@ -49,6 +58,9 @@ private:
     // W08-1: the resolved device id (by value - the enumerated ids are owned
     // by the enumeration context) so it outlives ma_device_init.
     std::optional<ma_device_id> selected_device_;
+    // #30: the resolved device name behind DeviceName(); "" when the opened
+    // device's name was not resolved (the session default path).
+    std::string device_name_;
     bool device_initialized_ = false;
     std::atomic<bool> capturing_{false};
     std::atomic<bool> device_lost_{false};
