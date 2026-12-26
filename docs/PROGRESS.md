@@ -278,3 +278,9 @@ docs/agent-ops/20261129-ubuntu-prod/baseline.txt.
 | ID | Description | Status | Commit(s) | Evidence | On-box? | Notes |
 |---|---|---|---|---|---|---|
 | IB-20 | issue #20: SttRouter reads provider + consent live per utterance (provider_source/consent_source callbacks like api_key_source; ConsentGate stays the single authority); revocation applies at the next utterance; re-grant honestly restart-bound; UI restart banner corrected | DONE | 7cdfbe4 0d8c56d 33c5c48 d3b3e10 | G1 0 new warnings; G2 616 cases / 13,613 assertions (+11/+46); G3 n/a; G4 OK; light-gates.sh ALL GREEN; le-tsan.sh 0 races; review APPROVE-AFTER-P1 -> P1 fixed -> re-review clean | no | Windows wiring main.cpp-only (CI leg); vendor-swap-stays-local documented; evidence docs/agent-ops/20261226-issue20/ |
+
+## Issue burn-down (IB series, 2026-12-26) — wave 2
+
+| ID | Description | Status | Commit(s) | Evidence | On-box? | Notes |
+|---|---|---|---|---|---|---|
+| IB-32 | issue #32: push-to-talk release while ARMED with no VAD speech now transcribes the audio anyway when the hold was real (>= min_hold_ms) and session energy exceeded the shared kVadAmplitudeFloor (extracted to IVadProvider.h, reused by VadGate); honest status line; silence still discards; short tap precedence pinned | DONE | f77e29b 501bd0b | G1 0 new warnings; G2 620 cases / 13,629 assertions (+4/+16); G3 n/a; G4 OK; light-gates.sh ALL GREEN; le-tsan.sh 0 races; review APPROVE | no | no threshold/default change (calibration is the separate feature issue); hands-free asymmetry noted as follow-up |
