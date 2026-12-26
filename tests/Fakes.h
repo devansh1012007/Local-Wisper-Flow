@@ -9,6 +9,7 @@
 //   FakeAudioCapture::Start/Stop/start_count/stop_count/capturing
 //   FakeAudioCapture::SetChunkSink (mutex-guarded sink_)
 //   ScriptedVad::SetSpeech        (atomic speech_)
+//   ScriptedVad::Reset / reset_count (atomic resets_, issue #21 pin)
 //   FakeStt::transcribe_count / fail_transcribe (atomics)
 //   FakeStt::prompts              (pushed on the caller's thread only)
 //   ScriptedHttpTransport::Requests / Release / WaitForEntered / entered
@@ -142,10 +143,17 @@ public:
 
     bool IsSpeech(const std::vector<float>&) override { return speech_; }
 
+    // issue #21: BeginCapture() resets the provider once per session; the
+    // atomic counter lets tests pin that seam without changing scoring.
+    void Reset() override { resets_.fetch_add(1, std::memory_order_relaxed); }
+
     void SetSpeech(bool speech) { speech_ = speech; }
+
+    int reset_count() const { return resets_.load(std::memory_order_relaxed); }
 
 private:
     std::atomic<bool> speech_;
+    std::atomic<int> resets_{0};
 };
 
 class FakeStt final : public IInferenceProvider {
