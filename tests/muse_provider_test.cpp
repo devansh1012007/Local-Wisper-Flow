@@ -196,6 +196,21 @@ TEST_CASE("muse provider fails instead of truncating when the clip budget runs o
     CHECK(result.attempts[0].request_id == "s1");
 }
 
+TEST_CASE("muse provider succeeds when every clip fits the budget exactly") {
+    // Boundary from the other side: the same 2-clip audio with a budget of
+    // 2 uploads every clip - unchanged success, full text, no budget error.
+    FakeTransport transport({ScriptedResponse{200, R"({"transcript":"one","sessionId":"s1"})"},
+                             ScriptedResponse{200, R"({"transcript":"two","sessionId":"s2"})"}});
+    MuseProviderSettings settings = Settings();
+    settings.max_clips = 2;
+    MuseProvider provider(transport, settings);
+    const SttTranscription result = provider.Transcribe(ConstantAudio(9700000), {});
+    CHECK(result.success);
+    CHECK(result.error == SttErrorCategory::None);
+    CHECK(result.text == "one two");
+    CHECK(transport.Requests().size() == 2);
+}
+
 TEST_CASE("muse provider aborts remaining clips after an error status") {
     FakeTransport transport(
         {ScriptedResponse{429, R"({"message":"tenant rate limit reached"})"}});
