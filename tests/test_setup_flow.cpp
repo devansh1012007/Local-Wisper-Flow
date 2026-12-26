@@ -104,3 +104,26 @@ TEST_CASE("light-build mic test note is the canonical E-01 catalog one-liner") {
     CHECK(lwf::cli::setup::MicTestUnavailableNote() ==
           "No speech engine in this build. Install the full package or rebuild with LWF_BUILD_FULL=ON. Next: doctor shows the build flag");
 }
+
+TEST_CASE("#30: mic_device missing lines name the configured device and the alternatives") {
+    // Setup step 4 refuses to test the session default when the configured
+    // mic_device matches no enumerated capture device - the FAIL output must
+    // name the configured device and what IS available instead.
+    const auto lines =
+        lwf::cli::setup::MicDeviceMissingLines("Blue Yeti", {"Built-in Mic", "Webcam Mic"});
+    REQUIRE(lines.size() == 5);
+    CHECK(lines[0].find("FAIL") != std::string::npos);
+    CHECK(lines[0].find("Blue Yeti") != std::string::npos);
+    CHECK(lines[0].find("E-10") != std::string::npos);
+    CHECK(lines[1].find("available") != std::string::npos);
+    CHECK(lines[2] == "  Built-in Mic");
+    CHECK(lines[3] == "  Webcam Mic");
+    CHECK(lines[4].find("session default") != std::string::npos);
+
+    // No enumerable devices at all: still a FAIL, without a bogus empty list.
+    const auto none = lwf::cli::setup::MicDeviceMissingLines("Blue Yeti", {});
+    REQUIRE(none.size() == 3);
+    CHECK(none[0].find("Blue Yeti") != std::string::npos);
+    CHECK(none[1].find("no capture devices") != std::string::npos);
+    CHECK(none[2].find("session default") != std::string::npos);
+}

@@ -48,6 +48,15 @@ public:
     // device is not running.
     bool Reinitialize() override;
 
+    // #30 (setup mic test): the name of the capture device this object
+    // opened - the configured mic_device when it resolved, otherwise the
+    // name of the session-default/fallback device that actually opened
+    // ("" when the query fails). Lets the setup mic test report the device
+    // it really tested: when a non-empty mic_device was requested and this
+    // returns a different name, the requested device did not open and the
+    // test fails instead of passing on another device.
+    std::string DeviceName() const { return device_name_; }
+
 private:
     static void DataCallback(ma_device* device, void* output, const void* input,
                              ma_uint32 frame_count);
@@ -65,11 +74,15 @@ private:
     std::uint32_t channels_;
     // W08-1/#26: the configured mic_device selection, remembered so
     // Reinitialize() re-enumerates the same way the ctor did.
-    std::string device_name_;
+    std::string configured_name_;
     ma_device device_{};
     // W08-1: the resolved device id (by value - the enumerated ids are owned
     // by the enumeration context) so it outlives ma_device_init.
     std::optional<ma_device_id> selected_device_;
+    // #30: the name of the capture device this object actually opened -
+    // set by OpenDevice() (resolved or queried) and cleared by
+    // Reinitialize() so a re-open re-resolves it.
+    std::string device_name_;
     bool device_initialized_ = false;
     std::string init_error_;  // last OpenDevice() failure description
     std::atomic<bool> capturing_{false};

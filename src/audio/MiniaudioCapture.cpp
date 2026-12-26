@@ -21,7 +21,7 @@ constexpr float kLevelDecay = 0.8f;
 
 MiniaudioCapture::MiniaudioCapture(std::uint32_t sample_rate, std::uint32_t channels,
                                    const std::string& device_name)
-    : sample_rate_(sample_rate), channels_(channels), device_name_(device_name) {
+    : sample_rate_(sample_rate), channels_(channels), configured_name_(device_name) {
     if (!OpenDevice()) {
         throw std::runtime_error("MiniaudioCapture: device init failed: " + init_error_);
     }
@@ -46,23 +46,25 @@ bool MiniaudioCapture::OpenDevice() {
     // temporary ma_context, so the match is copied into selected_device_,
     // which outlives ma_device_init below.
     selected_device_.reset();
-    if (!device_name_.empty()) {
+    if (!configured_name_.empty()) {
         ma_context context;
         if (ma_context_init(nullptr, 0, nullptr, &context) != MA_SUCCESS) {
-            lwf::Log::Warning("mic_device '" + device_name_ + "' could not be resolved "
+            lwf::Log::Warning("mic_device '" + configured_name_ + "' could not be resolved "
                              "(audio context init failed); using the session default");
         } else {
             ma_device_info* capture_infos = nullptr;
             ma_uint32 capture_count = 0;
             if (ma_context_get_devices(&context, nullptr, nullptr, &capture_infos,
                                        &capture_count) != MA_SUCCESS) {
-                lwf::Log::Warning("mic_device '" + device_name_ + "' could not be resolved "
+                lwf::Log::Warning("mic_device '" + configured_name_ + "' could not be resolved "
                                  "(device enumeration failed); using the session default");
             } else {
                 std::string available;
+                std::string matched_name;
                 for (ma_uint32 i = 0; i < capture_count; ++i) {
-                    if (device_name_ == capture_infos[i].name) {
+                    if (configured_name_ == capture_infos[i].name) {
                         selected_device_ = capture_infos[i].id;
+                        matched_name = capture_infos[i].name;
                         break;
                     }
                     if (!available.empty()) {
@@ -71,9 +73,12 @@ bool MiniaudioCapture::OpenDevice() {
                     available += capture_infos[i].name;
                 }
                 if (selected_device_.has_value()) {
+                    // #30: remember the resolved name so DeviceName() can
+                    // report the device this object actually opened.
+                    device_name_ = matched_name;
                     lwf::Log::Info("capture device: " + device_name_);
                 } else {
-                    lwf::Log::Warning("mic_device '" + device_name_ +
+                    lwf::Log::Warning("mic_device '" + configured_name_ +
                                      "' matched no capture device (" +
                                      std::to_string(capture_count) + " available: " +
                                      (available.empty() ? "none" : available) +
@@ -93,6 +98,19 @@ bool MiniaudioCapture::OpenDevice() {
         return false;
     }
     device_initialized_ = true;
+    // #30: remember the name of the device that actually opened for
+    // DeviceName() - the setup mic test reports it instead of assuming the
+    // configured mic_device was used. The resolved name from the block above
+    // is authoritative; otherwise (mic_device unset, or a name that matched
+    // nothing and fell back to the session default) ask the initialized
+    // device, "" when even that query fails.
+    if (device_name_.empty()) {
+        char opened[MA_MAX_DEVICE_NAME_LENGTH + 1] = "";
+        if (ma_device_get_name(&device_, ma_device_type_capture, opened, sizeof(opened),
+                               nullptr) == MA_SUCCESS) {
+            device_name_ = opened;
+        }
+    }
     init_error_.clear();
     return true;
 }
@@ -109,6 +127,10 @@ bool MiniaudioCapture::Reinitialize() {
     // The chunk sink pointer survives (DataCallback still
     // routes through pUserData = this), and a fresh recording buffer keeps
     // the recovered session starting clean.
+    // #30: clear the opened-name first so OpenDevice() re-resolves it for
+    // the newly-opened device - DeviceName() must not keep reporting the
+    // pre-reinit device after a re-open.
+    device_name_.clear();
     capturing_.store(false, std::memory_order_relaxed);
     level_.store(0.0f, std::memory_order_relaxed);
     device_lost_.store(false, std::memory_order_relaxed);
@@ -126,8 +148,8 @@ bool MiniaudioCapture::Reinitialize() {
         return false;
     }
     lwf::Log::Info("capture device reinitialized" +
-                   (device_name_.empty() ? std::string()
-                                         : " (mic_device '" + device_name_ + "')"));
+                   (configured_name_.empty() ? std::string()
+                                         : " (mic_device '" + configured_name_ + "')"));
     return true;
 }
 

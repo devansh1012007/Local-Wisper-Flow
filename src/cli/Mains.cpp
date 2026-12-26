@@ -119,6 +119,31 @@ bool SoundCardsPresent() {
     return false;
 }
 
+#ifdef LWF_BUILD_FULL
+// #30: the capture device names via a miniaudio context enumeration - the
+// app-only, FULL-build-only side of the doctor inputs and the setup mic
+// test (the pure layers only compare strings). Mirrors the enumeration in
+// MiniaudioCapture's ctor; the device ids stay owned by the context, so
+// only the names cross this boundary.
+std::vector<std::string> EnumerateCaptureDevices() {
+    std::vector<std::string> names;
+    ma_context context;
+    if (ma_context_init(nullptr, 0, nullptr, &context) != MA_SUCCESS) {
+        return names;
+    }
+    ma_device_info* capture_infos = nullptr;
+    ma_uint32 capture_count = 0;
+    if (ma_context_get_devices(&context, nullptr, nullptr, &capture_infos,
+                               &capture_count) == MA_SUCCESS) {
+        for (ma_uint32 i = 0; i < capture_count; ++i) {
+            names.emplace_back(capture_infos[i].name);
+        }
+    }
+    ma_context_uninit(&context);
+    return names;
+}
+#endif
+
 std::string ModelState(const std::string& model_path, bool* exists) {
     *exists = std::filesystem::is_regular_file(model_path);
     if (!*exists) {
@@ -185,6 +210,9 @@ DoctorInputs GatherDoctorInputs(const std::string& data_dir,
 #ifdef LWF_BUILD_FULL
     in.build_has_engine = true;
     in.build_has_capture = true;
+    // #30: the enumerated capture device names doctor compares mic_device
+    // against (the daemon's own resolution path).
+    in.capture_devices = EnumerateCaptureDevices();
 #endif
     in.data_dir = data_dir;
     in.config_path = config_path;
@@ -192,6 +220,10 @@ DoctorInputs GatherDoctorInputs(const std::string& data_dir,
         ConfigManager config(config_path);
         in.model_path = ResolveModelPath(config.WhisperModelPath());
         in.config_ok = !config.Store().CorruptOnLastLoad();
+        // #30: the same mic_device read the daemon does (config.Store().
+        // GetString("mic_device")), so doctor checks the device dictation
+        // actually opens instead of merely "some sound card exists".
+        in.mic_device = config.Store().GetString("mic_device");
     }
     // U3: stat AFTER the load - a corrupt config.json is quarantined to
     // config.json.bad by that very load, so exists/mode describe what is on
@@ -708,33 +740,65 @@ int setup::SetupMain() {
     std::cout << "\n(4 of 5) Microphone test\n";
 #ifdef LWF_BUILD_FULL
     {
-        std::cout << "  say something for 3 seconds...\n";
-        try {
-            MiniaudioCapture audio(16000, 1);
-            audio.Start();
-            std::this_thread::sleep_for(std::chrono::seconds(3));
-            audio.Stop();
-            const std::vector<float> samples = audio.GetRecordedAudio();
-            double peak = 0.0;
-            double sum_squares = 0.0;
-            for (const float s : samples) {
-                peak = std::max(peak, std::abs(static_cast<double>(s)));
-                sum_squares += static_cast<double>(s) * static_cast<double>(s);
+        // #30: the test must exercise the CONFIGURED mic_device - the same
+        // config.Store().GetString("mic_device") read the daemon does. A
+        // plain MiniaudioCapture(16000, 1) tests whatever the session default
+        // happens to be while dictation opens the configured device, so the
+        // old test could report OK for a device dictation never used.
+        const std::string mic_device = config.Store().GetString("mic_device");
+        const std::vector<std::string> devices = EnumerateCaptureDevices();
+        const bool configured_found =
+            std::find(devices.begin(), devices.end(), mic_device) != devices.end();
+        if (!mic_device.empty() && !configured_found) {
+            // The configured device cannot be opened - the test FAILS, which
+            // is the point of this step. Running it on the session default
+            // instead would print the exact false OK the issue describes; the
+            // daemon itself falls back to the default with a logged warning.
+            for (const std::string& line : setup::MicDeviceMissingLines(mic_device, devices)) {
+                std::cout << "  " << line << "\n";
             }
-            const double rms =
-                samples.empty()
-                    ? 0.0
-                    : std::sqrt(sum_squares / static_cast<double>(samples.size()));
-            if (samples.empty()) {
-                std::cout << "  no samples captured - check the input device (E-10)\n";
-            } else if (rms > 0.002) {
-                std::cout << "  heard you (level OK: peak " << peak << ", rms " << rms << ")\n";
-            } else {
-                std::cout << "  too quiet (rms " << rms
-                          << ") - check the input device in system settings (E-10)\n";
+        } else {
+            std::cout << "  say something for 3 seconds...\n";
+            try {
+                MiniaudioCapture audio(16000, 1, mic_device);
+                // #30: report the opened device name ("" only when even the
+                // name query fails). A requested device that did not open
+                // shows up here as a different name - fail instead of
+                // passing the test on another device.
+                const std::string opened = audio.DeviceName();
+                if (!mic_device.empty() && opened != mic_device) {
+                    throw std::runtime_error("configured microphone '" + mic_device +
+                                             "' failed to open (fell back to the session "
+                                             "default)");
+                }
+                if (!opened.empty()) {
+                    std::cout << "  device: " << opened << "\n";
+                }
+                audio.Start();
+                std::this_thread::sleep_for(std::chrono::seconds(3));
+                audio.Stop();
+                const std::vector<float> samples = audio.GetRecordedAudio();
+                double peak = 0.0;
+                double sum_squares = 0.0;
+                for (const float s : samples) {
+                    peak = std::max(peak, std::abs(static_cast<double>(s)));
+                    sum_squares += static_cast<double>(s) * static_cast<double>(s);
+                }
+                const double rms =
+                    samples.empty()
+                        ? 0.0
+                        : std::sqrt(sum_squares / static_cast<double>(samples.size()));
+                if (samples.empty()) {
+                    std::cout << "  no samples captured - check the input device (E-10)\n";
+                } else if (rms > 0.002) {
+                    std::cout << "  heard you (level OK: peak " << peak << ", rms " << rms << ")\n";
+                } else {
+                    std::cout << "  too quiet (rms " << rms
+                              << ") - check the input device in system settings (E-10)\n";
+                }
+            } catch (const std::exception& e) {
+                std::cout << "  microphone test failed: " << e.what() << " (E-10)\n";
             }
-        } catch (const std::exception& e) {
-            std::cout << "  microphone test failed: " << e.what() << " (E-10)\n";
         }
     }
 #else
