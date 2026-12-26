@@ -263,6 +263,10 @@ void DictationEngine::SetHandsFree(bool enabled) {
     hands_free_.store(enabled);
 }
 
+bool DictationEngine::HandsFree() const noexcept {
+    return hands_free_.load(std::memory_order_relaxed);
+}
+
 void DictationEngine::SetCommandController(CommandModeController* controller) {
     command_ = controller;
 }
@@ -426,10 +430,15 @@ void DictationEngine::HandlePress(std::int64_t now_ms) {
 void DictationEngine::HandleToggle(std::int64_t now_ms) {
     const State state = CurrentState(fsm_);
     if (state == State::IDLE) {
-        SetHandsFree(true);
         if (!fsm_.TriggerEvent(Trigger::HOTKEY_PRESS)) {
             return;
         }
+        // R01-4 (#44): the flag is a property of a session that actually
+        // started - set it only after the FSM accepted the press, so the
+        // trigger-failure exit cannot leak a stale hands-free flag into the
+        // next session (the same class of leak the BeginCapture failure path
+        // used to have).
+        SetHandsFree(true);
         BeginCapture(now_ms);
         return;
     }
@@ -489,6 +498,12 @@ void DictationEngine::BeginCapture(std::int64_t now_ms) {
         }
     } catch (const std::exception& e) {
         EmitError(ErrorCode::MicUnavailable, e.what());
+        // R01-4 (#44): the session is over before it started - a stale
+        // hands-free flag here would auto-end the NEXT push-to-talk session
+        // on silence. Covers every BeginCapture caller (PTT press, hands-free
+        // toggle, command mode): none of them can leave the flag set behind a
+        // failed start.
+        SetHandsFree(false);
         // R01-2: the session is over - a stale command-mode flag would hijack
         // the NEXT dictation into an LLM edit.
         ClearCommandMode();
