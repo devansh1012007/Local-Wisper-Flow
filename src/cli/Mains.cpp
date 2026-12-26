@@ -550,6 +550,11 @@ int model::InstallRow(const model::Row& row, bool assume_yes) {
 }
 
 int model::RemoveMain(const std::string& name) {
+    // Only a bare file name: nothing outside the models directory (#80).
+    if (!model::IsPlainFileName(name)) {
+        std::cerr << "invalid model name: " << name << "\n";
+        return 2;
+    }
     const std::string path = model::ModelsDir() + "/" + name;
     if (!std::filesystem::is_regular_file(path)) {
         std::cerr << "not installed: " << name << "\n";

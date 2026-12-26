@@ -102,4 +102,10 @@ int InstallMain(const std::string& name, bool assume_yes);
 int InstallRow(const Row& row, bool assume_yes);
 int RemoveMain(const std::string& name);
 
+// True for a single path component that cannot escape its directory.
+inline bool IsPlainFileName(const std::string& name) {
+    return !name.empty() && name != "." && name != ".." &&
+           name.find_first_of("/\\") == std::string::npos;
+}
+
 }  // namespace lwf::cli::model
