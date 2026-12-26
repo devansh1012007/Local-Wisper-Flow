@@ -167,6 +167,7 @@ unknown keys are preserved on save. The important rows:
 | `min_hold_ms` | 250 | shortest hold treated as dictation |
 | `max_recording_ms` | 30000 | hard recording cap |
 | `hands_free_silence_ms` | 1500 | silence that ends a hands-free utterance |
+| `release_hangover_ms` | 200 | mic tail kept after key release so the utterance's last syllable is not clipped (0 = stop immediately) |
 | `avoid_altgr_conflict` | true | keep shortcuts off AltGr chords |
 | `whisper_model_path` | `ggml-base.en.bin` | local STT model |
 | `whisper_language` | `auto` | local whisper language |
