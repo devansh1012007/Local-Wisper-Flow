@@ -1,5 +1,6 @@
 #pragma once
 
+#include "audio/Dsp.h"
 #include "audio/PreRollBuffer.h"
 #include "core/DictationFSM.h"
 #include "core/EngineTypes.h"
@@ -227,6 +228,32 @@ private:
     // where the audio thread is known quiet (after capture_.Stop()) or
     // under commit_mutex_, which serializes the audio thread's span merges.
     SpeechSpan SpeechSpanSnapshot() const;
+
+    // ---- Issue #50: the local DSP stage (noise suppression + AGC) -----
+    // Applied at the very top of OnAudioChunk, before the level meter, the
+    // pre-roll ring feed, the session_pcm_ accumulation, the tone-window
+    // budget and the VAD window scoring - i.e. before EVERY consumer of the
+    // capture stream. Configure/ResetPipe/Flush run on the worker thread at
+    // the safe points where the capture device is stopped (classic session
+    // boundaries); Process runs on the audio callback thread. The stage
+    // keeps the sample count one-to-one (see src/audio/Dsp.h), so every
+    // raw-sample-space invariant - the #33 tone budget, the #51 speech
+    // span, the streaming commit offsets - keeps holding on the processed
+    // stream.
+    //
+    // #31 interplay: on the current main the whole OnAudioChunk path (DSP
+    // included) runs on the audio callback thread. The stage is designed as
+    // a self-contained pure callable (no locks, no allocations in steady
+    // state) exactly so the #31 rework can move it to the worker with the
+    // chunk unmodified; its per-call cost is pinned by bench/lwf_dsp_bench
+    // (sub-millisecond per 512-sample callback - see docs/BENCHMARKS.md).
+    lwf::dsp::DspStage dsp_;
+    // True while the CURRENT session (or the between-session pre-roll feed)
+    // is being processed by dsp_. Stored by the worker in BeginCapture from
+    // the settings snapshot (before session_capture_open_ flips true),
+    // loaded on the audio thread. Settings changes mid-session apply at the
+    // next session - the same class as the other EngineSettings consumers.
+    std::atomic<bool> dsp_active_{false};
 
     IAudioCapture& capture_;
     IVadProvider* vad_;

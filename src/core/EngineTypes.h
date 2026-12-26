@@ -91,6 +91,23 @@ struct EngineSettings {
     // (SettingsStore.cpp: silence_trim_pad_ms, Int, default 150, range
     // 0-500).
     int silence_trim_pad_ms = 150;
+    // Issue #50: optional local DSP stage (src/audio/Dsp.h) that runs on the
+    // capture stream BEFORE VAD scoring and STT-bound accumulation: spectral
+    // noise suppression (overlap-add spectral subtraction with a running
+    // noise-floor estimate) plus a slow AGC. Both off by default - the issue
+    // asks for benchmarking before enabling (bench/lwf_dsp_bench.cpp). The
+    // engine applies the flags per session (BeginCapture snapshot) - the
+    // same restart-only class as the other engine keys for the Linux daemon
+    // (the SIGHUP reload does not push EngineSettings); the Windows GUI's
+    // SetSettings rebuild picks them up at the next session.
+    bool noise_suppression_enabled = false;
+    // Issue #50: suppression strength, 0-100 (overestimation factor and
+    // spectral gain floor derive from it - see Dsp.h). Default and clamp
+    // range mirror the schema row (noise_suppression_strength).
+    int noise_suppression_strength = 60;
+    // Issue #50: automatic gain control - slow bounded amplification of
+    // quiet speech (gain in [1, 8], never attenuates, silence-safe).
+    bool agc_enabled = false;
 };
 
 // W01-2: clamp for EngineSettings.command_timeout_ms, kept next to the field
@@ -119,6 +136,13 @@ inline int ClampPrerollMs(int ms) {
 inline int ClampSilenceTrimPadMs(int ms) {
     constexpr int kMaxSilenceTrimPadMs = 500;
     return ms < 0 ? 0 : (ms > kMaxSilenceTrimPadMs ? kMaxSilenceTrimPadMs : ms);
+}
+
+// Issue #50: clamp for EngineSettings.noise_suppression_strength, same
+// pattern as ClampSilenceTrimPadMs above (schema range 0..100).
+inline int ClampNoiseStrength(int strength) {
+    constexpr int kMaxNoiseStrength = 100;
+    return strength < 0 ? 0 : (strength > kMaxNoiseStrength ? kMaxNoiseStrength : strength);
 }
 
 // Issue #51: a session's VAD speech span in raw recorded sample space.
