@@ -73,6 +73,19 @@ public:
     // session is active cancels it like the cancel hotkey.
     void SetDictationEnabled(bool enabled);
 
+    // #48 (mic picker): the live mic switch. The Linux daemon's SIGHUP
+    // reload pushes a CHANGED mic_device here (the TUI's picker is what
+    // writes it), and the engine re-targets its capture at the next
+    // BeginCapture() - so the next dictation press runs on the new device
+    // without a daemon restart. A switch landing while a session is active
+    // stays pending until that session ends (a mid-capture re-open would
+    // race the audio callback); BeginCapture only runs while the device is
+    // stopped, which is exactly SetDeviceName/Reinitialize's contract.
+    // Thread-safe: the daemon main thread calls this while the worker may
+    // be mid-session; the pending value is mutex-guarded and consumed on
+    // the worker thread.
+    void SetMicDevice(const std::string& device_name);
+
     void OnAudioChunk(const float* samples, std::size_t frame_count) override;
     float AudioLevel() const noexcept;
 
@@ -92,6 +105,9 @@ private:
     void HandleToggle(const EngineEvent& event);
     void HandleCancel();
     void BeginCapture(std::int64_t now_ms);
+    // #48 (mic picker): consumes SetMicDevice's pending request at the top
+    // of BeginCapture - see ApplyPendingMicDevice() in the .cpp.
+    void ApplyPendingMicDevice();
     void StopAndTranscribe(std::int64_t now_ms, bool timeout_fired);
     void HandleCommandMode(const EngineEvent& event);
     void HandlePasteLast();
@@ -222,4 +238,13 @@ private:
 
     mutable std::mutex text_mutex_;
     std::string last_text_;
+
+    // #48 (mic picker): the pending mic_device switch SetMicDevice stored
+    // (daemon main thread) and BeginCapture consumes on the worker thread.
+    // Guarded by mic_device_mutex_; mic_device_pending_ is the flag - a
+    // device name of "" (the session default) is a legitimate request, so
+    // emptiness cannot carry the pending state.
+    std::mutex mic_device_mutex_;
+    std::string pending_mic_device_;
+    bool mic_device_pending_ = false;
 };

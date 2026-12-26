@@ -1,7 +1,8 @@
 /* speech.css — Speech page (owner: pages agent W2-B3). See CONVENTIONS.md.
    Ledger rows, sections and the one-accent rule live in components.css;
-   this file adds only what is page-specific: section rhythm and the
-   streaming timing group's live disabled state. */
+   this file adds only what is page-specific: section rhythm, the
+   streaming timing group's live disabled state, and the #48 mic meter
+   (host level events) + its browser-preview fallback notice. */
 
 /* Section rhythm — the first section starts flush with the page padding;
    the shared .section hairline + margin-block carries the rest. */
@@ -18,3 +19,50 @@
   opacity: 0.5;
   pointer-events: none;
 }
+
+/* ---- #48: the mic meter (Speech > Capture timing) ----------------------
+   A hairline track with an accent fill whose width is the host-reported
+   level (0..1). Colors are the shared tokens only (accent / surface-alt /
+   hairline) so every theme's contrast posture carries over; the state is
+   never color alone — the status badge word next to the bar says it. The
+   width change animates only under no-preference (CONVENTIONS.md rule 4). */
+.speech-meter {
+  display: flex;
+  align-items: center;
+  gap: var(--space-3);
+  margin: calc(var(--space-2) * -1) 0 var(--space-2);
+  padding-left: 0;
+}
+
+.speech-meter__bar {
+  flex: 0 1 220px;
+  height: 6px;
+  border: 1px solid var(--c-hairline);
+  border-radius: var(--radius-pill);
+  background: var(--c-surface-alt);
+  overflow: hidden;
+}
+
+.speech-meter__fill {
+  display: block;
+  height: 100%;
+  width: 0%;
+  background: var(--c-accent);
+}
+
+@media (prefers-reduced-motion: no-preference) {
+  .speech-meter__fill {
+    transition: width 120ms var(--ease-out);
+  }
+}
+
+/* The browser-preview fallback notice: muted helper text, same typographic
+   voice as a row helper (no new color pairs). */
+.speech-meter__note {
+  margin: 0 0 var(--space-2);
+  color: var(--c-muted);
+  font-size: var(--text-sm);
+  line-height: var(--lh-body);
+  max-width: 46ch;
+}
+

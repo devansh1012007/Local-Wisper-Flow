@@ -153,6 +153,16 @@ bool MiniaudioCapture::Reinitialize() {
     return true;
 }
 
+bool MiniaudioCapture::SetDeviceName(const std::string& device_name) {
+    // #48 (mic picker): record the new selection, then re-open through the
+    // #26 recovery path - the same enumeration, default fallback and
+    // warnings the ctor performed, so the next Start() (a dictation press)
+    // runs on the newly-selected device. Reinitialize() clears device_name_
+    // so DeviceName() reports the re-opened device, not the pre-switch one.
+    configured_name_ = device_name;
+    return Reinitialize();
+}
+
 MiniaudioCapture::~MiniaudioCapture() {
     if (device_initialized_) {
         ma_device_uninit(&device_);

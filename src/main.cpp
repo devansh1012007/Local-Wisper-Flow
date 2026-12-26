@@ -1083,6 +1083,15 @@ int RunDaemon() {
     IAudioCapture& audio_ref =
         audio != nullptr ? static_cast<IAudioCapture&>(*audio)
                          : static_cast<IAudioCapture&>(null_audio);
+    // #48 (mic picker): the mic_device the live capture opened with. The
+    // SIGHUP reload block compares this against the reloaded value and, on
+    // a change, pushes engine.SetMicDevice() so the NEXT dictation runs on
+    // the new device without a daemon restart. Only tracked when the capture
+    // actually initialized - on the null-capture degrade path (audio ==
+    // nullptr, E-10) the engine runs NullAudioCapture and a mic_device
+    // change stays restart-only: there is no live capture object to
+    // re-open (a restart re-runs the ctor above and restores dictation).
+    std::string mic_device_applied = config.Store().GetString("mic_device");
 #else
     IAudioCapture& audio_ref = null_audio;
 #endif
@@ -1304,9 +1313,11 @@ int RunDaemon() {
     } else if (!capture_available) {
         // W08-2: the capture device could not be initialized. The daemon
         // stays up and keeps serving trigger/status; dictation reports
-        // E-10 until a microphone appears (plugging one in needs a daemon
-        // restart - mic_device and the capture stack are read once at
-        // startup).
+        // E-10 until a microphone appears (plugging one in, or a
+        // mic_device change on this degraded path, needs a daemon restart
+        // - the engine is on the null capture and the #48 live mic switch
+        // only re-opens a live capture object; a restart re-runs the
+        // capture ctor and restores dictation).
         notifier.Notify("Dictation daemon",
                         "no microphone (E-10) - dictation offline until one appears",
                         6000, LinuxNotifier::Urgency::Normal);
@@ -1360,6 +1371,29 @@ int RunDaemon() {
             // in the engine like the cancel hotkey instead of leaving the mic
             // running until max_recording_ms.
             engine.SetDictationEnabled(config.Store().GetBool("dictation_enabled"));
+#ifdef LWF_BUILD_FULL
+            // #48 (mic picker): a CHANGED mic_device applies without a
+            // restart on the live-capture path - pushed into the engine,
+            // which re-opens the capture (SetDeviceName -> Reinitialize)
+            // before the next dictation press. The TUI's mic picker is
+            // what writes the key (a pick saves + SIGHUPs exactly this
+            // block). Deliberately skipped on the degraded E-10 path
+            // (audio == nullptr: the engine runs the null capture, there
+            // is no live device to re-open - restart-only, see the W08-2
+            // comment above) and in light builds (no capture at all).
+            if (audio != nullptr) {
+                const std::string mic_device_now = config.Store().GetString("mic_device");
+                if (mic_device_now != mic_device_applied) {
+                    mic_device_applied = mic_device_now;
+                    engine.SetMicDevice(mic_device_now);
+                    lwf::Log::Info(
+                        "mic_device changed to '" +
+                        (mic_device_now.empty() ? std::string("(session default)")
+                                                : mic_device_now) +
+                        "' - the next dictation uses the new device");
+                }
+            }
+#endif
             // P1-8 (FR-16, UP-N10): apply the hotkey binding immediately -
             // the X11 backend re-grabs on its next loop pass and the evdev
             // backend swaps its tracker bindings under its own lock, so a
@@ -1401,7 +1435,9 @@ int RunDaemon() {
                 lwf::Log::Info(
                     "config reloaded (live: hotkey bindings, daemon_toasts, "
                     "inject_delay_ms, spoken_commands_aggressive, snippet_mode, "
-                    "cleanup_enabled, dictation_enabled); restart-only keys NOT "
+                    "cleanup_enabled, dictation_enabled, mic_device [full "
+                    "builds - re-opens the capture before the next dictation]); "
+                    "restart-only keys NOT "
                     "applied: engine settings (min_hold_ms, max_recording_ms, "
                     "hands_free_silence_ms, release_hangover_ms, streaming_*, "
                     "quiet_speech_boost, command_timeout_ms, dictionary_fuzzy, "

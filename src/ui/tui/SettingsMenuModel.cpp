@@ -209,6 +209,79 @@ void SettingsMenuModel::MoveCursor(int delta, int page_delta) {
     }
 }
 
+// --- #48 (mic picker) -------------------------------------------------------
+
+void SettingsMenuModel::SetCaptureDevices(const std::vector<std::string>& devices) {
+    // Store verbatim; the picker is (re)built at open time so a refresh while
+    // a picker is closed always lands in the next session. A refresh while
+    // the picker IS open keeps the current rows (the user is mid-choice on
+    // a stable list; device hotplug mid-choice lands on the next open).
+    capture_devices_ = devices;
+}
+
+void SettingsMenuModel::OpenDevicePicker() {
+    picker_rows_.clear();
+    PickerRow default_row;
+    default_row.label = "System default";
+    default_row.value = "";
+    picker_rows_.push_back(std::move(default_row));
+    for (const std::string& device : capture_devices_) {
+        PickerRow row;
+        row.label = device;
+        row.value = device;
+        picker_rows_.push_back(std::move(row));
+    }
+    // Start the cursor on the row matching the current mic_device: unset or
+    // unmatched lands on the system default (row 0), the previous value
+    // lands on itself so Enter is a no-op selection.
+    const std::string current = store_.GetString("mic_device");
+    picker_cursor_ = 0;
+    for (std::size_t i = 0; i < picker_rows_.size(); ++i) {
+        if (picker_rows_[i].value == current) {
+            picker_cursor_ = static_cast<int>(i);
+            break;
+        }
+    }
+    page_ = Page::Picker;
+    status_ = "pick the microphone - Enter selects, Esc cancels";
+}
+
+void SettingsMenuModel::MovePickerCursor(int delta, int page_delta) {
+    const int count = static_cast<int>(picker_rows_.size());
+    if (count == 0) {
+        return;
+    }
+    if (page_delta != 0) {
+        picker_cursor_ = std::clamp(picker_cursor_ + page_delta, 0, count - 1);
+    } else {
+        picker_cursor_ = std::clamp(picker_cursor_ + delta, 0, count - 1);
+    }
+}
+
+void SettingsMenuModel::CommitPickerSelection() {
+    if (picker_cursor_ < 0 || picker_cursor_ >= static_cast<int>(picker_rows_.size())) {
+        page_ = Page::Items;
+        return;
+    }
+    // mic_device is a String schema key - SetString is the same write the
+    // free-text editor's CommitEditor performs, so both paths persist
+    // identically (and Save + SIGHUP applies it live, #48's daemon wiring).
+    const std::string selected = picker_rows_[picker_cursor_].value;
+    store_.SetString("mic_device", selected);
+    dirty_ = true;
+    MarkKeyDirty("mic_device");
+    status_ = "mic_device set to " + (selected.empty() ? "(system default)" : selected);
+    RefreshItemRows();
+    page_ = Page::Items;
+}
+
+std::string SettingsMenuModel::PickerSelectedValue() const {
+    if (picker_cursor_ < 0 || picker_cursor_ >= static_cast<int>(picker_rows_.size())) {
+        return std::string();
+    }
+    return picker_rows_[picker_cursor_].value;
+}
+
 bool SettingsMenuModel::ToggleBool(const ItemRow& row) {
     const bool value = !store_.GetBool(row.key);
     store_.SetBool(row.key, value);
@@ -227,6 +300,18 @@ void SettingsMenuModel::BeginEdit() {
     if (row.type == SettingsStore::Type::Bool) {
         ToggleBool(row);
         return;
+    }
+    // #48 (mic picker): mic_device edits as a selection list when the
+    // frontend supplied capture device names - the exact-name contract
+    // ("mic_device must match a device name exactly") stops being a
+    // hand-typed guess. No list (light build / no enumeration) keeps the
+    // free-text editor with a hint, the honest degrade.
+    if (row.key == "mic_device") {
+        if (!capture_devices_.empty()) {
+            OpenDevicePicker();
+            return;
+        }
+        status_ = "no device list in this build - type the exact device name";
     }
     editor_key_ = row.key;
     editor_draft_ = row.value;
@@ -349,16 +434,32 @@ std::optional<std::string> SettingsMenuModel::CommitEditor() {
 std::string SettingsMenuModel::Apply(Action action) {
     switch (action) {
         case Action::Up:
-            MoveCursor(-1, 0);
+            if (page_ == Page::Picker) {
+                MovePickerCursor(-1, 0);
+            } else {
+                MoveCursor(-1, 0);
+            }
             break;
         case Action::Down:
-            MoveCursor(1, 0);
+            if (page_ == Page::Picker) {
+                MovePickerCursor(1, 0);
+            } else {
+                MoveCursor(1, 0);
+            }
             break;
         case Action::PageUp:
-            MoveCursor(0, -8);
+            if (page_ == Page::Picker) {
+                MovePickerCursor(0, -8);
+            } else {
+                MoveCursor(0, -8);
+            }
             break;
         case Action::PageDown:
-            MoveCursor(0, 8);
+            if (page_ == Page::Picker) {
+                MovePickerCursor(0, 8);
+            } else {
+                MoveCursor(0, 8);
+            }
             break;
         case Action::Enter:
             if (page_ == Page::Groups) {
@@ -366,6 +467,8 @@ std::string SettingsMenuModel::Apply(Action action) {
                 status_.clear();
             } else if (page_ == Page::Items) {
                 BeginEdit();
+            } else if (page_ == Page::Picker) {
+                CommitPickerSelection();
             }
             break;
         case Action::Back:
@@ -375,6 +478,9 @@ std::string SettingsMenuModel::Apply(Action action) {
             } else if (page_ == Page::Editor) {
                 page_ = Page::Items;
                 status_ = "edit cancelled";
+            } else if (page_ == Page::Picker) {
+                page_ = Page::Items;
+                status_ = "mic pick cancelled";
             }
             break;
         case Action::Save:

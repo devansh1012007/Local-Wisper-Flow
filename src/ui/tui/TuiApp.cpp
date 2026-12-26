@@ -1,13 +1,20 @@
 #include "ui/tui/TuiApp.h"
 
+#include "audio/CaptureDevices.h"
 #include "core/ConfigManager.h"
 #include "core/Log.h"
 #include "os/LinuxPlatform.h"
 
+#ifdef LWF_BUILD_FULL
+#include "audio/MiniaudioCapture.h"
+#endif
+
 #include <ncurses.h>
 
 #include <algorithm>
+#include <cmath>
 #include <csignal>
+#include <cstdint>
 #include <cstdio>
 #include <cstdlib>
 #include <new>
@@ -71,8 +78,26 @@ void InstallTuiSignalHandlers() {
 
 }  // namespace
 
+// #48 (mic picker): the meter's preview capture runs at the engine's rate
+// (16 kHz mono) - the level the bar shows is the same signal dictation
+// records.
+constexpr std::uint32_t kMeterSampleRate = 16000;
+
+// #48 (mic picker): the level bar's width in columns and the hint
+// thresholds - clipping near full scale, too-quiet at the floor. The
+// thresholds mirror the quiet-speech amplitude floor class (a sustained
+// meter under 2% of full scale is inaudible to the engine as speech).
+constexpr int kMeterColumns = 24;
+constexpr float kClippingLevel = 0.98f;
+constexpr float kTooQuietLevel = 0.02f;
+
 TuiApp::TuiApp(ConfigManager& config, std::string log_path)
-    : config_(config), model_(config.Store()), log_path_(std::move(log_path)) {}
+    : config_(config), model_(config.Store()), log_path_(std::move(log_path)) {
+    // #48 (mic picker): seed the device list once at startup so the very
+    // first picker open is not the only one without data; RefreshCaptureDevices()
+    // re-enumerates right before every open (device hotplug included).
+    RefreshCaptureDevices();
+}
 
 void TuiApp::ShowOverlay(OverlayPage page) {
     overlay_ = page;
@@ -273,6 +298,11 @@ bool TuiApp::HandleKey(int key) {
                 // Rebuild the model against the reloaded store.
                 model_.~SettingsMenuModel();
                 new (&model_) SettingsMenuModel(config_.Store());
+                // #48 (mic picker): the placement-new model starts without
+                // the device list (the ctor's seeding is not re-run) - re-seed
+                // it so the next mic_device open still offers the picker
+                // instead of silently falling back to free text.
+                RefreshCaptureDevices();
                 // W06-5: say what actually loaded. SettingsStore::Load moves
                 // a corrupt file aside and reverts to the .bak or factory
                 // defaults (R02-3/R02-6) - the daemon's SIGHUP path surfaces
@@ -325,6 +355,20 @@ bool TuiApp::HandleKey(int key) {
         }
         default:
             return true;
+    }
+    // #48 (mic picker): Enter on the mic_device row is about to open the
+    // picker (the model decides based on the injected list) - refresh the
+    // enumerated devices first so a hotplugged microphone shows up without
+    // restarting the TUI. Cheap (one audio-context enumeration) and only on
+    // this key.
+    if (action == SettingsMenuModel::Action::Enter &&
+        model_.page() == SettingsMenuModel::Page::Items) {
+        const auto& rows = model_.item_rows();
+        if (model_.item_cursor() >= 0 &&
+            model_.item_cursor() < static_cast<int>(rows.size()) &&
+            rows[model_.item_cursor()].key == "mic_device") {
+            RefreshCaptureDevices();
+        }
     }
     model_.Apply(action);
     return true;
@@ -432,6 +476,12 @@ void TuiApp::DrawFrame() {
     }
     if (model_.page() == SettingsMenuModel::Page::Editor) {
         DrawEditor();
+    } else if (model_.page() == SettingsMenuModel::Page::Picker) {
+        // #48 (mic picker): keep the preview capture following the
+        // highlighted row BEFORE drawing - the meter then reflects the row
+        // the user is looking at this very tick.
+        EnsurePickerMeter();
+        DrawPicker();
     } else {
         DrawGroupsItems();
     }
@@ -525,6 +575,132 @@ void TuiApp::DrawEditor() {
     (void)height;
 }
 
+// --- #48 (mic picker) -------------------------------------------------------
+
+void TuiApp::RefreshCaptureDevices() {
+    // The shared enumeration seam (src/audio/CaptureDevices.cpp): FULL
+    // builds list the capture devices, light builds return {} - and the
+    // model then keeps mic_device on the free-text editor (the honest
+    // degrade, no picker rows to select from).
+    model_.SetCaptureDevices(lwf::audio::EnumerateCaptureDevices());
+}
+
+void TuiApp::EnsurePickerMeter() {
+#ifdef LWF_BUILD_FULL
+    if (model_.page() != SettingsMenuModel::Page::Picker) {
+        if (picker_preview_ != nullptr) {
+            // Leaving the picker: stop the preview and release its capture
+            // (MicPreview's dtor stops a running one).
+            picker_preview_.reset();
+            preview_device_.clear();
+            meter_error_.clear();
+        }
+        return;
+    }
+    const std::string target = model_.PickerSelectedValue();
+    if (picker_preview_ != nullptr && preview_device_ == target) {
+        return;  // the running preview already targets the highlighted row
+    }
+    // Re-target: tear the old preview down first (MicPreview owns its
+    // capture, and the new device's MiniaudioCapture is constructed while
+    // the old capture is fully stopped - the same between-sessions contract
+    // the engine's switch path honors).
+    picker_preview_.reset();
+    preview_device_ = target;
+    meter_error_.clear();
+    try {
+        auto capture = std::make_unique<MiniaudioCapture>(kMeterSampleRate, 1, target);
+        picker_preview_ = std::make_unique<MicPreview>(std::move(capture), target);
+        picker_preview_->Start();
+    } catch (const std::exception& e) {
+        // The meter stays off with the reason on the pane; the picker itself
+        // remains fully usable (selection commits without a meter). A device
+        // that cannot even be previewed is exactly what the level bar would
+        // have said - nothing - so saying why beats a dead bar.
+        meter_error_ = e.what();
+        lwf::Log::Warning(std::string("mic preview meter unavailable: ") + e.what());
+    }
+#else
+    // Light build: no capture implementation exists to drive a meter - the
+    // pane draws the honest "no live meter in this build" line (and the
+    // picker never opens here anyway: enumeration is empty, so mic_device
+    // stays on the free-text editor).
+#endif
+}
+
+void TuiApp::DrawPicker() {
+    int width = 0;
+    int height = 0;
+    getmaxyx(stdscr, height, width);
+
+    attron(A_BOLD);
+    mvprintw(2, 2, "Pick microphone");
+    attroff(A_BOLD);
+
+    // The list window: rows 4..(height - 7), windowed around the cursor the
+    // same way the groups pane scrolls. Every row is fitted to the real
+    // terminal width (W06-2 discipline - device names can be long).
+    const auto& rows = model_.picker_rows();
+    const int list_top = 4;
+    const int list_bottom = height - 7;
+    const int visible = std::max(1, list_bottom - list_top + 1);
+    int first = std::max(0, model_.picker_cursor() - visible + 1);
+    for (int i = first; i < static_cast<int>(rows.size()) && i < first + visible; ++i) {
+        const bool selected = i == model_.picker_cursor();
+        if (selected) {
+            attron(COLOR_PAIR(1) | A_BOLD);
+        }
+        std::string line = std::string(selected ? "> " : "  ") +
+                           (i == 0 ? rows[i].label + " (mic_device unset)"
+                                   : rows[i].label);
+        mvprintw(i - first + list_top, 2, "%s",
+                 SettingsMenuModel::FitEllipsis(line, width - 3).c_str());
+        if (selected) {
+            attroff(COLOR_PAIR(1) | A_BOLD);
+        }
+    }
+
+    // The live level meter (FULL builds) + the too-quiet / clipping hints,
+    // on the row the highlighted selection would write.
+    const int meter_row = height - 6;
+    const int hint_row = height - 5;
+#ifdef LWF_BUILD_FULL
+    if (picker_preview_ != nullptr) {
+        const float level = picker_preview_->Level();
+        const int filled = std::clamp(
+            static_cast<int>(std::lround(level * static_cast<float>(kMeterColumns))), 0,
+            kMeterColumns);
+        std::string bar = "[";
+        bar.append(static_cast<std::size_t>(filled), '#');
+        bar.append(static_cast<std::size_t>(kMeterColumns - filled), ' ');
+        bar += "]";
+        const int percent = static_cast<int>(std::lround(level * 100.0f));
+        mvprintw(meter_row, 2, "Level %s %3d%%", bar.c_str(), percent);
+        // Hints computed from the current level - the capture's level is
+        // peak-decayed, so a transient does not flash a hint for one tick.
+        if (level >= kClippingLevel) {
+            mvprintw(hint_row, 2, "clipping - lower the input gain or move away");
+        } else if (level > 0.0f && level < kTooQuietLevel) {
+            mvprintw(hint_row, 2, "too quiet - raise the input gain, check the device");
+        } else {
+            mvprintw(hint_row, 2, "speak into the microphone to check the level");
+        }
+    } else if (!meter_error_.empty()) {
+        mvprintw(meter_row, 2, "Level (unavailable)");
+        mvprintw(hint_row, 2, "%s",
+                 SettingsMenuModel::FitEllipsis(meter_error_, width - 3).c_str());
+    } else {
+        mvprintw(meter_row, 2, "Level (no live meter in this build)");
+        mvprintw(hint_row, 2, "selection works without a meter");
+    }
+#else
+    mvprintw(meter_row, 2, "Level (no live meter in this build)");
+    mvprintw(hint_row, 2, "selection works without a meter");
+#endif
+    mvprintw(height - 4, 2, "Enter selects, Esc cancels - the pick applies on save");
+    curs_set(0);
+}
+
 void TuiApp::DrawOverlay() {
     int width = 0;
     int height = 0;
@@ -562,6 +738,7 @@ void TuiApp::DrawOverlay() {
         int row = 2;
         mvprintw(row++, 2, "j/k or arrows   move");
         mvprintw(row++, 2, "Enter           open group / edit value / toggle");
+        mvprintw(row++, 2, "                mic row: pick from a device list + live meter");
         mvprintw(row++, 2, "h/l or Esc      back / open");
         mvprintw(row++, 2, "F2 or s         save + reload daemon (SIGHUP)");
         mvprintw(row++, 2, "r               reload from disk (asks when unsaved)");
@@ -603,7 +780,9 @@ void TuiApp::DrawKeyBar() {
     const char* bar =
         overlay_ != OverlayPage::None
             ? " q: close   L: refresh   F10: quit"
-            : " Enter: edit   F2: save   r: reload   L: log   i: status   ?: help   F10: quit";
+            : (model_.page() == SettingsMenuModel::Page::Picker)
+                  ? " Enter: select   Esc: cancel   F2: save   F10: quit"
+                  : " Enter: edit   F2: save   r: reload   L: log   i: status   ?: help   F10: quit";
     mvprintw(height - 1, 0, "%s", bar);
     clrtoeol();
     attroff(A_REVERSE);

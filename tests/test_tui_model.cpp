@@ -7,6 +7,7 @@
 #include <cstdio>
 #include <fstream>
 #include <map>
+#include <memory>
 #include <set>
 #include <string>
 #include <vector>
@@ -27,6 +28,30 @@ std::size_t DisplayCols(const std::string& text) {
         }
     }
     return cols;
+}
+
+// #48 (mic picker): positions a fresh model with its item cursor ON `key`'s
+// row (the same walker pattern the editor tests above inline, factored once
+// for the picker cases). Null when no group offers the key.
+std::unique_ptr<SettingsMenuModel> FocusRow(SettingsStore& store, const std::string& key) {
+    SettingsMenuModel counter(store);
+    const int groups = static_cast<int>(counter.group_names().size());
+    for (int group = 0; group < groups; ++group) {
+        auto walker = std::make_unique<SettingsMenuModel>(store);
+        for (int step = 0; step < group; ++step) {
+            walker->Apply(SettingsMenuModel::Action::Down);
+        }
+        walker->Apply(SettingsMenuModel::Action::Enter);
+        for (int item = 0; item < static_cast<int>(walker->item_rows().size()); ++item) {
+            if (walker->item_rows()[static_cast<std::size_t>(item)].key == key) {
+                for (int move = 0; move < item; ++move) {
+                    walker->Apply(SettingsMenuModel::Action::Down);
+                }
+                return walker;
+            }
+        }
+    }
+    return nullptr;
 }
 
 }  // namespace
@@ -310,6 +335,164 @@ TEST_CASE("double editor rejects nan/inf instead of writing a JSON null (R09-1)"
     std::remove(path.c_str());
 }
 
+TEST_CASE("mic picker: a device list turns the mic_device row into a selection (#48)") {
+    const std::string path = TempConfigPath("picklist");
+    std::remove(path.c_str());
+    SettingsStore store(path);
+
+    auto model = FocusRow(store, "mic_device");
+    REQUIRE(model != nullptr);
+    model->SetCaptureDevices({"USB Desk Mic", "Built-in Array"});
+    REQUIRE(model->HasCaptureDevices());
+
+    model->Apply(SettingsMenuModel::Action::Enter);
+    REQUIRE(model->page() == SettingsMenuModel::Page::Picker);
+    // System default first, then the enumerated devices in order.
+    const auto& rows = model->picker_rows();
+    REQUIRE(rows.size() == 3);
+    CHECK(rows[0].label == "System default");
+    CHECK(rows[0].value.empty());
+    CHECK(rows[1].value == "USB Desk Mic");
+    CHECK(rows[2].value == "Built-in Array");
+    // Cursor starts on the row matching the current mic_device (unset ->
+    // the system default, row 0).
+    CHECK(model->picker_cursor() == 0);
+    CHECK(model->PickerSelectedValue().empty());
+    std::remove(path.c_str());
+}
+
+TEST_CASE("mic picker: selecting a device writes mic_device and marks it dirty (#48)") {
+    const std::string path = TempConfigPath("pickcommit");
+    std::remove(path.c_str());
+    SettingsStore store(path);
+
+    auto model = FocusRow(store, "mic_device");
+    REQUIRE(model != nullptr);
+    model->SetCaptureDevices({"USB Desk Mic", "Built-in Array"});
+    model->Apply(SettingsMenuModel::Action::Enter);
+    REQUIRE(model->page() == SettingsMenuModel::Page::Picker);
+
+    // Move down to "USB Desk Mic" and commit.
+    model->Apply(SettingsMenuModel::Action::Down);
+    CHECK(model->picker_cursor() == 1);
+    CHECK(model->PickerSelectedValue() == "USB Desk Mic");
+    model->Apply(SettingsMenuModel::Action::Enter);
+
+    CHECK(model->page() == SettingsMenuModel::Page::Items);
+    CHECK(store.GetString("mic_device") == "USB Desk Mic");
+    CHECK(model->dirty());
+    CHECK(model->status().find("USB Desk Mic") != std::string::npos);
+    // #48: mic_device is hot-apply now (the daemon re-opens the capture on
+    // reload), so the save flow must NOT list it as restart-only.
+    CHECK(model->ChangedRestartOnlyKeys().empty());
+    std::remove(path.c_str());
+}
+
+TEST_CASE("mic picker: selecting the system default clears mic_device (#48)") {
+    const std::string path = TempConfigPath("pickdefault");
+    std::remove(path.c_str());
+    SettingsStore store(path);
+    store.SetString("mic_device", "Old Mic");
+
+    auto model = FocusRow(store, "mic_device");
+    REQUIRE(model != nullptr);
+    model->SetCaptureDevices({"Old Mic", "New Mic"});
+    model->Apply(SettingsMenuModel::Action::Enter);
+    REQUIRE(model->page() == SettingsMenuModel::Page::Picker);
+    // The cursor starts on the row matching the CURRENT value.
+    CHECK(model->picker_cursor() == 1);
+    // Back up to the system default and commit: mic_device becomes "".
+    model->Apply(SettingsMenuModel::Action::Up);
+    CHECK(model->picker_cursor() == 0);
+    model->Apply(SettingsMenuModel::Action::Enter);
+    CHECK(store.GetString("mic_device").empty());
+    CHECK(model->dirty());
+    std::remove(path.c_str());
+}
+
+TEST_CASE("mic picker: navigation stays in range and Esc cancels without writing (#48)") {
+    const std::string path = TempConfigPath("picknav");
+    std::remove(path.c_str());
+    SettingsStore store(path);
+
+    auto model = FocusRow(store, "mic_device");
+    REQUIRE(model != nullptr);
+    model->SetCaptureDevices({"A", "B"});
+    model->Apply(SettingsMenuModel::Action::Enter);
+    REQUIRE(model->page() == SettingsMenuModel::Page::Picker);
+
+    // Clamped at both ends.
+    model->Apply(SettingsMenuModel::Action::Up);
+    CHECK(model->picker_cursor() == 0);
+    for (int i = 0; i < 10; ++i) {
+        model->Apply(SettingsMenuModel::Action::Down);
+    }
+    CHECK(model->picker_cursor() == 2);
+    model->Apply(SettingsMenuModel::Action::PageUp);
+    CHECK(model->picker_cursor() == 0);
+    model->Apply(SettingsMenuModel::Action::PageDown);
+    CHECK(model->picker_cursor() == 2);
+
+    // Back (Esc) leaves the picker without touching the store.
+    model->Apply(SettingsMenuModel::Action::Back);
+    CHECK(model->page() == SettingsMenuModel::Page::Items);
+    CHECK(store.GetString("mic_device").empty());
+    CHECK_FALSE(model->dirty());
+    CHECK(model->status().find("cancel") != std::string::npos);
+    std::remove(path.c_str());
+}
+
+TEST_CASE("mic picker: an empty device list keeps the free-text editor fallback (#48)") {
+    const std::string path = TempConfigPath("pickfallback");
+    std::remove(path.c_str());
+    SettingsStore store(path);
+
+    auto model = FocusRow(store, "mic_device");
+    REQUIRE(model != nullptr);
+    // Light build shape: the enumeration seam returned nothing.
+    REQUIRE_FALSE(model->HasCaptureDevices());
+
+    model->Apply(SettingsMenuModel::Action::Enter);
+    REQUIRE(model->page() == SettingsMenuModel::Page::Editor);
+    CHECK(model->status().find("no device list") != std::string::npos);
+    // The free-text path still commits the exact-name contract.
+    model->SetEditorText("Typed Device");
+    REQUIRE_FALSE(model->CommitEditor().has_value());
+    CHECK(store.GetString("mic_device") == "Typed Device");
+    std::remove(path.c_str());
+}
+
+TEST_CASE("mic picker: a refreshed device list lands in the next open (#48)") {
+    const std::string path = TempConfigPath("pickrefresh");
+    std::remove(path.c_str());
+    SettingsStore store(path);
+
+    auto model = FocusRow(store, "mic_device");
+    REQUIRE(model != nullptr);
+    model->SetCaptureDevices({"A"});
+    model->Apply(SettingsMenuModel::Action::Enter);
+    REQUIRE(model->page() == SettingsMenuModel::Page::Picker);
+    REQUIRE(model->picker_rows().size() == 2);
+    model->Apply(SettingsMenuModel::Action::Back);
+
+    // A hotplugged microphone appears in the next picker session (the
+    // frontend re-enumerates right before opening the row).
+    model->SetCaptureDevices({"A", "B"});
+    model->Apply(SettingsMenuModel::Action::Enter);
+    REQUIRE(model->page() == SettingsMenuModel::Page::Picker);
+    REQUIRE(model->picker_rows().size() == 3);
+    std::remove(path.c_str());
+}
+
+TEST_CASE("mic_device is hot-apply: the daemon reload applies a pick live (#48)") {
+    // The schema flag is the TUI's single source of truth for the
+    // [applies now] label and MarkSaved's restart list - #48's daemon
+    // wiring (SIGHUP -> engine.SetMicDevice -> capture re-open before the
+    // next dictation) makes it live.
+    CHECK(SettingsMenuModel::LinuxKeyAppliesOnReload("mic_device"));
+    CHECK_FALSE(SettingsMenuModel::LinuxKeyAppliesOnReload("min_hold_ms"));
+}
+
 TEST_CASE("editor cancel leaves the value untouched") {
     const std::string path = TempConfigPath("cancel");
     std::remove(path.c_str());
@@ -515,6 +698,8 @@ TEST_CASE("apply-mode labels mirror the daemon's live reload set (FR-16)") {
     CHECK(SettingsMenuModel::LinuxKeyAppliesOnReload("dictation_enabled"));
     CHECK(SettingsMenuModel::LinuxKeyAppliesOnReload("spoken_commands_aggressive"));
     CHECK(SettingsMenuModel::LinuxKeyAppliesOnReload("snippet_mode"));
+    // #48: mic_device reloads live too (the daemon re-opens the capture).
+    CHECK(SettingsMenuModel::LinuxKeyAppliesOnReload("mic_device"));
     // hotkey_code is Windows-VK semantics - not honored on Linux at all
     CHECK_FALSE(SettingsMenuModel::LinuxKeyAppliesOnReload("hotkey_code"));
     CHECK_FALSE(SettingsMenuModel::LinuxKeyAppliesOnReload("reduce_motion"));

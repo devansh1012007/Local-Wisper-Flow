@@ -1,6 +1,7 @@
 #pragma once
 
 #include <cstddef>
+#include <string>
 #include <vector>
 
 class IAudioChunkSink {
@@ -29,4 +30,18 @@ public:
     // a recovery path keep the pre-#26 single-attempt behavior, and callers
     // must treat a false verdict as "retrying Start() is pointless".
     virtual bool Reinitialize() { return false; }
+
+    // #48 (mic picker): re-target the configured device selection onto
+    // `device_name` ("" = the session default) and re-open the capture on
+    // it - the live-switch seam behind the daemon's SIGHUP reload of a
+    // changed mic_device. Implementations that support switching route
+    // through their Reinitialize() and return its verdict; the default
+    // returns false so captures without a selection concept (the light
+    // build's null capture, test stubs) keep their device untouched and
+    // callers can report the switch as not applied. Same contract as
+    // Reinitialize(): only call while the device is NOT running.
+    virtual bool SetDeviceName(const std::string& device_name) {
+        (void)device_name;
+        return false;
+    }
 };

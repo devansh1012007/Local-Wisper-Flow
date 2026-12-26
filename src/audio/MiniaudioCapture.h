@@ -57,6 +57,18 @@ public:
     // test fails instead of passing on another device.
     std::string DeviceName() const { return device_name_; }
 
+    // #48 (mic picker): re-target the configured mic_device selection onto
+    // `device_name` and re-open the capture on it - the live-switch seam the
+    // engine drives (SetMicDevice) when the daemon's SIGHUP reload sees a
+    // changed mic_device, so a user can switch mics without editing the
+    // config by hand or restarting. Updates configured_name_ (the same
+    // selection the ctor resolved), then runs the exact Reinitialize()
+    // flow: default fallback with the same warnings the ctor logs, and
+    // Reinitialize()'s verdict. Contract inherited from Reinitialize():
+    // never call while the device is running (the engine only applies a
+    // pending switch between sessions).
+    bool SetDeviceName(const std::string& device_name) override;
+
 private:
     static void DataCallback(ma_device* device, void* output, const void* input,
                              ma_uint32 frame_count);

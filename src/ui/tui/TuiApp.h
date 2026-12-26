@@ -3,13 +3,31 @@
 // ncurses frontend for the Linux TUI (plan 2026-11-21, change C07).
 //
 // Rendering and key mapping only: all navigation/editing logic lives in the
-// headless-testable SettingsMenuModel. The app has four pages (groups/items,
-// line editor, log viewer, status+help), a status line, and a key bar. F2
-// persists the config atomically and SIGHUPs the daemon; F10 or q quits.
+// headless-testable SettingsMenuModel. The app has five pages (groups/items,
+// line editor, mic picker, log viewer, status+help), a status line, and a key
+// bar. F2 persists the config atomically and SIGHUPs the daemon; F10 or q
+// quits.
+//
+// #48 (mic picker): the mic_device row opens a device picker fed by
+// lwf::audio::EnumerateCaptureDevices() (full builds; light builds keep the
+// free-text editor) and, on full builds, a live level meter (MicPreview over
+// a MiniaudioCapture on the highlighted row's device, src/audio/MicPreview
+// from #29) so a pick can be verified against real audio before committing.
 
 #include "ui/tui/SettingsMenuModel.h"
 
+// #48: MicPreview.h is portable (IAudioCapture only) and MicPreview.cpp sits
+// in lwf_core, so the include is unconditional - only the REAL capture that
+// drives the preview (MiniaudioCapture) is FULL-build-only.
+#include "audio/MicPreview.h"
+
+#include <memory>
 #include <string>
+#include <vector>
+
+#ifdef LWF_BUILD_FULL
+#include "audio/MiniaudioCapture.h"
+#endif
 
 class ConfigManager;
 
@@ -25,6 +43,7 @@ private:
     void DrawFrame();
     void DrawGroupsItems();
     void DrawEditor();
+    void DrawPicker();
     void DrawOverlay();
     void DrawKeyBar();
     bool HandleKey(int key);
@@ -33,6 +52,16 @@ private:
     bool SaveNow();
     void ShowOverlay(OverlayPage page);
 
+    // --- #48 (mic picker) ---------------------------------------------------
+    // Refresh the model's device list from the enumeration seam right before
+    // Enter could open the picker (an opened audio context per press on the
+    // row; cheap and always fresh).
+    void RefreshCaptureDevices();
+    // Keep the meter's preview capture in sync with the picker's highlighted
+    // row: start/stop/re-target around the picker page's lifetime. Runs from
+    // DrawFrame's tick, so the meter follows cursor moves live.
+    void EnsurePickerMeter();
+
     ConfigManager& config_;
     SettingsMenuModel model_;
     std::string log_path_;
@@ -40,4 +69,14 @@ private:
     std::vector<std::string> log_lines_;
     std::string status_flash_;
     bool quit_ = false;
+
+    // --- #48 (mic picker) ---------------------------------------------------
+    // The meter's preview (full builds only - MicPreview is portable but the
+    // real capture it needs is MiniaudioCapture; a light build shows the
+    // honest "no meter in this build" line instead). The device name the
+    // running preview targets ("" = session default) and the reason a meter
+    // could not start, for the same honest line.
+    std::unique_ptr<MicPreview> picker_preview_;
+    std::string preview_device_;
+    std::string meter_error_;
 };
