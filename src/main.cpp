@@ -1209,6 +1209,10 @@ int RunDaemon() {
     settings.command_timeout_ms = config.Store().GetInt("command_timeout_ms");
     settings.dictionary_fuzzy = config.Store().GetBool("dictionary_fuzzy");
     settings.debug_log_transcripts = config.Store().GetBool("debug_log_transcripts");
+    // Issue #19: the pause switch rides the startup snapshot; the reload
+    // block keeps it live through SetDictationEnabled so the engine (not the
+    // daemon loop below) stays the single gate authority.
+    settings.dictation_enabled = config.Store().GetBool("dictation_enabled");
 
 #ifdef LWF_BUILD_FULL
     // W01-4/W08-1: tone feedback on Linux. TonePlayer is the same
@@ -1341,6 +1345,13 @@ int RunDaemon() {
             snippets.SetMode(config.Store().GetString("snippet_mode"));
             cleanup.SetEnabled(cleanup_llm_available &&
                                config.Store().GetBool("cleanup_enabled"));
+            // Issue #19: push the live pause switch into the engine (hot key
+            // dictation_enabled, so the reload honors it). The engine is the
+            // gate authority now - the hotkey loop below posts every event
+            // ungated - and a pause landing mid-session cancels the capture
+            // in the engine like the cancel hotkey instead of leaving the mic
+            // running until max_recording_ms.
+            engine.SetDictationEnabled(config.Store().GetBool("dictation_enabled"));
             // P1-8 (FR-16, UP-N10): apply the hotkey binding immediately -
             // the X11 backend re-grabs on its next loop pass and the evdev
             // backend swaps its tracker bindings under its own lock, so a
@@ -1394,9 +1405,12 @@ int RunDaemon() {
         EngineEvent event;
         if (hotkey != nullptr) {
             while (hotkey->PollEvent(event)) {
-                if (config.Store().GetBool("dictation_enabled")) {
-                    engine.PostEvent(event.type);
-                }
+                // Issue #19: every hotkey event reaches the engine - its own
+                // dictation_enabled gate drops the session-starting events
+                // while paused, while release and cancel always pass through
+                // (the old loop-side gate dropped the release too, so a pause
+                // mid-recording kept the mic hot until max_recording_ms).
+                engine.PostEvent(event.type);
             }
         }
 
@@ -1408,14 +1422,10 @@ int RunDaemon() {
             const State state = fsm.GetCurrentState();
             switch (trigger_command) {
                 case lwf::cli::trigger::Command::Toggle:
-                    // R16-1: the trigger socket drives the daemon from a
-                    // desktop shortcut and must honor the same
-                    // dictation_enabled gate as the hotkey path above - a
-                    // paused daemon must not capture.
-                    if (!config.Store().GetBool("dictation_enabled")) {
-                        lwf::Log::Info("trigger: toggle ignored (dictation paused)");
-                        break;
-                    }
+                    // R16-1/issue #19: the engine's dictation_enabled gate is
+                    // the single authority - a paused daemon's PttPress is
+                    // dropped there, while the PttRelease side is always
+                    // posted so an in-flight session still ends cleanly.
                     if (state == State::CAPTURING || state == State::ARMED) {
                         engine.PostEvent(EngineEventType::PttRelease);
                         lwf::Log::Info("trigger: toggle -> stop and transcribe");
@@ -1431,10 +1441,8 @@ int RunDaemon() {
                     lwf::Log::Info("trigger: cancel");
                     break;
                 case lwf::cli::trigger::Command::PasteLast:
-                    if (!config.Store().GetBool("dictation_enabled")) {
-                        lwf::Log::Info("trigger: paste-last ignored (dictation paused)");
-                        break;
-                    }
+                    // Issue #19: gated inside the engine like every other
+                    // session-starting event - a paused daemon must not inject.
                     engine.PostEvent(EngineEventType::PasteLast);
                     lwf::Log::Info("trigger: paste-last");
                     break;
