@@ -9,7 +9,7 @@
 //   FakeAudioCapture::Start/Stop/start_count/stop_count/capturing
 //   FakeAudioCapture::SetChunkSink (mutex-guarded sink_)
 //   ScriptedVad::SetSpeech        (atomic speech_)
-//   FakeStt::transcribe_count / fail_transcribe (atomics)
+//   FakeStt::transcribe_count / fail_transcribe / last_pcm_samples (atomics)
 //   FakeStt::prompts              (pushed on the caller's thread only)
 //   ScriptedHttpTransport::Requests / Release / WaitForEntered / entered
 //     (mutex- or atomic-guarded; the script and steps are set-before-use)
@@ -153,9 +153,14 @@ public:
     std::string transcript = "  hello   world  ";  // set-before-start only (see contract above)
     std::atomic<bool> fail_transcribe{false};
     std::atomic<int> transcribe_count{0};
+    // Issue #25: sample count of the last Transcribe call, so a test can pin
+    // exactly how much audio the engine handed to the provider (tail frames
+    // delivered during the release hangover must be included).
+    std::atomic<std::size_t> last_pcm_samples{0};
 
-    std::string Transcribe(const std::vector<float>&) override {
+    std::string Transcribe(const std::vector<float>& pcm) override {
         transcribe_count.fetch_add(1, std::memory_order_relaxed);
+        last_pcm_samples.store(pcm.size(), std::memory_order_relaxed);
         if (fail_transcribe.load(std::memory_order_relaxed)) {
             throw std::runtime_error("stt exploded");
         }

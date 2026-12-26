@@ -264,3 +264,53 @@ TEST_CASE("data dir honors LWF_HOME override") {
     CHECK(GetDataDir() == dir);
     lwf_test::UnsetEnv("LWF_HOME");
 }
+
+TEST_CASE("release_hangover_ms is a persisted schema row with default and clamps") {
+    // Issue #25: shape first - an Int row defaulting to 200 with the clamp
+    // range 0..500 (the EngineSettings default the engine consumes must
+    // match it), restart-only on Linux (hot_apply false: the daemon builds
+    // EngineSettings at startup; the SIGHUP reload does not push engine
+    // settings into the running engine).
+    bool found = false;
+    for (const SettingsStore::SchemaEntry& entry : SettingsStore::Schema()) {
+        if (std::string(entry.key) == "release_hangover_ms") {
+            found = true;
+            CHECK(entry.type == SettingsStore::Type::Int);
+            CHECK(entry.default_value == 200.0);
+            CHECK(entry.min_value == 0.0);
+            CHECK(entry.max_value == 500.0);
+            CHECK(entry.hot_apply == false);
+        }
+    }
+    REQUIRE(found);
+
+    // Behavior: the default loads on a fresh store, SetInt persists through
+    // a save/load round trip, and out-of-range values clamp to the schema
+    // bounds with the key reported by ClampedOnLastLoad.
+    const std::string dir = TempDir("hangover");
+    const std::string cfg = (std::filesystem::path(dir) / "config.json").string();
+    {
+        SettingsStore store(cfg);
+        CHECK(store.HasKey("release_hangover_ms"));
+        CHECK(store.GetInt("release_hangover_ms") == 200);
+        store.SetInt("release_hangover_ms", 350);
+        store.Save();
+    }
+    {
+        SettingsStore store(cfg);
+        CHECK(store.GetInt("release_hangover_ms") == 350);
+    }
+    {
+        WriteFile(cfg, R"({"release_hangover_ms": 5000})");
+        SettingsStore store(cfg);
+        CHECK(store.GetInt("release_hangover_ms") == 500);
+        const std::vector<std::string> clamped = store.ClampedOnLastLoad();
+        REQUIRE(clamped.size() == 1);
+        CHECK(clamped[0] == "release_hangover_ms");
+    }
+    {
+        WriteFile(cfg, R"({"release_hangover_ms": -25})");
+        SettingsStore store(cfg);
+        CHECK(store.GetInt("release_hangover_ms") == 0);
+    }
+}

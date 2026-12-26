@@ -28,6 +28,14 @@ struct EngineSettings {
     bool streaming_stt = true;
     int streaming_min_segment_ms = 3000;
     int streaming_pause_ms = 700;
+    // Issue #25: milliseconds the mic stays hot AFTER a push-to-talk release
+    // before the engine stops the capture and transcribes, so in-flight
+    // frames and the utterance's tail (the last syllable) land in the
+    // recording instead of being clipped on key release. 0 = the pre-fix
+    // immediate stop. Default and clamp range mirror the schema row
+    // (SettingsStore.cpp: release_hangover_ms, Int, default 200, range
+    // 0-500).
+    int release_hangover_ms = 200;
     // W01-2: budget for the command-mode LLM edit, in milliseconds. Default
     // and clamp range mirror the schema row (SettingsStore.cpp:
     // command_timeout_ms, Int, default 8000, range 500-60000). The engine

@@ -364,3 +364,96 @@ TEST_CASE("set settings applies live without a restart") {
     CHECK(HasStatus(h.sink.statuses, "tap shorter than the minimum hold time"));
     CHECK(h.injector.injected.size() == 1);  // only the first dictation
 }
+
+// ---------------------------------------------------------------------------
+// Issue #25: the release-tail hangover
+// ---------------------------------------------------------------------------
+
+TEST_CASE("release hangover default matches the schema row") {
+    // EngineTypes must stay in lockstep with the SettingsStore row
+    // (release_hangover_ms, Int, default 200, range 0-500) - the pinned
+    // schema shape lives in tests/test_settings.cpp.
+    EngineSettings settings;
+    CHECK(settings.release_hangover_ms == 200);
+}
+
+TEST_CASE("release keeps capturing through the hangover window and transcribes the tail") {
+    Harness h;
+    h.settings.release_hangover_ms = 200;
+    auto engine = MakeEngine(h);
+
+    engine->PostEvent(EngineEventType::PttPress);
+    engine->ProcessOne(0);
+    h.Speak();
+    REQUIRE(h.fsm.GetCurrentState() == State::CAPTURING);
+
+    engine->PostEvent(EngineEventType::PttRelease);
+    engine->ProcessOne(0);
+
+    // The mic stays hot: the release armed a tail window instead of stopping.
+    CHECK(h.capture.capturing.load() == true);
+    CHECK(h.capture.stop_count.load() == 0);
+    CHECK(h.stt.transcribe_count == 0);
+
+    // Frames delivered inside the window land in the recording.
+    h.Speak(2);  // +160 ms, still before the 200 ms deadline
+    CHECK(h.capture.capturing.load() == true);
+
+    // Past the deadline the session ends - and the tail was transcribed.
+    h.clock.Advance(100);
+    engine->ProcessOne(0);
+    CHECK(h.capture.capturing.load() == false);
+    CHECK(h.capture.stop_count.load() == 1);
+    REQUIRE(h.injector.injected.size() == 1);
+    CHECK(h.stt.transcribe_count == 1);
+    // Speech + tail: all 6 chunks reached the provider.
+    CHECK(h.stt.last_pcm_samples.load() == 6 * kChunkSamples);
+    CHECK(h.fsm.GetCurrentState() == State::IDLE);
+}
+
+TEST_CASE("release with a zero hangover stops the capture immediately") {
+    Harness h;
+    h.settings.release_hangover_ms = 0;
+    auto engine = MakeEngine(h);
+
+    engine->PostEvent(EngineEventType::PttPress);
+    engine->ProcessOne(0);
+    h.Speak();
+    engine->PostEvent(EngineEventType::PttRelease);
+    engine->ProcessOne(0);
+
+    // Back-compat: hangover disabled - the release itself stops + transcribes.
+    CHECK(h.capture.capturing.load() == false);
+    CHECK(h.capture.stop_count.load() == 1);
+    REQUIRE(h.injector.injected.size() == 1);
+    CHECK(h.stt.transcribe_count == 1);
+    CHECK(h.fsm.GetCurrentState() == State::IDLE);
+}
+
+TEST_CASE("cancel during the hangover discards immediately without waiting") {
+    Harness h;
+    h.settings.release_hangover_ms = 200;
+    auto engine = MakeEngine(h);
+
+    engine->PostEvent(EngineEventType::PttPress);
+    engine->ProcessOne(0);
+    h.Speak();
+    engine->PostEvent(EngineEventType::PttRelease);
+    engine->ProcessOne(0);
+    REQUIRE(h.capture.capturing.load() == true);  // inside the tail window
+
+    engine->PostEvent(EngineEventType::Cancel);
+    engine->ProcessOne(0);
+
+    CHECK(h.capture.capturing.load() == false);  // the existing cancel path
+    CHECK(h.stt.transcribe_count == 0);         // nothing transcribed
+    CHECK(h.injector.injected.empty());
+    CHECK(h.fsm.GetCurrentState() == State::IDLE);
+    CHECK(HasStatus(h.sink.statuses, "cancelled"));
+
+    // The stale deadline must not resurrect the discarded session.
+    h.clock.Advance(300);
+    engine->ProcessOne(0);
+    CHECK(h.stt.transcribe_count == 0);
+    CHECK(h.fsm.GetCurrentState() == State::IDLE);
+}
