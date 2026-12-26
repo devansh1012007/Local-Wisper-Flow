@@ -9,7 +9,10 @@
 #include <doctest/doctest.h>
 #include <fstream>
 #include <sstream>
+#include <chrono>
+#include <stdexcept>
 #include <string>
+#include <thread>
 #include <vector>
 
 namespace {
@@ -363,4 +366,80 @@ TEST_CASE("set settings applies live without a restart") {
     CHECK(tones.volumes[2] == doctest::Approx(0.95));
     CHECK(HasStatus(h.sink.statuses, "tap shorter than the minimum hold time"));
     CHECK(h.injector.injected.size() == 1);  // only the first dictation
+}
+
+namespace {
+
+class FailingStartCapture final : public lwf_test::FakeAudioCapture {
+public:
+    bool fail = true;
+    void Start() override {
+        if (fail) {
+            throw std::runtime_error("no microphone");
+        }
+        FakeAudioCapture::Start();
+    }
+};
+
+// Blocks in Transcribe until the engine asks it to cancel.
+class CancellableStt final : public IInferenceProvider {
+public:
+    std::atomic<bool> entered{false};
+    std::atomic<bool> cancelled{false};
+    std::string Transcribe(const std::vector<float>&) override {
+        entered.store(true);
+        // Bounded so a regression fails the test instead of hanging it.
+        for (int i = 0; i < 2000 && !cancelled.load(); ++i) {
+            std::this_thread::sleep_for(std::chrono::milliseconds(1));
+        }
+        return "late";
+    }
+    std::string ProcessText(const std::string& text, const std::string&) override { return text; }
+    void RequestCancel() override { cancelled.store(true); }
+};
+
+}  // namespace
+
+TEST_CASE("a failed microphone start does not leave hands-free set") {
+    Harness h;
+    h.settings.hands_free_silence_ms = 200;
+    FailingStartCapture capture;
+    DictationEngine engine(capture, &h.vad, h.stt, h.pipeline, h.injector, h.fsm, h.clock, h.sink,
+                           h.settings);
+    engine.PostEvent(EngineEventType::Toggle);
+    engine.ProcessOne(0);
+    REQUIRE(h.fsm.GetCurrentState() == State::IDLE);
+
+    capture.fail = false;
+    engine.PostEvent(EngineEventType::PttPress);
+    engine.ProcessOne(0);
+    h.vad.SetSpeech(true);
+    h.clock.Advance(400);
+    capture.Append(std::vector<float>(lwf_test::kChunkSamples, 0.3f));
+    h.vad.SetSpeech(false);
+    h.clock.Advance(1000);
+    engine.ProcessOne(0);
+
+    CHECK(h.fsm.GetCurrentState() == State::CAPTURING);  // still held, not auto-ended
+}
+
+TEST_CASE("stopping the engine cancels an in-flight transcription") {
+    Harness h;
+    CancellableStt stt;
+    DictationEngine engine(h.capture, &h.vad, stt, h.pipeline, h.injector, h.fsm, h.clock, h.sink,
+                           h.settings);
+    engine.Start();
+    engine.PostEvent(EngineEventType::PttPress);
+    for (int i = 0; i < 2000 && !h.capture.capturing.load(); ++i) {
+        std::this_thread::sleep_for(std::chrono::milliseconds(1));
+    }
+    h.Speak();
+    engine.PostEvent(EngineEventType::PttRelease);
+    for (int i = 0; i < 2000 && !stt.entered.load(); ++i) {
+        std::this_thread::sleep_for(std::chrono::milliseconds(1));
+    }
+    REQUIRE(stt.entered.load());
+    engine.Stop();
+    CHECK(stt.cancelled.load());
+    CHECK(h.injector.injected.empty());
 }
