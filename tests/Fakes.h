@@ -34,7 +34,10 @@
 //   RecordingInjector::fail / injected (read after the engine is stopped)
 //   RecordingSink::statuses / errors / error_details / results (pushed by
 //     the engine thread, read by the test after the worker is joined or
-//     after a synchronous ProcessOne return - happens-before via join)
+//     after a synchronous ProcessOne return - happens-before via join; the
+//     issue #27 busy cue is the one status pushed synchronously by
+//     whichever thread calls PostEvent, so a test that posts from another
+//     thread must treat the vectors accordingly)
 //   ScriptedLlm::reply / fail / call_count / last_text / last_prompt
 //   FakeAudioCapture::buffer_ is shared with the worker only via the
 //     mutex-guarded methods above.

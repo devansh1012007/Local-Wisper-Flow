@@ -15,6 +15,16 @@ enum class EngineEventType {
 struct EngineEvent {
     EngineEventType type;
     std::int64_t timestamp_ms = 0;
+    // Issue #27: set by DictationEngine::PostEvent when a PTT press or
+    // release - or, same bug class, a hands-free Toggle or a CommandMode
+    // hotkey - was observed while the engine was busy finishing a dictation
+    // (TRANSCRIBING/POSTPROCESSING/EMITTING - the whole StopAndTranscribe
+    // window). The busy window already answered it at post time (a
+    // session-starting hotkey got its visible busy cue), so the handlers
+    // drop the stale event instead of acting on it once the session returns
+    // to IDLE - a stale hotkey must not start capture over audio that was
+    // never recorded.
+    bool queued_while_busy = false;
 };
 
 struct EngineSettings {
