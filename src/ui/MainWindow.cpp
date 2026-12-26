@@ -1,5 +1,6 @@
 #include "ui/MainWindow.h"
 
+#include "audio/MicPreview.h"
 #include "audio/MiniaudioCapture.h"
 #include "core/AppVersion.h"
 #include "core/Languages.h"
@@ -39,6 +40,8 @@
 #include <cfloat>
 #include <cmath>
 #include <cstdio>
+#include <exception>
+#include <memory>
 #include <string>
 #include <vector>
 
@@ -50,6 +53,11 @@ using lwf::ui::kDarkPalette;
 using lwf::ui::Pack;
 
 constexpr float kBaseFontPx = 13.0f;  // built-in font until real fonts are approved
+
+// Issue #29: the onboarding preview capture runs at the engine's capture
+// geometry (kSampleRate = 16000, mono in main.cpp) so the meter shows the
+// signal the way the engine will record it.
+constexpr std::uint32_t kPreviewSampleRate = 16000;
 
 std::vector<std::string> SplitChord(const std::string& chord) {
     std::vector<std::string> parts;
@@ -175,6 +183,9 @@ void MainWindow::Shutdown() noexcept {
         return;
     }
     shutdown_done_ = true;
+    // Issue #29: stop the onboarding mic preview capture before the window
+    // stack tears down (MicPreview's destructor stops it; it never throws).
+    mic_preview_.reset();
     if (imgui_context_ != nullptr) {
         ImGui::SetCurrentContext(imgui_context_);
         ImGui_ImplOpenGL3_Shutdown();
@@ -317,6 +328,12 @@ void MainWindow::RunOnce(float) {
 }
 
 void MainWindow::RenderPages(float scale) {
+    // Issue #29: leaving welcome step 1 (passed, skipped, finished, or the
+    // rail navigating away from the wizard mid-step) stops the preview
+    // capture; the wizard never revisits the step afterwards.
+    if ((page_ != Page::Welcome || welcome_step_ != 1) && mic_preview_ != nullptr) {
+        mic_preview_.reset();
+    }
     switch (page_) {
         case Page::Welcome:
             DrawWelcomePage(scale);
@@ -905,11 +922,27 @@ void MainWindow::DrawWelcomePage(float scale) {
         if (welcome_step_ == 1) {
             ImGui::TextWrapped("%s", "Step 1 of 4 - microphone test.");
             ImGui::TextWrapped("%s", "Speak now; the bar should move.");
-            // AudioLevel() is only non-zero while the engine is capturing
-            // (hold the hotkey; the wizard runs before one exists), so the
-            // pass gate can never fire here. The step stays escapable via
-            // Skip instead of being a dead end.
-            const float level = audio_.AudioLevel();
+            // Issue #29: the engine capture's AudioLevel() is non-zero only
+            // while the engine is recording (hold the hotkey; the wizard runs
+            // before one exists), so the meter used to be dead and the pass
+            // gate could never fire. A dedicated preview capture runs while
+            // the step is visible; mic_device is honoured exactly like the
+            // main capture construction in main.cpp. A capture failure keeps
+            // the pre-fix degraded shape: a dead bar with the step still
+            // escapable via Skip.
+            if (mic_preview_ == nullptr) {
+                try {
+                    const std::string mic_device = settings_.GetString("mic_device");
+                    mic_preview_ = std::make_unique<MicPreview>(
+                        std::make_unique<MiniaudioCapture>(kPreviewSampleRate, 1, mic_device),
+                        mic_device);
+                    mic_preview_->Start();
+                } catch (const std::exception&) {
+                    mic_preview_.reset();
+                }
+            }
+            const float level =
+                mic_preview_ != nullptr ? mic_preview_->Level() : audio_.AudioLevel();
             ImGui::ProgressBar(level, ImVec2(-FLT_MIN, 0.0f));
             if (level > 0.05f) {
                 if (ImGui::Button("Microphone works")) {

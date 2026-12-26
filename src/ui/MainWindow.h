@@ -2,11 +2,13 @@
 
 #include "core/DictationFSM.h"
 
+#include <memory>
 #include <string>
 
 struct GLFWwindow;
 struct ImGuiContext;
 
+class MicPreview;
 class MiniaudioCapture;
 class SettingsStore;
 class UiBus;
@@ -84,6 +86,10 @@ private:
 
     Page page_ = Page::Home;
     int welcome_step_ = 1;
+    // Issue #29: preview capture driving the welcome step-1 meter; null
+    // whenever the step is not visible (started on entry, stopped on
+    // leave/teardown - MicPreview's destructor stops it).
+    std::unique_ptr<MicPreview> mic_preview_;
     bool restart_needed_ = false;
     float saved_until_ = -1.0f;
     double dpi_scale_ = 1.0;
