@@ -197,9 +197,16 @@ void DictationEngine::OnAudioChunk(const float* samples, std::size_t frame_count
         return;
     }
     const std::int64_t before = total_samples_.fetch_add(static_cast<std::int64_t>(frame_count));
-    chunk_count_.fetch_add(1, std::memory_order_relaxed);
     bool speech = true;
     if (vad_ == nullptr) {
+        // Issue #22: without a VAD there are no provider windows, but the
+        // quiet-speech ratio still needs one unit on both sides - count
+        // the reassembled 512-sample windows with the same amplitude floor
+        // VadGate's null-VAD branch uses, so quiet speech that carries
+        // energy earns the boost and silence does not. The FSM semantics of
+        // this branch are untouched: every callback still counts as speech
+        // (arming, silence markers, timeouts).
+        CountAmplitudeWindows(samples, frame_count);
         if (state == State::ARMED) {
             speech_started_.store(true);
             fsm_.TriggerEvent(Trigger::VAD_SPEECH);
@@ -243,23 +250,51 @@ void DictationEngine::OnAudioChunk(const float* samples, std::size_t frame_count
     }
 }
 
-bool DictationEngine::ScoreVadWindows(const float* samples, std::size_t frame_count, bool armed) {
-    {
-        std::lock_guard<std::mutex> lock(vad_mutex_);
-        vad_leftover_.insert(vad_leftover_.end(), samples, samples + frame_count);
+void DictationEngine::StageVadSamples(const float* samples, std::size_t frame_count) {
+    std::lock_guard<std::mutex> lock(vad_mutex_);
+    vad_leftover_.insert(vad_leftover_.end(), samples, samples + frame_count);
+}
+
+bool DictationEngine::PopVadWindow(std::vector<float>& window) {
+    std::lock_guard<std::mutex> lock(vad_mutex_);
+    if (vad_leftover_.size() < kVadWindowSamples) {
+        return false;
     }
-    bool speech = false;
-    bool still_armed = armed;
-    for (;;) {
-        std::vector<float> window;
-        {
-            std::lock_guard<std::mutex> lock(vad_mutex_);
-            if (vad_leftover_.size() < kVadWindowSamples) {
+    window.assign(vad_leftover_.begin(), vad_leftover_.begin() + kVadWindowSamples);
+    vad_leftover_.erase(vad_leftover_.begin(), vad_leftover_.begin() + kVadWindowSamples);
+    return true;
+}
+
+void DictationEngine::CountAmplitudeWindows(const float* samples, std::size_t frame_count) {
+    // Issue #22: the null-VAD counterpart of ScoreVadWindows - same 512-
+    // sample reassembly, classification via kVadAmplitudeFloor instead of
+    // a provider. Both counters stay in window units, so the ratio is
+    // identical in shape to the VAD session's.
+    StageVadSamples(samples, frame_count);
+    std::vector<float> window;
+    while (PopVadWindow(window)) {
+        vad_window_count_.fetch_add(1, std::memory_order_relaxed);
+        for (const float sample : window) {
+            if (sample > kVadAmplitudeFloor || sample < -kVadAmplitudeFloor) {
+                speech_window_count_.fetch_add(1, std::memory_order_relaxed);
                 break;
             }
-            window.assign(vad_leftover_.begin(), vad_leftover_.begin() + kVadWindowSamples);
-            vad_leftover_.erase(vad_leftover_.begin(), vad_leftover_.begin() + kVadWindowSamples);
         }
+    }
+}
+
+bool DictationEngine::ScoreVadWindows(const float* samples, std::size_t frame_count, bool armed) {
+    StageVadSamples(samples, frame_count);
+    bool speech = false;
+    bool still_armed = armed;
+    std::vector<float> window;
+    while (PopVadWindow(window)) {
+        // Issue #22: every window consumed here enters the ratio's
+        // denominator, so numerator and denominator share one unit (512-
+        // sample windows) no matter how the device chunks its callbacks.
+        // A provider-throw window is scored as silence below and still
+        // counts - it was consumed and classified.
+        vad_window_count_.fetch_add(1, std::memory_order_relaxed);
         bool window_speech = false;
         try {
             window_speech = vad_->IsSpeech(window);
@@ -273,7 +308,7 @@ bool DictationEngine::ScoreVadWindows(const float* samples, std::size_t frame_co
             continue;
         }
         speech = true;
-        speech_chunk_count_.fetch_add(1, std::memory_order_relaxed);
+        speech_window_count_.fetch_add(1, std::memory_order_relaxed);
         last_speech_ms_.store(clock_.NowMs(), std::memory_order_relaxed);
         if (still_armed) {
             still_armed = false;
@@ -282,6 +317,22 @@ bool DictationEngine::ScoreVadWindows(const float* samples, std::size_t frame_co
         }
     }
     return speech;
+}
+
+double DictationEngine::SpeechWindowRatio() const {
+    // Issue #22: numerator and denominator must count the same unit - the
+    // 512-sample VAD windows actually scored. The old ratio divided speech
+    // windows by device callbacks, so with 160-frame callbacks (the usual
+    // 10 ms period at 16 kHz) it could never exceed 160/512 ~= 0.31 and the
+    // 0.15 boost threshold needed roughly 48% real speech, while without a
+    // VAD it stayed 0 and the boost never applied. No window scored yet ->
+    // 0.0, which NormalizeLoudness treats as "do not touch".
+    const std::size_t windows = vad_window_count_.load(std::memory_order_relaxed);
+    if (windows == 0) {
+        return 0.0;
+    }
+    return static_cast<double>(speech_window_count_.load(std::memory_order_relaxed)) /
+           static_cast<double>(windows);
 }
 
 float DictationEngine::AudioLevel() const noexcept {
@@ -439,12 +490,11 @@ void DictationEngine::MaybeCommitStreamingSegment() {
         committed_samples_.store(silence_start);
         silence_start_samples_.store(-1);
     }
-    const std::size_t chunks = chunk_count_.load(std::memory_order_relaxed);
-    if (settings.quiet_speech_boost && !segment.empty() && chunks > 0) {
-        segment = AudioGain::NormalizeLoudness(
-            segment, true,
-            static_cast<double>(speech_chunk_count_.load(std::memory_order_relaxed)) /
-                static_cast<double>(chunks));
+    if (settings.quiet_speech_boost && !segment.empty()) {
+        // Issue #22: window-unit speech ratio; SpeechWindowRatio() is shared
+        // with the StopAndTranscribe tail so the two call sites cannot drift
+        // apart again.
+        segment = AudioGain::NormalizeLoudness(segment, true, SpeechWindowRatio());
     }
     streamer_->CommitSegment(std::move(segment));
 }
@@ -612,8 +662,8 @@ void DictationEngine::BeginCapture(std::int64_t now_ms) {
     press_ms_ = now_ms;
     capture_start_ms_ = now_ms;
     last_speech_ms_.store(now_ms, std::memory_order_relaxed);
-    chunk_count_.store(0, std::memory_order_relaxed);
-    speech_chunk_count_.store(0, std::memory_order_relaxed);
+    vad_window_count_.store(0, std::memory_order_relaxed);
+    speech_window_count_.store(0, std::memory_order_relaxed);
     speech_started_.store(false);
     // #32: per-session energy marker - a stale true would rescue the next
     // silent hold as "transcribing audio anyway".
@@ -761,11 +811,10 @@ void DictationEngine::StopAndTranscribe(std::int64_t now_ms, bool timeout_fired)
         }
     }
 
-    const std::size_t chunks = chunk_count_.load(std::memory_order_relaxed);
-    const double speech_ratio =
-        chunks > 0 ? static_cast<double>(speech_chunk_count_.load(std::memory_order_relaxed)) /
-                         static_cast<double>(chunks)
-                   : 0.0;
+    // Issue #22: window-unit speech ratio (512-sample windows scored on
+    // both sides); the streaming-segment commit site above uses the same
+    // SpeechWindowRatio() helper.
+    const double speech_ratio = SpeechWindowRatio();
     std::string raw;
     bool used_streaming = false;
     if (streamer_ && settings.streaming_stt && streamer_->CommittedCount() > 0) {

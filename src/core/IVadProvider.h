@@ -7,13 +7,13 @@
 // (see SileroVadProvider::kRequiredChunkSamples / VadGate::kChunkSamples /
 // DictationEngine::kVadWindowSamples - all three pin the same size).
 
-// #32: amplitude floor shared by every "was there audio energy?" decision -
-// a sample whose absolute value exceeds this counts as energy. It is the bar
-// VadGate's null-VAD heuristic has always applied (a chunk with no provider
-// scored as speech when any sample crossed it) and, since the
-// vad-never-fires fix, the bar the engine consults on a push-to-talk release
-// that never saw VAD speech. Extracted from the literal both paths used so
-// the two cannot drift apart; changing it is a calibration decision.
+// #32/#22: amplitude floor shared by every "was there audio energy?" and
+// null-VAD window-scoring decision - an analysis window holding a sample
+// beyond it counts as speech. VadGate's null-VAD branch (previously a
+// hardcoded 0.002f), the engine's push-to-talk release fallback, and the
+// null-VAD quiet-speech window scoring all use this single definition so
+// the heuristic cannot drift between the no-VAD paths. Changing it is a
+// calibration decision.
 inline constexpr float kVadAmplitudeFloor = 0.002f;
 class IVadProvider {
 public:
