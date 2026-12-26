@@ -82,8 +82,10 @@ private:
         if (vad_ != nullptr) {
             return vad_->IsSpeech(std::vector<float>(chunk, chunk + count));
         }
+        // #32: the null-VAD heuristic floor now lives in IVadProvider.h
+        // (kVadAmplitudeFloor) so the engine's release fallback shares it.
         for (std::size_t i = 0; i < count; ++i) {
-            if (chunk[i] > 0.002f || chunk[i] < -0.002f) {
+            if (chunk[i] > kVadAmplitudeFloor || chunk[i] < -kVadAmplitudeFloor) {
                 return true;
             }
         }
