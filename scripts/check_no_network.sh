@@ -1,10 +1,10 @@
 #!/bin/sh
 # Privacy gate (E4): the app is offline by default. Network APIs live in
-# exactly four places (the optional gRPC inference client, the explicit
-# model downloaders - Windows and Linux - and the cloud STT HTTP client);
-# cloud endpoint names live only under src/stt/cloud/; file-write APIs are
-# banned in the audio/stt/vad/llm code and in all of core except the text
-# stores.
+# exactly three places (the explicit model downloaders - Windows and Linux
+# - and the cloud STT HTTP client; the fourth, the optional gRPC inference
+# client, was removed with issue #42); cloud endpoint names live only under
+# src/stt/cloud/; file-write APIs are banned in the audio/stt/vad/llm code
+# and in all of core except the text stores.
 
 # R26-3: anchor to the repo root so the `src` greps below can never run
 # vacuously green from another directory (mirrors check_licenses.sh).
@@ -17,9 +17,9 @@ fail() {
     status=1
 }
 
-network_hits=$(grep -rniE 'winhttp|wininet|wsastartup|wsasocket|internetopen|getaddrinfo|curl_(easy|multi)_(init|setopt)|urlopen' src --include='*.cpp' --include='*.h' 2>/dev/null | grep -vE '^(src/stt/GrpcInferenceProvider\.(cpp|h):|src/os/WindowsDownloader\.(cpp|h):|src/os/LinuxDownloader\.(cpp|h):|src/stt/cloud/WindowsHttpClient\.(cpp|h):)' || true)
+network_hits=$(grep -rniE 'winhttp|wininet|wsastartup|wsasocket|internetopen|getaddrinfo|curl_(easy|multi)_(init|setopt)|urlopen' src --include='*.cpp' --include='*.h' 2>/dev/null | grep -vE '^(src/os/WindowsDownloader\.(cpp|h):|src/os/LinuxDownloader\.(cpp|h):|src/stt/cloud/WindowsHttpClient\.(cpp|h):)' || true)
 if [ -n "$network_hits" ]; then
-    fail "network APIs outside the allowlist (GrpcInferenceProvider, WindowsDownloader, LinuxDownloader, WindowsHttpClient)" "$network_hits"
+    fail "network APIs outside the allowlist (WindowsDownloader, LinuxDownloader, WindowsHttpClient)" "$network_hits"
 fi
 
 # D-4 (P2-2, FR-03): src/os/LinuxDownloader.cpp is allowlisted because the

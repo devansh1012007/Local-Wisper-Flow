@@ -93,7 +93,7 @@ std::string SttRouter::TranscribeWithPrompt(const std::vector<float>& audio_pcm,
             // W07-6: the cloud wire contract (ISttProvider::Transcribe) has
             // no prompt field, so the streaming rolling context cannot be
             // forwarded - surface the drop rather than discarding it
-            // silently (same shape as GrpcInferenceProvider, R17-5).
+            // silently (same shape as the removed gRPC provider, R17-5).
             if (!prompt.empty()) {
                 lwf::Log::Debug(
                     "cloud stt dropped streaming prompt: provider Transcribe has no prompt "

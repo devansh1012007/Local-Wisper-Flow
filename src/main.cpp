@@ -44,7 +44,6 @@
 #include "stt/cloud/LanguageMap.h"
 #include "stt/cloud/MuseProvider.h"
 #include "stt/cloud/WindowsHttpClient.h"
-#include "stt/GrpcInferenceProvider.h"
 #include "stt/LocalProviderStack.h"
 #include "stt/LocalWhisperProvider.h"
 #include "ui/MainWindow.h"

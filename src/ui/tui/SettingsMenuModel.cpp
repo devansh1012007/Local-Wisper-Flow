@@ -47,9 +47,10 @@ const struct {
 };
 
 // R17-3 (plan D-3, 2026-12-21): use_remote/remote_endpoint are reserved,
-// not wired - the remote gRPC provider is not instantiated anywhere in the
-// daemon (feature deferred), so the menu must not offer them as editable
-// settings. The schema entries stay in SettingsStore for the future wiring.
+// not wired - the remote gRPC client was removed (issue #42) and nothing
+// constructs a remote engine in the daemon, so the menu must not offer
+// them as editable settings. The schema entries stay in SettingsStore for
+// the future wiring.
 bool IsReservedUnwiredKey(const std::string& key) {
     return key == "use_remote" || key == "remote_endpoint";
 }

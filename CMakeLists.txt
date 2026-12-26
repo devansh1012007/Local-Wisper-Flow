@@ -27,7 +27,7 @@ set(CMAKE_CXX_STANDARD 17)
 set(CMAKE_CXX_STANDARD_REQUIRED ON)
 set(CMAKE_CXX_EXTENSIONS OFF)
 
-option(LWF_BUILD_FULL "Build the full app with whisper/llama/grpc/onnx providers" OFF)
+option(LWF_BUILD_FULL "Build the full app with whisper/llama/onnx providers" OFF)
 # Followups-4 ("cmd opens when I run the app"): the full app is a GUI
 # subsystem executable - no console window. Keep the console only for
 # debugging sessions where stdout/stderr on a terminal is wanted.
@@ -557,77 +557,14 @@ if(LWF_BUILD_FULL)
     )
     FetchContent_MakeAvailable(whisper)
 
-    # UP-B3: the GitHub auto-archive tarball omits gRPC's in-tree third_party/
-    # sources (cares/abseil/protobuf/re2/zlib/boringssl) and configure dies in
-    # cmake/cares.cmake; gRPC publishes no release assets (API-verified
-    # 2026-12-01). Default to a git clone of the tag instead - FetchContent's
-    # GIT download initializes all submodules, which is the only fetch that
-    # produces a working configure without the offline recipe. GRPC_URL stays
-    # as the override for the offline tarball recipe (AGENTS.md): pass
-    # -DGRPC_URL=file://... to use the rebuilt cache tarball.
-    set(GRPC_URL "" CACHE STRING
-        "Optional gRPC source tarball override; must include vendored third_party sources (see AGENTS.md recipe); pass file:// for offline builds. Empty (default) = clone the pinned v1.71.0 commit from git with submodules")
-
-    set(BUILD_TESTING            OFF CACHE BOOL "" FORCE)
-    set(gRPC_BUILD_TESTS         OFF CACHE BOOL "" FORCE)
-    set(gRPC_BUILD_CSHARP_EXT    OFF CACHE BOOL "" FORCE)
-    set(gRPC_INSTALL             OFF CACHE BOOL "" FORCE)
-    set(gRPC_PROTOBUF_PROVIDER   "module" CACHE STRING "" FORCE)
-    set(gRPC_ZLIB_PROVIDER       "module" CACHE STRING "" FORCE)
-    set(gRPC_SSL_PROVIDER        "module" CACHE STRING "" FORCE)
-    set(gRPC_CARES_PROVIDER      "module" CACHE STRING "" FORCE)
-    set(protobuf_BUILD_TESTS     OFF CACHE BOOL "" FORCE)
-    set(protobuf_INSTALL         OFF CACHE BOOL "" FORCE)
-    set(utf8_range_ENABLE_INSTALL OFF CACHE BOOL "" FORCE)
-
-    if(GRPC_URL)
-        FetchContent_Declare(
-            grpc
-            URL              ${GRPC_URL}
-            DOWNLOAD_NAME    grpc-v1.71.0.tar.gz
-            DOWNLOAD_EXTRACT_TIMESTAMP TRUE
-        )
-    else()
-        # W10-3 (post-fix review 2026-12-21): a GIT_TAG of v1.71.0 is a
-        # MUTABLE tag ref - a moved tag would silently change the fetched
-        # tree on the default Linux full-build path (the production .deb).
-        # Clone the exact commit the tag pointed at when pinned, the same
-        # R26-1 commit scripts/fetch_deps.sh pins (the source of truth;
-        # v1.71.0 is a lightweight tag, so the tag ref IS this commit):
-        #   git ls-remote https://github.com/grpc/grpc refs/tags/v1.71.0
-        FetchContent_Declare(
-            grpc
-            GIT_REPOSITORY https://github.com/grpc/grpc.git
-            GIT_TAG         4e9357bca1408596663a218c0c608a4c0560a867  # = tag v1.71.0, per scripts/fetch_deps.sh
-            GIT_SHALLOW     TRUE
-        )
-    endif()
-    FetchContent_MakeAvailable(grpc)
-
-    set(GEN_DIR "${CMAKE_BINARY_DIR}/generated")
-    file(MAKE_DIRECTORY "${GEN_DIR}")
-
-    add_custom_command(
-        OUTPUT "${GEN_DIR}/inference.pb.cc" "${GEN_DIR}/inference.pb.h"
-               "${GEN_DIR}/inference.grpc.pb.cc" "${GEN_DIR}/inference.grpc.pb.h"
-        COMMAND $<TARGET_FILE:protoc>
-                "--cpp_out=${GEN_DIR}"
-                "--grpc_out=${GEN_DIR}"
-                "--plugin=protoc-gen-grpc=$<TARGET_FILE:grpc_cpp_plugin>"
-                "-I${CMAKE_CURRENT_SOURCE_DIR}/proto"
-                "${CMAKE_CURRENT_SOURCE_DIR}/proto/inference.proto"
-        DEPENDS protoc grpc_cpp_plugin
-        COMMENT "Generating gRPC stubs from inference.proto"
-        VERBATIM
-    )
-
-    add_library(lwf_proto STATIC
-        "${GEN_DIR}/inference.pb.cc"
-        "${GEN_DIR}/inference.grpc.pb.cc"
-    )
-    target_include_directories(lwf_proto PUBLIC "${GEN_DIR}")
-    target_link_libraries(lwf_proto PUBLIC grpc++ protobuf::libprotobuf)
-    lwf_enable_warnings(lwf_proto)
+    # Issue #42: the gRPC inference client (src/stt/GrpcInferenceProvider.*)
+    # and its FetchContent/stub-generation/lwf_proto wiring were removed. The
+    # client was compiled but never constructed anywhere, used insecure
+    # credentials, exceeded gRPC's 4 MB default receive limit on long
+    # dictation clips, and collapsed every failure into "gRPC failed".
+    # proto/inference.proto and server/ stay as the wire contract for a
+    # future TLS-based remote engine (use_remote/remote_endpoint stay
+    # reserved config keys).
 
     target_sources(local-wisper-flow PRIVATE
         src/audio/miniaudio_impl.cpp
@@ -641,11 +578,10 @@ if(LWF_BUILD_FULL)
         # whisper/llama providers.
         src/audio/TonePlayer.cpp
         src/stt/LocalWhisperProvider.cpp
-        src/stt/GrpcInferenceProvider.cpp
         src/llm/LocalLlamaProvider.cpp
     )
     add_dependencies(local-wisper-flow llama_ext)
-    target_link_libraries(local-wisper-flow PRIVATE miniaudio whisper llama lwf_proto)
+    target_link_libraries(local-wisper-flow PRIVATE miniaudio whisper llama)
     # The engine wiring in src/main.cpp and src/cli/Mains.cpp is compiled
     # behind `#ifdef LWF_BUILD_FULL` (local whisper/llama providers, real
     # audio capture, doctor's build_has_engine). Without this definition a
@@ -841,12 +777,13 @@ endif()
 # FULL=ON ... && cpack -G DEB (D-1: the package ships the speech engine).
 if(CMAKE_SYSTEM_NAME STREQUAL "Linux")
     # All our install rules carry COMPONENT lwf and the CPack config below
-    # installs ONLY that component: the FetchContent'd grpc/protobuf/c-ares
-    # subprojects register their own install() rules (headers, cmake
-    # package configs, even their CLI tools) under the default
-    # "Unspecified" component, which a plain `cpack -G DEB` would happily
-    # sweep into the package (found building the release .deb from the
-    # full tree, 2026-12-19: 486 leaked files incl. /usr/bin/adig).
+    # installs ONLY that component: the FetchContent'd subprojects (the
+    # grpc/protobuf/c-ares set that shipped before issue #42 removed the
+    # gRPC client, whisper.cpp, nlohmann/json) register their own install()
+    # rules (headers, cmake package configs, even their CLI tools) under the
+    # default "Unspecified" component, which a plain `cpack -G DEB` would
+    # happily sweep into the package (found building the release .deb from
+    # the full tree, 2026-12-19: 486 leaked files incl. /usr/bin/adig).
     install(TARGETS local-wisper-flow
             RUNTIME DESTINATION lib/local-wisper-flow
             COMPONENT lwf)
