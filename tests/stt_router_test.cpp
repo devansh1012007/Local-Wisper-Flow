@@ -3,6 +3,7 @@
 #include "Fakes.h"
 #include "core/SttRouter.h"
 #include "core/SettingsStore.h"
+#include "stt/cloud/GnaniContract.h"
 #include "stt/cloud/GnaniProvider.h"
 #include "test_env.h"
 
@@ -475,5 +476,73 @@ TEST_CASE("store-backed sources follow settings writes without a restart") {
     CHECK(router.Transcribe(std::vector<float>(1600, 0.1f)) == "local");
     CHECK(cloud->calls == 1);
     CHECK(local->transcribe_calls == 2);
+    std::remove(path.c_str());
+}
+
+// ---------------------------------------------------------------------------
+// Issue #55: the Linux daemon's cloud wiring shape, end to end. main.cpp's
+// LWF_HAVE_CURL block constructs a real GnaniProvider over the transport and
+// hands SttRouter live sources reading the SettingsStore the SIGHUP reload
+// writes (provider/consent) plus the env-read key source. This pins that
+// exact shape with the production provider - the request that leaves is a
+// real vendor request (GnaniContract host/path), and the store/key edits
+// the daemon applies mid-run gate the next utterance. The transport is the
+// scripted fake (the wire itself stays CI territory, the same honest split
+// WindowsHttpClient's tests have); everything above it is the production
+// chain.
+// ---------------------------------------------------------------------------
+TEST_CASE("#55: the daemon wiring shape routes and gates a real provider end to end") {
+    const std::string path = lwf_test::TempPath("stt_daemon_shape.json");
+    std::remove(path.c_str());
+    SettingsStore store(path);
+    store.SetString("stt_provider", "gnani");
+    store.SetBool("stt_consent_accepted", true);
+    // The daemon's api_key_source reads the vendor env var live per
+    // utterance; the test models that with a mutable string instead of
+    // mutating the environment (setenv from parallel tests is racy).
+    std::string api_key = "key-1";
+
+    ScriptedHttpStep step;
+    step.body = R"({"transcript":"clip"})";
+    ScriptedHttpTransport transport({step, step, step});
+    GnaniProviderSettings gnani_settings;
+    gnani_settings.api_key_id = "key-id-1";
+
+    SttRoutingConfig config;
+    config.cloud_provider_name = "gnani";
+    config.provider_source = [&store] { return store.GetString("stt_provider"); };
+    config.consent_source = [&store] { return store.GetBool("stt_consent_accepted"); };
+    config.api_key_source = [&api_key] { return api_key; };
+    SttRouter router(
+        std::unique_ptr<IInferenceProvider>(new LocalFake()),
+        std::unique_ptr<ISttProvider>(new GnaniProvider(transport, gnani_settings)),
+        std::move(config));
+
+    // All inputs allow: the utterance goes through the real provider, and the
+    // request that leaves carries the documented vendor contract.
+    CHECK(router.Transcribe(std::vector<float>(16000, 0.3f)) == "clip");
+    REQUIRE(transport.Requests().size() == 1);
+    CHECK(transport.Requests()[0].host == GnaniContract::kHost);
+    CHECK(transport.Requests()[0].path == GnaniContract::kPath);
+
+    // The daemon's SIGHUP reload rewrites the same store these sources read:
+    // revoking consent stops the uploads at the next utterance.
+    store.SetBool("stt_consent_accepted", false);
+    router.OnUtteranceBegin();
+    CHECK(router.Transcribe(std::vector<float>(16000, 0.3f)) == "local");
+    CHECK(transport.Requests().size() == 1);  // no second upload
+
+    // Consent re-granted but the key gone from the environment: local.
+    store.SetBool("stt_consent_accepted", true);
+    router.OnUtteranceBegin();
+    api_key.clear();
+    CHECK(router.Transcribe(std::vector<float>(16000, 0.3f)) == "local");
+    CHECK(transport.Requests().size() == 1);
+
+    // The key returns: cloud again, no restart involved.
+    api_key = "key-2";
+    router.OnUtteranceBegin();
+    CHECK(router.Transcribe(std::vector<float>(16000, 0.3f)) == "clip");
+    CHECK(transport.Requests().size() == 2);
     std::remove(path.c_str());
 }
