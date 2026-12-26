@@ -21,6 +21,18 @@ public:
         return stt_.Transcribe(audio_pcm);
     }
 
+    // #23: forward the streaming prompt. The IInferenceProvider default
+    // silently discards the prompt and calls Transcribe(audio), so without
+    // this override every streamed segment was transcribed without the
+    // previous text (punctuation, casing and names across pauses). The
+    // actual prompt merge (dictionary prefix + rolling context, 600-char
+    // cap) stays in LocalWhisperProvider - the adapter forwards, it does
+    // not re-implement.
+    std::string TranscribeWithPrompt(const std::vector<float>& audio_pcm,
+                                     const std::string& prompt) override {
+        return stt_.TranscribeWithPrompt(audio_pcm, prompt);
+    }
+
     std::string ProcessText(const std::string& text, const std::string& system_prompt) override {
         return llm_.Process(text, system_prompt);
     }
