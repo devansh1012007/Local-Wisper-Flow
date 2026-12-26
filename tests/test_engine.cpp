@@ -147,6 +147,55 @@ TEST_CASE("hands-free silence auto-stop finishes the dictation") {
     CHECK(h.fsm.GetCurrentState() == State::IDLE);
 }
 
+TEST_CASE("second toggle while capturing stops and transcribes (issue #28)") {
+    // The --trigger toggle path must post Toggle, never emulate a
+    // push-to-talk pair: a second toggle while speech is being captured is
+    // the hands-free manual stop, so it stops and transcribes - a discard
+    // here would lose spoken audio.
+    Harness h;
+    h.settings.hands_free_silence_ms = 200;
+    auto engine = MakeEngine(h);
+
+    engine->PostEvent(EngineEventType::Toggle);
+    engine->ProcessOne(0);
+    REQUIRE(h.fsm.GetCurrentState() == State::ARMED);
+    h.Speak();
+    REQUIRE(h.fsm.GetCurrentState() == State::CAPTURING);
+
+    engine->PostEvent(EngineEventType::Toggle);
+    engine->ProcessOne(0);
+
+    REQUIRE(h.injector.injected.size() == 1);
+    CHECK(h.injector.injected[0] == "hello world");
+    CHECK(h.fsm.GetCurrentState() == State::IDLE);
+    CHECK(h.stt.transcribe_count == 1);
+    CHECK(HasStatus(h.sink.statuses, "injected"));
+    CHECK_FALSE(HasStatus(h.sink.statuses, "discarded"));
+}
+
+TEST_CASE("second toggle before speech ends the hands-free session honestly") {
+    // Issue #28's pre-speech stop: while still ARMED (VAD has seen no
+    // speech), a second toggle ends the session - the mic stops, hands-free
+    // clears, and the discard says why instead of looking like a failed
+    // push-to-talk release.
+    Harness h;
+    h.settings.hands_free_silence_ms = 200;
+    auto engine = MakeEngine(h);
+
+    engine->PostEvent(EngineEventType::Toggle);
+    engine->ProcessOne(0);
+    REQUIRE(h.fsm.GetCurrentState() == State::ARMED);
+
+    engine->PostEvent(EngineEventType::Toggle);
+    engine->ProcessOne(0);
+
+    CHECK(h.fsm.GetCurrentState() == State::IDLE);
+    CHECK(h.capture.capturing.load() == false);
+    CHECK(h.injector.injected.empty());
+    CHECK(h.stt.transcribe_count == 0);
+    CHECK(HasStatus(h.sink.statuses, "hands-free stopped before speech"));
+}
+
 TEST_CASE("max recording timeout stops and transcribes") {
     Harness h;
     h.settings.max_recording_ms = 1000;
