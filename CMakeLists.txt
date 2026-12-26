@@ -311,6 +311,10 @@ add_executable(lwf_tests
     tests/elevenlabs_provider_test.cpp
     tests/language_map_test.cpp
     tests/muse_provider_test.cpp
+    # Issue #39: fake-driven pins for the cancel/close bookkeeping state
+    # machine (src/stt/cloud/CancelGuard.h - pure seam; the Windows client
+    # is its only production consumer and is G3 zig type-checked only).
+    tests/test_cancel_guard.cpp
     # N-3 (review 2026-12-21): the OpenRouter provider was compile-clean but
     # behavior-unpinned - wired test through the IHttpTransport fake seam.
     tests/test_openrouter.cpp
