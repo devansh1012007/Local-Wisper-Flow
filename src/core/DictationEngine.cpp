@@ -829,12 +829,15 @@ void DictationEngine::BeginCapture(std::int64_t now_ms) {
         vad_->Reset();
     }
     if (streamer_) {
+        streamer_->Begin();
         // Issue #52: belt-and-braces - a fresh session starts with an empty
         // live partial line. Every session end (StopAndTranscribe, discard,
         // cancel) already cleared it, so this only ever fires after an
         // abnormal end (e.g. an engine Stop() mid-session) left one behind.
+        // Begin() above took the streamer's lock, so the partial_live_ read
+        // inside the clear is ordered behind any notification that ever
+        // fired - the latch cannot be seen stale here.
         ClearPartialTranscript();
-        streamer_->Begin();
     }
     const EngineSettings settings = SettingsSnapshot();
     // IB-33 (#33): the start tone plays while the capture is already
