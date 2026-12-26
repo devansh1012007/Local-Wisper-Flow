@@ -55,6 +55,12 @@ LocalWhisperProvider::~LocalWhisperProvider() {
 }
 
 void LocalWhisperProvider::SetPromptPrefix(std::string prefix) {
+    // #24: called from the settings/reload thread (SIGHUP reload,
+    // ApplySettings rebuild) while the worker thread reads the prefix inside
+    // RunWhisper, so the write takes the prefix mutex - the same shape the
+    // language hint uses. whisper_mutex_ would work too but would block this
+    // caller for the length of an in-flight whisper_full.
+    const std::lock_guard<std::mutex> lock(prompt_prefix_mutex_);
     prompt_prefix_ = std::move(prefix);
 }
 
@@ -124,7 +130,16 @@ std::string LocalWhisperProvider::RunWhisper(const std::vector<float>& audio_pcm
     }
     params.language = (language.empty() || language == "auto") ? nullptr : language.c_str();
 
-    const std::string merged = MergePrompt(prompt_prefix_, prompt);
+    // #24: snapshot the prefix under its own mutex. The settings thread may
+    // swap it while a transcription runs; the copy is taken under
+    // whisper_mutex_, and SetPromptPrefix only ever takes prompt_prefix_mutex_,
+    // so there is no lock-order cycle between the two.
+    std::string prompt_prefix;
+    {
+        const std::lock_guard<std::mutex> lock(prompt_prefix_mutex_);
+        prompt_prefix = prompt_prefix_;
+    }
+    const std::string merged = MergePrompt(prompt_prefix, prompt);
     if (!merged.empty()) {
         params.initial_prompt = merged.c_str();
     }

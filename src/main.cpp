@@ -46,6 +46,7 @@
 #include "stt/cloud/MuseProvider.h"
 #include "stt/cloud/WindowsHttpClient.h"
 #include "stt/GrpcInferenceProvider.h"
+#include "stt/DictionaryPrompt.h"
 #include "stt/LocalProviderStack.h"
 #include "stt/LocalWhisperProvider.h"
 #include "ui/MainWindow.h"
@@ -414,6 +415,14 @@ int main() {
 
         PersonalDictionary dictionary;
         dictionary.Load(data_dir + "\\dictionary.json");
+        // Issue #24: the personal dictionary must reach local whisper, not
+        // only the post-processing Enforce pass. The cloud providers below
+        // get dictionary.Words() as keyterms; the local provider gets the
+        // same words as the bounded initial-prompt prefix (merged with the
+        // streaming rolling context inside LocalWhisperProvider).
+        if (local_stt) {
+            local_stt->SetPromptPrefix(DictionaryPromptPrefix(dictionary));
+        }
         SnippetStore snippets;
         if (!snippets.Load(data_dir + "\\snippets.json")) {
             snippets.SetEntries({});
@@ -694,6 +703,23 @@ int main() {
                             config.Store().GetBool("spoken_commands_aggressive"));
                         snippets.SetMode(config.Store().GetString("snippet_mode"));
                         overlay.SetReduceMotion(config.Store().GetBool("reduce_motion"));
+                        // Issue #24: ApplySettings is the Windows
+                        // settings-apply hook - re-read the dictionary file
+                        // (it is only ever written by an outside editor while
+                        // the app runs; the in-app dictionary page is not
+                        // wired at HEAD) and refresh the local whisper prompt
+                        // prefix. The fresh local object is deliberate: the
+                        // engine worker Enforces from the shared `dictionary`
+                        // concurrently and PersonalDictionary is not
+                        // thread-safe, so the reload must not mutate it; only
+                        // the provider sees the refresh, and its
+                        // SetPromptPrefix is mutex-guarded.
+                        PersonalDictionary prompt_dictionary;
+                        prompt_dictionary.Load(data_dir + "\\dictionary.json");
+                        if (local_stt) {
+                            local_stt->SetPromptPrefix(
+                                DictionaryPromptPrefix(prompt_dictionary));
+                        }
                         break;
                     }
                     case UiCommandType::ToggleAutostart:
@@ -822,6 +848,7 @@ int main() {
 #include "core/SttRouter.h"
 #include "core/TextPipeline.h"
 #include "core/UnavailableProviders.h"
+#include "stt/DictionaryPrompt.h"
 #include "stt/LocalProviderStack.h"
 #ifdef LWF_BUILD_FULL
 #include "llm/LocalLlamaProvider.h"
@@ -1163,6 +1190,16 @@ int RunDaemon() {
 #endif
     PersonalDictionary dictionary;
     dictionary.Load(data_dir + "/dictionary.json");
+#ifdef LWF_BUILD_FULL
+    // Issue #24: the personal dictionary must reach local whisper, not only
+    // the post-processing Enforce pass. On the Windows legs the cloud
+    // providers get Words() as keyterms; the local provider gets the same
+    // words as the bounded initial-prompt prefix. Guarded like SetLanguage
+    // above because local_stt stays null when the model failed to load.
+    if (local_stt) {
+        local_stt->SetPromptPrefix(DictionaryPromptPrefix(dictionary));
+    }
+#endif
     SnippetStore snippets;
     if (!snippets.Load(data_dir + "/snippets.json")) {
         snippets.SetEntries({});
@@ -1396,6 +1433,27 @@ int RunDaemon() {
                                     LinuxNotifier::Urgency::Low);
                 }
             }
+#ifdef LWF_BUILD_FULL
+            // Issue #24: the reload is the dictionary-change hook - a
+            // hand-edited (or TUI-written) dictionary.json reaches the local
+            // prompt prefix without a restart. The file is read into a FRESH
+            // object on purpose: the engine worker thread concurrently
+            // Enforces from the shared `dictionary`, and PersonalDictionary is
+            // not thread-safe, so the reload must not mutate it (the same
+            // read-only discipline the other reload setters follow, see the
+            // P1-5 note above). Only the provider sees the refresh, through
+            // its mutex-guarded SetPromptPrefix. The Enforce-side dictionary
+            // stays the startup snapshot until a restart - the pre-existing
+            // UP-N10 reload gap, unchanged here.
+            {
+                PersonalDictionary prompt_dictionary;
+                prompt_dictionary.Load(data_dir + "/dictionary.json");
+                if (local_stt) {
+                    local_stt->SetPromptPrefix(
+                        DictionaryPromptPrefix(prompt_dictionary));
+                }
+            }
+#endif
             // Honest scope (FR-16): what a reload does NOT touch. The schema's
             // hot_apply flag carries the Linux reload truth (kink 3,
             // 2026-12-19): every restart-only key is hot_apply=false, and the
@@ -1412,13 +1470,14 @@ int RunDaemon() {
                 lwf::Log::Info(
                     "config reloaded (live: hotkey bindings, daemon_toasts, "
                     "inject_delay_ms, spoken_commands_aggressive, snippet_mode, "
-                    "cleanup_enabled, dictation_enabled); restart-only keys NOT "
+                    "cleanup_enabled, dictation_enabled, dictionary prompt prefix); "
+                    "restart-only keys NOT "
                     "applied: engine settings (min_hold_ms, max_recording_ms, "
                     "hands_free_silence_ms, release_hangover_ms, streaming_*, "
                     "quiet_speech_boost, command_timeout_ms, dictionary_fuzzy, "
                     "debug_log_transcripts), "
                     "sound_*, history_*, cleanup_min_words, cleanup_timeout_ms, "
-                    "vad_threshold, model/stt paths");
+                    "vad_threshold, model/stt paths, dictionary enforcement");
             }
         }
 
