@@ -81,6 +81,7 @@ microphone test and autostart. The command surface:
 | Command | What it does |
 |---|---|
 | `local-wisper-flow setup` | guided first run (FR-02) |
+| `local-wisper-flow calibrate` | one-click VAD + noise-floor calibration (records 3 s silence + 4 s speech on the configured mic, writes `vad_threshold`, SIGHUPs the daemon so it applies live) |
 | `local-wisper-flow doctor` | checks the setup, prints exact fix commands |
 | `local-wisper-flow status` | one-screen summary + today's counters |
 | `local-wisper-flow report [--out FILE]` | redacted local report for a maintainer |

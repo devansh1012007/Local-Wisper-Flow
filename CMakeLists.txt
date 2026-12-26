@@ -197,6 +197,7 @@ if(CMAKE_SYSTEM_NAME STREQUAL "Linux")
     # LinuxDownloader.cpp (the only new network surface, D-4) are app-only.
     set(LWF_LINUX_SOURCES
         src/cli/Autostart.cpp
+        src/cli/CalibrateCommand.cpp
         src/cli/Doctor.cpp
         src/cli/Mains.cpp
         src/cli/ModelCommand.cpp
@@ -391,6 +392,7 @@ if(CMAKE_SYSTEM_NAME STREQUAL "Linux")
     # curl-backed surface stays app-only.
     target_sources(lwf_tests PRIVATE
         src/cli/Autostart.cpp
+        src/cli/CalibrateCommand.cpp
         src/cli/Doctor.cpp
         src/cli/ModelCommand.cpp
         src/cli/SetupFlow.cpp
@@ -412,6 +414,10 @@ if(CMAKE_SYSTEM_NAME STREQUAL "Linux")
         tests/test_fix_fb.cpp
         tests/test_fix_fc.cpp
         tests/test_cli_autostart.cpp
+        # Issue #49: the calibrate command's pure helpers (report
+        # formatting, the persistence policy) + the TUI/schema hot-apply
+        # pins for the calibration's "applies live" contract.
+        tests/test_calibrate.cpp
         tests/test_model_command.cpp
         tests/test_setup_flow.cpp
         tests/test_trigger_socket.cpp

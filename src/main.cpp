@@ -831,6 +831,7 @@ int main() {
 #include "os/LinuxTextInjector.h"
 #include "os/SingleInstance.h"
 #include "cli/Autostart.h"
+#include "cli/CalibrateCommand.h"
 #include "cli/Doctor.h"
 #include "cli/ModelCommand.h"
 #include "cli/SetupFlow.h"
@@ -1612,6 +1613,13 @@ int main(int argc, char** argv) {
             if (first == "setup") {
                 return lwf::cli::setup::SetupMain();
             }
+            // Issue #49: one-click VAD / noise-floor calibration - records a
+            // silence + a speech segment through the configured mic, writes
+            // the suggested vad_threshold and SIGHUPs the daemon so it
+            // applies live.
+            if (first == "calibrate") {
+                return lwf::cli::calibrate::CalibrateMain();
+            }
             if (first == "model") {
                 // R16-4: a bare `model` used to fall into the flag loop and
                 // die as "unknown flag: model"; route it to the usage error.
@@ -1710,6 +1718,8 @@ int main(int argc, char** argv) {
                     << "  --trigger toggle|cancel|paste-last\n"
                     << "               send a command to the running daemon (FR-05 fallback)\n"
                     << "  setup        guided first run (session, key, model, mic, autostart)\n"
+                    << "  calibrate    one-click VAD + noise-floor calibration (writes\n"
+                    << "               vad_threshold, applies live via SIGHUP)\n"
                     << "  doctor       check the setup and print exact fix commands\n"
                     << "  status       one-screen summary: daemon, backend, today's counters\n"
                     << "  report [--out FILE]\n"
