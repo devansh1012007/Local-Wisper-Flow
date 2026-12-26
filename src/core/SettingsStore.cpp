@@ -51,7 +51,9 @@ const std::vector<SettingsStore::SchemaEntry>& BuildSchema() {
         // release before the engine stops the capture and transcribes, so
         // in-flight frames and the utterance tail land in the recording
         // instead of clipping the last syllable (0 = immediate stop, the
-        // pre-fix behavior). hot_apply false: the Linux daemon builds
+        // pre-fix behavior). A second press inside the tail window is consumed
+        // by the ongoing session (HandlePress only starts from IDLE) - no
+        // double-start. hot_apply false: the Linux daemon builds
         // EngineSettings at startup only and the SIGHUP reload does not push
         // engine settings into the running engine - same restart-only class
         // as min_hold_ms. The Windows GUI applies it live through its own

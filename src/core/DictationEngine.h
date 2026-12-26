@@ -143,6 +143,14 @@ private:
     // min_hold_ms gate must measure the user's hold, not hold + tail window.
     std::int64_t hangover_deadline_ms_ = 0;
     std::int64_t hangover_release_ms_ = 0;
+    // Issue #25: recorded-sample count at the instant the release armed the
+    // tail window (-1 = no window armed this session). StopAndTranscribe()
+    // clamps the min_hold_ms gate's recorded contribution to this snapshot
+    // so frames delivered inside the hangover window cannot satisfy the gate
+    // a hold alone could not (W01-3). Worker-thread only, like the two fields
+    // above - it snapshots the audio-thread counter total_samples_ at the
+    // release; BeginCapture() and the session end reset it.
+    std::int64_t hangover_release_samples_ = -1;
 
     // R21-1: serializes the streaming-commit check-then-act (worker + any
     // concurrent Tick thread) with the audio thread's speech/silence marker

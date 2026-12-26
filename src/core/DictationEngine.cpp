@@ -460,6 +460,11 @@ void DictationEngine::HandleRelease(std::int64_t now_ms) {
         if (hangover_ms > 0 && !capture_.DeviceLost()) {
             hangover_deadline_ms_ = now_ms + hangover_ms;
             hangover_release_ms_ = now_ms;
+            // W01-3/#25: freeze the recording size at the release point so
+            // the frames this window is about to collect cannot count toward
+            // the min_hold_ms gate in StopAndTranscribe() - only audio the
+            // key was still down for may.
+            hangover_release_samples_ = total_samples_.load(std::memory_order_relaxed);
             return;
         }
         StopAndTranscribe(now_ms, false);
@@ -479,6 +484,7 @@ void DictationEngine::BeginCapture(std::int64_t now_ms) {
     // Issue #25: a fresh session must not inherit a stale hangover window.
     hangover_deadline_ms_ = 0;
     hangover_release_ms_ = 0;
+    hangover_release_samples_ = -1;
     last_speech_ms_.store(now_ms, std::memory_order_relaxed);
     chunk_count_.store(0, std::memory_order_relaxed);
     speech_chunk_count_.store(0, std::memory_order_relaxed);
@@ -520,9 +526,13 @@ void DictationEngine::BeginCapture(std::int64_t now_ms) {
 void DictationEngine::StopAndTranscribe(std::int64_t now_ms, bool timeout_fired) {
     (void)timeout_fired;
     // Issue #25: the session is ending now - retire any armed release
-    // hangover so a later Tick cannot resurrect it.
+    // hangover so a later Tick cannot resurrect it. The release-point sample
+    // snapshot is read first: the min_hold_ms gate below clamps the recorded
+    // contribution with it, so the tail window cannot satisfy the gate.
+    const std::int64_t release_samples = hangover_release_samples_;
     hangover_deadline_ms_ = 0;
     hangover_release_ms_ = 0;
+    hangover_release_samples_ = -1;
     // R01-4: every session exit clears hands-free, or a later push-to-talk
     // session would be auto-ended by the stale flag.
     SetHandsFree(false);
@@ -559,15 +569,29 @@ void DictationEngine::StopAndTranscribe(std::int64_t now_ms, bool timeout_fired)
     // hold lasted, so in production both measures agree and this is the
     // plain press-to-release hold; taking the max merely keeps the check
     // robust against clock anomalies (and against test clocks that do not
-    // tick while long recordings are appended).
+    // tick while long recordings are appended). Issue #25 breaks the "never
+    // more audio than the hold" premise: the release hangover keeps the
+    // mic hot after the release, so the recording can outrun the hold by
+    // the tail window (a 120 ms hold plus the 200 ms default tail recorded
+    // 320 ms and sailed past the gate). The recorded contribution is
+    // therefore clamped to the release-point snapshot taken in
+    // HandleRelease() - only frames delivered while the key was still down
+    // may satisfy the gate - while the wall term keeps measuring the user's
+    // hold (Tick passes the release timestamp, not the deadline), so a
+    // long real hold with a short recording still passes on the wall term.
+    // Paths that never armed a window see no snapshot (-1) and keep the
+    // plain max.
     {
         int rate = capture_.SampleRate();
         if (rate <= 0) {
             rate = 16000;
         }
         const std::int64_t wall_hold_ms = now_ms - press_ms_;
-        const std::int64_t recorded_ms =
-            static_cast<std::int64_t>(full.size()) * 1000 / rate;
+        const std::int64_t recorded_samples =
+            release_samples >= 0
+                ? std::min<std::int64_t>(static_cast<std::int64_t>(full.size()), release_samples)
+                : static_cast<std::int64_t>(full.size());
+        const std::int64_t recorded_ms = recorded_samples * 1000 / rate;
         const std::int64_t effective_hold_ms = std::max(wall_hold_ms, recorded_ms);
         if (effective_hold_ms < static_cast<std::int64_t>(settings.min_hold_ms)) {
             sink_.OnStatus("tap ignored: shorter than min_hold_ms");
