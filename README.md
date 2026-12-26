@@ -168,6 +168,8 @@ unknown keys are preserved on save. The important rows:
 | `max_recording_ms` | 30000 | hard recording cap |
 | `hands_free_silence_ms` | 1500 | silence that ends a hands-free utterance |
 | `release_hangover_ms` | 200 | mic tail kept after key release so the utterance's last syllable is not clipped (0 = stop immediately) |
+| `preroll_enabled` | false | opt-in pre-roll buffer — the mic stays open between dictations and the last `preroll_ms` of pre-press audio is prepended to the next session, so speech that starts as the key goes down survives (in-memory only, never written to disk) |
+| `preroll_ms` | 350 | pre-roll window in ms (0–1000; 0 disables the ring and keeps the mic closed between sessions) |
 | `avoid_altgr_conflict` | true | keep shortcuts off AltGr chords |
 | `whisper_model_path` | `ggml-base.en.bin` | local STT model |
 | `whisper_language` | `auto` | local whisper language |

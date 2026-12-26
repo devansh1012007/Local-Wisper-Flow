@@ -13,6 +13,7 @@
 
 #include <algorithm>
 #include <cmath>
+#include <stdexcept>
 #include <utility>
 #include <vector>
 
@@ -46,6 +47,14 @@ void CompleteToIdle(DictationFSM& fsm) {
     }
 }
 
+// Issue #47: the pre-roll is active only when it is both enabled AND has a
+// non-zero window (preroll_ms == 0 disables the ring). The engine's rolling
+// mode - the mic staying open between dictations - follows the same verdict
+// so a zero window never holds the mic open for nothing.
+bool PreRollActive(const EngineSettings& settings) {
+    return settings.preroll_enabled && ClampPrerollMs(settings.preroll_ms) > 0;
+}
+
 }
 
 DictationEngine::DictationEngine(IAudioCapture& capture, IVadProvider* vad,
@@ -63,6 +72,11 @@ DictationEngine::DictationEngine(IAudioCapture& capture, IVadProvider* vad,
       settings_(settings),
       streamer_(std::make_unique<StreamingDictator>(stt)) {
     capture_.SetChunkSink(this);
+    // Issue #47: the pre-roll ring exists from construction when the
+    // feature is on, so the very first dictation already carries its
+    // pre-press audio (the rolling capture itself opens on the first Tick
+    // at IDLE - or at the first press if that lands earlier).
+    RebuildPreRollRing(settings_);
 }
 
 DictationEngine::~DictationEngine() {
@@ -121,6 +135,13 @@ void DictationEngine::TeardownCapture() {
         lwf::Log::Debug(std::string("capture stop during engine shutdown failed: ") + e.what());
     }
     capture_.SetChunkSink(nullptr);
+    // Issue #47: the engine is down - no session is open and no rolling
+    // capture may outlive it. The capture-side Stop above already closed
+    // the mic; these flags are what the audio path would have consulted, so
+    // a late chunk (a capture still draining) finds the closed path and
+    // feeds nothing.
+    session_capture_open_.store(false, std::memory_order_release);
+    rolling_open_ = false;
 }
 
 void DictationEngine::Run() {
@@ -240,9 +261,23 @@ void DictationEngine::OnAudioChunk(const float* samples, std::size_t frame_count
         peak = std::max(peak, std::fabs(samples[i]));
     }
     audio_level_.store(peak, std::memory_order_relaxed);
+    // Issue #47: chunks that arrive outside an open session are pre-roll
+    // input. While the pre-roll keeps the mic open between dictations these
+    // are the between-session chunks: they feed the in-memory ring (bounded
+    // by preroll_ms, never VAD-scored, never written to disk) and become the
+    // next session's prepended audio. With the pre-roll off the capture is
+    // stopped between sessions, so this only fires mid-teardown - dropping
+    // is today's behavior.
+    if (!session_capture_open_.load(std::memory_order_acquire)) {
+        FeedPreRoll(samples, frame_count);
+        return;
+    }
     // #32: remember whether ANY chunk of this session carried energy above
-    // the shared amplitude floor. A release while ARMED with no VAD speech
-    // consults this to tell a too-quiet recording from actual silence.
+    // the shared amplitude floor (the null-VAD heuristic bar). A release
+    // while ARMED with no VAD speech consults this to tell a too-quiet
+    // recording from actual silence. #47: gated on the open session so
+    // between-session (ring) energy cannot rescue a silent hold as
+    // "transcribing audio anyway".
     if (peak > kVadAmplitudeFloor) {
         audio_energy_.store(true, std::memory_order_relaxed);
     }
@@ -250,6 +285,16 @@ void DictationEngine::OnAudioChunk(const float* samples, std::size_t frame_count
     const State state = CurrentState(fsm_);
     if (state != State::ARMED && state != State::CAPTURING) {
         return;
+    }
+    // Issue #47: a rolling session owns its audio here - the capture streams
+    // without recording while rolling, so the engine is the session's single
+    // bookkeeper. One flat critical section, never nested with
+    // commit_mutex_: the worker reads this buffer under commit_mutex_ via
+    // SessionRecording(), so the lock order is commit_mutex_ ->
+    // session_pcm_mutex_ everywhere.
+    if (session_rolling_.load(std::memory_order_acquire)) {
+        std::lock_guard<std::mutex> lock(session_pcm_mutex_);
+        session_pcm_.insert(session_pcm_.end(), samples, samples + frame_count);
     }
     const std::int64_t before = total_samples_.fetch_add(static_cast<std::int64_t>(frame_count));
     bool speech = true;
@@ -412,15 +457,27 @@ void DictationEngine::SetToneFeedback(IToneFeedback* tones) {
 
 void DictationEngine::SetSettings(const EngineSettings& settings) {
     bool paused_now = false;
+    bool preroll_changed = false;
     {
         std::lock_guard<std::mutex> lock(settings_mutex_);
         // Issue #19: only the enabled->disabled edge needs action; a re-run
         // of the same snapshot (or a re-enable) must not re-cancel anything.
         paused_now = settings_.dictation_enabled && !settings.dictation_enabled;
+        // Issue #47: only the pre-roll keys need the ring rebuilt; a re-run
+        // of the same snapshot must not drop the collected pre-press audio.
+        preroll_changed = settings_.preroll_enabled != settings.preroll_enabled ||
+                          settings_.preroll_ms != settings.preroll_ms;
         settings_ = settings;
     }
     if (paused_now) {
         CancelPausedSession();
+    }
+    if (preroll_changed) {
+        // Issue #47: the ring follows the new window immediately (contents
+        // dropped - the pre-roll restarts empty, bounded memory). The rolling
+        // capture open/close is Tick's business at IDLE, and the session-end
+        // step consults the new settings when a session is still running.
+        RebuildPreRollRing(settings);
     }
 }
 
@@ -533,7 +590,7 @@ void DictationEngine::MaybeCommitStreamingSegment() {
             segment_ms < settings.streaming_min_segment_ms) {
             return;
         }
-        const std::vector<float> all = capture_.GetRecordedAudio();
+        const std::vector<float> all = SessionRecording();
         if (silence_start > static_cast<std::int64_t>(all.size())) {
             return;
         }
@@ -550,6 +607,15 @@ void DictationEngine::MaybeCommitStreamingSegment() {
         }
         segment.assign(all.begin() + static_cast<std::ptrdiff_t>(head),
                        all.begin() + static_cast<std::ptrdiff_t>(silence_start));
+        if (committed == 0) {
+            // Issue #47: the first segment originates at the session head, so
+            // like the one-shot path it carries the pre-roll snapshot ahead
+            // of the tone-trimmed recording slice - the words spoken before
+            // the press survive in streaming mode too. The slice math above
+            // stays in recorded space; only the STT-bound content gains the
+            // prepended audio.
+            segment = PrependPreRoll(std::move(segment));
+        }
         committed_samples_.store(silence_start);
         silence_start_samples_.store(-1);
     }
@@ -565,14 +631,16 @@ void DictationEngine::MaybeCommitStreamingSegment() {
 std::vector<float> DictationEngine::TakeTail() {
     // Caller must hold commit_mutex_ so the committed offset read and the
     // recording snapshot are claimed atomically against streaming commits.
-    const std::vector<float> all = capture_.GetRecordedAudio();
+    const std::vector<float> all = SessionRecording();
     const std::int64_t committed = committed_samples_.load();
     if (committed <= 0) {
         // IB-33 (#33): a tail that originates at the session head (the
         // degenerate case where nothing but the tone window was committed)
         // is a head slice and must drop the tone window like the one-shot
-        // path.
-        return TrimToneWindowHead(all);
+        // path. #47: it is also the only tail that can carry the pre-roll -
+        // everything past a committed offset was already transcribed with
+        // it in the first segment.
+        return PrependPreRoll(TrimToneWindowHead(all));
     }
     if (committed >= static_cast<std::int64_t>(all.size())) {
         return {};
@@ -608,6 +676,270 @@ std::vector<float> DictationEngine::TrimToneWindowHead(const std::vector<float>&
     }
     const std::int64_t trim = std::min<std::int64_t>(window, static_cast<std::int64_t>(pcm.size()));
     return std::vector<float>(pcm.begin() + static_cast<std::ptrdiff_t>(trim), pcm.end());
+}
+
+// ---------------------------------------------------------------------------
+// Issue #47: the pre-roll buffer (a rolling capture between dictations plus
+// an in-memory ring of the last preroll_ms of audio, prepended to each
+// session's STT-bound audio so speech that starts as the key goes down
+// survives).
+// ---------------------------------------------------------------------------
+
+void DictationEngine::RebuildPreRollRing(const EngineSettings& settings) {
+    // Issue #47: (re)build the ring to the current window (preroll_ms,
+    // clamped, at the capture's rate). The ring exists only while the
+    // pre-roll is active - a null ring is what the audio path reads as
+    // "pre-roll off" - and preroll_mutex_ serializes the swap against the
+    // audio thread's FeedPreRoll writes so a concurrent chunk can never see
+    // a half-built ring. In-memory only: no file write anywhere in this path.
+    const int ms = ClampPrerollMs(settings.preroll_ms);
+    int rate = capture_.SampleRate();
+    if (rate <= 0) {
+        rate = 16000;
+    }
+    const std::int64_t capacity =
+        PreRollActive(settings)
+            ? static_cast<std::int64_t>(ms) * static_cast<std::int64_t>(rate) / 1000
+            : 0;
+    std::lock_guard<std::mutex> lock(preroll_mutex_);
+    if (capacity <= 0) {
+        // Zero window (or disabled, or a degenerate rate): no ring at all.
+        // PreRollBuffer's Write divides by the capacity, so an empty ring
+        // object must never be constructed.
+        preroll_ring_.reset();
+        return;
+    }
+    preroll_ring_ = std::make_unique<PreRollBuffer>(static_cast<std::size_t>(capacity));
+}
+
+void DictationEngine::ArmPreRollToneMask(const EngineSettings& settings) {
+    // Issue #47 (with #33): the stop tone plays AFTER EndSessionCapture has
+    // closed the session path, so under a rolling capture the beep is picked
+    // up by the still-open mic and would sit at the head of the next
+    // session's pre-roll. Mask its window off the ring feed - the rolling
+    // counterpart of ToneWindowSamples(), guarded by the exact same conditions
+    // PlayTone itself acts on (a stop tone only sounds with sound enabled and
+    // a tone feedback attached). The budget is consumed by FeedPreRoll; the
+    // approximation is the same one #33 accepts for the start tone (the
+    // beep is queued asynchronously and lands a few chunks into the window).
+    if (!settings.sound_enabled || tones_ == nullptr) {
+        return;
+    }
+    int rate = capture_.SampleRate();
+    if (rate <= 0) {
+        rate = 16000;
+    }
+    const std::int64_t duration_ms = ToneGenerator::StopTone().duration_ms;
+    preroll_tone_skip_samples_.store(duration_ms * rate / 1000, std::memory_order_relaxed);
+}
+
+void DictationEngine::FeedPreRoll(const float* samples, std::size_t frame_count) {
+    // Issue #47 (audio thread): between-session chunks feed the in-memory
+    // ring. They are never scored here (the snapshot is prepended to the
+    // NEXT session's audio in BeginCapture - the FSM never arms off pre-roll
+    // audio), never handed to STT on their own and never written to disk.
+    // A null ring (pre-roll off) drops them - the classic flow has the
+    // device closed between sessions anyway.
+    //
+    // #47/#33 interplay: the stop tone plays while the mic keeps rolling
+    // after a session end, so its window is masked off the ring feed exactly
+    // the way OnAudioChunk masks the start tone's window off VAD scoring at
+    // the session head - without this the beep would ride the NEXT session's
+    // pre-roll into STT (it precedes the press, inside the prepended
+    // window). Same budget arithmetic as tone_skip_samples_: fetch_sub can
+    // leave a negative residue, which the positive guards read as spent.
+    const float* feed = samples;
+    std::size_t feed_count = frame_count;
+    if (frame_count > 0) {
+        const std::int64_t skip = preroll_tone_skip_samples_.load(std::memory_order_relaxed);
+        if (skip > 0) {
+            const std::int64_t claimed = preroll_tone_skip_samples_.fetch_sub(
+                static_cast<std::int64_t>(frame_count), std::memory_order_relaxed);
+            if (claimed > 0) {
+                const std::int64_t drop =
+                    std::min(claimed, static_cast<std::int64_t>(frame_count));
+                feed += drop;
+                feed_count = frame_count - static_cast<std::size_t>(drop);
+            }
+        }
+    }
+    if (feed_count == 0) {
+        return;
+    }
+    std::lock_guard<std::mutex> lock(preroll_mutex_);
+    if (preroll_ring_ != nullptr) {
+        preroll_ring_->Write(feed, feed_count);
+    }
+}
+
+std::vector<float> DictationEngine::TakePreRollSnapshot() {
+    // Issue #47 (worker): hand out the ring's contents - the last preroll_ms
+    // of pre-press audio, oldest-first - and reset the ring for the next
+    // session (each press consumes its own pre-roll exactly once).
+    std::vector<float> out;
+    std::lock_guard<std::mutex> lock(preroll_mutex_);
+    if (preroll_ring_ != nullptr) {
+        out = preroll_ring_->Snapshot();
+        preroll_ring_->Clear();
+    }
+    return out;
+}
+
+std::vector<float> DictationEngine::PrependPreRoll(std::vector<float> pcm) const {
+    // Issue #47 (worker): the STT-bound audio is [pre-roll][tone-trimmed
+    // recording] - the press order is pre-press audio, then the tone
+    // window, then live audio. The caller already trimmed the start tone
+    // from the head of the POST-PRESS recording (the beep plays at the
+    // press, so it lands at the recording's head, never inside the
+    // pre-press audio), so the trim arithmetic of #33 is untouched and the
+    // pre-roll reaches STT whole. Gates and offsets stay in recorded space:
+    // the pre-roll only feeds STT - it cannot rescue a too-short hold and
+    // cannot retroactively arm the FSM.
+    if (preroll_audio_.empty()) {
+        return pcm;
+    }
+    std::vector<float> out;
+    out.reserve(preroll_audio_.size() + pcm.size());
+    out.insert(out.end(), preroll_audio_.begin(), preroll_audio_.end());
+    out.insert(out.end(), pcm.begin(), pcm.end());
+    return out;
+}
+
+std::vector<float> DictationEngine::SessionRecording() const {
+    // Issue #47 (worker): a rolling session owns its audio in session_pcm_
+    // (the capture streams without recording while rolling); a classic
+    // session keeps the capture's recording exactly as before this change.
+    if (session_rolling_.load(std::memory_order_relaxed)) {
+        std::lock_guard<std::mutex> lock(session_pcm_mutex_);
+        return session_pcm_;
+    }
+    return capture_.GetRecordedAudio();
+}
+
+DictationEngine::RollingOpenResult DictationEngine::OpenRollingCapture() {
+    // Issue #47 (worker): open or confirm the rolling capture. An
+    // already-rolling healthy device needs nothing - the recording side has
+    // been closed since it opened (the engine owns the session audio while
+    // rolling). A device lost while rolling (unplugged between sessions) is
+    // re-initialized through the #26 seam first, mirroring the classic
+    // Start()-failure recovery, so a session never starts on a dead device;
+    // Reinitialize() failures surface as Unrecoverable (the press answers
+    // with MicUnavailable like a classic Start() failure). BeginRolling()
+    // returning false is NoRollingPath - this capture has no rolling side
+    // (the IAudioCapture default - the degraded Windows fallback and the
+    // light build's NullAudioCapture), and the caller keeps the classic
+    // Start()/Stop() flow with an empty ring, per the interface contract.
+    if (rolling_open_ && !capture_.DeviceLost()) {
+        return RollingOpenResult::Rolling;
+    }
+    if (capture_.DeviceLost()) {
+        try {
+            if (!capture_.Reinitialize()) {
+                return RollingOpenResult::Unrecoverable;
+            }
+        } catch (const std::exception& e) {
+            lwf::Log::Debug(std::string("capture reinit during pre-roll open failed: ") + e.what());
+            return RollingOpenResult::Unrecoverable;
+        }
+    }
+    if (!capture_.BeginRolling()) {
+        rolling_open_ = false;
+        return RollingOpenResult::NoRollingPath;
+    }
+    rolling_open_ = true;
+    // The honest indicator the issue asks for, once per closed->open
+    // transition (boot, settings re-enable, recovery) - not per session.
+    sink_.OnStatus("pre-roll: microphone stays open between dictations");
+    return RollingOpenResult::Rolling;
+}
+
+void DictationEngine::ManageRollingCapture() {
+    // Issue #47 (worker, called from Tick while not capturing): keep the
+    // rolling capture in step with the settings. Opening happens once per
+    // closed->open transition; a failed open retries at most every 5 s so a
+    // dead mic cannot spam the backend, while a device that appears later is
+    // picked up without waiting for a press. Disabling the pre-roll (or
+    // pausing dictation) closes the mic - a paused engine must not keep
+    // listening.
+    const EngineSettings settings = SettingsSnapshot();
+    if (!PreRollActive(settings) || !settings.dictation_enabled) {
+        if (rolling_open_) {
+            try {
+                capture_.Stop();
+            } catch (const std::exception& e) {
+                lwf::Log::Debug(std::string("capture stop while closing pre-roll failed: ") +
+                                e.what());
+            }
+            rolling_open_ = false;
+            // A deliberate close (settings flip, pause) is not a failure -
+            // clear the reopen rate limit so the next enable opens the mic
+            // immediately instead of waiting out a failed-open backoff.
+            rolling_retry_after_ms_ = 0;
+            sink_.OnStatus("pre-roll: microphone closed between dictations");
+        }
+        return;
+    }
+    if (rolling_open_) {
+        return;
+    }
+    const std::int64_t now = clock_.NowMs();
+    if (now < rolling_retry_after_ms_) {
+        return;
+    }
+    rolling_retry_after_ms_ = now + 5000;
+    try {
+        OpenRollingCapture();
+    } catch (const std::exception& e) {
+        lwf::Log::Debug(std::string("pre-roll capture open failed: ") + e.what());
+    }
+}
+
+void DictationEngine::EndSessionCapture() {
+    // Issue #47 (worker): the shared session-end capture step for every
+    // session exit (StopAndTranscribe, DiscardCapture, HandleCancel,
+    // HandleMicLost). A pre-roll session returns to rolling mode: the device
+    // stays open and chunks keep feeding the ring. A classic session stops
+    // the device exactly as before - Stop() drains the in-flight frames into
+    // the recording (issue #25), which is why session_capture_open_ flips
+    // only AFTER the capture call; a rolling session has no drain to keep,
+    // and a frame in flight at its cut lands in the ring (the next
+    // session's pre-roll) instead of the ending session's audio - at most
+    // one callback, by design. The RING resets here so the ended session's
+    // audio cannot leak into the next session's pre-roll: the next pre-roll
+    // is strictly the audio captured after this point. The pending snapshot
+    // (preroll_audio_) deliberately does NOT: it was detached from the ring
+    // at BeginCapture and belongs to the session being ended - the
+    // transcription paths read it after this step (StopAndTranscribe's
+    // one-shot and tail slices) - and the next BeginCapture overwrites it.
+    const EngineSettings settings = SettingsSnapshot();
+    if (PreRollActive(settings) && settings.dictation_enabled) {
+        if (OpenRollingCapture() != RollingOpenResult::Rolling) {
+            // Rolling capture unavailable (no rolling path, or its recovery
+            // failed): close the device like the classic flow until Tick's
+            // manager retries.
+            try {
+                capture_.Stop();
+            } catch (const std::exception& e) {
+                lwf::Log::Debug(std::string("capture stop during session end failed: ") +
+                                e.what());
+            }
+            rolling_open_ = false;
+        }
+    } else {
+        try {
+            capture_.Stop();
+        } catch (const std::exception& e) {
+            lwf::Log::Debug(std::string("capture stop during session end failed: ") + e.what());
+        }
+        rolling_open_ = false;
+    }
+    session_capture_open_.store(false, std::memory_order_release);
+    {
+        std::lock_guard<std::mutex> lock(preroll_mutex_);
+        if (preroll_ring_ != nullptr) {
+            preroll_ring_->Clear();
+        }
+    }
 }
 
 void DictationEngine::HandleEvent(const EngineEvent& event) {
@@ -784,6 +1116,10 @@ void DictationEngine::BeginCapture(std::int64_t now_ms) {
     // even a chunk delivered in the Start() gap is already masked.
     tone_window_samples_.store(0, std::memory_order_relaxed);
     tone_skip_samples_.store(0, std::memory_order_relaxed);
+    // Issue #47: a fresh session starts with a clean ring-feed tone mask - a
+    // residual stop-tone budget from the previous session end must not eat
+    // the next between-session audio.
+    preroll_tone_skip_samples_.store(0, std::memory_order_relaxed);
     {
         // R21-1/R06-3: reset the shared stream state under the same lock the
         // audio thread's marker updates and the commit decision use.
@@ -822,28 +1158,95 @@ void DictationEngine::BeginCapture(std::int64_t now_ms) {
     const std::int64_t tone_window = ToneWindowSamples(settings);
     tone_window_samples_.store(tone_window, std::memory_order_relaxed);
     tone_skip_samples_.store(tone_window, std::memory_order_relaxed);
+    // Issue #47: pick this session's mode. A rolling session keeps the
+    // already-open device and the engine-side session_pcm_ is its audio; a
+    // classic session runs the capture's Start()/Stop() cycle as before.
+    const bool rolling = PreRollActive(settings);
+    session_rolling_.store(rolling, std::memory_order_relaxed);
+    {
+        std::lock_guard<std::mutex> lock(session_pcm_mutex_);
+        session_pcm_.clear();
+    }
+    // Issue #47: open the session path FIRST, then take the pre-roll
+    // snapshot. A chunk that lands between the two steps takes the session
+    // path (against the fresh counters above, tone-masked) and is NOT in the
+    // snapshot - the snapshot keeps strictly pre-press audio, so nothing is
+    // double-fed or lost across the session boundary. The ring stops
+    // receiving from this store on.
+    session_capture_open_.store(true, std::memory_order_release);
+    preroll_audio_ = TakePreRollSnapshot();
     try {
-        // #26 (mic recovery): one bounded recovery attempt per press. A
-        // Start() failure (device unplugged since the last session, audio
-        // backend restarted) first asks the capture to re-enumerate and
-        // re-initialize its device, then retries Start() exactly once -
-        // never more. A capture without a recovery path (Reinitialize()
-        // returning false, the IAudioCapture default) keeps the previous
-        // single-attempt behavior.
-        try {
-            capture_.Start();
-        } catch (const std::exception&) {
-            bool reinitialized = false;
+        // Issue #47: whether this session opens the device through the
+        // classic Start() below. A rolling session keeps the already-open
+        // device (Tick's manager opens it at IDLE; a first press that lands
+        // before any Tick, or a device lost while rolling, opens/recovers it
+        // here through the same #26 seam the classic Start() failure path
+        // uses). The cold-start session gets no pre-roll (the ring only just
+        // began filling); every later session does.
+        bool classic_start = !rolling;
+        if (rolling) {
+            const RollingOpenResult opened = OpenRollingCapture();
+            if (opened == RollingOpenResult::Unrecoverable) {
+                // #26 contract: one bounded recovery attempt per PRESS - arm
+                // the Tick manager's retry backoff here so the immediate
+                // Tick after this failed press does not reinitialize the
+                // dead device a second time within the same turn.
+                rolling_retry_after_ms_ = now_ms + 5000;
+                throw std::runtime_error("capture cannot open for pre-roll");
+            }
+            if (opened == RollingOpenResult::NoRollingPath) {
+                // This capture has no rolling side (the IAudioCapture
+                // default - the degraded Windows fallback and the light
+                // build's NullAudioCapture): per the interface contract the
+                // session runs the classic Start()/Stop() flow and the ring
+                // simply stays empty. Flip the session's bookkeeping back to
+                // the capture-side recording; the sub-millisecond window a
+                // chunk could have taken into session_pcm_ before this flip
+                // is empty on a null capture (it delivers no audio at all).
+                session_rolling_.store(false, std::memory_order_relaxed);
+                {
+                    std::lock_guard<std::mutex> lock(session_pcm_mutex_);
+                    session_pcm_.clear();
+                }
+                classic_start = true;
+            }
+        }
+        if (classic_start) {
+            // Issue #47: a classic session must not Start() a device that is
+            // still rolling from a settings flip mid-idle - close it first
+            // so the device-level start never sees a running device.
+            if (rolling_open_) {
+                try {
+                    capture_.Stop();
+                } catch (const std::exception& e) {
+                    lwf::Log::Debug(
+                        std::string("rolling capture close before classic session failed: ") +
+                        e.what());
+                }
+                rolling_open_ = false;
+            }
+            // #26 (mic recovery): one bounded recovery attempt per press. A
+            // Start() failure (device unplugged since the last session, audio
+            // backend restarted) first asks the capture to re-enumerate and
+            // re-initialize its device, then retries Start() exactly once -
+            // never more. A capture without a recovery path (Reinitialize()
+            // returning false, the IAudioCapture default) keeps the previous
+            // single-attempt behavior.
             try {
-                reinitialized = capture_.Reinitialize();
-            } catch (const std::exception& reinit_error) {
-                lwf::Log::Debug(std::string("capture reinit after start failure failed: ") +
-                                reinit_error.what());
+                capture_.Start();
+            } catch (const std::exception&) {
+                bool reinitialized = false;
+                try {
+                    reinitialized = capture_.Reinitialize();
+                } catch (const std::exception& reinit_error) {
+                    lwf::Log::Debug(std::string("capture reinit after start failure failed: ") +
+                                    reinit_error.what());
+                }
+                if (!reinitialized) {
+                    throw;  // the original start failure surfaces as MicUnavailable below
+                }
+                capture_.Start();  // single retry; a second failure surfaces below
             }
-            if (!reinitialized) {
-                throw;  // the original start failure surfaces as MicUnavailable below
-            }
-            capture_.Start();  // single retry; a second failure surfaces below
         }
         if (settings.sound_enabled) {
             PlayTone(ToneGenerator::StartTone());
@@ -859,6 +1262,11 @@ void DictationEngine::BeginCapture(std::int64_t now_ms) {
         // R01-2: the session is over - a stale command-mode flag would hijack
         // the NEXT dictation into an LLM edit.
         ClearCommandMode();
+        // Issue #47: the session never opened - close the session path and
+        // drop the pre-roll snapshot so between-session audio feeds the ring
+        // again instead of sitting in a dead session's state.
+        session_capture_open_.store(false, std::memory_order_release);
+        preroll_audio_.clear();
         if (CurrentState(fsm_) == State::ARMED) {
             fsm_.TriggerEvent(Trigger::HOTKEY_RELEASE);
         }
@@ -878,16 +1286,27 @@ void DictationEngine::StopAndTranscribe(std::int64_t now_ms, bool timeout_fired)
     // R01-4: every session exit clears hands-free, or a later push-to-talk
     // session would be auto-ended by the stale flag.
     SetHandsFree(false);
-    try {
-        capture_.Stop();
-    } catch (const std::exception& e) {
-        lwf::Log::Debug(std::string("capture stop during transcribe failed: ") + e.what());
-    }
+    // Issue #47: the shared session-end capture step - classic Stop() (the
+    // drain keeps the in-flight tail, #25) or a return to rolling mode; it
+    // also closes the session path and resets the pre-roll state.
+    EndSessionCapture();
     const EngineSettings settings = SettingsSnapshot();
     if (settings.sound_enabled) {
+        // Issue #47 (with #33): the stop tone is about to play while a rolling
+        // capture keeps the mic open - mask its window off the ring feed so
+        // the beep cannot ride the next session's pre-roll into STT (classic
+        // sessions have the mic stopped here, so the mask only arms for the
+        // rolling case and is consumed or discarded harmlessly).
+        ArmPreRollToneMask(settings);
         PlayTone(ToneGenerator::StopTone());
     }
-    const std::vector<float> full = capture_.GetRecordedAudio();
+    // Issue #47: SessionRecording() picks the ended session's audio - the
+    // engine-side buffer for a rolling session (stable: the session path
+    // closed in EndSessionCapture above, so no more appends), the capture's
+    // recording for a classic one (stable: the device stopped there). The
+    // gates below run on this post-press audio on purpose: the pre-roll only
+    // feeds STT and never rescues a too-short hold.
+    const std::vector<float> full = SessionRecording();
     if (CurrentState(fsm_) == State::CAPTURING) {
         if (timeout_fired) {
             fsm_.TriggerEvent(Trigger::TIMEOUT);
@@ -973,7 +1392,11 @@ void DictationEngine::StopAndTranscribe(std::int64_t now_ms, bool timeout_fired)
         // recording, so drop its window before any loudness boost or STT
         // call. The min_tap_samples / min_hold gates above ran on the raw
         // recording on purpose - the too-short discard behavior is unchanged.
-        std::vector<float> pcm = TrimToneWindowHead(full);
+        // Issue #47: the pre-roll snapshot is prepended AFTER the trim - the
+        // beep plays at the press, so it lives at the head of the post-press
+        // recording, never in the pre-press audio; the trim still targets
+        // exactly the tone window, and the pre-roll reaches STT whole.
+        std::vector<float> pcm = PrependPreRoll(TrimToneWindowHead(full));
         if (settings.quiet_speech_boost) {
             pcm = AudioGain::NormalizeLoudness(pcm, true, speech_ratio);
         }
@@ -1123,11 +1546,11 @@ void DictationEngine::DiscardCapture(const char* reason) {
     // an LLM edit; drop the pending selection like HandleCancel does.
     ClearCommandMode();
     RequestCancel();
-    try {
-        capture_.Stop();
-    } catch (const std::exception& e) {
-        lwf::Log::Debug(std::string("capture stop during discard failed: ") + e.what());
-    }
+    // Issue #47: the shared session-end capture step (classic Stop() or a
+    // return to rolling mode) - also closes the session path and resets the
+    // pre-roll state so the discarded audio cannot leak into the next
+    // session's pre-roll.
+    EndSessionCapture();
     const State state = CurrentState(fsm_);
     if (state == State::CAPTURING) {
         fsm_.TriggerEvent(Trigger::TIMEOUT);
@@ -1177,11 +1600,10 @@ void DictationEngine::HandleCancel() {
         command_->CancelPending();
     }
     RequestCancel();
-    try {
-        capture_.Stop();
-    } catch (const std::exception& e) {
-        lwf::Log::Debug(std::string("capture stop during discard failed: ") + e.what());
-    }
+    // Issue #47: the shared session-end capture step (classic Stop() or a
+    // return to rolling mode) - also closes the session path and resets the
+    // pre-roll state, per the issue's cancel-must-reset-the-ring contract.
+    EndSessionCapture();
     if (state == State::ARMED || state == State::CAPTURING || state == State::TRANSCRIBING) {
         fsm_.TriggerEvent(Trigger::CANCEL);
     }
@@ -1224,11 +1646,9 @@ void DictationEngine::HandleMicLost() {
     // command-mode flag would hijack the NEXT dictation into an LLM edit.
     ClearCommandMode();
     RequestCancel();
-    try {
-        capture_.Stop();
-    } catch (const std::exception& e) {
-        lwf::Log::Debug(std::string("capture stop after mic loss failed: ") + e.what());
-    }
+    // Issue #47: the shared session-end capture step (classic Stop() or a
+    // return to rolling mode), pre-roll state included.
+    EndSessionCapture();
     if (state == State::ARMED || state == State::CAPTURING || state == State::TRANSCRIBING) {
         fsm_.TriggerEvent(Trigger::CANCEL);
     }
@@ -1239,6 +1659,13 @@ void DictationEngine::Tick() {
     const std::int64_t now = clock_.NowMs();
     const State state = CurrentState(fsm_);
     if (!IsCapturingLike(state)) {
+        // Issue #47: between sessions is where the pre-roll lives. Keep the
+        // rolling capture in step with the settings - open the mic at IDLE
+        // (the "stays open" indicator rides the closed->open transition),
+        // close it when the pre-roll is off or dictation is paused, and
+        // rate-limit reopen attempts after a failure. The disabled path is
+        // a flag check; nothing here runs while a session is active.
+        ManageRollingCapture();
         return;
     }
     if (capture_.DeviceLost()) {

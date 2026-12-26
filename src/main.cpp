@@ -454,6 +454,13 @@ int main() {
         // utterance's last syllable is not clipped (0 = the old immediate
         // stop).
         settings.release_hangover_ms = config.Store().GetInt("release_hangover_ms");
+        // Issue #47: opt-in pre-roll buffer - the engine keeps the mic open
+        // between dictations and prepends the last preroll_ms of pre-press
+        // audio to the next session so the first word is never lost. Off by
+        // default; preroll_ms clamps to 0..1000 (ClampPrerollMs mirrors the
+        // schema row).
+        settings.preroll_enabled = config.Store().GetBool("preroll_enabled");
+        settings.preroll_ms = config.Store().GetInt("preroll_ms");
 
         DictationFSM fsm;
         fsm.SetTransitionListener([](State, Trigger, State current) {
@@ -584,6 +591,12 @@ int main() {
                         // lockstep with the startup builder above.
                         new_settings.release_hangover_ms =
                             config.Store().GetInt("release_hangover_ms");
+                        // Issue #47: keep the pre-roll keys in the same
+                        // rebuild (SetSettings swaps the ring and the rolling
+                        // capture follows on the worker's next Tick).
+                        new_settings.preroll_enabled =
+                            config.Store().GetBool("preroll_enabled");
+                        new_settings.preroll_ms = config.Store().GetInt("preroll_ms");
                         engine.SetSettings(new_settings);
                         spoken.SetAggressive(
                             config.Store().GetBool("spoken_commands_aggressive"));
@@ -1141,6 +1154,14 @@ int RunDaemon() {
     // Issue #25: mic tail kept after a push-to-talk release so the
     // utterance's last syllable is not clipped (0 = the old immediate stop).
     settings.release_hangover_ms = config.Store().GetInt("release_hangover_ms");
+    // Issue #47: opt-in pre-roll buffer (schema rows preroll_enabled, default
+    // off, and preroll_ms, default 350, range 0..1000): when enabled the
+    // engine holds the mic open between dictations (rolling capture) and
+    // prepends the pre-press window to the next session's STT input. Restart
+    // - only: the SIGHUP reload block does not push EngineSettings into the
+    // running engine (FR-16), same class as the other engine keys.
+    settings.preroll_enabled = config.Store().GetBool("preroll_enabled");
+    settings.preroll_ms = config.Store().GetInt("preroll_ms");
     // Post-fix FB contract keys (2026-12-21, cluster FB pins the
     // EngineSettings side): wire the schema rows the engine consumes -
     // quiet_speech_boost (schema row restored by FB; the field existed but
@@ -1361,7 +1382,7 @@ int RunDaemon() {
                     "applied: engine settings (min_hold_ms, max_recording_ms, "
                     "hands_free_silence_ms, release_hangover_ms, streaming_*, "
                     "quiet_speech_boost, command_timeout_ms, dictionary_fuzzy, "
-                    "debug_log_transcripts), "
+                    "debug_log_transcripts, preroll_enabled, preroll_ms), "
                     "sound_*, history_*, cleanup_min_words, cleanup_timeout_ms, "
                     "vad_threshold, model/stt paths, dictionary enforcement");
             }

@@ -7,6 +7,8 @@
 //   FakeAudioCapture::Append      (mutex-guarded buffer_, atomic counters)
 //   FakeAudioCapture::RecordedAudio / RecordedSampleCount / GetRecordedAudio
 //   FakeAudioCapture::Start/Stop/start_count/stop_count/capturing
+//   FakeAudioCapture::recording/rolling_count (#47 rolling-capture pins -
+//     the session-recording gate and the BeginRolling call counter)
 //   FakeAudioCapture::start_failures / reinit_count / reinit_result
 //     (#26 mic-recovery scripting - atomics, see the members below)
 //   FakeAudioCapture::Start/Stop/start_count/stop_count/capturing/fail_start
@@ -103,6 +105,9 @@ public:
             throw std::runtime_error("no microphone");
         }
         capturing.store(true, std::memory_order_relaxed);
+        // #47: Start() is the classic session begin - arm the session
+        // recording (Append appends again) and reset its head.
+        recording.store(true, std::memory_order_relaxed);
         const std::lock_guard<std::mutex> lock(mutex_);
         buffer_.clear();
     }
@@ -113,13 +118,46 @@ public:
     // capture without the override - the IAudioCapture default is false).
     bool Reinitialize() override {
         reinit_count.fetch_add(1, std::memory_order_relaxed);
-        return reinit_result.load(std::memory_order_relaxed);
+        const bool ok = reinit_result.load(std::memory_order_relaxed);
+        // #47/#26 fidelity: a successful reinit ends with the device back and
+        // healthy, exactly like MiniaudioCapture::Reinitialize() clears
+        // device_lost_ (#47's rolling path reinitializes a device lost BETWEEN
+        // sessions at the next press; without this the next Tick would
+        // re-lose the freshly re-opened device).
+        if (ok) {
+            device_lost.store(false, std::memory_order_relaxed);
+        }
+        return ok;
     }
 
     void Stop() override {
         // RV-W7 N-5 nit: capture the flag (release) before the release counter bump.
         capturing.store(false, std::memory_order_release);
+        // #47: Stop() closes the session-recording side with the device,
+        // after the drain (the in-flight frames a Stop() delivers while the
+        // engine still has the session path open still append, mirroring
+        // MiniaudioCapture's #25 ordering).
+        recording.store(false, std::memory_order_release);
         stop_count.fetch_add(1, std::memory_order_release);
+    }
+
+    // Issue #47 (pre-roll): the rolling-capture mirror of MiniaudioCapture's
+    // BeginRolling() - the device stays "on" (capturing true, chunks keep
+    // flowing to the sink so the engine's pre-roll ring keeps filling) while
+    // nothing accumulates in the recorded buffer (the engine owns the
+    // session audio while rolling). The cold path (device was stopped)
+    // opens it and clears the buffer; the already-running path only closes
+    // the recording side and leaves the buffer alone, so the ended
+    // session's audio stays readable exactly like the real capture's.
+    bool BeginRolling() override {
+        rolling_count.fetch_add(1, std::memory_order_relaxed);
+        if (!capturing.load(std::memory_order_relaxed)) {
+            capturing.store(true, std::memory_order_relaxed);
+            const std::lock_guard<std::mutex> lock(mutex_);
+            buffer_.clear();
+        }
+        recording.store(false, std::memory_order_relaxed);
+        return true;
     }
 
     std::vector<float> GetRecordedAudio() override {
@@ -143,7 +181,14 @@ public:
     void Append(const std::vector<float>& samples) {
         {
             const std::lock_guard<std::mutex> lock(mutex_);
-            buffer_.insert(buffer_.end(), samples.begin(), samples.end());
+            // #47: the session-recording gate mirrors MiniaudioCapture -
+            // chunks land in the recorded buffer only while a classic
+            // session has it armed; while rolling (or stopped) the chunk
+            // still flows to the sink, which is what feeds the engine's
+            // pre-roll ring between sessions.
+            if (recording.load(std::memory_order_relaxed)) {
+                buffer_.insert(buffer_.end(), samples.begin(), samples.end());
+            }
         }
         IAudioChunkSink* sink = nullptr;
         {
@@ -169,6 +214,14 @@ public:
     std::atomic<int> start_count{0};
     std::atomic<int> stop_count{0};
     std::atomic<bool> capturing{false};
+    // #47: the session-recording gate (true = Append accumulates the
+    // buffer; Start arms it, Stop/BeginRolling close it). True by default so
+    // a fake that is never Started keeps the pre-#47 append behavior for
+    // tests that drive it bare.
+    std::atomic<bool> recording{true};
+    // #47: BeginRolling() call counter, for pins that the engine keeps the
+    // mic open between dictations.
+    std::atomic<int> rolling_count{0};
     std::atomic<int> sample_rate{16000};
     // #26 mic-recovery scripting (see Start()/Reinitialize() above).
     std::atomic<int> start_failures{0};
@@ -196,7 +249,12 @@ class ScriptedVad final : public IVadProvider {
 public:
     explicit ScriptedVad(bool speech) : speech_(speech) {}
 
-    bool IsSpeech(const std::vector<float>&) override { return speech_; }
+    bool IsSpeech(const std::vector<float>&) override {
+        // #47: count scored windows so tests can pin that pre-roll (ring)
+        // audio is never handed to the VAD.
+        calls_.fetch_add(1, std::memory_order_relaxed);
+        return speech_;
+    }
 
     // issue #21: BeginCapture() resets the provider once per session; the
     // atomic counter lets tests pin that seam without changing scoring.
@@ -205,10 +263,14 @@ public:
     void SetSpeech(bool speech) { speech_ = speech; }
 
     int reset_count() const { return resets_.load(std::memory_order_relaxed); }
+    // #47: windows handed to IsSpeech (audio-thread writes, test reads -
+    // atomic per the Fakes contract).
+    int calls() const { return calls_.load(std::memory_order_relaxed); }
 
 private:
     std::atomic<bool> speech_;
     std::atomic<int> resets_{0};
+    std::atomic<int> calls_{0};
 };
 
 class FakeStt final : public IInferenceProvider {

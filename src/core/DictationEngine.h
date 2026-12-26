@@ -1,5 +1,6 @@
 #pragma once
 
+#include "audio/PreRollBuffer.h"
 #include "core/DictationFSM.h"
 #include "core/EngineTypes.h"
 #include "core/EventQueue.h"
@@ -130,6 +131,57 @@ private:
     // IB-33 (#33): drop the session tone window from the head of a pcm slice
     // handed toward STT, clamped to the slice length.
     std::vector<float> TrimToneWindowHead(const std::vector<float>& pcm) const;
+    // Issue #47: rolling pre-roll management at IDLE (Tick): open the capture
+    // in rolling mode when the pre-roll is on, close it when it is off or
+    // dictation is paused. Rate-limits reopen attempts after a failure.
+    void ManageRollingCapture();
+    // Issue #47: open (or confirm) the rolling capture - shared by the Tick
+    // manager, BeginCapture's rolling branch and the session-end step. A
+    // device lost while rolling (unplugged between sessions) goes through
+    // the #26 Reinitialize seam first, mirroring the classic Start()-failure
+    // recovery. Worker-thread only.
+    enum class RollingOpenResult {
+        // The device is rolling (kept open between dictations, chunk sink
+        // fed, capture-side recording closed).
+        Rolling,
+        // BeginRolling() reported no rolling path (the IAudioCapture
+        // default - e.g. the Windows degraded fallback and the light
+        // build's NullAudioCapture): the caller must keep the classic
+        // Start()/Stop() flow, and the ring simply stays empty.
+        NoRollingPath,
+        // A lost device whose Reinitialize() refused: a press surfaces
+        // MicUnavailable exactly like a classic Start() failure.
+        Unrecoverable,
+    };
+    RollingOpenResult OpenRollingCapture();
+    // Issue #47: the shared session-end capture step (StopAndTranscribe,
+    // DiscardCapture, HandleCancel, HandleMicLost): classic sessions stop the
+    // device exactly as before; rolling sessions return to rolling mode.
+    void EndSessionCapture();
+    // Issue #47: the session audio source - the engine-side buffer for a
+    // rolling session (the capture streams without recording while rolling),
+    // the capture's recording for a classic session. Worker-thread only.
+    std::vector<float> SessionRecording() const;
+    // Issue #47: ring feed for between-session chunks (audio thread) - a
+    // no-op while the pre-roll is off (no ring exists).
+    void FeedPreRoll(const float* samples, std::size_t frame_count);
+    // Issue #47: take the pre-roll snapshot (oldest-first, bounded by
+    // preroll_ms) and reset the ring for the next session. Worker-thread
+    // only (BeginCapture).
+    std::vector<float> TakePreRollSnapshot();
+    // Issue #47: prepend the session's pre-roll snapshot to STT-bound audio,
+    // oldest-first, BEFORE the tone-trimmed session recording. Worker-thread
+    // only.
+    std::vector<float> PrependPreRoll(std::vector<float> pcm) const;
+    // Issue #47: (re)build the pre-roll ring to the current window. Called
+    // from the ctor and SetSettings (both non-audio threads); preroll_mutex_
+    // serializes against the audio thread's ring writes.
+    void RebuildPreRollRing(const EngineSettings& settings);
+    // Issue #47 (with #33): arm the stop-tone window mask over the ring feed -
+    // the rolling mic is open while the stop tone plays at session end, so
+    // without the mask the beep would ride the NEXT session's pre-roll into
+    // STT. Mirrors ToneWindowSamples' guards; worker-thread only.
+    void ArmPreRollToneMask(const EngineSettings& settings);
 
     IAudioCapture& capture_;
     IVadProvider* vad_;
@@ -219,6 +271,62 @@ private:
     std::mutex vad_mutex_;
     std::vector<float> vad_leftover_;
     static constexpr std::size_t kVadWindowSamples = 512;
+
+    // Issue #47 (pre-roll): true while a session is open for audio - chunks
+    // arriving with this false are between-session (pre-roll) input and feed
+    // the ring; with it true they take the session path. Worker stores
+    // (BeginCapture opens it before the capture call, EndSessionCapture
+    // closes it after the capture call so a classic Stop() still drains its
+    // in-flight frames through the session path), audio thread loads with
+    // acquire. This - not the FSM state - is the routing signal: while the
+    // mic stays open between dictations the FSM sits in IDLE for long
+    // stretches while chunks keep flowing.
+    std::atomic<bool> session_capture_open_{false};
+    // Issue #47: true while the open session runs in rolling mode (the
+    // pre-roll enabled at BeginCapture): the engine-side session_pcm_ is the
+    // session audio, not the capture's recording. Stored by the worker in
+    // BeginCapture before session_capture_open_ flips true (the acquire read
+    // of the open flag orders it), loaded by the audio thread.
+    std::atomic<bool> session_rolling_{false};
+    // Issue #47: true while the capture device is held open in rolling mode
+    // (the "mic stays open" state). Worker-thread only: Tick's manager opens
+    // and closes it, BeginCapture's rolling branch confirms it, and the
+    // session-end step keeps it after a rolling session.
+    bool rolling_open_{false};
+    // Issue #47: rate limit for the Tick manager's reopen attempts after a
+    // failed rolling open (a dead mic is retried at most every 5 s instead
+    // of every ~20 ms tick). Worker-thread only.
+    std::int64_t rolling_retry_after_ms_{0};
+    // Issue #47: the pre-roll ring - the last preroll_ms of audio kept in
+    // memory. Exists only while the pre-roll is enabled (RebuildPreRollRing);
+    // the audio thread writes (FeedPreRoll), the worker snapshots and swaps
+    // (TakePreRollSnapshot / RebuildPreRollRing), both under preroll_mutex_.
+    // Never written to disk.
+    std::unique_ptr<PreRollBuffer> preroll_ring_;
+    std::mutex preroll_mutex_;
+    // Issue #47: the current session's pre-roll snapshot (the pre-press
+    // audio taken in BeginCapture, prepended to the STT-bound slices).
+    // Worker-thread only.
+    std::vector<float> preroll_audio_;
+    // Issue #47 (with #33): the stop-tone window mask over the ring feed -
+    // ArmPreRollToneMask stores the window (non-zero only when the stop tone
+    // will actually play), the audio thread's FeedPreRoll consumes it off the
+    // first between-session chunks so the beep cannot ride the next session's
+    // pre-roll into STT. The fetch_sub residue can go negative exactly like
+    // tone_skip_samples_' - the positive guards treat that as exhausted.
+    // BeginCapture resets it: the mask is a per-session-end artifact.
+    std::atomic<std::int64_t> preroll_tone_skip_samples_{0};
+    // Issue #47: rolling sessions own their audio here - the capture device
+    // streams without recording while rolling, so the engine is the single
+    // session bookkeeper and the capture-side recording head and the
+    // engine-side counters can never skew apart (the session boundary is one
+    // atomic flag flip, not two objects racing). Audio thread appends under
+    // session_pcm_mutex_; the worker reads via SessionRecording() (lock
+    // order with commit_mutex_ is always commit_mutex_ ->
+    // session_pcm_mutex_; OnAudioChunk takes them sequentially, never
+    // nested).
+    std::vector<float> session_pcm_;
+    mutable std::mutex session_pcm_mutex_;
 
     mutable std::mutex text_mutex_;
     std::string last_text_;
