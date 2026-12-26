@@ -27,6 +27,13 @@ public:
     std::vector<double> volumes;
 };
 
+// IB-33 (#33): the captured start-tone window in samples - the StartTone
+// spec's duration at the harness capture's 16 kHz rate. The engine masks
+// this many samples from the head of the session audio (and from VAD
+// scoring) whenever the start tone actually played.
+const std::size_t kStartToneWindowSamples =
+    static_cast<std::size_t>(ToneGenerator::StartTone().duration_ms) * 16000 / 1000;
+
 #ifdef __linux__
 int CountThreads() {
     std::ifstream file("/proc/self/status");
@@ -363,4 +370,166 @@ TEST_CASE("set settings applies live without a restart") {
     CHECK(tones.volumes[2] == doctest::Approx(0.95));
     CHECK(HasStatus(h.sink.statuses, "tap shorter than the minimum hold time"));
     CHECK(h.injector.injected.size() == 1);  // only the first dictation
+}
+
+// IB-33 (#33): the start tone plays while the capture is already open, so
+// the beep lands at the head of the recorded session audio and must be
+// masked out of everything the engine hands to STT (and out of VAD input).
+TEST_CASE("start tone window is trimmed from the head of the audio handed to stt") {
+    Harness h;
+    h.settings.sound_enabled = true;
+    auto engine = MakeEngine(h);
+    RecordingTones tones;
+    engine->SetToneFeedback(&tones);
+
+    // Four chunks with distinct values pin exactly WHICH samples were
+    // dropped (a wrong trim of a full chunk would land on a different value).
+    engine->PostEvent(EngineEventType::PttPress);
+    engine->ProcessOne(0);
+    h.vad.SetSpeech(true);
+    for (int i = 0; i < 4; ++i) {
+        h.clock.Advance(80);
+        h.capture.Append(std::vector<float>(kChunkSamples, 0.1f * static_cast<float>(i + 1)));
+    }
+    engine->PostEvent(EngineEventType::PttRelease);
+    engine->ProcessOne(0);
+
+    // The tone actually played (start + stop) - only then is the window masked.
+    REQUIRE(tones.specs.size() == 2);
+    CHECK(tones.specs[0].duration_ms == ToneGenerator::StartTone().duration_ms);
+
+    REQUIRE(h.stt.received_pcm.size() == 1);
+    const std::vector<float>& pcm = h.stt.received_pcm[0];
+    // 4 x 512 recorded with the 960-sample tone window dropped from the head.
+    REQUIRE(pcm.size() == 4 * kChunkSamples - kStartToneWindowSamples);
+    // Sample 960 lands inside chunk 1 (value 0.2): the head was trimmed
+    // mid-chunk, not at a chunk boundary. The trimmed pcm keeps the last 64
+    // chunk-1 samples, then chunk 2 (0.3) and chunk 3 (0.4).
+    CHECK(pcm.front() == doctest::Approx(0.2f));
+    CHECK(pcm[2 * kChunkSamples - kStartToneWindowSamples - 1] == doctest::Approx(0.2f));
+    CHECK(pcm[2 * kChunkSamples - kStartToneWindowSamples] == doctest::Approx(0.3f));
+    CHECK(pcm.back() == doctest::Approx(0.4f));
+    REQUIRE(h.injector.injected.size() == 1);
+    CHECK(h.injector.injected[0] == "hello world");
+}
+
+// IB-33 (#33): no tone played - no trim. Sound disabled means BeginCapture
+// never plays the start tone, so the full recording reaches STT.
+TEST_CASE("no tone window is trimmed when sound is disabled") {
+    Harness h;
+    h.settings.sound_enabled = false;
+    auto engine = MakeEngine(h);
+    RecordingTones tones;
+    engine->SetToneFeedback(&tones);
+
+    PressAndSpeak(h, *engine);
+
+    CHECK(tones.specs.empty());
+    REQUIRE(h.stt.received_pcm.size() == 1);
+    CHECK(h.stt.received_pcm[0].size() == 4 * kChunkSamples);
+}
+
+// IB-33 (#33): sound enabled but no tone feedback attached - PlayTone() is a
+// no-op, no beep can be in the recording, and trimming would eat the user's
+// first real samples instead.
+TEST_CASE("no tone window is trimmed when no tone feedback is attached") {
+    Harness h;  // sound_enabled defaults to true
+    auto engine = MakeEngine(h);  // no SetToneFeedback: tones_ == nullptr
+
+    PressAndSpeak(h, *engine);
+
+    REQUIRE(h.stt.received_pcm.size() == 1);
+    CHECK(h.stt.received_pcm[0].size() == 4 * kChunkSamples);
+}
+
+// IB-33 (#33): a session that ends inside the tone window clamps the trim to
+// the buffer length - STT gets an empty buffer and behaves like today. No
+// VAD, so the masked head cannot keep the session ARMED on its way to the
+// transcription path.
+TEST_CASE("tone window trim is clamped when the recording is shorter than the tone") {
+    Harness h;
+    h.settings.sound_enabled = true;
+    h.settings.min_hold_ms = 50;
+    h.settings.min_tap_samples = 256;
+    DictationEngine engine(h.capture, nullptr, h.stt, h.pipeline, h.injector,
+                           h.fsm, h.clock, h.sink, h.settings);
+    RecordingTones tones;
+    engine.SetToneFeedback(&tones);
+
+    engine.PostEvent(EngineEventType::PttPress);
+    engine.ProcessOne(0);
+    h.clock.Advance(80);
+    h.capture.Append(std::vector<float>(kChunkSamples, 0.3f));  // 512 < 960
+    engine.PostEvent(EngineEventType::PttRelease);
+    engine.ProcessOne(0);
+
+    REQUIRE(tones.specs.size() == 2);
+    REQUIRE(h.stt.received_pcm.size() == 1);
+    CHECK(h.stt.received_pcm[0].empty());  // the clamp consumed the buffer
+    REQUIRE(h.injector.injected.size() == 1);
+    CHECK(h.fsm.GetCurrentState() == State::IDLE);
+}
+
+// IB-33 (#33): the too-short discard gate keeps running on the RAW recording
+// (not the trimmed one) - a tone-enabled session shorter than
+// min_tap_samples is discarded exactly as before.
+TEST_CASE("too-short discard is unchanged with the tone enabled") {
+    Harness h;
+    h.settings.sound_enabled = true;
+    h.settings.min_hold_ms = 50;
+    DictationEngine engine(h.capture, nullptr, h.stt, h.pipeline, h.injector,
+                           h.fsm, h.clock, h.sink, h.settings);
+    RecordingTones tones;
+    engine.SetToneFeedback(&tones);
+
+    engine.PostEvent(EngineEventType::PttPress);
+    engine.ProcessOne(0);
+    h.clock.Advance(80);
+    h.capture.Append(std::vector<float>(kChunkSamples, 0.3f));  // 512 < 1600
+    engine.PostEvent(EngineEventType::PttRelease);
+    engine.ProcessOne(0);
+
+    CHECK(HasStatus(h.sink.statuses, "tap ignored: recording too short"));
+    CHECK(h.stt.transcribe_count == 0);
+    CHECK(h.injector.injected.empty());
+    CHECK(h.fsm.GetCurrentState() == State::IDLE);
+}
+
+// IB-33 (#33): the tone window is dropped BEFORE VAD scoring, so the beep
+// cannot trip onset detection. Two chunks (1024 samples) leave only 64
+// samples past the 960-sample window - too few to fill a 512-sample VAD
+// window, so the session must still be ARMED (pre-fix it was CAPTURING
+// after the very first chunk, the beep scoring as speech).
+TEST_CASE("tone window is excluded from vad onset detection") {
+    Harness h;
+    h.settings.sound_enabled = true;
+    auto engine = MakeEngine(h);
+    RecordingTones tones;
+    engine->SetToneFeedback(&tones);
+
+    engine->PostEvent(EngineEventType::PttPress);
+    engine->ProcessOne(0);
+    h.vad.SetSpeech(true);
+    h.capture.Append(std::vector<float>(kChunkSamples, 0.3f));
+    h.capture.Append(std::vector<float>(kChunkSamples, 0.3f));
+    CHECK(h.fsm.GetCurrentState() == State::ARMED);
+    // A third chunk completes the first post-window VAD window: onset fires.
+    h.capture.Append(std::vector<float>(kChunkSamples, 0.3f));
+    CHECK(h.fsm.GetCurrentState() == State::CAPTURING);
+    engine->PostEvent(EngineEventType::PttRelease);
+    engine->ProcessOne(0);
+    CHECK(h.fsm.GetCurrentState() == State::IDLE);
+
+    // Contrast: with sound disabled nothing is masked and the same first
+    // chunk is scored (and trips onset) immediately.
+    Harness h2;
+    h2.settings.sound_enabled = false;
+    auto engine2 = MakeEngine(h2);
+    engine2->PostEvent(EngineEventType::PttPress);
+    engine2->ProcessOne(0);
+    h2.vad.SetSpeech(true);
+    h2.capture.Append(std::vector<float>(kChunkSamples, 0.3f));
+    CHECK(h2.fsm.GetCurrentState() == State::CAPTURING);
+    engine2->PostEvent(EngineEventType::PttRelease);
+    engine2->ProcessOne(0);
 }

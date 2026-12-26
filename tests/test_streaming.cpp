@@ -427,6 +427,12 @@ public:
     std::vector<std::string> prompts;
 };
 
+// IB-33 (#33): the captured start-tone window in samples at the fake
+// capture's 16 kHz rate - the head the engine masks out of every session
+// whose start tone actually played (StartTone spec duration).
+const std::size_t kStartToneWindowSamples =
+    static_cast<std::size_t>(ToneGenerator::StartTone().duration_ms) * 16000 / 1000;
+
 bool WaitForState(DictationFSM& fsm, State wanted, std::chrono::milliseconds budget) {
     const auto deadline = std::chrono::steady_clock::now() + budget;
     while (std::chrono::steady_clock::now() < deadline) {
@@ -536,16 +542,99 @@ TEST_CASE("started worker commits a pause exactly once and preserves the tail") 
     // One streamed segment + one tail, disjoint, covering every sample. A
     // double commit would surface as a third transcription call whose size
     // overlaps the committed range (and as a duplicated "hello world").
+    // IB-33 (#33): the first (head) segment drops the captured start-tone
+    // window, so the slices cover every appended sample except that masked
+    // head - the engine recorded the beep because the tone plays after
+    // capture_.Start().
     REQUIRE(stt.sizes.size() == 2);
-    CHECK(stt.sizes[0] == static_cast<std::size_t>(100) * kChunkSamples);
+    CHECK(stt.sizes[0] == static_cast<std::size_t>(100) * kChunkSamples -
+                               kStartToneWindowSamples);
     CHECK(stt.sizes[1] == static_cast<std::size_t>(26) * kChunkSamples);
-    CHECK(stt.sizes[0] + stt.sizes[1] == static_cast<std::size_t>(126) * kChunkSamples);
+    CHECK(stt.sizes[0] + stt.sizes[1] ==
+          static_cast<std::size_t>(126) * kChunkSamples - kStartToneWindowSamples);
     REQUIRE(stt.prompts.size() == 2);
     CHECK(stt.prompts[0].empty());
     CHECK(stt.prompts[1] == "hello world");
     REQUIRE_FALSE(injector.injected.empty());
     CHECK(injector.injected.back() == "hello world hello world");
     CHECK(engine.StreamedSegments() == 1);
+}
+
+// IB-33 (#33): the tone-window trim lands where the head slice originates -
+// the FIRST committed segment - and only there. The second segment and the
+// tail start past a committed offset that already spans the window, so they
+// arrive untouched. Deterministic single-threaded drive (see the drive-loop
+// note at the top of this file): the exact sample counts are the assertion.
+TEST_CASE("tone window is trimmed from the first streamed segment only") {
+    FakeClock clock;
+    FakeAudioCapture capture;
+    ScriptedVad vad{false};
+    SampleCountingStt stt;
+    PassthroughLlm llm;
+    DictationCleanup cleanup(&llm);
+    TextPipeline pipeline(cleanup);
+    RecordingInjector injector;
+    DictationFSM fsm;
+    RecordingSink sink;
+    EngineSettings settings;
+    settings.streaming_stt = true;
+    settings.streaming_min_segment_ms = 3000;
+    settings.streaming_pause_ms = 700;
+
+    DictationEngine engine(capture, &vad, stt, pipeline, injector, fsm, clock, sink, settings);
+    BarrierTones tones;
+    engine.SetToneFeedback(&tones);
+
+    engine.PostEvent(EngineEventType::PttPress);
+    engine.ProcessOne(0);
+    REQUIRE(tones.Count() == 1);  // the start tone played: the window is armed
+
+    // First utterance: 100 voiced chunks (3200 ms) then a 26-chunk pause
+    // (832 ms) commits the head segment [0, 51200).
+    vad.SetSpeech(true);
+    const std::vector<float> voiced(kChunkSamples, 0.3f);
+    for (int i = 0; i < 100; ++i) {
+        capture.Append(voiced);
+        engine.ProcessOne(0);
+    }
+    vad.SetSpeech(false);
+    const std::vector<float> silent(kChunkSamples, 0.0f);
+    for (int i = 0; i < 26; ++i) {
+        capture.Append(silent);
+        engine.ProcessOne(0);
+    }
+    CHECK(engine.StreamedSegments() == 1);
+
+    // Second utterance commits [51200, 115712) - the inter-utterance
+    // silence plus the voiced phase, all past the window: untrimmed.
+    vad.SetSpeech(true);
+    for (int i = 0; i < 100; ++i) {
+        capture.Append(voiced);
+        engine.ProcessOne(0);
+    }
+    vad.SetSpeech(false);
+    for (int i = 0; i < 26; ++i) {
+        capture.Append(silent);
+        engine.ProcessOne(0);
+    }
+    CHECK(engine.StreamedSegments() == 2);
+
+    engine.PostEvent(EngineEventType::PttRelease);
+    engine.ProcessOne(0);
+
+    // 252 chunks recorded = 129024 samples; the only trim is the 960-sample
+    // window off the first segment's head. The second segment spans the 26
+    // trailing silent chunks of pause 1 plus the 100 voiced chunks (126
+    // chunks); the tail is the final pause.
+    REQUIRE(stt.sizes.size() == 3);
+    CHECK(stt.sizes[0] == static_cast<std::size_t>(100) * kChunkSamples -
+                               kStartToneWindowSamples);
+    CHECK(stt.sizes[1] == static_cast<std::size_t>(126) * kChunkSamples);
+    CHECK(stt.sizes[2] == static_cast<std::size_t>(26) * kChunkSamples);
+    CHECK(stt.sizes[0] + stt.sizes[1] + stt.sizes[2] ==
+          static_cast<std::size_t>(252) * kChunkSamples - kStartToneWindowSamples);
+    REQUIRE_FALSE(injector.injected.empty());
+    CHECK(fsm.GetCurrentState() == State::IDLE);
 }
 
 // N-5 helpers: bounded polls with the same convention as WaitForState above

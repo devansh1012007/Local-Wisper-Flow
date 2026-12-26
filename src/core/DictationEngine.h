@@ -99,6 +99,15 @@ private:
     bool ScoreVadWindows(const float* samples, std::size_t frame_count, bool armed);
     void ClearCommandMode();
     EngineSettings SettingsSnapshot() const;
+    // IB-33 (#33): the start tone plays while the capture is already open, so
+    // on open speakers the beep lands at the head of the session recording.
+    // ToneWindowSamples() derives the beep's duration in capture samples from
+    // the StartTone spec; non-zero only when the tone actually plays at
+    // BeginCapture (sound enabled and a tone feedback attached).
+    std::int64_t ToneWindowSamples(const EngineSettings& settings) const;
+    // IB-33 (#33): drop the session tone window from the head of a pcm slice
+    // handed toward STT, clamped to the slice length.
+    std::vector<float> TrimToneWindowHead(const std::vector<float>& pcm) const;
 
     IAudioCapture& capture_;
     IVadProvider* vad_;
@@ -128,6 +137,15 @@ private:
     std::atomic<std::int64_t> last_speech_ms_{0};
     std::atomic<std::size_t> chunk_count_{0};
     std::atomic<std::size_t> speech_chunk_count_{0};
+    // IB-33 (#33): session tone window in capture samples, recorded in
+    // BeginCapture right where the start tone plays (zero when no tone
+    // played). Read by the head-trim sites (first streamed segment, tail,
+    // one-shot transcription buffer).
+    std::atomic<std::int64_t> tone_window_samples_{0};
+    // IB-33 (#33): audio-thread consumption budget mirroring the window -
+    // the first tone-window samples of the session are dropped before VAD
+    // scoring so the beep cannot trip onset detection.
+    std::atomic<std::int64_t> tone_skip_samples_{0};
     std::unique_ptr<StreamingDictator> streamer_;
     CommandModeController* command_ = nullptr;
     IToneFeedback* tones_ = nullptr;
