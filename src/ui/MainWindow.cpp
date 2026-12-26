@@ -331,9 +331,11 @@ void MainWindow::RunOnce(float) {
 void MainWindow::RenderPages(float scale) {
     // Issue #29: leaving welcome step 1 (passed, skipped, finished, or the
     // rail navigating away from the wizard mid-step) stops the preview
-    // capture; the wizard never revisits the step afterwards.
-    if ((page_ != Page::Welcome || welcome_step_ != 1) && mic_preview_ != nullptr) {
+    // capture and re-arms the failure latch; the wizard never revisits
+    // the step afterwards (and reset() on a null preview is a no-op).
+    if (page_ != Page::Welcome || welcome_step_ != 1) {
         mic_preview_.reset();
+        mic_preview_failed_ = false;
     }
     switch (page_) {
         case Page::Welcome:
@@ -930,8 +932,11 @@ void MainWindow::DrawWelcomePage(float scale) {
             // the step is visible; mic_device is honoured exactly like the
             // main capture construction in main.cpp. A capture failure keeps
             // the pre-fix degraded shape: a dead bar with the step still
-            // escapable via Skip.
-            if (mic_preview_ == nullptr) {
+            // escapable via Skip - attempted once per step entry only
+            // (mic_preview_failed_ re-arms on leave), so a failing capture is
+            // not reconstructed every frame (device enumeration + init at
+            // frame rate, warning per attempt).
+            if (mic_preview_ == nullptr && !mic_preview_failed_) {
                 try {
                     const std::string mic_device = settings_.GetString("mic_device");
                     mic_preview_ = std::make_unique<MicPreview>(
@@ -940,6 +945,7 @@ void MainWindow::DrawWelcomePage(float scale) {
                     mic_preview_->Start();
                 } catch (const std::exception&) {
                     mic_preview_.reset();
+                    mic_preview_failed_ = true;
                 }
             }
             const float level =
