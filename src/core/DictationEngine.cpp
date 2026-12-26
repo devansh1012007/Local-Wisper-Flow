@@ -437,6 +437,17 @@ void DictationEngine::SetDictationEnabled(bool enabled) {
     }
 }
 
+void DictationEngine::SetVadThreshold(float threshold) {
+    // Issue #49: the calibration write path (the daemon's SIGHUP reload after
+    // `calibrate` or a manual vad_threshold edit) pushes the live value into
+    // the provider. vad_ is fixed at construction and the provider's
+    // SetThreshold serializes against the audio thread's IsSpeech() window
+    // scoring, so this is safe to call while a session is capturing.
+    if (vad_ != nullptr) {
+        vad_->SetThreshold(threshold);
+    }
+}
+
 void DictationEngine::CancelPausedSession() {
     // Issue #19: a pause landing while a session is active behaves exactly
     // like the cancel hotkey - PostEvent(Cancel) flips cancel_requested_

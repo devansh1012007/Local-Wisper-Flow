@@ -159,6 +159,11 @@ set(LWF_CORE_SOURCES
     # FULL-build only), so the light build compiles it too - the WIN32
     # wizard wiring and the lwf_tests fake-driven tests both consume it.
     src/audio/MicPreview.cpp
+    # Issue #49: the VAD calibration pure core + the IAudioCapture/IClock
+    # capture harness are portable the same way - fakes drive the tests,
+    # FULL builds feed the harness a MiniaudioCapture from the calibrate CLI.
+    src/core/VadCalibration.cpp
+    src/audio/VadCalibrator.cpp
 )
 
 add_library(lwf_core STATIC ${LWF_CORE_SOURCES})
@@ -324,6 +329,12 @@ add_executable(lwf_tests
     # (MicPreview itself lives in lwf_core; the subject is portable, so the
     # file registers unconditionally).
     tests/test_micpreview.cpp
+    # Issue #49: fake-driven pins for the VAD calibration core (math,
+    # verdicts, clamps), the capture harness (FakeAudioCapture +
+    # FakeClock) and the engine's live threshold apply seam - all portable
+    # subjects, so they register unconditionally like test_micpreview.
+    tests/test_vadcalibration.cpp
+    tests/test_vadcalibrator.cpp
     tests/test_transform.cpp
     tests/test_uibus.cpp
     # D-9 (UP-N7): orphan test files wired back into lwf_tests - each

@@ -27,4 +27,13 @@ public:
     // one. Called once per session from DictationEngine::BeginCapture()
     // (issue #21). Default no-op: a stateless provider has nothing to clear.
     virtual void Reset() {}
+
+    // Issue #49 (one-click VAD calibration): live threshold update. Called
+    // through DictationEngine::SetVadThreshold() when the daemon's SIGHUP
+    // reload applies a new vad_threshold to a running engine, so the next
+    // scored window uses the new bar without a restart. Implementations must
+    // be safe against a concurrent IsSpeech() call. Default no-op: providers
+    // without a tunable threshold (the null-VAD amplitude heuristic, test
+    // fakes) have nothing to change.
+    virtual void SetThreshold(float threshold) { (void)threshold; }
 };

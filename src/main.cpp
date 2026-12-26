@@ -679,6 +679,11 @@ int main() {
                         new_settings.release_hangover_ms =
                             config.Store().GetInt("release_hangover_ms");
                         engine.SetSettings(new_settings);
+                        // Issue #49: the GUI's VAD sensitivity slider writes
+                        // vad_threshold; push it into the running engine the
+                        // same live way the Linux daemon's SIGHUP reload does,
+                        // so the next scored window uses the new bar.
+                        engine.SetVadThreshold(static_cast<float>(config.VadThreshold()));
                         spoken.SetAggressive(
                             config.Store().GetBool("spoken_commands_aggressive"));
                         snippets.SetMode(config.Store().GetString("snippet_mode"));
@@ -1360,6 +1365,12 @@ int RunDaemon() {
             // in the engine like the cancel hotkey instead of leaving the mic
             // running until max_recording_ms.
             engine.SetDictationEnabled(config.Store().GetBool("dictation_enabled"));
+            // Issue #49: vad_threshold is live now (the one-click calibration
+            // write path). The reload pushes the reloaded value into the
+            // running engine, which forwards it to the VAD provider - the
+            // very next scored 512-sample window uses the new bar. This is
+            // what makes the calibration "apply live" without a restart.
+            engine.SetVadThreshold(static_cast<float>(config.VadThreshold()));
             // P1-8 (FR-16, UP-N10): apply the hotkey binding immediately -
             // the X11 backend re-grabs on its next loop pass and the evdev
             // backend swaps its tracker bindings under its own lock, so a
@@ -1401,13 +1412,14 @@ int RunDaemon() {
                 lwf::Log::Info(
                     "config reloaded (live: hotkey bindings, daemon_toasts, "
                     "inject_delay_ms, spoken_commands_aggressive, snippet_mode, "
-                    "cleanup_enabled, dictation_enabled); restart-only keys NOT "
+                    "cleanup_enabled, dictation_enabled, vad_threshold); "
+                    "restart-only keys NOT "
                     "applied: engine settings (min_hold_ms, max_recording_ms, "
                     "hands_free_silence_ms, release_hangover_ms, streaming_*, "
                     "quiet_speech_boost, command_timeout_ms, dictionary_fuzzy, "
                     "debug_log_transcripts), "
                     "sound_*, history_*, cleanup_min_words, cleanup_timeout_ms, "
-                    "vad_threshold, model/stt paths");
+                    "model/stt paths");
             }
         }
 

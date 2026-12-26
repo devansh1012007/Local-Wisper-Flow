@@ -25,11 +25,14 @@ const std::vector<SettingsStore::SchemaEntry>& BuildSchema() {
     // single source of truth for the TUI's [applies now]/[restart] labels
     // and MarkSaved's restart list (SettingsMenuModel reads the schema
     // directly; the hand-mirrored kLinuxLiveKeys list is gone). ClassifyDiff
-    // (SettingsUiModel) uses the same flag; nothing on the Windows side
-    // consumed it, so the Linux truth is now the only truth. The 12 live
-    // keys: hotkey_keysym/ptt/handsfree/cancel/command/paste_last,
-    // cleanup_enabled, spoken_commands_aggressive, snippet_mode,
-    // inject_delay_ms, dictation_enabled, daemon_toasts.
+    // (SettingsUiModel) uses the same flag; the Windows GUI's ApplySettings
+    // rebuild (main.cpp) pushes the same keys via engine setters, so the
+    // flag stays truthful there too. The 13 live keys: hotkey_keysym/ptt/
+    // handsfree/cancel/command/paste_last, cleanup_enabled,
+    // spoken_commands_aggressive, snippet_mode, inject_delay_ms,
+    // dictation_enabled, daemon_toasts, and - since issue #49's one-click
+    // calibration - vad_threshold (the reload block pushes it into the
+    // running engine via SetVadThreshold).
     static const std::vector<SettingsStore::SchemaEntry> schema = {
         {"schema_version", SettingsStore::Type::Int, 1, "", 1, 1, false},
         {"hotkey_code", SettingsStore::Type::Int, 165, "", 0, 255, false},
@@ -62,7 +65,13 @@ const std::vector<SettingsStore::SchemaEntry>& BuildSchema() {
         {"avoid_altgr_conflict", SettingsStore::Type::Bool, 1, "", 0, 0, false},
         {"whisper_model_path", SettingsStore::Type::String, 0, "ggml-base.en.bin", 0, 0, false},
         {"whisper_language", SettingsStore::Type::String, 0, "auto", 0, 0, false},
-        {"vad_threshold", SettingsStore::Type::Double, 0.6, "", 0.0, 1.0, false},
+        // Issue #49: vad_threshold is hot-applied live now - the daemon's
+        // SIGHUP reload block pushes the reloaded value into the running
+        // engine (DictationEngine::SetVadThreshold -> IVadProvider::
+        // SetThreshold), which is what makes the one-click calibration's
+        // write apply without a restart. hot_apply stays false for the
+        // provider-less keys (model paths) that truly rebuild at startup.
+        {"vad_threshold", SettingsStore::Type::Double, 0.6, "", 0.0, 1.0, true},
         {"llm_model_path", SettingsStore::Type::String, 0, "", 0, 0, false},
         {"cleanup_enabled", SettingsStore::Type::Bool, 1, "", 0, 0, true},
         {"cleanup_min_words", SettingsStore::Type::Int, 4, "", 1, 100, false},
