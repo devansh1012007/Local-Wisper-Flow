@@ -66,6 +66,36 @@ inline void PressAndSpeak(Harness& h, DictationEngine& engine) {
     engine.ProcessOne(0);
 }
 
+// #27: exact-match status counter. HasStatus answers "at least once"; the
+// busy-cue contract is "exactly once per press", which needs a real count
+// over the whole session's status log.
+inline int CountStatusExact(const std::vector<std::string>& statuses, const std::string& exact) {
+    int count = 0;
+    for (const std::string& status : statuses) {
+        if (status == exact) {
+            ++count;
+        }
+    }
+    return count;
+}
+
+// #27: one full dictation whose FakeStt::Transcribe posts the given event
+// types while the engine sits inside StopAndTranscribe - the busy window
+// (TRANSCRIBING/POSTPROCESSING/EMITTING) the issue describes. The events
+// land in the queue and stay queued for the caller to drain after the
+// session returns to IDLE. Same-thread ProcessOne drive, so the caller can
+// clear h.stt.on_transcribe between sessions without a race (same note as
+// the cancel-during-transcription tests in test_fix_fb.cpp).
+inline void DictatePostingDuringTranscription(Harness& h, DictationEngine& engine,
+                                              std::vector<EngineEventType> types) {
+    h.stt.on_transcribe = [&engine, types]() {
+        for (const EngineEventType type : types) {
+            engine.PostEvent(type);
+        }
+    };
+    PressAndSpeak(h, engine);
+}
+
 inline bool HasStatus(const std::vector<std::string>& statuses, const std::string& needle) {
     for (const std::string& status : statuses) {
         if (status.find(needle) != std::string::npos) {

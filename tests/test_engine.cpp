@@ -364,3 +364,99 @@ TEST_CASE("set settings applies live without a restart") {
     CHECK(HasStatus(h.sink.statuses, "tap shorter than the minimum hold time"));
     CHECK(h.injector.injected.size() == 1);  // only the first dictation
 }
+
+// ---------------------------------------------------------------------------
+// Issue #27: a hotkey press during transcription loses the next dictation
+// ---------------------------------------------------------------------------
+
+TEST_CASE("press during transcription gets exactly one busy cue and starts no session") {
+    Harness h;
+    auto engine = MakeEngine(h);
+    // The production press shape: the hotkey poller calls PostEvent while
+    // the worker is still inside StopAndTranscribe. The fake STT posts the
+    // press from inside Transcribe - the same in-busy shape the cancel
+    // tests use.
+    DictatePostingDuringTranscription(h, *engine, {EngineEventType::PttPress});
+    REQUIRE(h.injector.injected.size() == 1);
+
+    // The cue is visible at post time - while the engine is busy, not after
+    // it - and fires exactly once for the one press.
+    CHECK(CountStatusExact(h.sink.statuses, "busy during transcription, press ignored") == 1);
+
+    // Drain the stale press: it must not start a delayed session over audio
+    // that was never captured (pre-fix it began capture and the paired
+    // release immediately discarded it).
+    engine->ProcessOne(0);
+    CHECK(h.fsm.GetCurrentState() == State::IDLE);
+    CHECK(h.capture.start_count == 1);
+    CHECK(h.capture.capturing.load() == false);
+    CHECK(h.stt.transcribe_count == 1);
+    CHECK_FALSE(engine->ProcessOne(0));  // queue is fully drained
+}
+
+TEST_CASE("release during transcription wedges nothing") {
+    Harness h;
+    auto engine = MakeEngine(h);
+    DictatePostingDuringTranscription(h, *engine, {EngineEventType::PttRelease});
+    REQUIRE(h.injector.injected.size() == 1);
+
+    // The stray release drains as a no-op: no session, no extra capture
+    // start/stop, and no cue (the cue is per press; this was not one).
+    engine->ProcessOne(0);
+    CHECK(h.fsm.GetCurrentState() == State::IDLE);
+    CHECK(h.capture.start_count == 1);
+    CHECK(h.capture.stop_count == 1);
+    CHECK(h.stt.transcribe_count == 1);
+    CHECK_FALSE(HasStatus(h.sink.statuses, "busy"));
+
+    // The drained event leaves the next dictation unaffected.
+    h.stt.on_transcribe = nullptr;
+    PressAndSpeak(h, *engine);
+    REQUIRE(h.injector.injected.size() == 2);
+}
+
+TEST_CASE("press and release during transcription leave no stale session and the next press works") {
+    Harness h;
+    auto engine = MakeEngine(h);
+    // The issue's exact interleaving: the user presses AND releases the PTT
+    // key while the worker is still finishing the previous dictation.
+    DictatePostingDuringTranscription(
+        h, *engine, {EngineEventType::PttPress, EngineEventType::PttRelease});
+    REQUIRE(h.injector.injected.size() == 1);
+
+    // Drain the stale pair: exactly one cue, no phantom capture, no
+    // delayed discard, empty queue afterwards.
+    engine->ProcessOne(0);
+    engine->ProcessOne(0);
+    CHECK_FALSE(engine->ProcessOne(0));
+    CHECK(h.fsm.GetCurrentState() == State::IDLE);
+    CHECK(h.capture.start_count == 1);
+    CHECK(h.capture.stop_count == 1);
+    CHECK(h.capture.capturing.load() == false);
+    CHECK(h.stt.transcribe_count == 1);
+    CHECK(CountStatusExact(h.sink.statuses, "busy during transcription, press ignored") == 1);
+    CHECK_FALSE(HasStatus(h.sink.statuses, "discarded"));
+
+    // The next press after idle works normally.
+    h.stt.on_transcribe = nullptr;
+    PressAndSpeak(h, *engine);
+    REQUIRE(h.injector.injected.size() == 2);
+    CHECK(h.capture.start_count == 2);
+}
+
+TEST_CASE("each press during transcription gets its own single busy cue") {
+    Harness h;
+    auto engine = MakeEngine(h);
+    // Two presses land while busy: two cues (one per press), never a burst
+    // of error spam for either.
+    DictatePostingDuringTranscription(
+        h, *engine, {EngineEventType::PttPress, EngineEventType::PttPress});
+    REQUIRE(h.injector.injected.size() == 1);
+    CHECK(CountStatusExact(h.sink.statuses, "busy during transcription, press ignored") == 2);
+
+    engine->ProcessOne(0);
+    engine->ProcessOne(0);
+    CHECK_FALSE(engine->ProcessOne(0));
+    CHECK(h.fsm.GetCurrentState() == State::IDLE);
+    CHECK(h.capture.start_count == 1);
+}
