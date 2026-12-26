@@ -101,7 +101,9 @@ std::string SttRouter::TranscribeWithPrompt(const std::vector<float>& audio_pcm,
                 // Issue #35: the cancel arrived before this request started
                 // (the race the entry reset used to erase). Same contract as a
                 // mid-flight cancel: empty transcript, no upload, and no
-                // local re-run for a cancelled dictation.
+                // local re-run for a cancelled dictation. The latch/local
+                // paths below instead rely on RequestCancel forwarding to
+                // local_ (same generation pattern), not this router-side check.
                 lwf::Log::Debug(
                     "cloud stt skipped: cancel requested before the request; no local re-run");
                 return {};
@@ -175,7 +177,10 @@ void SttRouter::OnUtteranceBegin() {
     // Issue #35: arm the fresh utterance's cancel token. Cancels that
     // predate this begin are absorbed by the snapshot, so the new
     // utterance starts clean; a RequestCancel from here on - before or
-    // during any of this utterance's calls - cancels them.
+    // during any of this utterance's calls - cancels them. The benign
+    // nanosecond window between the generation load and the token store
+    // absorbs such a cancel at the router layer; the StreamingDictator's
+    // canceled_/queue-clear still discards the utterance.
     utterance_cancel_token_.store(cancel_generation_.load(std::memory_order_acquire),
                                   std::memory_order_release);
 }
