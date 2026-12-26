@@ -184,6 +184,12 @@ Expected: v0 keys unchanged, new keys added with defaults, `config.json.bak` cre
 2. models.json entries with empty sha256 show an amber "unverified file" warning.
 3. Download only starts after an explicit click; killing the app mid-download and
    restarting resumes from the partial file.
+4. Step 1 mic test (issue #29): while the step is visible the meter bar moves
+   live with the voice (a preview capture honours `mic_device` like the main
+   capture); rising above the pass line only reveals the "Microphone works"
+   button - the step passes once that button is clicked. Leaving the step
+   (pass/skip/finish or navigating away) stops the preview capture - with no
+   microphone at all the bar stays dead but Skip still works.
 
 ```
 [ ] PASS   [ ] FAIL   notes:
