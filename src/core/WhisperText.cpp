@@ -105,7 +105,8 @@ bool IsMarkerRun(const std::string& text) {
 // whole-transcript rules alone. Whitespace around a removal collapses to a
 // single space, so "hello [MUSIC] world" becomes "hello world" and a marker
 // glued between words keeps them apart; sentence punctuation that trailed
-// the marker reattaches to the preceding word.
+// the marker reattaches to the preceding word. Like IsMarkerRun, the
+// longest marker wins each step so overlapping markers stay symmetric.
 bool EraseSquareBracketMarkers(const std::string& text, std::string& out) {
     const std::string lower = ToLowerAscii(text);
     out.clear();
@@ -119,9 +120,8 @@ bool EraseSquareBracketMarkers(const std::string& text, std::string& out) {
                 continue;
             }
             const std::size_t len = std::strlen(marker);
-            if (lower.compare(i, len, marker) == 0) {
+            if (len > consumed && lower.compare(i, len, marker) == 0) {
                 consumed = len;
-                break;
             }
         }
         if (consumed == 0) {
