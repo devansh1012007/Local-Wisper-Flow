@@ -257,6 +257,15 @@ if(CMAKE_SYSTEM_NAME STREQUAL "Linux")
         target_compile_definitions(local-wisper-flow PRIVATE LWF_HAVE_CURL)
         target_include_directories(local-wisper-flow PRIVATE ${CURL_INCLUDE_DIRS})
         target_link_libraries(local-wisper-flow PRIVATE ${CURL_LIBRARIES})
+        # Issue #55: the cloud STT transport joins the curl-gated app
+        # sources (the same LWF_HAVE_CURL optionality as LinuxDownloader
+        # above) - without libcurl the daemon keeps its honest local-only
+        # degrade. The providers themselves are portable lwf_core code;
+        # only this transport was Windows-only (WindowsHttpClient). The
+        # pure transfer-shaping seam in CurlHttpClient.h compiles into
+        # lwf_tests (see tests/curl_http_client_test.cpp) without libcurl;
+        # the curl-backed .cpp stays app-only, the LinuxDownloader split.
+        target_sources(local-wisper-flow PRIVATE src/stt/cloud/CurlHttpClient.cpp)
     endif()
     if(X11_FOUND)
         target_include_directories(local-wisper-flow PRIVATE ${X11_INCLUDE_DIR})
@@ -311,6 +320,11 @@ add_executable(lwf_tests
     tests/elevenlabs_provider_test.cpp
     tests/language_map_test.cpp
     tests/muse_provider_test.cpp
+    # Issue #55: the libcurl transport's pure seam (URL/header assembly,
+    # timeout mapping, progress-callback cancel decision, error mapping)
+    # pinned without libcurl - the header is curl-free by design and the
+    # curl-backed .cpp compiles only into the app target.
+    tests/curl_http_client_test.cpp
     # N-3 (review 2026-12-21): the OpenRouter provider was compile-clean but
     # behavior-unpinned - wired test through the IHttpTransport fake seam.
     tests/test_openrouter.cpp
