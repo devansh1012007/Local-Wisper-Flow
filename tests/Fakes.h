@@ -7,6 +7,7 @@
 //   FakeAudioCapture::Append      (mutex-guarded buffer_, atomic counters)
 //   FakeAudioCapture::RecordedAudio / RecordedSampleCount / GetRecordedAudio
 //   FakeAudioCapture::Start/Stop/start_count/stop_count/capturing
+//   FakeAudioCapture::device_lost (atomic; DeviceLost() reads it)
 //   FakeAudioCapture::SetChunkSink (mutex-guarded sink_)
 //   ScriptedVad::SetSpeech        (atomic speech_)
 //   FakeStt::transcribe_count / fail_transcribe / last_pcm_samples (atomics)
@@ -129,6 +130,15 @@ public:
     std::atomic<int> stop_count{0};
     std::atomic<bool> capturing{false};
     std::atomic<int> sample_rate{16000};
+    // Issue #25: the release-hangover arm and Tick()'s mic-lost poll both
+    // read DeviceLost(); the fake starts healthy and a test flips this to
+    // pin the dead-mic corners (release on a lost mic, mic lost inside an
+    // armed tail window).
+    std::atomic<bool> device_lost{false};
+
+    bool DeviceLost() const override {
+        return device_lost.load(std::memory_order_relaxed);
+    }
 
 private:
     mutable std::mutex mutex_;

@@ -462,3 +462,57 @@ TEST_CASE("cancel during the hangover discards immediately without waiting") {
     CHECK(h.stt.transcribe_count == 0);
     CHECK(h.fsm.GetCurrentState() == State::IDLE);
 }
+
+TEST_CASE("release on a lost mic skips the hangover and stops immediately") {
+    Harness h;
+    h.settings.release_hangover_ms = 200;
+    auto engine = MakeEngine(h);
+
+    engine->PostEvent(EngineEventType::PttPress);
+    engine->ProcessOne(0);
+    h.Speak();
+    // The mic dies (unplug mid-utterance) before the key is released.
+    h.capture.device_lost.store(true);
+
+    engine->PostEvent(EngineEventType::PttRelease);
+    engine->ProcessOne(0);
+
+    // A dead mic has no tail worth keeping: the release stops + transcribes
+    // at once (the pre-fix immediate shape) instead of arming a window that
+    // no device can fill.
+    CHECK(h.capture.capturing.load() == false);
+    CHECK(h.capture.stop_count.load() == 1);
+    REQUIRE(h.injector.injected.size() == 1);
+    CHECK(h.stt.transcribe_count == 1);
+    CHECK(h.fsm.GetCurrentState() == State::IDLE);
+}
+
+TEST_CASE("mic lost during the armed hangover discards without waiting out the tail") {
+    Harness h;
+    h.settings.release_hangover_ms = 200;
+    auto engine = MakeEngine(h);
+
+    engine->PostEvent(EngineEventType::PttPress);
+    engine->ProcessOne(0);
+    h.Speak();
+    engine->PostEvent(EngineEventType::PttRelease);
+    engine->ProcessOne(0);
+    REQUIRE(h.capture.capturing.load() == true);  // inside the tail window
+
+    // The mic dies inside the window: Tick()'s DeviceLost poll (which stays
+    // ahead of the hangover branch) ends the session through the mic-lost
+    // path, and the retired deadline must not resurrect it afterwards.
+    h.capture.device_lost.store(true);
+    engine->ProcessOne(0);
+
+    CHECK(h.capture.capturing.load() == false);
+    CHECK(h.stt.transcribe_count == 0);  // discarded, not transcribed
+    CHECK(h.injector.injected.empty());
+    CHECK(h.fsm.GetCurrentState() == State::IDLE);
+    CHECK(HasStatus(h.sink.statuses, "dictation discarded: microphone lost"));
+
+    h.clock.Advance(300);
+    engine->ProcessOne(0);
+    CHECK(h.stt.transcribe_count == 0);
+    CHECK(h.fsm.GetCurrentState() == State::IDLE);
+}
