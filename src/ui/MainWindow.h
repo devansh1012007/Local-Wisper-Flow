@@ -7,7 +7,10 @@
 struct GLFWwindow;
 struct ImGuiContext;
 
-class MiniaudioCapture;
+// #26 (mic recovery): the full window only renders the audio level, so it
+// takes the interface - a degraded startup (no microphone) hands it the
+// null-capture placeholder instead of a MiniaudioCapture.
+class IAudioCapture;
 class SettingsStore;
 class UiBus;
 
@@ -21,7 +24,7 @@ class UiBus;
 // docs/design/mockup.html sections 3 and 5.
 class MainWindow {
 public:
-    MainWindow(const DictationFSM& fsm, const MiniaudioCapture& audio,
+    MainWindow(const DictationFSM& fsm, const IAudioCapture& audio,
                SettingsStore& settings, UiBus& bus);
     ~MainWindow();
 
@@ -73,7 +76,7 @@ private:
     enum class Page { Welcome, Home, Speech, Cloud, Cleanup, Privacy, About };
 
     const DictationFSM& fsm_;
-    const MiniaudioCapture& audio_;
+    const IAudioCapture& audio_;
     SettingsStore& settings_;
     UiBus& bus_;
 
