@@ -86,6 +86,15 @@ public:
     // be mid-session; the pending value is mutex-guarded and consumed on
     // the worker thread.
     void SetMicDevice(const std::string& device_name);
+    // Issue #49 (one-click VAD calibration): hot-apply the VAD threshold to
+    // a live engine. Forwards to the provider when one exists - the very
+    // next scored 512-sample window uses the new bar, no restart, no
+    // re-construction. A null-VAD engine has no provider threshold to
+    // change (the null-VAD amplitude heuristic floor is compile-time), so
+    // the call is a no-op there. The daemon's SIGHUP reload calls this after
+    // a calibration (or manual) write of vad_threshold; the provider's own
+    // SetThreshold serializes against concurrent window scoring.
+    void SetVadThreshold(float threshold);
 
     void OnAudioChunk(const float* samples, std::size_t frame_count) override;
     float AudioLevel() const noexcept;

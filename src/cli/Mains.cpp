@@ -6,6 +6,7 @@
 // capabilities), the config, the downloader and stdout/stdin.
 
 #include "cli/Autostart.h"
+#include "cli/CalibrateCommand.h"
 #include "cli/Doctor.h"
 #include "cli/ModelCommand.h"
 #include "cli/SetupFlow.h"
@@ -41,6 +42,12 @@
 #ifdef LWF_BUILD_FULL
 #include "audio/MiniaudioCapture.h"
 #endif
+
+// Issue #49: the calibration capture harness is portable (IAudioCapture +
+// IClock only); the real clock and the sleep-based wait keep the CLI loop
+// trivial while the fakes drive the tests.
+#include "audio/VadCalibrator.h"
+#include "core/IClock.h"
 
 namespace lwf::cli {
 namespace {
@@ -818,6 +825,153 @@ int setup::SetupMain() {
     std::cout << "\nTry it: hold your dictation key, say \"hello\", release.\n"
               << "Run `local-wisper-flow doctor` any time to re-check the setup.\n";
     return doctor_rc;
+}
+
+int calibrate::CalibrateMain() {
+    // Issue #49: the one-click VAD / noise-floor calibration. Everything
+    // decision-shaped lives in the pure modules (core/VadCalibration.cpp,
+    // audio/VadCalibrator.cpp, the helpers above); this function only
+    // gathers input, prints, persists and signals the daemon.
+    const std::string data_dir = GetDataDir();
+    const std::string config_path = ConfigPathWithSeeding(data_dir);
+    ConfigManager config(config_path);
+
+    std::cout << "Local WisperFlow VAD calibration\n";
+    std::cout << "==================================\n";
+
+#ifdef LWF_BUILD_FULL
+    // #30 lesson (same class as the setup mic test): calibrate the
+    // CONFIGURED device, not whatever the session default is. A green
+    // calibration on another microphone would write a threshold for a mic
+    // the daemon never uses.
+    const std::string mic_device = config.Store().GetString("mic_device");
+    const std::vector<std::string> devices = EnumerateCaptureDevices();
+    const bool configured_found =
+        std::find(devices.begin(), devices.end(), mic_device) != devices.end();
+    if (!mic_device.empty() && !configured_found) {
+        for (const std::string& line : setup::MicDeviceMissingLines(mic_device, devices)) {
+            std::cout << "  " << line << "\n";
+        }
+        return 1;
+    }
+
+    const double current = config.VadThreshold();
+    RealClock clock;
+    try {
+        std::unique_ptr<MiniaudioCapture> audio;
+        try {
+            audio = std::make_unique<MiniaudioCapture>(16000, 1, mic_device);
+        } catch (const std::bad_alloc&) {
+            throw;  // out-of-memory stays fatal like every other allocation
+        }
+        // #30: fail on a requested device that silently fell back to the
+        // session default instead of calibrating the wrong microphone.
+        const std::string opened = audio->DeviceName();
+        if (!mic_device.empty() && opened != mic_device) {
+            throw std::runtime_error("configured microphone '" + mic_device +
+                                     "' failed to open (fell back to the session default)");
+        }
+        if (!opened.empty()) {
+            std::cout << "  device: " << opened << "\n";
+        }
+
+        vadcal::VadCalibrator calibrator(std::move(audio));
+        const vadcal::VadCalibrator::Options options;
+        const vadcal::VadCalibrator::WaitFn wait = [](std::chrono::milliseconds slice) {
+            std::this_thread::sleep_for(slice);
+        };
+        const vadcal::VadCalibrator::ProgressFn progress =
+            [](const vadcal::VadCalibrator::PhaseEvent& event) {
+                if (event.phase == vadcal::VadCalibrator::PhaseEvent::Phase::Silence) {
+                    std::cout << "\n  stay SILENT for " << event.duration_ms.count() / 1000
+                              << " seconds (measuring the noise floor)...\n";
+                } else if (event.phase == vadcal::VadCalibrator::PhaseEvent::Phase::Speech) {
+                    std::cout << "\n  now SPEAK normally for " << event.duration_ms.count() / 1000
+                              << " seconds...\n";
+                }
+            };
+
+        const vadcal::VadCalibrator::Recording recording =
+            calibrator.Collect(clock, options, wait, progress);
+        if (!recording.completed) {
+            std::cout << "\n  no samples captured - check the input device (E-10)\n";
+            return 1;
+        }
+
+        const vadcal::Suggestion suggestion =
+            vadcal::Calibrate(recording.silence, recording.speech);
+        std::cout << "\n";
+        for (const std::string& line :
+             calibrate::FormatReport(recording.silence, recording.speech, suggestion, current)) {
+            std::cout << "  " << line << "\n";
+        }
+
+        if (!calibrate::ShouldPersist(suggestion)) {
+            std::cout << "\n  nothing was written - re-run and SPEAK during the second "
+                         "segment, or edit vad_threshold manually\n";
+            return 1;
+        }
+
+        config.SetVadThreshold(static_cast<float>(suggestion.vad_threshold));
+
+        // The gain hint is a suggestion, not a silent write: ask before
+        // flipping an engine behavior key (and say honestly that it is
+        // restart-only on Linux).
+        if (suggestion.quiet_speech_boost &&
+            !config.Store().GetBool("quiet_speech_boost")) {
+            std::cout << "\n  enable quiet_speech_boost as well? [Y/n]: ";
+            const std::optional<std::string> answer = ReadLine();
+            bool enable = false;
+            if (!answer.has_value()) {
+                // EOF (R14-7): a closed stdin must not silently accept the
+                // default YES - skip the optional hint, keep the calibration.
+                std::cout << "\n  input closed - boost hint skipped\n";
+            } else {
+                const std::string normalized = NormalizeAnswer(*answer);
+                enable = normalized.empty() || normalized == "y" || normalized == "yes";
+            }
+            if (enable) {
+                config.Store().SetBool("quiet_speech_boost", true);
+                std::cout << "  quiet_speech_boost enabled (applies after a daemon restart)\n";
+            }
+        }
+
+        if (!config.Save()) {
+            std::cerr << "error: could not save the config at " << config_path
+                      << " - the threshold was not changed\n";
+            return 1;
+        }
+        char written[32];
+        std::snprintf(written, sizeof(written), "%.3f", suggestion.vad_threshold);
+        std::cout << "\n  vad_threshold " << written << " written to " << config_path << "\n";
+
+        // Issue #49 "applies live": a running daemon picks the value up
+        // through its SIGHUP reload (main.cpp pushes it into the engine via
+        // SetVadThreshold). Without a daemon it applies at the next start.
+        const int pid = lwf::linuxplatform::ReadDaemonPid();
+        const bool reloaded =
+            pid > 0 && lwf::linuxplatform::SendReloadToDaemon(pid);
+        if (reloaded) {
+            std::cout << "  daemon (pid " << pid << ") reloaded - the threshold applies "
+                         "live\n";
+        } else {
+            std::cout << "  no running daemon signaled - the threshold applies at the "
+                         "next daemon start\n";
+        }
+        std::cout << "  fine-tune later: the settings TUI (Speech & STT) or the web GUI's "
+                     "VAD sensitivity slider\n";
+        return 0;
+    } catch (const std::exception& e) {
+        std::cout << "  calibration failed: " << e.what() << " (E-10)\n";
+        return 1;
+    }
+#else
+    // Light build: no capture stack at all - the same honest E-01 note the
+    // setup wizard's mic step prints, instead of a silent no-op command.
+    std::cout << "  " << setup::MicTestUnavailableNote() << "\n";
+    std::cout << "  VAD calibration needs the full build's capture support\n";
+    return 1;
+#endif
 }
 
 }  // namespace lwf::cli

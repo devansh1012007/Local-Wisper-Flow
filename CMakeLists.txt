@@ -161,6 +161,11 @@ set(LWF_CORE_SOURCES
     # FULL-build only), so the light build compiles it too - the WIN32
     # wizard wiring and the lwf_tests fake-driven tests both consume it.
     src/audio/MicPreview.cpp
+    # Issue #49: the VAD calibration pure core + the IAudioCapture/IClock
+    # capture harness are portable the same way - fakes drive the tests,
+    # FULL builds feed the harness a MiniaudioCapture from the calibrate CLI.
+    src/core/VadCalibration.cpp
+    src/audio/VadCalibrator.cpp
 )
 
 add_library(lwf_core STATIC ${LWF_CORE_SOURCES})
@@ -194,6 +199,7 @@ if(CMAKE_SYSTEM_NAME STREQUAL "Linux")
     # LinuxDownloader.cpp (the only new network surface, D-4) are app-only.
     set(LWF_LINUX_SOURCES
         src/cli/Autostart.cpp
+        src/cli/CalibrateCommand.cpp
         src/cli/Doctor.cpp
         src/cli/Mains.cpp
         src/cli/ModelCommand.cpp
@@ -344,6 +350,12 @@ add_executable(lwf_tests
     # (MicPreview itself lives in lwf_core; the subject is portable, so the
     # file registers unconditionally).
     tests/test_micpreview.cpp
+    # Issue #49: fake-driven pins for the VAD calibration core (math,
+    # verdicts, clamps), the capture harness (FakeAudioCapture +
+    # FakeClock) and the engine's live threshold apply seam - all portable
+    # subjects, so they register unconditionally like test_micpreview.
+    tests/test_vadcalibration.cpp
+    tests/test_vadcalibrator.cpp
     tests/test_transform.cpp
     tests/test_uibus.cpp
     # D-9 (UP-N7): orphan test files wired back into lwf_tests - each
@@ -399,6 +411,7 @@ if(CMAKE_SYSTEM_NAME STREQUAL "Linux")
     # curl-backed surface stays app-only.
     target_sources(lwf_tests PRIVATE
         src/cli/Autostart.cpp
+        src/cli/CalibrateCommand.cpp
         src/cli/Doctor.cpp
         src/cli/ModelCommand.cpp
         src/cli/SetupFlow.cpp
@@ -420,6 +433,10 @@ if(CMAKE_SYSTEM_NAME STREQUAL "Linux")
         tests/test_fix_fb.cpp
         tests/test_fix_fc.cpp
         tests/test_cli_autostart.cpp
+        # Issue #49: the calibrate command's pure helpers (report
+        # formatting, the persistence policy) + the TUI/schema hot-apply
+        # pins for the calibration's "applies live" contract.
+        tests/test_calibrate.cpp
         tests/test_model_command.cpp
         tests/test_setup_flow.cpp
         tests/test_trigger_socket.cpp

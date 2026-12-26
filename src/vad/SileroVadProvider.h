@@ -20,6 +20,9 @@ public:
 
     bool IsSpeech(const std::vector<float>& audio_chunk) override;
     void Reset() override;
+    // Issue #49: live threshold update for the calibration write path
+    // (mutex-guarded against a concurrent IsSpeech window scoring).
+    void SetThreshold(float threshold) override;
 
 private:
     struct Impl;

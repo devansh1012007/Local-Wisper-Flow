@@ -710,7 +710,10 @@ TEST_CASE("apply-mode labels mirror the daemon's live reload set (FR-16)") {
     CHECK_FALSE(SettingsMenuModel::LinuxKeyAppliesOnReload("max_recording_ms"));
     CHECK_FALSE(SettingsMenuModel::LinuxKeyAppliesOnReload("streaming_stt"));
     CHECK_FALSE(SettingsMenuModel::LinuxKeyAppliesOnReload("sound_enabled"));
-    CHECK_FALSE(SettingsMenuModel::LinuxKeyAppliesOnReload("vad_threshold"));
+    // Issue #49: vad_threshold flipped live - the daemon's SIGHUP reload
+    // pushes it into the running engine (DictationEngine::SetVadThreshold),
+    // so the one-click calibration's write applies without a restart.
+    CHECK(SettingsMenuModel::LinuxKeyAppliesOnReload("vad_threshold"));
     CHECK_FALSE(SettingsMenuModel::LinuxKeyAppliesOnReload("whisper_model_path"));
     CHECK_FALSE(SettingsMenuModel::LinuxKeyAppliesOnReload("history_max_entries"));
     // Issue #47: the pre-roll keys are engine settings - the daemon builds

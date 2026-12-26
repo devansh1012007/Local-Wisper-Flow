@@ -598,6 +598,11 @@ int main() {
                             config.Store().GetBool("preroll_enabled");
                         new_settings.preroll_ms = config.Store().GetInt("preroll_ms");
                         engine.SetSettings(new_settings);
+                        // Issue #49: the GUI's VAD sensitivity slider writes
+                        // vad_threshold; push it into the running engine the
+                        // same live way the Linux daemon's SIGHUP reload does,
+                        // so the next scored window uses the new bar.
+                        engine.SetVadThreshold(static_cast<float>(config.VadThreshold()));
                         spoken.SetAggressive(
                             config.Store().GetBool("spoken_commands_aggressive"));
                         snippets.SetMode(config.Store().GetString("snippet_mode"));
@@ -763,6 +768,7 @@ int main() {
 #include "os/LinuxTextInjector.h"
 #include "os/SingleInstance.h"
 #include "cli/Autostart.h"
+#include "cli/CalibrateCommand.h"
 #include "cli/Doctor.h"
 #include "cli/ModelCommand.h"
 #include "cli/SetupFlow.h"
@@ -1349,6 +1355,12 @@ int RunDaemon() {
                 }
             }
 #endif
+            // Issue #49: vad_threshold is live now (the one-click calibration
+            // write path). The reload pushes the reloaded value into the
+            // running engine, which forwards it to the VAD provider - the
+            // very next scored 512-sample window uses the new bar. This is
+            // what makes the calibration "apply live" without a restart.
+            engine.SetVadThreshold(static_cast<float>(config.VadThreshold()));
             // P1-8 (FR-16, UP-N10): apply the hotkey binding immediately -
             // the X11 backend re-grabs on its next loop pass and the evdev
             // backend swaps its tracker bindings under its own lock, so a
@@ -1412,15 +1424,16 @@ int RunDaemon() {
                     "config reloaded (live: hotkey bindings, daemon_toasts, "
                     "inject_delay_ms, spoken_commands_aggressive, snippet_mode, "
                     "cleanup_enabled, dictation_enabled, dictionary prompt "
-                    "prefix, mic_device [full builds - re-opens the capture "
-                    "before the next dictation]); "
+                    "prefix, vad_threshold, mic_device [full builds - re-"
+                    "opens the capture before the next dictation]); "
                     "restart-only keys NOT "
                     "applied: engine settings (min_hold_ms, max_recording_ms, "
                     "hands_free_silence_ms, release_hangover_ms, streaming_*, "
                     "quiet_speech_boost, command_timeout_ms, dictionary_fuzzy, "
                     "debug_log_transcripts, preroll_enabled, preroll_ms), "
-                    "sound_*, history_*, cleanup_min_words, cleanup_timeout_ms, "
-                    "vad_threshold, model/stt paths, dictionary enforcement");
+                    "sound_*, history_*, cleanup_min_words, "
+                    "cleanup_timeout_ms, model/stt paths, dictionary "
+                    "enforcement");
             }
         }
 
@@ -1613,6 +1626,13 @@ int main(int argc, char** argv) {
             if (first == "setup") {
                 return lwf::cli::setup::SetupMain();
             }
+            // Issue #49: one-click VAD / noise-floor calibration - records a
+            // silence + a speech segment through the configured mic, writes
+            // the suggested vad_threshold and SIGHUPs the daemon so it
+            // applies live.
+            if (first == "calibrate") {
+                return lwf::cli::calibrate::CalibrateMain();
+            }
             if (first == "model") {
                 // R16-4: a bare `model` used to fall into the flag loop and
                 // die as "unknown flag: model"; route it to the usage error.
@@ -1711,6 +1731,8 @@ int main(int argc, char** argv) {
                     << "  --trigger toggle|cancel|paste-last\n"
                     << "               send a command to the running daemon (FR-05 fallback)\n"
                     << "  setup        guided first run (session, key, model, mic, autostart)\n"
+                    << "  calibrate    one-click VAD + noise-floor calibration (writes\n"
+                    << "               vad_threshold, applies live via SIGHUP)\n"
                     << "  doctor       check the setup and print exact fix commands\n"
                     << "  status       one-screen summary: daemon, backend, today's counters\n"
                     << "  report [--out FILE]\n"

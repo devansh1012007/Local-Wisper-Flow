@@ -109,6 +109,17 @@ void SileroVadProvider::Reset() {
     std::fill(impl_->context.begin(), impl_->context.end(), 0.0f);
 }
 
+void SileroVadProvider::SetThreshold(float threshold) {
+    // Issue #49: the daemon's SIGHUP reload and the calibration write path
+    // (engine.SetVadThreshold) hand the live value here while the audio
+    // thread may be inside IsSpeech(); the same mutex that serializes
+    // scoring also serializes the threshold write, and the comparison in
+    // IsSpeech() happens under that lock, so no window can observe a torn
+    // value.
+    std::lock_guard<std::mutex> lock(mutex_);
+    threshold_ = threshold;
+}
+
 bool SileroVadProvider::IsSpeech(const std::vector<float>& audio_chunk) {
     if (audio_chunk.size() != kRequiredChunkSamples) {
         throw std::invalid_argument("SileroVadProvider: chunk must contain exactly 512 samples");
