@@ -544,7 +544,7 @@ void DictationEngine::BeginCapture(std::int64_t now_ms) {
         // single-attempt behavior.
         try {
             capture_.Start();
-        } catch (const std::exception& start_error) {
+        } catch (const std::exception&) {
             bool reinitialized = false;
             try {
                 reinitialized = capture_.Reinitialize();
@@ -867,11 +867,14 @@ void DictationEngine::HandleMicLost() {
     // not auto-end a later push-to-talk session.
     SetHandsFree(false);
     // #26 (mic recovery): the device is gone, but the audio captured so far
-    // is still valid dictation. Signal the loss first (the user must know
+    // is still worth transcribing. Signal the loss first (the user must know
     // why the session ended early), then route the partial audio through
     // the same stop-and-transcribe path a max-recording timeout takes
-    // (FR-10 no-silent-loss): the partial transcript is delivered like a
-    // normal session end, streaming tail discipline included. The device is
+    // (FR-10 no-silent-loss): the partial is treated exactly like a normal
+    // session end - delivered when it is long enough, honestly discarded
+    // (too short / STT failure) when it is not, streaming tail discipline
+    // included - so the status below never claims a keep the outcome can
+    // contradict. The device is
     // left uninitialized-but-recoverable; the NEXT press retries Start()
     // through BeginCapture's Reinitialize() seam, which re-enumerates and
     // re-opens whatever microphone exists by then.
@@ -883,7 +886,7 @@ void DictationEngine::HandleMicLost() {
         // the capture, drives the FSM (TIMEOUT from CAPTURING), keeps the
         // command-mode/hands-free cleanup invariants, and injects the text.
         StopAndTranscribe(clock_.NowMs(), true);
-        sink_.OnStatus("microphone lost mid-dictation; kept the partial audio");
+        sink_.OnStatus("microphone lost mid-dictation; attempted to keep the partial audio");
         return;
     }
     // ARMED: no speech was detected yet, so there is nothing worth keeping -
