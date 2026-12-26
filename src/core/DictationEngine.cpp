@@ -241,9 +241,8 @@ void DictationEngine::OnAudioChunk(const float* samples, std::size_t frame_count
     }
     audio_level_.store(peak, std::memory_order_relaxed);
     // #32: remember whether ANY chunk of this session carried energy above
-    // the shared amplitude floor - the same bar VadGate's null-VAD heuristic
-    // applies per chunk. A release while ARMED with no VAD speech consults
-    // this to tell a too-quiet recording from actual silence.
+    // the shared amplitude floor. A release while ARMED with no VAD speech
+    // consults this to tell a too-quiet recording from actual silence.
     if (peak > kVadAmplitudeFloor) {
         audio_energy_.store(true, std::memory_order_relaxed);
     }
@@ -257,8 +256,8 @@ void DictationEngine::OnAudioChunk(const float* samples, std::size_t frame_count
     if (vad_ == nullptr) {
         // Issue #22: without a VAD there are no provider windows, but the
         // quiet-speech ratio still needs one unit on both sides - count
-        // the reassembled 512-sample windows with the same amplitude floor
-        // VadGate's null-VAD branch uses, so quiet speech that carries
+        // the reassembled 512-sample windows with the same shared amplitude
+        // floor, so quiet speech that carries
         // energy earns the boost and silence does not. The FSM semantics of
         // this branch are untouched: every callback still counts as speech
         // (arming, silence markers, timeouts).
