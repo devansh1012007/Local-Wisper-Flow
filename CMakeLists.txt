@@ -320,6 +320,12 @@ add_executable(lwf_tests
     tests/test_settings.cpp
     tests/test_snippets.cpp
     tests/test_tones.cpp
+    # Issue #34: TonePlayer shutdown/recovery pins. TonePlayer.cpp itself
+    # is miniaudio-dependent and compiles only into the FULL build, so the
+    # testable halves (bounded device wait, wake predicate, recovery state
+    # machine) were extracted into the portable src/audio/TonePlayerPolicy.h
+    # header this file pins - the same pattern as MicPreview (issue #29).
+    tests/test_toneplayer_policy.cpp
     # Issue #29: fake-driven pins for the onboarding mic preview meter
     # (MicPreview itself lives in lwf_core; the subject is portable, so the
     # file registers unconditionally).
