@@ -236,16 +236,41 @@ TEST_CASE("elevenlabs provider honors cancellation between clips") {
     CHECK(transport.Requests().size() == 1);
 }
 
-TEST_CASE("elevenlabs provider stops after the configured clip budget") {
-    FakeTransport transport({ScriptedResponse{200, R"({"text":"one"})"},
-                             ScriptedResponse{200, R"({"text":"two"})"}});
+TEST_CASE("elevenlabs provider fails instead of truncating when the clip budget runs out") {
+    // Issue #36: audio needs 3 clips but the budget allows 1. The provider
+    // used to break out and return the 1-clip text as success - a silent
+    // truncation. It must fail with the dedicated category so the router
+    // falls back to local for the full audio.
+    FakeTransport transport({ScriptedResponse{200, R"({"text":"one"})"}});
     ElevenLabsProviderSettings settings = Settings();
     settings.max_clips = 1;
     ElevenLabsProvider provider(transport, settings);
     const SttTranscription result = provider.Transcribe(ConstantAudio(1040000), {});
-    CHECK(result.success);
-    CHECK(result.text == "one");
+    CHECK(!result.success);
+    CHECK(result.error == SttErrorCategory::ClipBudgetExceeded);
+    CHECK(!result.cancelled);
+    CHECK(result.text.empty());
+    // Only the budgeted clip hit the wire; the kept attempt is the one that
+    // succeeded (the budget stop itself is not a wire attempt).
     CHECK(transport.Requests().size() == 1);
+    REQUIRE(result.attempts.size() == 1);
+    CHECK(result.attempts[0].error == SttErrorCategory::None);
+}
+
+TEST_CASE("elevenlabs provider succeeds when every clip fits the budget exactly") {
+    // Boundary from the other side: the same 3-clip audio with a budget of
+    // 3 uploads every clip - unchanged success, no budget error.
+    FakeTransport transport({ScriptedResponse{200, R"({"text":"one"})"},
+                             ScriptedResponse{200, R"({"text":"two"})"},
+                             ScriptedResponse{200, R"({"text":"three"})"}});
+    ElevenLabsProviderSettings settings = Settings();
+    settings.max_clips = 3;
+    ElevenLabsProvider provider(transport, settings);
+    const SttTranscription result = provider.Transcribe(ConstantAudio(1040000), {});
+    CHECK(result.success);
+    CHECK(result.error == SttErrorCategory::None);
+    CHECK(result.text == "one two three");
+    CHECK(transport.Requests().size() == 3);
 }
 
 TEST_CASE("elevenlabs provider skips the transport for empty audio") {

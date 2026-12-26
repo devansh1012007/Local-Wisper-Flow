@@ -9,6 +9,11 @@
 // Error categories shared by every cloud STT provider and the router.
 // ClassifyHttpStatus() (stt/cloud/HttpStatus.h) maps HTTP statuses onto
 // these; transport exceptions map onto Timeout/Network at the call site.
+// ClipBudgetExceeded is the one client-side category: the providers raise it
+// when the stt_max_clips request budget runs out with audio still left
+// (issue #36) - it never comes from a vendor status, and the router treats
+// it like any other failure (fall back to local for the whole utterance
+// instead of returning truncated text).
 enum class SttErrorCategory {
     None,
     Unknown,
@@ -20,6 +25,7 @@ enum class SttErrorCategory {
     PayloadTooLarge,
     Server,
     InvalidRequest,
+    ClipBudgetExceeded,
 };
 
 inline const char* ToString(SttErrorCategory category) {
@@ -42,6 +48,8 @@ inline const char* ToString(SttErrorCategory category) {
             return "server";
         case SttErrorCategory::InvalidRequest:
             return "invalid_request";
+        case SttErrorCategory::ClipBudgetExceeded:
+            return "clip_budget_exceeded";
         case SttErrorCategory::Unknown:
             break;
     }
