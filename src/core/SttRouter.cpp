@@ -132,7 +132,7 @@ std::string SttRouter::TranscribeWithPrompt(const std::vector<float>& audio_pcm,
             status.engine = "local";
             status.provider = provider;
             status.fell_back = true;
-            status.fallback_error = latch_error_;
+            status.fallback_error = latch_error_.load(std::memory_order_relaxed);
             RecordEngineStatus(std::move(status));
         } else {
             if (cancel_generation_.load(std::memory_order_acquire) != cancel_token) {
@@ -185,7 +185,7 @@ std::string SttRouter::TranscribeWithPrompt(const std::vector<float>& audio_pcm,
             // next segments must not re-try cloud even though the gate
             // would allow it again.
             cloud_blocked_.store(true, std::memory_order_relaxed);
-            latch_error_ = result.error;
+            latch_error_.store(result.error, std::memory_order_relaxed);
             // W07-5: the summary of the failed attempts (provider, worst
             // category, aggregated latency) rides on the existing fallback
             // warning so a failure is diagnosable from lwf.log.
@@ -237,7 +237,7 @@ void SttRouter::OnUtteranceBegin() {
     // (RequestCancel) deliberately does NOT touch the latch: a cancelled
     // dictation is not a cloud failure.
     cloud_blocked_.store(false, std::memory_order_relaxed);
-    latch_error_ = SttErrorCategory::None;
+    latch_error_.store(SttErrorCategory::None, std::memory_order_relaxed);
     // Issue #35: arm the fresh utterance's cancel token. Cancels that
     // predate this begin are absorbed by the snapshot, so the new
     // utterance starts clean; a RequestCancel from here on - before or

@@ -136,8 +136,10 @@ private:
     std::atomic<bool> cloud_blocked_{false};
     // Issue #54: the category of the failure that tripped the latch, so the
     // latch-skipped segments of the same utterance report the SAME
-    // fell-back reason as the failed segment. Written and read on the
-    // streamer's worker thread only (the thread that trips and consults the
-    // latch), reset in OnUtteranceBegin before the new utterance's calls.
-    SttErrorCategory latch_error_ = SttErrorCategory::None;
+    // fell-back reason as the failed segment. Atomic (relaxed, like
+    // cloud_blocked_): written in TranscribeWithPrompt on the streamer's
+    // worker thread, reset in OnUtteranceBegin on the engine thread that
+    // starts the utterance - the same cross-thread access that forced the
+    // sibling latch to be atomic.
+    std::atomic<SttErrorCategory> latch_error_{SttErrorCategory::None};
 };
