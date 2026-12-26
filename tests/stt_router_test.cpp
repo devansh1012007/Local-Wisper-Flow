@@ -1,7 +1,9 @@
 #include <doctest/doctest.h>
 
+#include "Fakes.h"
 #include "core/SttRouter.h"
 #include "core/SettingsStore.h"
+#include "stt/cloud/GnaniProvider.h"
 #include "test_env.h"
 
 #include <cstdio>
@@ -12,6 +14,8 @@
 #include <vector>
 
 namespace {
+
+using namespace lwf_test;
 
 class LocalFake final : public IInferenceProvider {
 public:
@@ -336,6 +340,107 @@ TEST_CASE("a router without a cloud stack never uploads regardless of the live s
     live.consent = false;
     router.OnUtteranceBegin();
     CHECK(router.Transcribe(std::vector<float>(1600, 0.1f)) == "local");
+}
+
+// ---------------------------------------------------------------------------
+// Issue #35: a cancel that arrives just before the request must survive.
+// TranscribeWithPrompt used to reset cancel_requested_ on entry, so a cancel
+// posted between OnUtteranceBegin and the request was erased and the upload
+// happened anyway. The fix mirrors LocalWhisperProvider's generation counter
+// (R17-2): RequestCancel bumps a generation, the utterance's token is
+// snapshotted in OnUtteranceBegin, and a call is cancelled iff the generation
+// moved past the token - so a pre-request cancel is honoured, a mid-flight
+// cancel still aborts, and the next utterance starts clean.
+// ---------------------------------------------------------------------------
+
+TEST_CASE("a cancel posted after utterance begin but before the request stops the upload (#35)") {
+    RouterHarness h("gnani", true, "key-1");
+    h.router.OnUtteranceBegin();
+    // The issue's literal race: the cancel lands between the utterance begin
+    // and the transcribe call (the streaming tail / one-shot window).
+    h.router.RequestCancel();
+    CHECK(h.router.TranscribeWithPrompt(std::vector<float>(1600, 0.1f), "ctx").empty());
+    // No upload, and no local re-run: a cancelled dictation is discarded.
+    CHECK(h.cloud->calls == 0);
+    CHECK(h.local->prompt_calls == 0);
+    CHECK(h.local->transcribe_calls == 0);
+}
+
+TEST_CASE("a cancel posted before the first request is honoured too (#35)") {
+    RouterHarness h("gnani", true, "key-1");
+    // No utterance begin yet: the initial token still guards the very first
+    // call (the entry reset used to erase this cancel as well).
+    h.router.RequestCancel();
+    CHECK(h.router.Transcribe(std::vector<float>(1600, 0.1f)).empty());
+    CHECK(h.cloud->calls == 0);
+    CHECK(h.local->transcribe_calls == 0);
+}
+
+TEST_CASE("a cancel that lands mid-flight returns an empty transcript with no local re-run (#35)") {
+    RouterHarness h("gnani", true, "key-1");
+    h.router.OnUtteranceBegin();
+    // The scripted cloud call is the in-flight window: the cancel lands while
+    // the provider works, and the polled check the router handed down (the
+    // one the provider loop consults between clips) must report it.
+    h.cloud->script = [&h]() {
+        h.router.RequestCancel();
+        SttTranscription result;
+        result.cancelled = h.cloud->last_cancel_check != nullptr && h.cloud->last_cancel_check();
+        if (result.cancelled) {
+            result.error = SttErrorCategory::Cancelled;
+        } else {
+            result.success = true;
+            result.text = "cloud";
+        }
+        return result;
+    };
+    CHECK(h.router.Transcribe(std::vector<float>(1600, 0.1f)).empty());
+    CHECK(h.cloud->calls == 1);
+    CHECK(h.local->transcribe_calls == 0);
+}
+
+TEST_CASE("a cancel holds for the rest of the utterance and the next one starts clean (#35)") {
+    RouterHarness h("gnani", true, "key-1");
+    h.router.OnUtteranceBegin();
+    h.router.RequestCancel();
+    CHECK(h.router.Transcribe(std::vector<float>(1600, 0.1f)).empty());
+    // A later call of the SAME utterance stays cancelled: the reset moved to
+    // the utterance boundary (OnUtteranceBegin), so the old per-call entry
+    // reset can no longer re-arm an upload mid-utterance.
+    CHECK(h.router.TranscribeWithPrompt(std::vector<float>(1600, 0.1f), "ctx").empty());
+    CHECK(h.cloud->calls == 0);
+    CHECK(h.local->transcribe_calls == 0);
+    CHECK(h.local->prompt_calls == 0);
+    // The next utterance snapshots the bumped generation in its begin and
+    // transcribes normally - the generation reset of the fix.
+    h.router.OnUtteranceBegin();
+    CHECK(h.router.Transcribe(std::vector<float>(1600, 0.1f)) == "cloud");
+    CHECK(h.cloud->calls == 1);
+    CHECK(h.local->transcribe_calls == 0);
+}
+
+TEST_CASE("a pre-request cancel never enters the transport in the full chain (#35)") {
+    // Full production chain: router -> GnaniProvider -> scripted transport
+    // (the tests/test_fix_fg.cpp W07-2 shape). The step is armed to abort
+    // once entered, so entering at all would mean the upload started; the
+    // pin is that the pre-request cancel keeps it from ever starting.
+    ScriptedHttpStep step;
+    step.abort_on_cancel = true;
+    step.body = R"({"transcript":"clip"})";
+    ScriptedHttpTransport transport({step});
+    GnaniProviderSettings settings;
+    settings.api_key_id = "stt-key-id";
+
+    LiveRouting live;
+    SttRouter router(std::unique_ptr<IInferenceProvider>(new LocalFake()),
+                     std::unique_ptr<ISttProvider>(new GnaniProvider(transport, settings)),
+                     Routing(live, "gnani"));
+    router.OnUtteranceBegin();
+    // The cancel lands just before the request - the upload must not start.
+    router.RequestCancel();
+    CHECK(router.Transcribe(std::vector<float>(16000, 0.3f)).empty());
+    CHECK(transport.entered() == 0);
+    CHECK(transport.Requests().empty());
 }
 
 TEST_CASE("store-backed sources follow settings writes without a restart") {

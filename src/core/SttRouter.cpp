@@ -76,7 +76,14 @@ std::string SttRouter::Transcribe(const std::vector<float>& audio_pcm) {
 
 std::string SttRouter::TranscribeWithPrompt(const std::vector<float>& audio_pcm,
                                             const std::string& prompt) {
-    cancel_requested_.store(false, std::memory_order_relaxed);
+    // Issue #35: snapshot the utterance's cancel token (refreshed by
+    // OnUtteranceBegin) instead of resetting a bool here - that entry reset
+    // is what erased a cancel posted between the utterance begin and this
+    // call, and the upload happened anyway. A call is cancelled iff
+    // RequestCancel bumped the generation past the token (the
+    // LocalWhisperProvider R17-2 shape, scoped to the utterance so a
+    // pre-request cancel survives).
+    const std::uint64_t cancel_token = utterance_cancel_token_.load(std::memory_order_acquire);
     // Issue #20: read the provider once per call (per segment/utterance)
     // from the live source so revoking consent or switching provider while
     // the app runs reaches this very decision - not the next launch.
@@ -90,6 +97,17 @@ std::string SttRouter::TranscribeWithPrompt(const std::vector<float>& audio_pcm,
                 "cloud stt skipped: an earlier attempt failed in this utterance; using local "
                 "whisper for this segment");
         } else {
+            if (cancel_generation_.load(std::memory_order_acquire) != cancel_token) {
+                // Issue #35: the cancel arrived before this request started
+                // (the race the entry reset used to erase). Same contract as a
+                // mid-flight cancel: empty transcript, no upload, and no
+                // local re-run for a cancelled dictation. The latch/local
+                // paths below instead rely on RequestCancel forwarding to
+                // local_ (same generation pattern), not this router-side check.
+                lwf::Log::Debug(
+                    "cloud stt skipped: cancel requested before the request; no local re-run");
+                return {};
+            }
             // W07-6: the cloud wire contract (ISttProvider::Transcribe) has
             // no prompt field, so the streaming rolling context cannot be
             // forwarded - surface the drop rather than discarding it
@@ -99,8 +117,13 @@ std::string SttRouter::TranscribeWithPrompt(const std::vector<float>& audio_pcm,
                     "cloud stt dropped streaming prompt: provider Transcribe has no prompt "
                     "field");
             }
-            const SttTranscription result =
-                cloud_->Transcribe(audio_pcm, [this] { return cancel_requested_.load(); });
+            // Issue #35: the polled check carries the utterance's token, so
+            // a cancel that lands while the provider is working (between
+            // clips, or inside an in-flight POST) still aborts it.
+            const SttTranscription result = cloud_->Transcribe(
+                audio_pcm, [this, cancel_token] {
+                    return cancel_generation_.load(std::memory_order_acquire) != cancel_token;
+                });
             if (result.cancelled) {
                 // A cancelled dictation is not a cloud failure: surface it as an
                 // empty transcript instead of re-running the local model.
@@ -136,7 +159,12 @@ std::string SttRouter::ProcessText(const std::string& text, const std::string& i
 }
 
 void SttRouter::RequestCancel() {
-    cancel_requested_.store(true, std::memory_order_relaxed);
+    // Issue #35 (the R17-2 generation shape): bump the generation instead of
+    // setting a bool some later call would have to clear. The in-flight
+    // cloud call aborts on its next poll, and a call that has not started
+    // yet sees the bump too, because its utterance's token was snapshotted
+    // at OnUtteranceBegin - not at call entry.
+    cancel_generation_.fetch_add(1, std::memory_order_acq_rel);
     local_->RequestCancel();
 }
 
@@ -146,4 +174,13 @@ void SttRouter::OnUtteranceBegin() {
     // (RequestCancel) deliberately does NOT touch the latch: a cancelled
     // dictation is not a cloud failure.
     cloud_blocked_.store(false, std::memory_order_relaxed);
+    // Issue #35: arm the fresh utterance's cancel token. Cancels that
+    // predate this begin are absorbed by the snapshot, so the new
+    // utterance starts clean; a RequestCancel from here on - before or
+    // during any of this utterance's calls - cancels them. The benign
+    // nanosecond window between the generation load and the token store
+    // absorbs such a cancel at the router layer; the StreamingDictator's
+    // canceled_/queue-clear still discards the utterance.
+    utterance_cancel_token_.store(cancel_generation_.load(std::memory_order_acquire),
+                                  std::memory_order_release);
 }

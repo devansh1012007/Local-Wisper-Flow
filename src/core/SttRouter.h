@@ -7,6 +7,7 @@
 #include "core/StreamingDictation.h"
 
 #include <atomic>
+#include <cstdint>
 #include <functional>
 #include <memory>
 #include <string>
@@ -80,7 +81,22 @@ private:
     std::unique_ptr<IInferenceProvider> local_;
     std::unique_ptr<ISttProvider> cloud_;
     SttRoutingConfig config_;
-    std::atomic<bool> cancel_requested_{false};
+    // Issue #35 (the R17-2 generation shape LocalWhisperProvider uses):
+    // RequestCancel() bumps this generation instead of setting a bool the
+    // next call would have to clear at entry - that entry reset is what
+    // erased a cancel posted just before the request. Nothing ever lowers
+    // the counter; the token below defines what counts as cancelled.
+    // Atomic: bumped on whichever thread posts the cancel (the engine's),
+    // polled by the cloud call running on the streamer's worker.
+    std::atomic<std::uint64_t> cancel_generation_{0};
+    // Issue #35: the current utterance's cancel token, snapshotted in
+    // OnUtteranceBegin (0 until the first utterance - nothing to cancel
+    // yet). A call is cancelled iff the generation moved past this token, so
+    // a cancel that lands between OnUtteranceBegin and any of the
+    // utterance's calls - before the request or mid-flight - is honoured,
+    // while the next utterance starts clean because its begin snapshots the
+    // bumped value.
+    std::atomic<std::uint64_t> utterance_cancel_token_{0};
     // W03-5: cloud is blocked for the rest of the current utterance once a
     // cloud attempt failed; only OnUtteranceBegin clears it (a successful
     // attempt does not - the promise is one-directional). Atomic: set on
