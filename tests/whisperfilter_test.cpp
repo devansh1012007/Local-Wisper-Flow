@@ -31,3 +31,10 @@ TEST_CASE("hallucination detection is case insensitive and bracket tolerant") {
     CHECK_FALSE(WhisperText::IsOnlyHallucination("music was playing"));
     CHECK(WhisperText::IsOnlyHallucination("[Music]"));
 }
+
+TEST_CASE("repeated and inline bracket markers are removed") {
+    CHECK(WhisperText::FilterHallucinations("[BLANK_AUDIO] [BLANK_AUDIO]").empty());
+    CHECK(WhisperText::FilterHallucinations("(music) [silence]").empty());
+    CHECK(WhisperText::FilterHallucinations("hello [MUSIC]") == "hello");
+    CHECK(WhisperText::FilterHallucinations("[noise] hello [noise] world") == "hello world");
+}

@@ -202,3 +202,11 @@ TEST_CASE("install config step points the row's section key at the installed mod
     CHECK(config.WhisperModelPath() == "models/ggml-base.en.bin");
     CHECK(config.LlmModelPath() == "models/qwen2.5-1.5b-instruct-q4_k_m.gguf");
 }
+
+TEST_CASE("model remove only accepts a bare file name") {
+    CHECK(lwf::cli::model::IsPlainFileName("ggml-base.en.bin"));
+    CHECK_FALSE(lwf::cli::model::IsPlainFileName(""));
+    CHECK_FALSE(lwf::cli::model::IsPlainFileName(".."));
+    CHECK_FALSE(lwf::cli::model::IsPlainFileName("../config.json"));
+    CHECK_FALSE(lwf::cli::model::IsPlainFileName("/etc/passwd"));
+}

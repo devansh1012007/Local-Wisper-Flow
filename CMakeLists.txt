@@ -857,7 +857,7 @@ if(CMAKE_SYSTEM_NAME STREQUAL "Linux")
     install(FILES packaging/local-wisper-flow.png
             DESTINATION share/icons/hicolor/48x48/apps
             COMPONENT lwf)
-    install(FILES README.md PRIVACY.md SECURITY.md LICENSE docs/UBUNTU_DEPS.md
+    install(FILES README.md PRIVACY.md SECURITY.md LICENSE NOTICE.md docs/UBUNTU_DEPS.md
                   docs/UBUNTU_TEST_MATRIX.md
             DESTINATION share/doc/local-wisper-flow
             COMPONENT lwf)

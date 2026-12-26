@@ -665,7 +665,8 @@ int main() {
             }
 
             const State state = fsm.GetCurrentState();
-            hotkey.SetCancelArmed(state == State::CAPTURING || state == State::TRANSCRIBING);
+            hotkey.SetCancelArmed(state == State::ARMED || state == State::CAPTURING ||
+                                  state == State::TRANSCRIBING);
 
             StatusSnapshotValue status;
             status.state = static_cast<int>(state);
@@ -1425,7 +1426,8 @@ int RunDaemon() {
 
         const State state = fsm.GetCurrentState();
         if (hotkey != nullptr) {
-            hotkey->SetCancelArmed(state == State::CAPTURING || state == State::TRANSCRIBING);
+            hotkey->SetCancelArmed(state == State::ARMED || state == State::CAPTURING ||
+                                  state == State::TRANSCRIBING);
         }
         if (state == State::CAPTURING && previous_state != State::CAPTURING) {
             // Start cue: at most one per 2 s (P1-13, spec 3.6).

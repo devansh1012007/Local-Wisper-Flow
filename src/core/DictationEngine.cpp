@@ -87,6 +87,10 @@ void DictationEngine::Start() {
 void DictationEngine::Stop() {
     running_.store(false);
     queue_.Close();
+    // Abort an in-flight transcription so shutdown is not held up by it (#103).
+    if (worker_.joinable()) {
+        RequestCancel();
+    }
     // N-5: join on joinable, not on "was running" - a Quit event leaves a
     // finished worker behind (the worker cannot join itself) with running_
     // already false, and destroying a joinable thread object would call
@@ -492,6 +496,8 @@ void DictationEngine::BeginCapture(std::int64_t now_ms) {
         // R01-2: the session is over - a stale command-mode flag would hijack
         // the NEXT dictation into an LLM edit.
         ClearCommandMode();
+        // A session that never started must not leave hands-free set (#44).
+        SetHandsFree(false);
         if (CurrentState(fsm_) == State::ARMED) {
             fsm_.TriggerEvent(Trigger::HOTKEY_RELEASE);
         }

@@ -39,6 +39,13 @@ std::vector<float> NormalizeLoudness(const std::vector<float>& pcm, bool enabled
     if (gain > kMaxGain) {
         gain = kMaxGain;
     }
+    // Keep the loudest sample under the limit instead of flattening it (#45).
+    if (static_cast<double>(peak) * gain > kPeakLimit) {
+        gain = kPeakLimit / static_cast<double>(peak);
+    }
+    if (gain <= 1.0) {
+        return pcm;
+    }
 
     std::vector<float> out;
     out.reserve(pcm.size());
@@ -46,7 +53,6 @@ std::vector<float> NormalizeLoudness(const std::vector<float>& pcm, bool enabled
         const double amplified = static_cast<double>(sample) * gain;
         out.push_back(static_cast<float>(std::clamp(amplified, -kPeakLimit, kPeakLimit)));
     }
-    (void)peak;
     return out;
 }
 
