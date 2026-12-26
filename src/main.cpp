@@ -740,6 +740,8 @@ int main() {
 #include "audio/TonePlayer.h"
 #endif
 #include "core/AppVersion.h"
+#include "core/CloudKeyterms.h"
+#include "core/ConsentGate.h"
 #include "core/CrashReporter.h"
 #include "core/DictationCleanup.h"
 #include "core/DictationEngine.h"
@@ -764,6 +766,13 @@ int main() {
 #include "core/UnavailableProviders.h"
 #include "stt/DictionaryPrompt.h"
 #include "stt/LocalProviderStack.h"
+#include "stt/cloud/ElevenLabsProvider.h"
+#include "stt/cloud/GnaniProvider.h"
+#include "stt/cloud/LanguageMap.h"
+#include "stt/cloud/MuseProvider.h"
+#ifdef LWF_HAVE_CURL
+#include "stt/cloud/CurlHttpClient.h"
+#endif
 #ifdef LWF_BUILD_FULL
 #include "llm/LocalLlamaProvider.h"
 #include "stt/LocalWhisperProvider.h"
@@ -1076,24 +1085,130 @@ int RunDaemon() {
     IInferenceProvider& local_stack = unavailable_stt;
 #endif
 
-    // Cloud STT is deferred on Linux (plan non-goal): the router runs the
-    // local chain only, and a cloud choice degrades with a clear reason.
-    const std::string stt_provider_name = config.SttProvider();
-    if (stt_provider_name != "local") {
-        lwf::Log::Warning("stt_provider=" + stt_provider_name +
-                          " is not available in the Linux daemon yet; using local");
+    // --- dictionary ----------------------------------------------------------
+    // Moved ahead of the cloud wiring below (issue #55): the cloud providers
+    // pin their dictionary keyterms at construction, exactly like the Windows
+    // main does, so the dictionary must be loaded first. The cleanup and
+    // snippet consumers below keep reading it in the same order as before.
+    PersonalDictionary dictionary;
+    dictionary.Load(data_dir + "/dictionary.json");
+#ifdef LWF_BUILD_FULL
+    // Issue #24: the personal dictionary must reach local whisper, not only
+    // the post-processing Enforce pass. The cloud providers below get
+    // Words() as keyterms (via CloudDictionaryKeyterms); the local provider
+    // gets the same words as the bounded initial-prompt prefix. Guarded like
+    // SetLanguage above because local_stt stays null when the model failed to
+    // load.
+    if (local_stt) {
+        local_stt->SetPromptPrefix(DictionaryPromptPrefix(dictionary));
     }
+#endif
+
+    // --- cloud STT stack (issue #55) -----------------------------------------
+    // The Windows main's cloud block, ported to the libcurl transport: the
+    // providers were already portable (lwf_core) - only the transport was
+    // Windows-only. The consent gate is the same one (core/ConsentGate.h:
+    // known provider + recorded consent + env-only key), and the routing
+    // sources below stay live so the daemon's SIGHUP reload of
+    // stt_consent_accepted / stt_provider applies at the next utterance.
+    const std::string stt_provider_name = config.SttProvider();
+    // Issue #40: cloud requests carry the personal dictionary's words as
+    // vendor term hints alongside the audio; stt_cloud_dictionary_off
+    // (additive, default false = pre-#40 behavior) empties that payload so
+    // only audio leaves the machine. Read once here because the provider
+    // instances below pin their term lists at construction - toggling the
+    // opt-out applies at the next launch, the same restart semantics as
+    // switching cloud vendor.
+    const std::vector<std::string> cloud_keyterms =
+        CloudDictionaryKeyterms(dictionary.Words(),
+                                config.Store().GetBool(kSttCloudDictionaryOffKey));
+    std::unique_ptr<ISttProvider> cloud_provider;
+#ifdef LWF_HAVE_CURL
+    CurlHttpClient http_client;
+    const bool stt_consent = config.SttConsentAccepted();
+    if (IsKnownCloudProvider(stt_provider_name)) {
+        const char* key_env = ApiKeyEnvFor(stt_provider_name);
+        const char* key_value = key_env != nullptr ? std::getenv(key_env) : nullptr;
+        const std::string api_key = key_value != nullptr ? key_value : "";
+        SttConsentInputs consent_inputs;
+        consent_inputs.provider = stt_provider_name;
+        consent_inputs.consent_accepted = stt_consent;
+        consent_inputs.api_key_present = !api_key.empty();
+        const SttConsentVerdict verdict = EvaluateCloudConsent(consent_inputs);
+        if (verdict.decision != SttConsentDecision::CloudAllowed) {
+            lwf::Log::Warning("stt_provider=" + stt_provider_name + " ignored: " +
+                              verdict.reason);
+        } else if (stt_provider_name == "gnani") {
+            GnaniProviderSettings gnani_settings;
+            gnani_settings.api_key_id = api_key;
+            gnani_settings.language = config.SttLanguage();
+            gnani_settings.timeout_ms = config.SttTimeoutMs();
+            gnani_settings.max_clips = static_cast<std::size_t>(config.SttMaxClips());
+            gnani_settings.keyterms = cloud_keyterms;
+            cloud_provider = std::make_unique<GnaniProvider>(http_client, gnani_settings);
+            lwf::Log::Info("cloud provider gnani enabled (language " + config.SttLanguage() +
+                           ")");
+        } else if (stt_provider_name == "elevenlabs") {
+            ElevenLabsProviderSettings elevenlabs_settings;
+            elevenlabs_settings.api_key = api_key;
+            elevenlabs_settings.language_code =
+                sttlang::ElevenLabsLanguageCode(config.SttLanguage());
+            elevenlabs_settings.timeout_ms = config.SttTimeoutMs();
+            elevenlabs_settings.max_clips = static_cast<std::size_t>(config.SttMaxClips());
+            elevenlabs_settings.keyterms = cloud_keyterms;
+            cloud_provider =
+                std::make_unique<ElevenLabsProvider>(http_client, elevenlabs_settings);
+            lwf::Log::Info("cloud provider elevenlabs enabled");
+        } else if (stt_provider_name == "muse") {
+            MuseProviderSettings muse_settings;
+            muse_settings.api_key = api_key;
+            muse_settings.language_bias = sttlang::MuseLanguageBias(config.SttLanguage());
+            muse_settings.keywords = cloud_keyterms;
+            muse_settings.timeout_ms = config.SttTimeoutMs();
+            muse_settings.max_clips = static_cast<std::size_t>(config.SttMaxClips());
+            cloud_provider = std::make_unique<MuseProvider>(http_client, muse_settings);
+            lwf::Log::Info("cloud provider muse enabled");
+        }
+    } else if (stt_provider_name != "local") {
+        lwf::Log::Warning("unknown stt_provider '" + stt_provider_name + "'; using local");
+    }
+#else
+    // Light builds without libcurl keep the pre-#55 honest degrade: the
+    // cloud stack stays null (the router's local chain only) and a cloud
+    // choice degrades with a clear reason - the same shape as the missing
+    // model downloader (see src/os/LinuxDownloader.cpp).
+    if (IsKnownCloudProvider(stt_provider_name)) {
+        lwf::Log::Warning("stt_provider=" + stt_provider_name +
+                          " ignored: this build has no cloud transport (libcurl dev "
+                          "headers were absent at configure time; install "
+                          "libcurl4-openssl-dev and rebuild, see docs/UBUNTU_DEPS.md)");
+    } else if (stt_provider_name != "local") {
+        lwf::Log::Warning("unknown stt_provider '" + stt_provider_name + "'; using local");
+    }
+#endif
     SttRoutingConfig stt_routing;
-    // Issue #20: the provider source is a constant "local" (cloud STT is
-    // deferred on Linux and the cloud stack below is null, so nothing ever
-    // uploads), but consent still reads the store live so the daemon's
-    // SIGHUP reload of stt_consent_accepted flows into the routing decision
-    // the day a Linux cloud provider lands.
-    stt_routing.provider_source = [] { return std::string("local"); };
+    // Issue #20: provider and consent are live sources reading the same
+    // SettingsStore the settings surfaces write (Get* are mutex-guarded, so
+    // the engine thread may read them while another thread mutates), so
+    // revoking consent or switching to local applies at the next utterance
+    // instead of the next launch - and the daemon's SIGHUP reload feeds the
+    // same store. The cloud instance itself is built once above, so
+    // cloud_provider_name pins the gate to the vendor that object
+    // implements: a mid-run switch to a different cloud provider routes
+    // local until restart.
+    stt_routing.provider_source = [&config] { return config.SttProvider(); };
     stt_routing.consent_source = [&config] { return config.SttConsentAccepted(); };
+    stt_routing.api_key_source = [stt_provider_name] {
+        const char* env_name = ApiKeyEnvFor(stt_provider_name);
+        const char* key = env_name != nullptr ? std::getenv(env_name) : nullptr;
+        return key != nullptr ? std::string(key) : std::string();
+    };
+    if (cloud_provider != nullptr) {
+        stt_routing.cloud_provider_name = stt_provider_name;
+    }
     PassthroughLlm passthrough_llm;
     auto local_chain = std::make_unique<LocalProviderStack>(local_stack, passthrough_llm);
-    SttRouter stt_router(std::move(local_chain), nullptr, stt_routing);
+    SttRouter stt_router(std::move(local_chain), std::move(cloud_provider), stt_routing);
 
     // --- cleanup pipeline ---------------------------------------------------
     ILlmProvider* llm = &passthrough_llm;
@@ -1110,18 +1225,6 @@ int RunDaemon() {
         } catch (const std::exception& e) {
             lwf::Log::Warning(std::string("llm disabled: ") + e.what());
         }
-    }
-#endif
-    PersonalDictionary dictionary;
-    dictionary.Load(data_dir + "/dictionary.json");
-#ifdef LWF_BUILD_FULL
-    // Issue #24: the personal dictionary must reach local whisper, not only
-    // the post-processing Enforce pass. On the Windows legs the cloud
-    // providers get Words() as keyterms; the local provider gets the same
-    // words as the bounded initial-prompt prefix. Guarded like SetLanguage
-    // above because local_stt stays null when the model failed to load.
-    if (local_stt) {
-        local_stt->SetPromptPrefix(DictionaryPromptPrefix(dictionary));
     }
 #endif
     SnippetStore snippets;

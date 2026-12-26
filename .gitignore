@@ -44,3 +44,4 @@ __pycache__/
 *.pyc
 # post-fix wave (2026-12-21): reviewer/fixer scratch build dirs (W09 pattern)
 build-w*/
+build-nocurl/
