@@ -119,6 +119,11 @@ private:
     std::atomic<bool> hands_free_{false};
     std::atomic<bool> in_command_mode_{false};
     std::atomic<float> audio_level_{0.0f};
+    // #32: true once any chunk of the current session carried a sample above
+    // kVadAmplitudeFloor (the null-VAD energy bar). Written on the audio
+    // thread where that chunk's peak is already computed, reset in
+    // BeginCapture(), read by HandleRelease's vad-never-fires fallback.
+    std::atomic<bool> audio_energy_{false};
     std::atomic<std::int64_t> total_samples_{0};
     std::atomic<std::int64_t> silence_start_samples_{-1};
     std::atomic<std::int64_t> committed_samples_{0};
