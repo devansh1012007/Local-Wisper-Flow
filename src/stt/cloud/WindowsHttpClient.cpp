@@ -1,3 +1,4 @@
+#include "stt/cloud/CancelGuard.h"
 #include "stt/cloud/WindowsHttpClient.h"
 
 #include <windows.h>
@@ -12,11 +13,26 @@
 
 namespace {
 
-// R19-2: WinHTTP's synchronous API has no in-band cancellation, but closing
-// the request handle from another thread aborts the blocked call with
-// ERROR_WINHTTP_OPERATION_CANCELLED. The watcher polls the cancel token and
-// performs that close at most once; Stop() joins the thread first, so the
-// close can never race this side's own cleanup.
+// R19-2 + #39: WinHTTP's synchronous API has no in-band cancellation, but
+// closing the request handle from another thread aborts the blocked call
+// with ERROR_WINHTTP_OPERATION_CANCELLED - that close IS the documented
+// abort path for a synchronous request. The race issue #39 reports is the
+// other half of Microsoft's WinHTTP handle guidance: a closed handle is
+// invalid, its value may be recycled and re-handed by a later open, and
+// every call made on it after the close is undefined. The old watcher
+// closed the handle and left Execute's later calls (headers, body reads)
+// racing that close.
+//
+// The bookkeeping now lives in CancelGuard (portable, unit-tested):
+// (a) the poll thread claims the abort FIRST - a compare-exchange that
+//     publishes the cancel to Execute - and only then closes the handle;
+// (b) Execute checks the guard before every WinHttp call on the request
+//     handle and, at the first aborted observation, skips all further
+//     handle use and surfaces the request as cancelled;
+// (c) exactly one side ever closes the handle: the guard's claim decides
+//     (watcher abort-close vs. Execute's own teardown close), so a double
+//     cancel or a cancel racing the teardown cannot double-close.
+// Stop() joins the poll thread before either side's teardown continues.
 class CancelWatcher {
 public:
     explicit CancelWatcher(const std::atomic<bool>* cancel) : cancel_(cancel) {}
@@ -26,19 +42,22 @@ public:
     CancelWatcher(const CancelWatcher&) = delete;
     CancelWatcher& operator=(const CancelWatcher&) = delete;
 
+    // The one-closer bookkeeping shared with Execute (see CancelGuard.h).
+    CancelGuard& Guard() { return guard_; }
+
     void SetHandle(HINTERNET handle) {
         std::lock_guard<std::mutex> lock(mutex_);
         handle_ = handle;
     }
 
-    // Joins the poll thread; true when the watcher already closed the handle
-    // (in which case Execute must not close it again).
-    bool Stop() {
+    // Joins the poll thread (idempotent). After it returns the guard's
+    // state is frozen: either the watcher closed the request handle
+    // (Aborted) or the close belongs to Execute (Armed/Closed).
+    void Stop() {
         done_.store(true, std::memory_order_relaxed);
         if (thread_.joinable()) {
             thread_.join();
         }
-        return closed_by_cancel_.load(std::memory_order_relaxed);
     }
 
     void Start() {
@@ -50,17 +69,39 @@ public:
 
 private:
     void Poll() {
-        while (!done_.load(std::memory_order_relaxed)) {
-            if (cancel_->load(std::memory_order_relaxed)) {
+        bool owns_close = false;
+        for (;;) {
+            if (!owns_close) {
+                if (done_.load(std::memory_order_relaxed)) {
+                    return;  // no cancel before Stop(): Execute owns the close.
+                }
+                if (!cancel_->load(std::memory_order_relaxed)) {
+                    std::this_thread::sleep_for(std::chrono::milliseconds(20));
+                    continue;
+                }
+                // #39 (a): the claim precedes the close, so Execute's
+                // pre-call checks can observe the cancel before the handle
+                // is actually closed.
+                owns_close = guard_.ClaimAbort();
+                if (!owns_close) {
+                    return;  // Execute already claimed/closed the handle.
+                }
+            }
+            {
                 std::lock_guard<std::mutex> lock(mutex_);
                 if (handle_ != nullptr) {
+                    // #39 (c): the watcher closes only as the claim winner.
                     WinHttpCloseHandle(handle_);
                     handle_ = nullptr;
-                    closed_by_cancel_.store(true, std::memory_order_relaxed);
                     return;
                 }
-                // Handle not opened yet - keep polling until it appears so
-                // an early cancel still aborts the transfer.
+            }
+            // Handle not opened yet - keep polling until it appears so an
+            // early cancel still aborts the transfer; when Stop() was
+            // reached without a handle ever being opened there is nothing
+            // left to close.
+            if (done_.load(std::memory_order_relaxed)) {
+                return;
             }
             std::this_thread::sleep_for(std::chrono::milliseconds(20));
         }
@@ -70,7 +111,7 @@ private:
     HINTERNET handle_ = nullptr;  // guarded by mutex_
     std::mutex mutex_;
     std::atomic<bool> done_{false};
-    std::atomic<bool> closed_by_cancel_{false};
+    CancelGuard guard_;
     bool started_ = false;
     std::thread thread_;
 };
@@ -149,8 +190,12 @@ HttpResponse WindowsHttpClient::Execute(const HttpRequest& request, const wchar_
     auto fail = [&](HttpTransportErrorKind kind, const char* context) {
         // Capture the error before any close call can clobber it.
         const DWORD error = GetLastError();
-        const bool cancelled = watcher.Stop();
-        if (!cancelled && handle != nullptr) {
+        watcher.Stop();
+        // #39 (c): the request handle is closed by exactly one side - here
+        // only when the watcher never claimed the abort; after a watcher
+        // abort the handle is already closed (or closing) on the poll
+        // thread and must not be touched or re-closed.
+        if (handle != nullptr && watcher.Guard().ClaimClose()) {
             WinHttpCloseHandle(handle);
         }
         if (connection != nullptr) {
@@ -166,6 +211,27 @@ HttpResponse WindowsHttpClient::Execute(const HttpRequest& request, const wchar_
         }
         throw HttpTransportError(kind, std::string(context) + " failed (WinHttp error " +
                                                  std::to_string(error) + ")");
+    };
+
+    // #39 (b): pre-call abort check. The watcher may have closed the request
+    // handle between any two of the calls below (or while one was blocked);
+    // a closed handle value is invalid and possibly recycled, so at the
+    // first aborted observation the remaining transfer steps are skipped
+    // and the request surfaces as cancelled - this side never touches the
+    // handle again (the watcher, which claimed the abort, owns its close).
+    auto abort_check = [&](const char* step) {
+        if (!watcher.Guard().Aborted()) {
+            return;
+        }
+        watcher.Stop();
+        if (connection != nullptr) {
+            WinHttpCloseHandle(connection);
+        }
+        if (session != nullptr) {
+            WinHttpCloseHandle(session);
+        }
+        throw HttpTransportError(HttpTransportErrorKind::Network,
+                                 std::string(step) + " skipped: request cancelled");
     };
 
     session = WinHttpOpen(L"LocalWisperFlow", WINHTTP_ACCESS_TYPE_DEFAULT_PROXY,
@@ -184,13 +250,15 @@ HttpResponse WindowsHttpClient::Execute(const HttpRequest& request, const wchar_
     if (handle == nullptr) {
         fail(HttpTransportErrorKind::Network, "WinHttpOpenRequest");
     }
-    // R19-2: from here on the watcher may abort the transfer once *cancel
-    // flips; every exit path goes through fail() or the tail below, both of
-    // which Stop() the watcher before closing the handle themselves.
+    // R19-2 + #39: from here on the watcher may abort the transfer once
+    // *cancel flips; every handle call below is guarded by abort_check and
+    // every exit path goes through fail(), abort_check or the tail below,
+    // all of which Stop() the watcher before closing anything themselves.
     watcher.SetHandle(handle);
     watcher.Start();
 
     const int ms = timeout_ms;
+    abort_check("WinHttpSetTimeouts");
     WinHttpSetTimeouts(handle, ms, ms, ms, ms);
 
     std::wstring extra_headers;
@@ -202,6 +270,7 @@ HttpResponse WindowsHttpClient::Execute(const HttpRequest& request, const wchar_
     }
 
     const DWORD total = static_cast<DWORD>(request.body.size());
+    abort_check("WinHttpSendRequest");
     if (!WinHttpSendRequest(handle, extra_headers.c_str(),
                             static_cast<DWORD>(extra_headers.size()),
                             request.body.empty() ? WINHTTP_NO_REQUEST_DATA
@@ -209,6 +278,7 @@ HttpResponse WindowsHttpClient::Execute(const HttpRequest& request, const wchar_
                             total, total, 0)) {
         fail(HttpTransportErrorKind::Network, "WinHttpSendRequest");
     }
+    abort_check("WinHttpReceiveResponse");
     if (!WinHttpReceiveResponse(handle, 0)) {
         fail(HttpTransportErrorKind::Network, "WinHttpReceiveResponse");
     }
@@ -218,6 +288,7 @@ HttpResponse WindowsHttpClient::Execute(const HttpRequest& request, const wchar_
     DWORD status_size = sizeof(status_code);
     // R18-3: an unchecked failure leaves status_code == 0, which the
     // providers classify as an opaque Network/Unknown outcome.
+    abort_check("WinHttpQueryHeaders(status)");
     if (!WinHttpQueryHeaders(handle, WINHTTP_QUERY_STATUS_CODE | WINHTTP_QUERY_FLAG_NUMBER,
                              WINHTTP_HEADER_NAME_BY_INDEX, &status_code, &status_size,
                              WINHTTP_NO_HEADER_INDEX)) {
@@ -226,10 +297,12 @@ HttpResponse WindowsHttpClient::Execute(const HttpRequest& request, const wchar_
     response.status = static_cast<int>(status_code);
 
     DWORD raw_size = 0;
+    abort_check("WinHttpQueryHeaders(raw headers)");
     WinHttpQueryHeaders(handle, WINHTTP_QUERY_RAW_HEADERS_CRLF, WINHTTP_HEADER_NAME_BY_INDEX,
                         WINHTTP_NO_OUTPUT_BUFFER, &raw_size, WINHTTP_NO_HEADER_INDEX);
     if (GetLastError() == ERROR_INSUFFICIENT_BUFFER) {
         std::wstring raw(static_cast<std::size_t>(raw_size / sizeof(wchar_t)), L'\0');
+        abort_check("WinHttpQueryHeaders(raw headers)");
         if (WinHttpQueryHeaders(handle, WINHTTP_QUERY_RAW_HEADERS_CRLF,
                                 WINHTTP_HEADER_NAME_BY_INDEX, raw.data(), &raw_size,
                                 WINHTTP_NO_HEADER_INDEX)) {
@@ -239,6 +312,7 @@ HttpResponse WindowsHttpClient::Execute(const HttpRequest& request, const wchar_
 
     for (;;) {
         DWORD available = 0;
+        abort_check("WinHttpQueryDataAvailable");
         if (!WinHttpQueryDataAvailable(handle, &available)) {
             fail(HttpTransportErrorKind::Network, "WinHttpQueryDataAvailable");
         }
@@ -247,6 +321,7 @@ HttpResponse WindowsHttpClient::Execute(const HttpRequest& request, const wchar_
         }
         std::vector<std::uint8_t> chunk(available, 0);
         DWORD read = 0;
+        abort_check("WinHttpReadData");
         if (!WinHttpReadData(handle, chunk.data(), available, &read)) {
             fail(HttpTransportErrorKind::Network, "WinHttpReadData");
         }
@@ -254,8 +329,10 @@ HttpResponse WindowsHttpClient::Execute(const HttpRequest& request, const wchar_
         response.body.insert(response.body.end(), chunk.begin(), chunk.end());
     }
 
-    const bool cancelled = watcher.Stop();
-    if (!cancelled) {
+    watcher.Stop();
+    // #39 (c): the request handle is closed exactly once - here only when
+    // the watcher never claimed the abort (the guard's compare-exchange).
+    if (handle != nullptr && watcher.Guard().ClaimClose()) {
         WinHttpCloseHandle(handle);
     }
     WinHttpCloseHandle(connection);

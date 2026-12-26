@@ -123,7 +123,13 @@ router checks its cancel hook between clips — wired to the app quit flag — a
 aborts remaining requests without falling back. Since the 2026-12-21 wave, an
 in-flight cloud POST is also abortable mid-request: the providers poll the
 R19-2 cancel token (20 ms) and close the transport on cancel, so the request
-unwedges as a `cancelled` outcome instead of parking until the timeout. The
+unwedges as a `cancelled` outcome instead of parking until the timeout. Since
+the 2026-12-26 wave (#39) that close is one-closer-guarded in the Windows
+client (`src/stt/cloud/CancelGuard.h`, pinned in `lwf_tests`): the watcher
+claims the abort before closing, the requesting thread checks the guard before
+every call on the request handle, and exactly one side ever closes it — a
+cancel can no longer leave later calls using a closed, possibly recycled
+handle value. The
 per-request timeout still bounds a server that ignores the abort:
 `stt_timeout_ms` for Gnani and ElevenLabs,
 while Muse enforces an effective-timeout floor of 10 s + 0.5 s per second of
