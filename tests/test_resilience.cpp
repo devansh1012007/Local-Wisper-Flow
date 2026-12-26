@@ -39,7 +39,29 @@ public:
     bool DeviceLost() const override { return lost.load(std::memory_order_relaxed); }
 };
 
-TEST_CASE("mic lost during capturing emits miclost and returns to idle") {
+// #26: a capture whose Start() always fails and that does NOT override
+// Reinitialize() - the IAudioCapture default returns false, so the engine's
+// retry seam must keep the previous single-attempt behavior.
+class StubbornMic final : public IAudioCapture {
+public:
+    std::atomic<int> start_attempts{0};
+
+    void Start() override {
+        start_attempts.fetch_add(1, std::memory_order_relaxed);
+        throw std::runtime_error("no capture device");
+    }
+    void Stop() override {}
+    std::vector<float> GetRecordedAudio() override { return {}; }
+};
+
+TEST_CASE("mic lost during capturing transcribes the partial audio and emits miclost") {
+    // #26: the mic dying mid-dictation must not throw away the dictation so
+    // far. The audio captured before the loss rides the normal
+    // stop-and-transcribe path (same as a max-recording timeout), so the
+    // user keeps the partial transcript, while the MicLost error still tells
+    // them why the session ended early. Deterministic ProcessOne drive (no
+    // worker thread): with the heavier StopAndTranscribe path a racing
+    // worker Tick could double-handle the loss.
     Harness h;
     LostCapture capture;
     DictationCleanup cleanup(&h.llm);
@@ -51,14 +73,13 @@ TEST_CASE("mic lost during capturing emits miclost and returns to idle") {
     EngineSettings settings;
 
     DictationEngine engine(capture, &h.vad, h.stt, pipeline, injector, fsm, clock, sink, settings);
-    engine.Start();
     engine.PostEvent(EngineEventType::PttPress);
     engine.ProcessOne(0);
     h.vad.SetSpeech(true);
     const std::vector<float> voiced(kChunkSamples, 0.3f);
     for (int i = 0; i < 6; ++i) {
+        clock.Advance(60);
         capture.Append(voiced);
-        engine.ProcessOne(0);
     }
     REQUIRE(fsm.GetCurrentState() == State::CAPTURING);
     capture.lost = true;
@@ -67,8 +88,151 @@ TEST_CASE("mic lost during capturing emits miclost and returns to idle") {
     CHECK(fsm.GetCurrentState() == State::IDLE);
     REQUIRE(sink.errors.size() == 1);
     CHECK(sink.errors[0] == ErrorCode::MicLost);
-    CHECK(injector.injected.empty());
+    // The partial dictation recorded before the loss is kept and delivered.
+    REQUIRE(injector.injected.size() == 1);
+    CHECK(injector.injected[0] == "hello world");
+    CHECK(sink.results.size() == 1);
+    CHECK(HasStatus(sink.statuses, "injected"));
     CHECK(HasStatus(sink.statuses, "microphone lost"));
+    engine.Stop();
+}
+
+TEST_CASE("mic lost while armed with no speech discards and emits miclost") {
+    // #26: the ARMED loss path has no speech segment worth keeping, so it
+    // still discards (mic stopped, nothing transcribed) - the recovery only
+    // preserves audio once speech was actually detected.
+    Harness h;
+    LostCapture capture;
+    DictationCleanup cleanup(&h.llm);
+    TextPipeline pipeline(cleanup);
+    RecordingInjector injector;
+    DictationFSM fsm;
+    RecordingSink sink;
+    FakeClock clock;
+    EngineSettings settings;
+
+    DictationEngine engine(capture, &h.vad, h.stt, pipeline, injector, fsm, clock, sink, settings);
+    engine.PostEvent(EngineEventType::PttPress);
+    engine.ProcessOne(0);
+    REQUIRE(fsm.GetCurrentState() == State::ARMED);
+    capture.lost = true;
+    engine.ProcessOne(0);
+
+    CHECK(fsm.GetCurrentState() == State::IDLE);
+    REQUIRE(sink.errors.size() == 1);
+    CHECK(sink.errors[0] == ErrorCode::MicLost);
+    CHECK(injector.injected.empty());
+    CHECK(h.stt.transcribe_count == 0);
+    CHECK(capture.capturing.load() == false);  // mic actually stopped
+    CHECK(HasStatus(sink.statuses, "microphone lost"));
+    engine.Stop();
+}
+
+TEST_CASE("capture start failure recovers once through reinitialize") {
+    // #26: the first Start() of a press fails (device unplugged since the
+    // last session / backend restarted); the engine asks the capture to
+    // reinitialize and retries Start() exactly once, and the dictation then
+    // proceeds normally.
+    Harness h;
+    h.capture.start_failures.store(1);
+    h.capture.reinit_result.store(true);
+    auto engine = MakeEngine(h);
+
+    engine->PostEvent(EngineEventType::PttPress);
+    engine->ProcessOne(0);
+
+    REQUIRE(h.capture.start_count.load() == 2);  // failed attempt + retry
+    REQUIRE(h.capture.reinit_count.load() == 1);
+    CHECK(h.sink.errors.empty());
+    CHECK(h.fsm.GetCurrentState() == State::ARMED);  // session recovered
+
+    h.Speak();
+    engine->PostEvent(EngineEventType::PttRelease);
+    engine->ProcessOne(0);
+
+    REQUIRE(h.injector.injected.size() == 1);
+    CHECK(h.injector.injected[0] == "hello world");
+    CHECK(h.fsm.GetCurrentState() == State::IDLE);
+}
+
+TEST_CASE("capture start failure with failed recovery surfaces mic unavailable without a hang") {
+    // #26: whichever way the recovery fails, the press ends as
+    // MicUnavailable exactly as before - one error, idle FSM, no retry loop
+    // - and every later press retries the same bounded way.
+    SUBCASE("reinitialize refuses the retry") {
+        Harness h;
+        h.capture.start_failures.store(4);  // every Start() attempt fails
+        h.capture.reinit_result.store(false);
+        auto engine = MakeEngine(h);
+
+        engine->PostEvent(EngineEventType::PttPress);
+        engine->ProcessOne(0);
+
+        REQUIRE(h.sink.errors.size() == 1);
+        CHECK(h.sink.errors[0] == ErrorCode::MicUnavailable);
+        CHECK(h.fsm.GetCurrentState() == State::IDLE);
+        CHECK(h.injector.injected.empty());
+        CHECK(h.stt.transcribe_count == 0);
+        // No retry without a recovery verdict: one attempt, one reinit ask.
+        CHECK(h.capture.start_count.load() == 1);
+        CHECK(h.capture.reinit_count.load() == 1);
+
+        h.sink.errors.clear();
+        engine->PostEvent(EngineEventType::PttPress);
+        engine->ProcessOne(0);
+        CHECK(h.sink.errors.size() == 1);
+        CHECK(h.sink.errors[0] == ErrorCode::MicUnavailable);
+        CHECK(h.capture.start_count.load() == 2);
+        CHECK(h.capture.reinit_count.load() == 2);
+    }
+    SUBCASE("reinitialize succeeds but the retry start still fails") {
+        Harness h;
+        h.capture.start_failures.store(4);  // both the initial and the retry fail
+        h.capture.reinit_result.store(true);
+        auto engine = MakeEngine(h);
+
+        engine->PostEvent(EngineEventType::PttPress);
+        engine->ProcessOne(0);
+
+        REQUIRE(h.sink.errors.size() == 1);
+        CHECK(h.sink.errors[0] == ErrorCode::MicUnavailable);
+        CHECK(h.fsm.GetCurrentState() == State::IDLE);
+        // Bounded: the failed initial attempt plus exactly one retry.
+        CHECK(h.capture.start_count.load() == 2);
+        CHECK(h.capture.reinit_count.load() == 1);
+
+        h.sink.errors.clear();
+        engine->PostEvent(EngineEventType::PttPress);
+        engine->ProcessOne(0);
+        CHECK(h.sink.errors.size() == 1);
+        CHECK(h.sink.errors[0] == ErrorCode::MicUnavailable);
+        CHECK(h.capture.start_count.load() == 4);
+        CHECK(h.capture.reinit_count.load() == 2);
+    }
+}
+
+TEST_CASE("capture start failure without reinitialize support keeps one attempt") {
+    // #26: a capture that does not implement Reinitialize() (the interface
+    // default returns false) keeps the pre-retry behavior: a single Start()
+    // attempt per press and the usual MicUnavailable error.
+    Harness h;
+    StubbornMic mic;
+    DictationCleanup cleanup(&h.llm);
+    TextPipeline pipeline(cleanup);
+    RecordingInjector injector;
+    DictationFSM fsm;
+    RecordingSink sink;
+    FakeClock clock;
+    EngineSettings settings;
+
+    DictationEngine engine(mic, &h.vad, h.stt, pipeline, injector, fsm, clock, sink, settings);
+    engine.PostEvent(EngineEventType::PttPress);
+    engine.ProcessOne(0);
+
+    REQUIRE(sink.errors.size() == 1);
+    CHECK(sink.errors[0] == ErrorCode::MicUnavailable);
+    CHECK(fsm.GetCurrentState() == State::IDLE);
+    CHECK(mic.start_attempts.load() == 1);  // no retry without reinit support
     engine.Stop();
 }
 

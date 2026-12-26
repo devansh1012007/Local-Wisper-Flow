@@ -7,6 +7,8 @@
 //   FakeAudioCapture::Append      (mutex-guarded buffer_, atomic counters)
 //   FakeAudioCapture::RecordedAudio / RecordedSampleCount / GetRecordedAudio
 //   FakeAudioCapture::Start/Stop/start_count/stop_count/capturing
+//   FakeAudioCapture::start_failures / reinit_count / reinit_result
+//     (#26 mic-recovery scripting - atomics, see the members below)
 //   FakeAudioCapture::SetChunkSink (mutex-guarded sink_)
 //   ScriptedVad::SetSpeech        (atomic speech_)
 //   FakeStt::transcribe_count / fail_transcribe (atomics)
@@ -72,9 +74,26 @@ class FakeAudioCapture : public IAudioCapture {
 public:
     void Start() override {
         start_count.fetch_add(1, std::memory_order_relaxed);
+        // #26 mic-recovery scripting: consume one scripted failure before
+        // any state flips, so a failed Start() leaves the capture exactly
+        // like a real device-start failure (not capturing, buffer intact).
+        // Zero (default) keeps every pre-#26 test's Start() behavior.
+        if (start_failures.load(std::memory_order_relaxed) > 0) {
+            start_failures.fetch_sub(1, std::memory_order_relaxed);
+            throw std::runtime_error("capture device start failed");
+        }
         capturing.store(true, std::memory_order_relaxed);
         const std::lock_guard<std::mutex> lock(mutex_);
         buffer_.clear();
+    }
+
+    // #26 mic-recovery scripting: counts calls and returns the scripted
+    // verdict so a test can stage a device that re-opens on reinitialize
+    // (true), fails to re-open (false), or supports no recovery at all (a
+    // capture without the override - the IAudioCapture default is false).
+    bool Reinitialize() override {
+        reinit_count.fetch_add(1, std::memory_order_relaxed);
+        return reinit_result.load(std::memory_order_relaxed);
     }
 
     void Stop() override {
@@ -131,6 +150,10 @@ public:
     std::atomic<int> stop_count{0};
     std::atomic<bool> capturing{false};
     std::atomic<int> sample_rate{16000};
+    // #26 mic-recovery scripting (see Start()/Reinitialize() above).
+    std::atomic<int> start_failures{0};
+    std::atomic<int> reinit_count{0};
+    std::atomic<bool> reinit_result{false};
 
 private:
     mutable std::mutex mutex_;

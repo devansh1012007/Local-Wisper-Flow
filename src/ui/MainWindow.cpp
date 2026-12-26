@@ -1,7 +1,7 @@
 #include "ui/MainWindow.h"
 
-#include "audio/MiniaudioCapture.h"
 #include "core/AppVersion.h"
+#include "core/IAudioCapture.h"
 #include "core/Languages.h"
 #include "core/Onboarding.h"
 #include "core/SettingsStore.h"
@@ -94,7 +94,7 @@ bool ToggleSwitch(const char* id, bool value, float scale) {
 
 }  // namespace
 
-MainWindow::MainWindow(const DictationFSM& fsm, const MiniaudioCapture& audio,
+MainWindow::MainWindow(const DictationFSM& fsm, const IAudioCapture& audio,
                        SettingsStore& settings, UiBus& bus)
     : fsm_(fsm), audio_(audio), settings_(settings), bus_(bus) {}
 

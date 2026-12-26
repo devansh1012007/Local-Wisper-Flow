@@ -165,6 +165,26 @@ public:
     std::string Process(const std::string& text, const std::string&) override { return text; }
 };
 
+// #26 (mic recovery): placeholder capture for a failed MiniaudioCapture
+// init at startup - keeps the ctor throw from killing the app through the
+// fatal handler. Mirrors the Linux daemon's W08-2 degrade shape
+// (NullAudioCapture there, UnavailableStt for missing models here): the
+// tray, overlay and settings keep working. Start() is a no-op success, so
+// BeginCapture never throws - there is no per-press E-10, and the engine's
+// Reinitialize() seam (which only fires on a Start() throw) is never
+// reached; each press arms, records nothing and discards as no speech,
+// the same per-press shape as the light build. A degraded app stays
+// degraded until restart: plugging a microphone in mid-run restores
+// nothing, and restarting the app re-runs the capture init and restores
+// dictation.
+class NullAudioCapture final : public IAudioCapture {
+public:
+    void Start() override {}
+    void Stop() override {}
+    std::vector<float> GetRecordedAudio() override { return {}; }
+};
+
+
 class RouterLlm final : public ILlmProvider {
 public:
     explicit RouterLlm(IInferenceProvider& provider) : provider_(provider) {}
@@ -308,7 +328,32 @@ int main() {
                 "config.json was corrupt and has been moved aside; defaults loaded");
         }
 
-        MiniaudioCapture audio(kSampleRate, 1, config.Store().GetString("mic_device"));
+        // #26 (mic recovery): a missing microphone at startup must degrade
+        // like the sibling providers below (a whisper-model failure surfaces
+        // a startup notice and the app keeps running) instead of throwing
+        // into the fatal handler and exiting. The engine runs on the null
+        // capture for the rest of the run - presses record nothing and
+        // discard, and connecting a microphone mid-run changes nothing (a
+        // restart re-runs the capture init and restores dictation); the
+        // startup_errors notice is surfaced through the bridge below
+        // exactly like the model ones.
+        NullAudioCapture null_audio;
+        std::unique_ptr<MiniaudioCapture> audio;
+        try {
+            audio = std::make_unique<MiniaudioCapture>(
+                kSampleRate, 1, config.Store().GetString("mic_device"));
+        } catch (const std::bad_alloc&) {
+            throw;  // out-of-memory stays fatal like every other allocation
+        } catch (const std::exception& e) {
+            lwf::Log::Error(std::string("audio capture init failed (E-10): ") + e.what() +
+                            " - dictation is offline until a microphone appears");
+            startup_errors.emplace_back(
+                ErrorCode::MicUnavailable,
+                "no microphone detected; dictation is offline until a microphone is connected");
+        }
+        IAudioCapture& audio_ref =
+            audio != nullptr ? static_cast<IAudioCapture&>(*audio)
+                             : static_cast<IAudioCapture&>(null_audio);
         std::unique_ptr<LocalWhisperProvider> local_stt;
         try {
             local_stt = std::make_unique<LocalWhisperProvider>(
@@ -516,7 +561,7 @@ int main() {
             bridge.OnError(ErrorCode::ModelMissing,
                            "voice activity model is missing; running without silence gating");
         }
-        DictationEngine engine(audio, vad_provider.get(), stt_router, pipeline, injector, fsm,
+        DictationEngine engine(audio_ref, vad_provider.get(), stt_router, pipeline, injector, fsm,
                                clock, bridge, settings);
         engine.SetToneFeedback(&tone_player);
         engine.SetCommandController(&command_controller);
@@ -530,7 +575,7 @@ int main() {
 
         tray.Start();
 
-        MainWindow full(fsm, audio, config.Store(), ui_bus);
+        MainWindow full(fsm, audio_ref, config.Store(), ui_bus);
         if (!full.Init()) {
             lwf::Log::Error("full window init failed");
             tray.Stop();
@@ -663,11 +708,11 @@ int main() {
 
             StatusSnapshotValue status;
             status.state = static_cast<int>(state);
-            status.audio_level = audio.AudioLevel();
+            status.audio_level = audio_ref.AudioLevel();
             status.mode = engine.LastText().empty() ? 0 : 1;
             status.enabled = config.Store().GetBool("dictation_enabled");
             ui_bus.PublishStatus(status);
-            overlay.PushLevel(audio.AudioLevel());
+            overlay.PushLevel(audio_ref.AudioLevel());
 
             // Mini badge state, derived here so the engine thread never
             // touches the UI. Attention beats the done flash, which beats

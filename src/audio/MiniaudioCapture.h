@@ -36,6 +36,18 @@ public:
     int SampleRate() const override { return static_cast<int>(sample_rate_); }
     bool DeviceLost() const override { return device_lost_.load(std::memory_order_relaxed); }
 
+    // #26 (mic recovery): tear the current device down (stop + uninit) and
+    // redo the constructor's selection/init - re-enumerate honouring the
+    // configured mic_device name (default fallback + the same warning the
+    // ctor logs), then re-init. Returns true when the device was
+    // re-initialized so the caller may retry Start(); false when it failed
+    // (the caller keeps its degraded behavior). The chunk sink pointer and
+    // the sample rate/channels config survive the reinit, so a successful
+    // Start() afterwards delivers audio exactly as before the loss.
+    // Engine contract: called only after a Start() failure, i.e. while the
+    // device is not running.
+    bool Reinitialize() override;
+
 private:
     static void DataCallback(ma_device* device, void* output, const void* input,
                              ma_uint32 frame_count);
@@ -43,13 +55,23 @@ private:
 
     void AppendFrames(const float* frames, ma_uint32 frame_count);
 
+    // W08-1/#26: the ctor and Reinitialize() share this - build the capture
+    // config, resolve the optional mic_device name, then ma_device_init.
+    // Returns false with the failure recorded in init_error_ (the ctor
+    // throws on it; Reinitialize() reports and returns false).
+    bool OpenDevice();
+
     std::uint32_t sample_rate_;
     std::uint32_t channels_;
+    // W08-1/#26: the configured mic_device selection, remembered so
+    // Reinitialize() re-enumerates the same way the ctor did.
+    std::string device_name_;
     ma_device device_{};
     // W08-1: the resolved device id (by value - the enumerated ids are owned
     // by the enumeration context) so it outlives ma_device_init.
     std::optional<ma_device_id> selected_device_;
     bool device_initialized_ = false;
+    std::string init_error_;  // last OpenDevice() failure description
     std::atomic<bool> capturing_{false};
     std::atomic<bool> device_lost_{false};
     std::atomic<float> level_{0.0f};
