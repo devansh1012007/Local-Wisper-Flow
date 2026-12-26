@@ -105,6 +105,9 @@ set(LWF_CORE_SOURCES
     # STT requests (no I/O; providers stay in src/stt/cloud).
     src/core/CloudKeyterms.cpp
     src/core/SttRouter.cpp
+    # Issue #54: the routing status record + renderers shared by the router
+    # sink, StatsStore persistence, the CLI status row and the TUI overlay.
+    src/core/SttEngineStatus.cpp
     # CR (review 2026-12-21, R19-1): compile the OpenRouter LLM layer into
     # lwf_core so it cannot rot unwired again (header-injection only - the
     # provider is constructed by callers with an IHttpTransport; still not
@@ -200,6 +203,9 @@ if(CMAKE_SYSTEM_NAME STREQUAL "Linux")
         src/cli/ModelCommand.cpp
         src/cli/SetupFlow.cpp
         src/cli/StatusCommand.cpp
+        # Issue #54: `stt test` - the provider test button's pure layers (the
+        # app glue SttTestMain lives in Mains.cpp, app-only).
+        src/cli/SttTest.cpp
         src/cli/TriggerSocket.cpp
         src/os/LinuxDownloader.cpp
         src/os/LinuxKeysym.cpp
@@ -297,6 +303,9 @@ add_executable(lwf_tests
     tests/secrets_redaction_test.cpp
     tests/gnani_provider_test.cpp
     tests/stt_router_test.cpp
+    # Issue #54: the `stt test` pure layer (gate refusals, the scripted-
+    # transport round-trip, the output lines).
+    tests/test_stt_test.cpp
     tests/elevenlabs_provider_test.cpp
     tests/language_map_test.cpp
     tests/muse_provider_test.cpp
@@ -389,6 +398,7 @@ if(CMAKE_SYSTEM_NAME STREQUAL "Linux")
         src/cli/ModelCommand.cpp
         src/cli/SetupFlow.cpp
         src/cli/StatusCommand.cpp
+        src/cli/SttTest.cpp
         src/cli/TriggerSocket.cpp
         tests/test_message_catalog.cpp
         tests/test_doctor.cpp

@@ -9,14 +9,17 @@
 #include "cli/Doctor.h"
 #include "cli/ModelCommand.h"
 #include "cli/SetupFlow.h"
+#include "cli/SttTest.h"
 #include "cli/StatusCommand.h"
 #include "cli/TriggerSocket.h"
 #include "core/AppVersion.h"
 #include "core/ConfigManager.h"
+#include "core/ConsentGate.h"
 #include "core/HistoryStore.h"
 #include "core/Log.h"
 #include "core/Onboarding.h"
 #include "core/Sha256.h"
+#include "core/SttEngineStatus.h"
 #include "os/DataDir.h"
 #include "os/LinuxDownloader.h"
 #include "os/LinuxKeysym.h"
@@ -369,6 +372,12 @@ int StatusMain() {
             snapshot.today_words = it->second.words;
             snapshot.today_by_reason = it->second.by_reason;
         }
+        // Issue #54: the persisted last-engine record (written by the
+        // daemon's router sink) - the CLI process needs no live daemon to
+        // answer "cloud or local, and why".
+        if (const std::optional<SttEngineStatus> last = stats.LastEngine()) {
+            snapshot.last_engine = EngineStatusSummary(*last);
+        }
     }
     snapshot.config_path = config_path;
     snapshot.data_dir = data_dir;
@@ -435,6 +444,42 @@ int ReportMain(const std::string& out_path) {
     std::cout << "report written to " << target << " (" << body.size() << " bytes, "
               << model.redaction_phrases.size() << " transcript phrase(s) redacted)\n";
     return 0;
+}
+
+int SttTestMain() {
+    // Issue #54: the CLI test button. The pure gate/refusal logic and the
+    // output lines live in cli/SttTest.cpp (linked into lwf_tests); this is
+    // the app-only glue that reads the config and the key environment and
+    // runs them.
+    const std::string data_dir = GetDataDir();
+    const std::string config_path = ConfigPathWithSeeding(data_dir);
+    ConfigManager config(config_path);
+
+    const std::string provider = config.SttProvider();
+    const bool consent = config.SttConsentAccepted();
+    const char* key_env = ApiKeyEnvFor(provider);
+    const char* key_value = key_env != nullptr ? std::getenv(key_env) : nullptr;
+    const bool key_present = key_value != nullptr && key_value[0] != '\0';
+
+    SttTestResult result = EvaluateSttTestGate(provider, consent, key_present);
+    if (result.gate == SttTestGate::CloudConfigured) {
+        // The gate is green (provider + consent + key), but this CLI has no
+        // cloud stack to invoke: the HTTP client is Windows-only and the
+        // Linux daemon routes local only. The honest degrade - never a
+        // fabricated result. (Where a real stack exists, the host glue
+        // constructs the provider over the real transport and calls
+        // RunProviderConnectivityTest here.)
+        result.detail =
+            "the cloud STT stack is not available in this build (Linux routes local "
+            "only; run the check from the Windows app)";
+    }
+
+    for (const std::string& line : FormatSttTestLines(result)) {
+        std::cout << line << "\n";
+    }
+    // Exit code: 0 only for a green round-trip; refusals, the degrade and
+    // failures are all "cloud not proven usable" for scripting.
+    return result.attempted && result.ok ? 0 : 1;
 }
 
 namespace {

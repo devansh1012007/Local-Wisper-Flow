@@ -13,6 +13,7 @@ import type {
   HostEvent,
   SettingsState,
   SnippetEntry,
+  SttTestOutcome,
 } from './types.js';
 import { coerceSettings, validEntries } from './defaults.js';
 
@@ -119,6 +120,18 @@ function isAppProfile(value: unknown): value is AppProfile {
 
 function isList<T>(value: unknown, guard: (item: unknown) => item is T): value is T[] {
   return Array.isArray(value) && value.every((item) => guard(item));
+}
+
+function isSttTestOutcome(value: unknown): value is SttTestOutcome {
+  return (
+    isRecord(value) &&
+    typeof value['attempted'] === 'boolean' &&
+    typeof value['ok'] === 'boolean' &&
+    typeof value['provider'] === 'string' &&
+    typeof value['category'] === 'string' &&
+    typeof value['latencyMs'] === 'number' &&
+    typeof value['detail'] === 'string'
+  );
 }
 
 function isHostEvent(value: unknown): value is HostEvent {
@@ -276,5 +289,17 @@ export function createWebView2Host(): HostBridge {
 
     completeOnboarding: (): Promise<void> =>
       request('completeOnboarding', (): undefined => undefined),
+
+    // Issue #54: the provider test command. The host answers with the
+    // guarded SttTestOutcome; a host that never implements the command
+    // rejects (the request timeout), which the page surfaces as an honest
+    // failure instead of a fabricated pass.
+    // A type guard is not assignable to request's accept (a plain-returning
+    // transform), so narrow-and-return in one wrapper - the list() pattern.
+    sttTest: (): Promise<SttTestOutcome> =>
+      request('sttTest', (result: unknown): SttTestOutcome => {
+        if (!isSttTestOutcome(result)) throw new Error('host: malformed sttTest result');
+        return result;
+      }),
   };
 }

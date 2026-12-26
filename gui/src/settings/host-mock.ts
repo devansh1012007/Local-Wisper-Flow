@@ -14,6 +14,7 @@ import type {
   HostEvent,
   SettingsState,
   SnippetEntry,
+  SttTestOutcome,
 } from './types.js';
 import { DEFAULT_SETTINGS, coerceSettings, validEntries } from './defaults.js';
 
@@ -203,6 +204,24 @@ export function createMockHost(): HostBridge {
     async completeOnboarding(): Promise<void> {
       await delay();
       kv.set(ONBOARDED_KEY, '1'); // "not now" — dismissed onboarding
+    },
+
+    // Issue #54: the browser demo's honest refusal. A plain-browser host has
+    // no provider stack, no environment key and no network access — the
+    // provider test can only run inside the real host on the machine with
+    // the key (the CLI: `local-wisper-flow stt test`). Never a fabricated
+    // result, never a real request (CONVENTIONS.md rule 6).
+    async sttTest(): Promise<SttTestOutcome> {
+      await delay();
+      return {
+        attempted: false,
+        ok: false,
+        provider: '',
+        category: '',
+        latencyMs: 0,
+        detail:
+          'browser demo: no host process here — run "local-wisper-flow stt test" on the machine with your key',
+      };
     },
   };
 }

@@ -2,6 +2,7 @@
 
 #include "core/ConfigManager.h"
 #include "core/Log.h"
+#include "core/StatsStore.h"
 #include "os/LinuxPlatform.h"
 
 #include <ncurses.h>
@@ -71,13 +72,24 @@ void InstallTuiSignalHandlers() {
 
 }  // namespace
 
-TuiApp::TuiApp(ConfigManager& config, std::string log_path)
-    : config_(config), model_(config.Store()), log_path_(std::move(log_path)) {}
+TuiApp::TuiApp(ConfigManager& config, std::string log_path, std::string stats_path)
+    : config_(config),
+      model_(config.Store()),
+      log_path_(std::move(log_path)),
+      stats_path_(std::move(stats_path)) {}
 
 void TuiApp::ShowOverlay(OverlayPage page) {
     overlay_ = page;
     if (page == OverlayPage::Log) {
         log_lines_ = SettingsMenuModel::TailFile(log_path_, 200);
+    }
+    if (page == OverlayPage::Status) {
+        // Issue #54: re-read the daemon's persisted last-engine record when
+        // the overlay opens (the same cadence as the log viewer's refresh).
+        // A disabled store never records from here - this is a read.
+        last_engine_.reset();
+        StatsStore stats(stats_path_, /*enabled=*/false);
+        last_engine_ = stats.LastEngine();
     }
 }
 
@@ -555,6 +567,19 @@ void TuiApp::DrawOverlay() {
         mvprintw(row++, 2, "Hotkey evdev:%s", caps.evdev_hotkey ? "readable" : "no");
         mvprintw(row++, 2, "XTest inject:%s", caps.xtest_inject ? "built" : "no");
         mvprintw(row++, 2, "Toasts:      %s", caps.toasts ? "notify-send" : "missing");
+        // Issue #54: which engine handled the last dictation - the same
+        // persisted record the CLI `status` screen reads (redacted: engine
+        // name, fallback category, gate reason - never a key or transcript).
+        {
+            std::string engine_row = "(no dictation yet)";
+            if (last_engine_.has_value()) {
+                const std::string summary = EngineStatusSummary(*last_engine_);
+                if (!summary.empty()) {
+                    engine_row = summary;
+                }
+            }
+            mvprintw(row++, 2, "STT engine:  %s", engine_row.c_str());
+        }
         mvprintw(row++, 2, "Unsaved:     %s", model_.dirty() ? "yes (F2 saves)" : "no");
     } else {
         mvprintw(0, 1, "Help");

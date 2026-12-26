@@ -16,6 +16,11 @@ void StatusSnapshot::Publish(const StatusSnapshotValue& value) {
     enabled_.store(value.enabled, std::memory_order_relaxed);
     std::memcpy(error_message_.data(), value.error_message, error_message_.size());
     message_valid_.store(true, std::memory_order_relaxed);
+    // Issue #54: the engine-status line rides the same publish; valid=false
+    // clears a previous line (no decision recorded yet this session).
+    engine_valid_.store(value.engine_valid, std::memory_order_relaxed);
+    engine_line_.fill('\0');
+    std::memcpy(engine_line_.data(), value.engine_line, engine_line_.size());
 
     seq_.store(sequence + 2, std::memory_order_release);
 }
@@ -40,6 +45,14 @@ StatusSnapshotValue StatusSnapshot::Read() const {
             std::memcpy(value.error_message, error_message_.data(),
                         sizeof(value.error_message) - 1);
             value.error_message[sizeof(value.error_message) - 1] = '\0';
+        }
+        // Issue #54: the engine-status line (mirrors error_message's read).
+        value.engine_valid = engine_valid_.load(std::memory_order_relaxed);
+        value.engine_line[0] = '\0';
+        if (value.engine_valid) {
+            std::memcpy(value.engine_line, engine_line_.data(),
+                        sizeof(value.engine_line) - 1);
+            value.engine_line[sizeof(value.engine_line) - 1] = '\0';
         }
         std::atomic_thread_fence(std::memory_order_seq_cst);
         const std::uint32_t after = seq_.load(std::memory_order_seq_cst);

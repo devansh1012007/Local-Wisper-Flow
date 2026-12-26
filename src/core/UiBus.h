@@ -32,6 +32,13 @@ struct StatusSnapshotValue {
     int mode = 0;
     bool enabled = false;
     char error_message[128] = {};
+    // Issue #54: the last engine used (the router's redacted record, e.g.
+    // "engine: cloud (gnani)" / "engine: local (fell back: provider=gnani
+    // error=timeout)"). Fixed-size like error_message so the seqlock
+    // snapshot stays atomic-friendly; valid=false until the first routing
+    // decision (a cancelled dictation never sets it).
+    bool engine_valid = false;
+    char engine_line[128] = {};
 };
 
 class StatusSnapshot {
@@ -50,6 +57,9 @@ private:
     std::atomic<bool> enabled_{false};
     std::atomic<bool> message_valid_{false};
     std::array<char, 128> error_message_{};
+    // Issue #54: the engine-status line mirror of error_message_'s pattern.
+    std::atomic<bool> engine_valid_{false};
+    std::array<char, 128> engine_line_{};
 };
 
 class UiBus {

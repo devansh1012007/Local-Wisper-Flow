@@ -18,6 +18,14 @@
  *  callers; ConfigManager::UseRemote() is unused), so editable controls here
  *  would promise routing that cannot happen — one static reserved note
  *  replaces them, mirroring the TUI's R17-3 "reserved, not wired" stance.
+ *
+ *  Issue #54: a Connection section — the "last engine" honest static view
+ *  (today's bridge carries settings only, so this page never pretends to
+ *  know the live routing) plus the provider test button, wired to the
+ *  optional sttTest host command. Standalone (mock host) answers with the
+ *  honest refusal, mirroring #48's level-events honesty; a webview host
+ *  without the C++ command rejects and the failure is surfaced, never
+ *  faked.
  */
 import { registerPage } from '../router.js';
 import { c } from '../components/index.js';
@@ -169,8 +177,64 @@ function render(root) {
     }), 'Cloud request budget per dictation (30 s clips; Muse uses one request up to 10 min)'));
     /* ================== Failure behavior (informational) ================ */
     const failure = reveal(c.section('Failure behavior', 'How cloud requests fail, and what to check before trusting one.'));
-    failure.append(c.row('On failure', c.statusBadge('ok', 'Falls back'), 'That utterance falls back to local Whisper'), c.row('Mid-utterance', c.statusBadge('idle', 'Never'), 'Local is never upgraded to cloud mid-utterance'), c.row('First live check', c.statusBadge('warn', 'Manual'), 'Do it on a machine with a real key before trusting a cloud path — see the cloud STT guide in the repository docs'));
+    failure.append(c.row('On failure', c.statusBadge('ok', 'Falls back'), 'That utterance falls back to local Whisper'), c.row('Mid-utterance', c.statusBadge('idle', 'Never'), 'Local is never upgraded to cloud mid-utterance'), c.row('First live check', c.statusBadge('warn', 'Manual'), 'Use the Test connection button above (or "local-wisper-flow stt test") on a machine with a real key before trusting a cloud path — see the cloud STT guide in the repository docs'));
     sec.append(providerRow, muted, consentRow, dictionaryRow);
+    /* ================== Connection (issue #54) ============================ */
+    /* The "last engine" row is the honest static view: the HostBridge carries
+     * settings, not the daemon's routing state, so this page says exactly
+     * where the live answer lives instead of guessing. The test button is
+     * wired to the optional sttTest host command; every outcome (including
+     * the standalone refusal) is rendered verbatim - never fabricated. */
+    const connection = reveal(c.section('Connection', 'Which engine handled the last dictation, and a live check of the configured provider before trusting it.'));
+    const engineRow = c.row('Last engine used', c.statusBadge('idle', 'Not visible here'), 'The settings bridge carries no runtime routing status yet — run "local-wisper-flow status" (the "last stt" row) or open the daemon TUI status overlay (i) to see cloud vs local and the fallback reason.');
+    /* The test row: a ghost button + a result badge whose helper carries the
+     * outcome. The badge element is rebuilt on every state change (the
+     * statusBadge kind is fixed at build time); the helper text is swapped
+     * through the row's .row__helper, the providerRow precedent. */
+    const testBadgeHost = document.createElement('span');
+    const initialBadge = c.statusBadge('idle', 'Not tested');
+    testBadgeHost.appendChild(initialBadge);
+    function setTestBadge(badge) {
+        testBadgeHost.replaceChildren(badge);
+    }
+    const TEST_HELPER_REST = 'Sends 0.1 s of silence through the configured provider — the redacted category and latency come back; nothing real is recorded or sent.';
+    const testRow = c.row('Test connection', cluster(c.button('Test provider', () => { void runTest(); }, { variant: 'ghost' }), testBadgeHost), TEST_HELPER_REST);
+    const testHelper = testRow.querySelector('.row__helper');
+    testHelper?.setAttribute('aria-live', 'polite');
+    function setTestResult(badge, helper) {
+        setTestBadge(badge);
+        if (testHelper !== null)
+            testHelper.textContent = helper;
+    }
+    async function runTest() {
+        const host = store.host;
+        if (host.sttTest === undefined) {
+            // Older host build: the command is not part of its bridge. Honest
+            // refusal, same shape as the mock's - never a silent no-op.
+            setTestResult(c.statusBadge('warn', 'Unsupported'), 'This host does not expose the provider test (issue #54) — run "local-wisper-flow stt test" on the machine with your key.');
+            return;
+        }
+        setTestResult(c.statusBadge('accent', 'Testing'), 'Sending 0.1 s of silence to the configured provider…');
+        try {
+            const outcome = await host.sttTest();
+            if (!outcome.attempted) {
+                setTestResult(c.statusBadge('warn', 'Not tested'), outcome.detail || 'The provider test was refused by the host.');
+                return;
+            }
+            if (outcome.ok) {
+                setTestResult(c.statusBadge('ok', 'Reachable'), `${outcome.provider} answered in ${outcome.latencyMs} ms (0.1 s of silence, nothing real sent).`);
+                return;
+            }
+            setTestResult(c.statusBadge('err', 'Failed'), `${outcome.provider} failed with category "${outcome.category}" (${outcome.latencyMs} ms) — dictations fall back to local Whisper with the same category.`);
+        }
+        catch (err) {
+            // A webview host without the C++ command: the request rejects (10 s
+            // host timeout) - surface the failure honestly.
+            const message = err instanceof Error ? err.message : String(err);
+            setTestResult(c.statusBadge('err', 'No answer'), `The host did not answer the provider test: ${message}`);
+        }
+    }
+    connection.append(engineRow, testRow);
     /* ================== Remote engine (gRPC) ============================= */
     /* W5-R4-F2: use_remote/remote_endpoint keep their schema entries
      * (settings defaults/types carry them for the future wiring) but get NO
@@ -181,7 +245,7 @@ function render(root) {
     reserved.className = 'cloud-muted';
     reserved.textContent =
         'Remote inference engine is reserved for a future build \u2014 not configurable yet.';
-    page.append(sec, shape, failure, reserved);
+    page.append(sec, connection, shape, failure, reserved);
     sync(s); // initial visibility pass
     root.append(page);
 }

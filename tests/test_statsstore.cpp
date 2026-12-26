@@ -435,3 +435,170 @@ TEST_CASE("stats load clamps negative day values to zero") {
     CHECK(snap.at(key).apps.at("slack.exe") == 0);
     std::filesystem::remove(path);
 }
+
+// ---------------------------------------------------------------------------
+// Issue #54: the persisted last-engine record. The daemon's router sink
+// writes it; `status`, the TUI overlay and the report read it back without a
+// live daemon and without lwf.log. Metadata only - no transcript ever lands
+// in this store.
+// ---------------------------------------------------------------------------
+
+TEST_CASE("#54: RecordEngine persists and reloads the last engine record") {
+    const std::string path = TempPath("engine");
+    std::filesystem::remove(path);
+    {
+        StatsStore store(path);
+        SttEngineStatus cloud;
+        cloud.valid = true;
+        cloud.engine = "gnani";
+        cloud.provider = "gnani";
+        store.RecordEngine(NowSeconds(), cloud);
+    }
+    StatsStore reloaded(path);
+    const std::optional<SttEngineStatus> last = reloaded.LastEngine();
+    REQUIRE(last.has_value());
+    CHECK(last->valid);
+    CHECK(last->engine == "gnani");
+    CHECK(last->provider == "gnani");
+    CHECK_FALSE(last->fell_back);
+    // The reserved record key is NOT a day: no bogus day row appears.
+    CHECK(reloaded.Snapshot().empty());
+    std::filesystem::remove(path);
+}
+
+TEST_CASE("#54: a fallback record round-trips category and provider") {
+    const std::string path = TempPath("enginefallback");
+    std::filesystem::remove(path);
+    {
+        StatsStore store(path);
+        SttEngineStatus fallback;
+        fallback.valid = true;
+        fallback.engine = "local";
+        fallback.provider = "gnani";
+        fallback.fell_back = true;
+        fallback.fallback_error = SttErrorCategory::Timeout;
+        store.RecordEngine(NowSeconds(), fallback);
+    }
+    StatsStore reloaded(path);
+    const std::optional<SttEngineStatus> last = reloaded.LastEngine();
+    REQUIRE(last.has_value());
+    CHECK(last->engine == "local");
+    CHECK(last->provider == "gnani");
+    CHECK(last->fell_back);
+    CHECK(last->fallback_error == SttErrorCategory::Timeout);
+    CHECK(EngineStatusSummary(*last) == "local (fell back: provider=gnani error=timeout)");
+    std::filesystem::remove(path);
+}
+
+TEST_CASE("#54: a gate-blocked record round-trips the consent reason") {
+    const std::string path = TempPath("enginegate");
+    std::filesystem::remove(path);
+    {
+        StatsStore store(path);
+        SttEngineStatus blocked;
+        blocked.valid = true;
+        blocked.engine = "local";
+        blocked.provider = "elevenlabs";
+        blocked.gate_reason = "ELEVENLABS_API_KEY is not set";
+        store.RecordEngine(NowSeconds(), blocked);
+    }
+    StatsStore reloaded(path);
+    const std::optional<SttEngineStatus> last = reloaded.LastEngine();
+    REQUIRE(last.has_value());
+    CHECK(last->gate_reason == "ELEVENLABS_API_KEY is not set");
+    CHECK(FormatEngineStatus(*last) ==
+          "engine: local (gate: ELEVENLABS_API_KEY is not set)");
+    std::filesystem::remove(path);
+}
+
+TEST_CASE("#54: pre-#54 stats.json files load no engine record") {
+    const std::string path = TempPath("enginelegacy");
+    std::filesystem::remove(path);
+    const std::int64_t now = NowSeconds();
+    nlohmann::json planted = nlohmann::json::object();
+    nlohmann::json day;
+    day["words"] = 10;
+    day["dictations"] = 2;
+    planted[StatsStore::DateKey(now)] = day;
+    WriteJson(path, planted);
+
+    StatsStore store(path);
+    CHECK_FALSE(store.LastEngine().has_value());
+    // And the days keep loading untouched by the reserved-key logic.
+    CHECK(store.Snapshot().find(StatsStore::DateKey(now)) != store.Snapshot().end());
+    std::filesystem::remove(path);
+}
+
+TEST_CASE("#54: a last_engine record without an engine string is no record") {
+    const std::string path = TempPath("enginestub");
+    std::filesystem::remove(path);
+    nlohmann::json planted = nlohmann::json::object();
+    nlohmann::json record;
+    record["fell_back"] = true;
+    planted["last_engine"] = record;
+    WriteJson(path, planted);
+    StatsStore store(path);
+    CHECK_FALSE(store.LastEngine().has_value());
+    std::filesystem::remove(path);
+}
+
+TEST_CASE("#54: an unrecognized persisted category loads as unknown, never none") {
+    const std::string path = TempPath("enginecategory");
+    std::filesystem::remove(path);
+    nlohmann::json planted = nlohmann::json::object();
+    nlohmann::json record;
+    record["engine"] = "local";
+    record["provider"] = "gnani";
+    record["fell_back"] = true;
+    record["fallback_error"] = "hand-edited-garbage";
+    planted["last_engine"] = record;
+    WriteJson(path, planted);
+    StatsStore store(path);
+    const std::optional<SttEngineStatus> last = store.LastEngine();
+    REQUIRE(last.has_value());
+    CHECK(last->fallback_error == SttErrorCategory::Unknown);
+    std::filesystem::remove(path);
+}
+
+TEST_CASE("#54: a disabled store ignores engine records, Clear resets one") {
+    const std::string path = TempPath("engineoff");
+    std::filesystem::remove(path);
+    {
+        StatsStore store(path, false);
+        SttEngineStatus status;
+        status.valid = true;
+        status.engine = "local";
+        store.RecordEngine(NowSeconds(), status);
+        CHECK_FALSE(store.LastEngine().has_value());
+        CHECK_FALSE(std::filesystem::exists(path));
+    }
+    {
+        StatsStore store(path);
+        SttEngineStatus status;
+        status.valid = true;
+        status.engine = "gnani";
+        store.RecordEngine(NowSeconds(), status);
+        REQUIRE(store.LastEngine().has_value());
+        store.Clear();
+        CHECK_FALSE(store.LastEngine().has_value());
+    }
+    std::filesystem::remove(path);
+}
+
+TEST_CASE("#54: the record survives day eviction (it is not a day counter)") {
+    const std::string path = TempPath("engineevict");
+    std::filesystem::remove(path);
+    const std::int64_t now = NowSeconds();
+    {
+        StatsStore store(path);
+        SttEngineStatus status;
+        status.valid = true;
+        status.engine = "gnani";
+        store.RecordEngine(now, status);
+    }
+    // A fresh store load runs the eviction pass over the day map; the
+    // record must still be there.
+    StatsStore reloaded(path);
+    CHECK(reloaded.LastEngine().has_value());
+    std::filesystem::remove(path);
+}

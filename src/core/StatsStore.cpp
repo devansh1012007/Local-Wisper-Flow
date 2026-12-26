@@ -246,6 +246,26 @@ void StatsStore::RecordFailure(std::int64_t timestamp_local, const std::string& 
     }
 }
 
+void StatsStore::RecordEngine(std::int64_t timestamp_local, const SttEngineStatus& status) {
+    // The caller's timestamp only documents intent here: the persisted write
+    // stamps its own time in PersistLocked, and the in-memory record answers
+    // "which engine", not "when".
+    (void)timestamp_local;
+    std::lock_guard<std::mutex> lock(mutex_);
+    if (!enabled_) {
+        return;
+    }
+    last_engine_ = status;
+    if (PersistLocked()) {
+        generation_.fetch_add(1);
+    }
+}
+
+std::optional<SttEngineStatus> StatsStore::LastEngine() const {
+    std::lock_guard<std::mutex> lock(mutex_);
+    return last_engine_;
+}
+
 void StatsStore::SetUsageStatsEnabled(bool enabled) {
     std::lock_guard<std::mutex> lock(mutex_);
     enabled_ = enabled;
@@ -264,6 +284,7 @@ std::map<std::string, DayStats> StatsStore::Snapshot() const {
 void StatsStore::Clear() {
     std::lock_guard<std::mutex> lock(mutex_);
     days_.clear();
+    last_engine_.reset();
     (void)PersistLocked();
     generation_.fetch_add(1);
 }
@@ -302,7 +323,39 @@ void StatsStore::LoadLocked() {
         days_.clear();
         return;
     }
+    // Issue #54: the reserved record key (an object, not a date) - parse it
+    // and keep it out of the day loop below, which would otherwise ingest
+    // it as a bogus zero day.
+    if (json.contains("last_engine") && json["last_engine"].is_object()) {
+        const nlohmann::json& record = json["last_engine"];
+        SttEngineStatus status;
+        status.valid = true;
+        if (record.contains("engine") && record["engine"].is_string()) {
+            status.engine = record["engine"].get<std::string>();
+        }
+        if (record.contains("provider") && record["provider"].is_string()) {
+            status.provider = record["provider"].get<std::string>();
+        }
+        if (record.contains("fell_back") && record["fell_back"].is_boolean()) {
+            status.fell_back = record["fell_back"].get<bool>();
+        }
+        if (record.contains("fallback_error") && record["fallback_error"].is_string()) {
+            status.fallback_error =
+                SttErrorCategoryFromString(record["fallback_error"].get<std::string>());
+        }
+        if (record.contains("gate_reason") && record["gate_reason"].is_string()) {
+            status.gate_reason = record["gate_reason"].get<std::string>();
+        }
+        // A record without an engine string is no record (a hand-edited
+        // stub); keep nullopt rather than answering "local" for nothing.
+        if (!status.engine.empty()) {
+            last_engine_ = status;
+        }
+    }
     for (auto it = json.begin(); it != json.end(); ++it) {
+        if (it.key() == "last_engine") {
+            continue;  // the reserved record, parsed above
+        }
         if (!it->is_object()) {
             continue;
         }
@@ -406,6 +459,19 @@ bool StatsStore::PersistLocked() {
         }
         day_json["apps"] = apps;
         json[entry.first] = day_json;
+    }
+    // Issue #54: the reserved record key. Written only when a decision was
+    // recorded, so a fresh store stays byte-identical to the pre-#54 shape
+    // until the first routing decision lands.
+    if (last_engine_.has_value()) {
+        nlohmann::json record = nlohmann::json::object();
+        record["engine"] = last_engine_->engine;
+        record["provider"] = last_engine_->provider;
+        record["fell_back"] = last_engine_->fell_back;
+        record["fallback_error"] = ToString(last_engine_->fallback_error);
+        record["gate_reason"] = last_engine_->gate_reason;
+        record["timestamp"] = NowSeconds();
+        json["last_engine"] = record;
     }
     const std::string tmp_path = lwf::UniqueTmpPath(path_);
     {

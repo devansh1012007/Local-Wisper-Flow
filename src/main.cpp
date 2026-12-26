@@ -54,6 +54,7 @@
 #include <atomic>
 #include <chrono>
 #include <cstdint>
+#include <cstdio>
 #include <cstdlib>
 #include <filesystem>
 #include <memory>
@@ -524,6 +525,14 @@ int main() {
                              config.Store().GetInt("history_max_age_days"));
 
         EngineBridge bridge(attention, tray, history);
+        // Issue #54: the router's routing decisions become engine status
+        // lines ("engine: cloud (gnani)" / "engine: local (fell back: ...)"),
+        // so the fallback is visible on a live surface instead of only in
+        // lwf.log. The sink runs on the engine worker thread; EngineBridge's
+        // OnStatus is Log-only (mutex-guarded), which is cross-thread-safe.
+        stt_router.SetStatusSink([&bridge](const SttEngineStatus& status) {
+            bridge.OnStatus(FormatEngineStatus(status));
+        });
         for (const auto& notice : startup_errors) {
             bridge.OnError(notice.first, notice.second);
         }
@@ -730,6 +739,17 @@ int main() {
             status.audio_level = audio_ref.AudioLevel();
             status.mode = engine.LastText().empty() ? 0 : 1;
             status.enabled = config.Store().GetBool("dictation_enabled");
+            // Issue #54: the last engine used rides the UiBus snapshot (the
+            // tray/GUI query surface). Empty until the first routing
+            // decision; a cancelled dictation never sets it.
+            {
+                const std::string engine_line = FormatEngineStatus(stt_router.LastEngine());
+                status.engine_valid = !engine_line.empty();
+                if (status.engine_valid) {
+                    std::snprintf(status.engine_line, sizeof(status.engine_line), "%s",
+                                  engine_line.c_str());
+                }
+            }
             ui_bus.PublishStatus(status);
             overlay.PushLevel(audio_ref.AudioLevel());
 
@@ -841,6 +861,7 @@ int main() {
 #include "cli/ModelCommand.h"
 #include "cli/SetupFlow.h"
 #include "cli/StatusCommand.h"
+#include "cli/SttTest.h"
 #include "cli/TriggerSocket.h"
 #include "core/StatsStore.h"
 #ifdef LWF_HAVE_CURSES
@@ -1199,6 +1220,17 @@ int RunDaemon() {
     // never transcripts - the file stays stats.json under the 0700 data dir).
     StatsStore stats(data_dir + "/stats.json");
     DaemonBridge bridge(notifier, history, stats);
+    // Issue #54: the router's routing decisions persist into stats.json's
+    // reserved last_engine record and log as engine status lines - the
+    // surfaces (`status`, the TUI overlay, the report) read the record
+    // without a live daemon and without lwf.log. The sink runs on the
+    // engine worker thread; DaemonBridge::OnStatus is Log-only
+    // (mutex-guarded), and StatsStore is mutex-guarded - both
+    // cross-thread-safe.
+    stt_router.SetStatusSink([&bridge, &stats](const SttEngineStatus& status) {
+        bridge.OnStatus(FormatEngineStatus(status));
+        stats.RecordEngine(0, status);
+    });
 
     const std::string unseen_crash = lwf::CrashReporter::FindUnseenCrash(logs_dir);
     if (!unseen_crash.empty()) {
@@ -1555,7 +1587,9 @@ int RunInteractive() {
                       << ConfigPath(data_dir) << " directly" << std::endl;
             return 2;
         }
-        TuiApp app(config, data_dir + "/logs/lwf.log");
+        // Issue #54: the stats path feeds the TUI status overlay's
+        // "STT engine" row (the daemon's persisted last-engine record).
+        TuiApp app(config, data_dir + "/logs/lwf.log", data_dir + "/stats.json");
         return app.Run();
     }
     PrintBanner(config);
@@ -1591,6 +1625,18 @@ int main(int argc, char** argv) {
             }
             if (first == "status") {
                 return lwf::cli::StatusMain();
+            }
+            if (first == "stt") {
+                // Issue #54: the provider test button's CLI surface (the
+                // pure layers are cli/SttTest.cpp; SttTestMain is the glue).
+                const std::string action = argc >= 3 ? argv[2] : "";
+                if (action == "test") {
+                    return lwf::cli::SttTestMain();
+                }
+                std::cerr << "usage: local-wisper-flow stt test\n"
+                             "  test: check the configured cloud provider (consent, key, "
+                             "connectivity)\n";
+                return 2;
             }
             if (first == "report") {
                 // W08-3: delegate to ParseReportArgs - the local loop used
@@ -1711,6 +1757,8 @@ int main(int argc, char** argv) {
                     << "  setup        guided first run (session, key, model, mic, autostart)\n"
                     << "  doctor       check the setup and print exact fix commands\n"
                     << "  status       one-screen summary: daemon, backend, today's counters\n"
+                    << "  stt test     check the configured cloud provider (consent + key +\n"
+                    << "               connectivity; 0.1 s of silence, no real audio)\n"
                     << "  report [--out FILE]\n"
                     << "               redacted local report for a maintainer\n"
                     << "  model install [--yes] NAME | list | remove NAME\n"

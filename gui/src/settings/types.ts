@@ -130,12 +130,30 @@ export interface HostBridge {
   getProfiles(): Promise<AppProfile[]>;
   /** "not now" — user dismissed onboarding */
   completeOnboarding(): Promise<void>;
+  /** Issue #54: run the configured cloud provider's connectivity/key test
+   * (0.1 s of silence; redacted category + latency). Optional (additive,
+   * like offEvent): hosts without the command surface an honest refusal —
+   * the page must never fabricate a result. */
+  sttTest?(): Promise<SttTestOutcome>;
+}
+
+/** The provider test's answer, as the host bridge reports it (issue #54).
+ * `attempted=false` is a refusal or degrade (consent/key missing, or no
+ * host stack) — `detail` carries the redacted reason; `category` is the
+ * provider's redacted failure vocabulary when a round-trip ran. */
+export interface SttTestOutcome {
+  attempted: boolean;
+  ok: boolean;
+  provider: string;
+  category: string;
+  latencyMs: number;
+  detail: string;
 }
 
 /** WebView2 JSON protocol (for the future C++ host; stable shape):
  *  guest -> host:  { id, cmd: "getSettings" | "saveSettings" | "getHistory"
  *                    | "getDictionary" | "getSnippets" | "getProfiles"
- *                    | "completeOnboarding", patch?, limit? }
+ *                    | "completeOnboarding" | "sttTest", patch?, limit? }
  *  host -> guest:  { id, ok: true, result } | { id, ok: false, error }
  *  host push:     { event: HostEvent }
  * The WebView2Host in host-webview.ts implements HostBridge over this

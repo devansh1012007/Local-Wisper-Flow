@@ -1,9 +1,12 @@
 #pragma once
 
+#include "core/SttEngineStatus.h"
+
 #include <atomic>
 #include <cstdint>
 #include <map>
 #include <mutex>
+#include <optional>
 #include <string>
 
 struct DictationRecord {
@@ -56,6 +59,13 @@ public:
     // completed dictation. `reason` is the ErrorCode name ("InjectFailed", ...).
     void RecordDelivery(std::int64_t timestamp_local);
     void RecordFailure(std::int64_t timestamp_local, const std::string& reason);
+    // Issue #54: the engine that handled the last dictation (cloud vs
+    // local, with the redacted fallback category / consent-gate reason), so
+    // `status`, the TUI and the web GUI's honest view can name it without
+    // reading lwf.log. Persisted under the reserved "last_engine" key;
+    // metadata only - no transcript ever touches this store.
+    void RecordEngine(std::int64_t timestamp_local, const SttEngineStatus& status);
+    std::optional<SttEngineStatus> LastEngine() const;
     void Clear();
     void SetUsageStatsEnabled(bool enabled);
     bool UsageStatsEnabled() const;
@@ -71,5 +81,10 @@ private:
     std::string path_;
     bool enabled_ = true;
     std::map<std::string, DayStats> days_;
+    // Issue #54: the reserved top-level "last_engine" record (nullopt
+    // until the first decision; absent keys in pre-#54 files load as
+    // nullopt). Survives day eviction - it is the LAST engine, not a day
+    // counter. The write timestamp travels in the JSON only.
+    std::optional<SttEngineStatus> last_engine_;
     std::atomic<std::uint64_t> generation_{0};
 };

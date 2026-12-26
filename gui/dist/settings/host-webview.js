@@ -76,6 +76,15 @@ function isAppProfile(value) {
 function isList(value, guard) {
     return Array.isArray(value) && value.every((item) => guard(item));
 }
+function isSttTestOutcome(value) {
+    return (isRecord(value) &&
+        typeof value['attempted'] === 'boolean' &&
+        typeof value['ok'] === 'boolean' &&
+        typeof value['provider'] === 'string' &&
+        typeof value['category'] === 'string' &&
+        typeof value['latencyMs'] === 'number' &&
+        typeof value['detail'] === 'string');
+}
 function isHostEvent(value) {
     if (!isRecord(value))
         return false;
@@ -206,5 +215,16 @@ export function createWebView2Host() {
         getSnippets: () => request('getSnippets', list(isSnippetEntry)),
         getProfiles: () => request('getProfiles', list(isAppProfile)),
         completeOnboarding: () => request('completeOnboarding', () => undefined),
+        // Issue #54: the provider test command. The host answers with the
+        // guarded SttTestOutcome; a host that never implements the command
+        // rejects (the request timeout), which the page surfaces as an honest
+        // failure instead of a fabricated pass.
+        // A type guard is not assignable to request's accept (a plain-returning
+        // transform), so narrow-and-return in one wrapper - the list() pattern.
+        sttTest: () => request('sttTest', (result) => {
+            if (!isSttTestOutcome(result))
+                throw new Error('host: malformed sttTest result');
+            return result;
+        }),
     };
 }
