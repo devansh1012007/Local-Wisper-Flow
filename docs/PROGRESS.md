@@ -278,3 +278,9 @@ docs/agent-ops/20261129-ubuntu-prod/baseline.txt.
 | ID | Description | Status | Commit(s) | Evidence | On-box? | Notes |
 |---|---|---|---|---|---|---|
 | IB-20 | issue #20: SttRouter reads provider + consent live per utterance (provider_source/consent_source callbacks like api_key_source; ConsentGate stays the single authority); revocation applies at the next utterance; re-grant honestly restart-bound; UI restart banner corrected | DONE | 7cdfbe4 0d8c56d 33c5c48 d3b3e10 | G1 0 new warnings; G2 616 cases / 13,613 assertions (+11/+46); G3 n/a; G4 OK; light-gates.sh ALL GREEN; le-tsan.sh 0 races; review APPROVE-AFTER-P1 -> P1 fixed -> re-review clean | no | Windows wiring main.cpp-only (CI leg); vendor-swap-stays-local documented; evidence docs/agent-ops/20261226-issue20/ |
+
+## Issue burn-down (IB series, 2026-12-26) — wave 2
+
+| ID | Description | Status | Commit(s) | Evidence | On-box? | Notes |
+|---|---|---|---|---|---|---|
+| IB-27 | issue #27: a press/toggle/command-mode hotkey landing while the engine is finishing a dictation gets exactly one honest busy cue at post time and is drained as a no-op (marked events); release stays the silent pair half; PasteLast deliberately passes (delayed paste re-injects fresh text) | DONE | 6613f9b 2608722 0194055 c7163bd | G1 0 new warnings; G2 623 cases / 13,670 assertions (+7/+57); G3 n/a; G4 OK; light-gates.sh ALL GREEN; le-tsan.sh 0 races; review APPROVE (P2-only) | no | buffered-press carry-over deliberately not implemented (documented limitation); boundary micro-race noted as follow-up |
