@@ -84,6 +84,11 @@ public:
     void SetToneFeedback(IToneFeedback* tones);
     std::string LastText() const;
     std::size_t StreamedSegments() const;
+    // Issue #53: read-only view of the last-recording holder - true exactly
+    // when a failed dictation's clip is held in memory awaiting a Retry.
+    // For callers (and tests) that pin the holder lifecycle without
+    // transcribing first; the audio itself never leaves the engine.
+    bool RetryAvailable() const;
 
 private:
     void HandleEvent(const EngineEvent& event);
@@ -95,6 +100,18 @@ private:
     void StopAndTranscribe(std::int64_t now_ms, bool timeout_fired);
     void HandleCommandMode(const EngineEvent& event);
     void HandlePasteLast();
+    // Issue #53: hold a failed dictation's STT-bound audio in the bounded
+    // single-slot last-recording holder and surface the availability.
+    void HoldRetryClip(const std::vector<float>& pcm, const EngineSettings& settings);
+    // Issue #53: re-transcribe the held clip through the CURRENT provider
+    // and deliver the result through the normal pipeline.
+    void HandleRetry();
+    // Issue #53: the shared report-and-inject tail of StopAndTranscribe and
+    // HandleRetry (P0-5 history report, injection, last_text_, delivery
+    // signals). Returns true when the text was injected; every false exit
+    // has already emitted its honest error.
+    bool ReportAndInject(const std::string& raw, const std::string& final_text,
+                          const EngineSettings& settings, std::int64_t duration_ms);
     void EmitError(ErrorCode code, const std::string& detail);
     void PlayTone(const ToneGenerator::ToneSpec& spec);
     void DiscardCapture(const char* reason);
@@ -222,4 +239,15 @@ private:
 
     mutable std::mutex text_mutex_;
     std::string last_text_;
+
+    // Issue #53: the in-memory "last recording" holder. Filled only on the
+    // SttFailed exit of StopAndTranscribe (audio existed, nothing injected),
+    // replaced by the next failed session (single slot), released when a
+    // retry transcription completes, and cleared on engine shutdown
+    // (TeardownCapture, shared by Stop() and the worker's Quit path) -
+    // memory-only, never on disk, never logged. Guarded by its own mutex:
+    // filled/drained on the worker (or test) thread, cleared by Stop() on
+    // the caller's thread.
+    mutable std::mutex retry_mutex_;
+    std::vector<float> retry_pcm_;
 };

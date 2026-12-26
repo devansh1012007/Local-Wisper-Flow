@@ -277,6 +277,10 @@ public:
     std::vector<ErrorCode> errors;
     std::vector<std::string> error_details;
     std::vector<HistoryEntry> results;
+    // Issue #53: the structured retry-availability toggle, in order - read
+    // after the engine worker is joined or after a synchronous ProcessOne
+    // return (same discipline as statuses above).
+    std::vector<bool> retry_available;
 
     void OnStatus(const std::string& message) override { statuses.push_back(message); }
 
@@ -286,6 +290,8 @@ public:
     }
 
     void OnDictationResult(const HistoryEntry& entry) override { results.push_back(entry); }
+
+    void OnRetryAvailable(bool available) override { retry_available.push_back(available); }
 };
 
 class ScriptedLlm final : public ILlmProvider {

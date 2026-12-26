@@ -9,6 +9,12 @@ enum class EngineEventType {
     Cancel,
     CommandMode,
     PasteLast,
+    // Issue #53: re-run transcription of the last failed dictation's audio
+    // through the CURRENT provider (the engine re-asks its stt_ reference,
+    // which in a full build is the live SttRouter - a provider switch made
+    // after the failure applies at retry time) and inject the result through
+    // the normal pipeline. Surfaced by the `--trigger retry` socket command.
+    Retry,
     Quit,
 };
 

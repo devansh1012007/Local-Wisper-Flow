@@ -115,6 +115,15 @@ void DictationEngine::Stop() {
 // capture stops before the sink detaches, so once this returns no audio
 // callback can observe the engine.
 void DictationEngine::TeardownCapture() {
+    // Issue #53: a dying engine must not keep failed dictation audio in
+    // memory - the last-recording holder is cleared on every shutdown path
+    // (Stop() and the worker's Quit teardown share this seam). Silent by
+    // design: the sink may already be tearing down alongside, and the
+    // read accessor (RetryAvailable) still reports the cleared state.
+    {
+        std::lock_guard<std::mutex> lock(retry_mutex_);
+        retry_pcm_.clear();
+    }
     try {
         capture_.Stop();
     } catch (const std::exception& e) {
@@ -198,7 +207,12 @@ void DictationEngine::PostEvent(EngineEventType type) {
     // capture, no session flags) and reads last_text_, which by the time it
     // drains holds the just-completed transcript - a delayed paste simply
     // re-injects the freshest text, which is exactly what the user asked
-    // for, so dropping it would LOSE an action, not protect one.
+    // for, so dropping it would LOSE an action, not protect one. Retry is
+    // deliberately NOT marked either (#53): same reasoning - it touches no
+    // session state, and the clip it re-transcribes is consistent whenever
+    // the event drains. Cancel and Quit must never be dropped (Quit is the
+    // shutdown path; a Cancel racing a busy window still cancels the
+    // in-flight session from the posting thread via RequestCancel).
     if (IsBusyFinishing(fsm_.CurrentState())) {
         switch (type) {
             case EngineEventType::PttPress:
@@ -615,7 +629,8 @@ void DictationEngine::HandleEvent(const EngineEvent& event) {
     // Issue #19: the single dictation_enabled gate. While dictation is
     // paused the engine drops the session-starting events here - PttPress
     // and Toggle would open the mic, CommandMode arms a selection capture,
-    // PasteLast injects the last transcript - so the Windows main loop and
+    // PasteLast injects the last transcript, and Retry (#53) injects the
+    // held failed clip's transcript - so the Windows main loop and
     // the Linux daemon post every hotkey event ungated. PttRelease and
     // Cancel always pass: a release racing the pause still ends its session
     // cleanly (the pause itself posted a Cancel), and Quit is the shutdown
@@ -626,6 +641,7 @@ void DictationEngine::HandleEvent(const EngineEvent& event) {
             case EngineEventType::Toggle:
             case EngineEventType::CommandMode:
             case EngineEventType::PasteLast:
+            case EngineEventType::Retry:
                 return;
             case EngineEventType::PttRelease:
             case EngineEventType::Cancel:
@@ -648,6 +664,9 @@ void DictationEngine::HandleEvent(const EngineEvent& event) {
             break;
         case EngineEventType::PasteLast:
             HandlePasteLast();
+            break;
+        case EngineEventType::Retry:
+            HandleRetry();
             break;
         case EngineEventType::Cancel:
             HandleCancel();
@@ -982,6 +1001,14 @@ void DictationEngine::StopAndTranscribe(std::int64_t now_ms, bool timeout_fired)
             raw = stt_.Transcribe(pcm);
         } catch (const std::exception& e) {
             EmitError(ErrorCode::SttFailed, e.what());
+            // Issue #53: the session's audio existed and nothing was
+            // injected, so it is exactly the "failed dictation" the issue
+            // describes - hold the STT-bound slice in the bounded
+            // last-recording holder so a Retry can recover it without
+            // speaking again. Every deliberate exit (cancel, too-short tap,
+            // discard) keeps its honest discard; only this unrecovered
+            // failure holds a clip.
+            HoldRetryClip(pcm, settings);
             ClearCommandMode();
             FailToIdle(fsm_);
             return;
@@ -1070,6 +1097,124 @@ void DictationEngine::StopAndTranscribe(std::int64_t now_ms, bool timeout_fired)
         return;
     }
 
+    // P0-5 (audit H4) + P2-4 (FR-14): the shared report-and-inject tail
+    // (issue #53 factored it out of this method so HandleRetry delivers a
+    // recovered dictation through the exact same pipeline). See
+    // ReportAndInject; duration_ms measures the session that produced the
+    // audio (capture_start_ms_ > 0 in the normal path).
+    if (ReportAndInject(raw, final_text, settings,
+                        capture_start_ms_ > 0 ? clock_.NowMs() - capture_start_ms_ : 0)) {
+        CompleteToIdle(fsm_);
+    }
+}
+
+// Issue #53: hold a failed dictation's audio in the bounded last-recording
+// holder and surface the availability. The clip kept is the exact STT-bound
+// slice (post tone-window trim, post loudness boost) so a retry re-runs the
+// same content through the then-current provider deterministically. The
+// bound: max_recording_ms at the capture rate (a session is already capped
+// to it by Tick, so the clamp is defense in depth for clock anomalies - an
+// oversized clip keeps its most recent cap-worth, the tail with the final
+// words). Memory-only: nothing here touches a disk, a log, or the sink's
+// audio seam - the sink learns only THAT a clip is held.
+void DictationEngine::HoldRetryClip(const std::vector<float>& pcm,
+                                    const EngineSettings& settings) {
+    int rate = capture_.SampleRate();
+    if (rate <= 0) {
+        rate = 16000;
+    }
+    std::vector<float> held = pcm;
+    const std::int64_t cap =
+        static_cast<std::int64_t>(settings.max_recording_ms) * rate / 1000;
+    if (cap > 0 && static_cast<std::int64_t>(held.size()) > cap) {
+        held.erase(held.begin(), held.end() - static_cast<std::ptrdiff_t>(cap));
+    }
+    {
+        std::lock_guard<std::mutex> lock(retry_mutex_);
+        retry_pcm_ = std::move(held);
+    }
+    sink_.OnStatus("retry available: last failed dictation held in memory");
+    sink_.OnRetryAvailable(true);
+}
+
+void DictationEngine::HandleRetry() {
+    // Issue #53: re-run transcription of the held clip through the CURRENT
+    // stt_ provider - in a full build that reference is the live SttRouter,
+    // which reads provider/consent/key sources at call time, so a provider
+    // switch (or consent/key change) made after the failure genuinely applies
+    // at retry time. The recovery then follows the normal pipeline
+    // (hallucination filter, dictionary/cleanup, history report, inject).
+    std::vector<float> pcm;
+    {
+        std::lock_guard<std::mutex> lock(retry_mutex_);
+        pcm = retry_pcm_;
+    }
+    if (pcm.empty()) {
+        sink_.OnStatus("nothing to retry");
+        return;
+    }
+    const EngineSettings settings = SettingsSnapshot();
+    int rate = capture_.SampleRate();
+    if (rate <= 0) {
+        rate = 16000;
+    }
+    // A retry is a fresh transcription attempt, not a continuation of the
+    // failed utterance: reset any per-utterance provider state (the router's
+    // cloud latch - a same-provider retry after a transient cloud failure
+    // must be able to try the cloud again, not stay latched to local).
+    // Same discovery seam StreamingDictator uses in its ctor.
+    if (IUtteranceListener* utterance = dynamic_cast<IUtteranceListener*>(&stt_)) {
+        utterance->OnUtteranceBegin();
+    }
+    std::string raw;
+    try {
+        raw = stt_.Transcribe(pcm);
+    } catch (const std::exception& e) {
+        // Honest failure again, and the clip stays held: a retry after
+        // another provider/settings change remains possible (single slot,
+        // bounded, replaced by the next failed session or cleared at
+        // engine shutdown).
+        EmitError(ErrorCode::SttFailed, e.what());
+        return;
+    }
+    if (cancel_requested_.load()) {
+        // The abort discards this attempt's result like every other
+        // mid-flight cancel; the clip stays held - the user may retry again.
+        sink_.OnStatus("cancelled during retry, result discarded");
+        return;
+    }
+    // The transcription produced something, so the clip has served its
+    // purpose whatever the downstream outcome: a re-retry of the same audio
+    // would repeat the same transcript, and a hallucination-only or empty
+    // result is a completed (honestly reported) attempt, not an unrecovered
+    // failure. Release the slot before delivering so the sink toggle cannot
+    // lag a failed injection.
+    {
+        std::lock_guard<std::mutex> lock(retry_mutex_);
+        retry_pcm_.clear();
+    }
+    sink_.OnRetryAvailable(false);
+
+    // W03-1 (same filter as the normal path): a marker-only transcript is
+    // dropped to empty here so the empty-transcript exit below takes over.
+    raw = WhisperText::FilterHallucinations(raw);
+
+    const std::string final_text = pipeline_.Process(raw, settings.dictionary_fuzzy);
+    if (final_text.empty()) {
+        sink_.OnStatus("nothing to inject");
+        return;
+    }
+    // The held clip is the whole story of this recovered dictation; its
+    // sample span at the capture rate is the honest duration (the failed
+    // session's wall-clock span is gone by retry time).
+    const std::int64_t duration_ms =
+        static_cast<std::int64_t>(pcm.size()) * 1000 / rate;
+    ReportAndInject(raw, final_text, settings, duration_ms);
+}
+
+bool DictationEngine::ReportAndInject(const std::string& raw, const std::string& final_text,
+                                      const EngineSettings& settings,
+                                      std::int64_t duration_ms) {
     // P0-5 (audit H4): report the completed dictation before injection so
     // the transcript survives an injection failure (FR-10 no-silent-loss:
     // delivered text, saved text, or a stated reason - never nothing).
@@ -1078,9 +1223,8 @@ void DictationEngine::StopAndTranscribe(std::int64_t now_ms, bool timeout_fired)
         entry.timestamp = clock_.NowMs();
         entry.raw = raw;
         entry.text = final_text;
-        entry.duration_ms =
-            capture_start_ms_ > 0 ? clock_.NowMs() - capture_start_ms_ : 0;
-        // W03-4: debug transcript logging, finally wired. Same text that is
+        entry.duration_ms = duration_ms > 0 ? duration_ms : 0;
+        // W03-4: debug transcript logging, wired. Same text that is
         // reported to the sink; Log::Transcript itself is double-gated (the
         // Log singleton's own opt-in + Debug level), so the engine flag
         // alone can never leak a transcript into lwf.log.
@@ -1095,11 +1239,11 @@ void DictationEngine::StopAndTranscribe(std::int64_t now_ms, bool timeout_fired)
     } catch (const InjectionException& e) {
         EmitError(e.Code(), e.what());
         FailToIdle(fsm_);
-        return;
+        return false;
     } catch (const std::exception& e) {
         EmitError(ErrorCode::InjectFailed, e.what());
         FailToIdle(fsm_);
-        return;
+        return false;
     }
 
     {
@@ -1110,7 +1254,12 @@ void DictationEngine::StopAndTranscribe(std::int64_t now_ms, bool timeout_fired)
     // status string to parse - the daemon's counters ride on it.
     sink_.OnDictationInjected();
     sink_.OnStatus("injected: text ready");
-    CompleteToIdle(fsm_);
+    return true;
+}
+
+bool DictationEngine::RetryAvailable() const {
+    std::lock_guard<std::mutex> lock(retry_mutex_);
+    return !retry_pcm_.empty();
 }
 
 void DictationEngine::DiscardCapture(const char* reason) {
