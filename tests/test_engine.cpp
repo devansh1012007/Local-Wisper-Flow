@@ -6,6 +6,7 @@
 #include "core/DictationEngine.h"
 #include "core/IToneFeedback.h"
 #include "core/ToneGenerator.h"
+#include "core/VadGate.h"
 
 #include <doctest/doctest.h>
 #include <fstream>
@@ -432,6 +433,39 @@ TEST_CASE("cancel fires the fsm cancel trigger from capturing and transcribing")
         CHECK(h.fsm.GetCurrentState() == State::IDLE);
         CHECK(HasStatus(h.sink.statuses, "cancelled"));
     }
+}
+
+TEST_CASE("begin capture resets the vad once per session") {
+    // issue #21: a recurrent VAD (Silero) must not carry state across
+    // utterances - BeginCapture() resets the provider at every session
+    // start, so two consecutive sessions reset exactly twice (once each,
+    // never zero, never more).
+    Harness h;
+    auto engine = MakeEngine(h);
+
+    PressAndSpeak(h, *engine);
+    REQUIRE(h.injector.injected.size() == 1);
+    CHECK(h.vad.reset_count() == 1);
+
+    PressAndSpeak(h, *engine);
+    REQUIRE(h.injector.injected.size() == 2);
+    CHECK(h.vad.reset_count() == 2);
+}
+
+TEST_CASE("vad gate reset forwards to the provider") {
+    // issue #21 companion: VadGate wraps the provider, so its Reset() must
+    // pass through to IVadProvider::Reset (the gate's own windowing state
+    // clears in the same call), and stay a no-op without a provider - the
+    // light build runs un-gated with vad_ == nullptr.
+    ScriptedVad vad{false};
+    VadGate gate(&vad);
+    CHECK(vad.reset_count() == 0);
+    gate.Reset();
+    CHECK(vad.reset_count() == 1);
+
+    VadGate ungated(nullptr);
+    ungated.Reset();
+    CHECK(vad.reset_count() == 1);
 }
 
 TEST_CASE("paste last re-injects the last cleaned text") {
