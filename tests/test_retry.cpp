@@ -288,6 +288,33 @@ TEST_CASE("a paused engine drops the retry event (#53)") {
     CHECK(engine->RetryAvailable());  // the clip survives the pause
 }
 
+TEST_CASE("a stale pause cancel does not poison a later retry (#53 P1)") {
+    // Pre-fixer: the pause posts its Cancel (RequestCancel flips the flag at
+    // post time) and the drained event is a no-op at IDLE, so the flag
+    // survives the pause; the next retry then discarded its recovered
+    // transcript with "cancelled during retry". HandleRetry now clears the
+    // flag at entry - the same reset rationale as BeginCapture.
+    Harness h;
+    h.stt.fail_transcribe = true;
+    auto engine = MakeEngine(h);
+    PressAndSpeak(h, *engine);
+    REQUIRE(engine->RetryAvailable());
+
+    engine->SetDictationEnabled(false);  // posts the pause-cancel, flag set
+    engine->ProcessOne(0);                // drained - a no-op at IDLE, flag stays
+    engine->SetDictationEnabled(true);    // unpause (posts nothing)
+
+    h.stt.fail_transcribe = false;
+    engine->PostEvent(EngineEventType::Retry);
+    engine->ProcessOne(0);
+
+    // The recovered transcript is injected, not discarded.
+    REQUIRE(h.injector.injected.size() == 1);
+    CHECK(h.injector.injected[0] == "hello world");
+    CHECK_FALSE(HasStatus(h.sink.statuses, "cancelled during retry"));
+    CHECK_FALSE(engine->RetryAvailable());
+}
+
 TEST_CASE("retry re-routes through the current provider after a switch (#53)") {
     // The engine's stt_ reference is the live SttRouter; retry re-asks it, so
     // a provider switch made after the failure routes the held clip through

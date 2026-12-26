@@ -1144,6 +1144,14 @@ void DictationEngine::HandleRetry() {
     // switch (or consent/key change) made after the failure genuinely applies
     // at retry time. The recovery then follows the normal pipeline
     // (hallucination filter, dictionary/cleanup, history report, inject).
+    // #53 P1: a retry is its own bounded operation, so it starts with a
+    // clean cancel slate - the same rationale as the BeginCapture reset.
+    // The flag is otherwise only cleared there: a Cancel landing at IDLE
+    // (HandleCancel returns early) or the pause path's RequestCancel from
+    // SetDictationEnabled(false) leaves it set, so every later retry would
+    // discard its recovered transcript with a misleading "cancelled during
+    // retry" status until a fresh recording resets it.
+    cancel_requested_.store(false);
     std::vector<float> pcm;
     {
         std::lock_guard<std::mutex> lock(retry_mutex_);
