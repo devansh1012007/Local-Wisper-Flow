@@ -233,8 +233,6 @@ function render(root: HTMLElement): void {
 
   sec.append(providerRow, muted, consentRow, dictionaryRow);
 
-========== Remote engine (reserved) ======================== */
-=======
   /* ================== Connection (issue #54) ============================ */
   /* The "last engine" row is the honest static view: the HostBridge carries
    * settings, not the daemon's routing state, so this page says exactly
@@ -325,8 +323,7 @@ function render(root: HTMLElement): void {
 
   connection.append(engineRow, testRow);
 
-    /* ================== Remote engine (reserved) ======================== */
-
+  /* ================== Remote engine (reserved) ======================== */
   /* W5-R4-F2: use_remote/remote_endpoint keep their schema entries
    * (settings defaults/types carry them for the future wiring) but get NO
    * controls — the gRPC client was removed (issue #42), so
