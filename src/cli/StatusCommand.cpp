@@ -15,6 +15,13 @@ std::vector<std::string> FormatStatus(const StatusSnapshot& s) {
                     std::string(s.build_has_engine ? "full build"
                                                    : "core build (no STT - E-01)"));
     lines.push_back("model:    " + s.model_name + " - " + s.model_state);
+    // Issue #54: the engine that handled the last completed dictation and,
+    // when local, why (fell back / gate). The row always prints - "no
+    // dictation yet" is the honest state, not a missing feature - and it
+    // comes from the persisted redacted record, not the log.
+    lines.push_back("last stt:  " +
+                    (s.last_engine.empty() ? std::string("(no dictation yet)")
+                                            : s.last_engine));
     {
         std::string backend = "none";
         if (s.caps.x11_hotkey) {

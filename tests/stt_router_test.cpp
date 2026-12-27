@@ -477,3 +477,192 @@ TEST_CASE("store-backed sources follow settings writes without a restart") {
     CHECK(local->transcribe_calls == 2);
     std::remove(path.c_str());
 }
+
+// ---------------------------------------------------------------------------
+// Issue #54: the "last engine used" status record. Every surface (the
+// engine sink line, the UiBus snapshot, the CLI status row, the TUI overlay)
+// reads this record instead of lwf.log. Pins: cloud -> "cloud (provider)";
+// failure -> local + the redacted category; latch-skipped segments report
+// the same fallback; cancelled -> no record; gate-blocked -> the
+// consent-gate reason. No keys, no transcripts in any line.
+// ---------------------------------------------------------------------------
+
+TEST_CASE("a successful cloud utterance records the cloud engine (#54)") {
+    RouterHarness h("gnani", true, "key-1");
+    CHECK(h.router.Transcribe(std::vector<float>(1600, 0.1f)) == "cloud");
+    const SttEngineStatus status = h.router.LastEngine();
+    CHECK(status.valid);
+    CHECK(status.engine == "gnani");
+    CHECK(status.provider == "gnani");
+    CHECK_FALSE(status.fell_back);
+    CHECK(FormatEngineStatus(status) == "engine: cloud (gnani)");
+    CHECK(EngineStatusSummary(status) == "cloud (gnani)");
+}
+
+TEST_CASE("a cloud failure records the local fallback with the redacted category (#54)") {
+    RouterHarness h("gnani", true, "key-1");
+    h.cloud->script = [] {
+        SttTranscription failure;
+        failure.success = false;
+        failure.error = SttErrorCategory::Auth;
+        return failure;
+    };
+    CHECK(h.router.Transcribe(std::vector<float>(1600, 0.1f)) == "local");
+    const SttEngineStatus status = h.router.LastEngine();
+    CHECK(status.valid);
+    CHECK(status.engine == "local");
+    CHECK(status.provider == "gnani");
+    CHECK(status.fell_back);
+    CHECK(status.fallback_error == SttErrorCategory::Auth);
+    CHECK(FormatEngineStatus(status) ==
+          "engine: local (fell back: provider=gnani error=auth)");
+}
+
+TEST_CASE("a latch-skipped segment reports the same fallback reason (#54)") {
+    RouterHarness h("gnani", true, "key-1");
+    h.cloud->script = [] {
+        SttTranscription failure;
+        failure.success = false;
+        failure.error = SttErrorCategory::Timeout;
+        return failure;
+    };
+    CHECK(h.router.Transcribe(std::vector<float>(1600, 0.1f)) == "local");
+    // The same utterance's next segment never retries cloud; its record must
+    // still name the failure that tripped the latch, not a bare "local".
+    h.cloud->script = nullptr;
+    CHECK(h.router.TranscribeWithPrompt(std::vector<float>(1600, 0.1f), "ctx") == "local:ctx");
+    const SttEngineStatus status = h.router.LastEngine();
+    CHECK(status.fell_back);
+    CHECK(status.fallback_error == SttErrorCategory::Timeout);
+    CHECK(FormatEngineStatus(status) ==
+          "engine: local (fell back: provider=gnani error=timeout)");
+}
+
+TEST_CASE("a cancelled cloud utterance records no engine status (#54)") {
+    RouterHarness h("gnani", true, "key-1");
+    // A completed cloud decision first...
+    CHECK(h.router.Transcribe(std::vector<float>(1600, 0.1f)) == "cloud");
+    REQUIRE(h.router.LastEngine().engine == "gnani");
+    // ...then a cancelled one: the record must keep answering "what handled
+    // the last completed dictation", so a cancel never overwrites it.
+    h.cloud->script = [] {
+        SttTranscription cancelled;
+        cancelled.cancelled = true;
+        cancelled.error = SttErrorCategory::Cancelled;
+        return cancelled;
+    };
+    h.router.OnUtteranceBegin();
+    CHECK(h.router.Transcribe(std::vector<float>(1600, 0.1f)).empty());
+    CHECK(h.router.LastEngine().engine == "gnani");
+    CHECK_FALSE(h.router.LastEngine().fell_back);
+}
+
+TEST_CASE("a pre-request cancel leaves no record on a fresh router (#54)") {
+    RouterHarness h("gnani", true, "key-1");
+    CHECK_FALSE(h.router.LastEngine().valid);
+    CHECK(FormatEngineStatus(h.router.LastEngine()).empty());
+    h.router.RequestCancel();
+    CHECK(h.router.Transcribe(std::vector<float>(1600, 0.1f)).empty());
+    CHECK_FALSE(h.router.LastEngine().valid);
+}
+
+TEST_CASE("a gate-blocked provider records the consent reason (#54)") {
+    RouterHarness h("gnani", false, "key-1");
+    CHECK(h.router.Transcribe(std::vector<float>(1600, 0.1f)) == "local");
+    const SttEngineStatus status = h.router.LastEngine();
+    CHECK(status.engine == "local");
+    CHECK(status.provider == "gnani");
+    CHECK_FALSE(status.fell_back);
+    CHECK(status.gate_reason == "stt_consent_accepted is false");
+    CHECK(FormatEngineStatus(status) == "engine: local (gate: stt_consent_accepted is false)");
+    // The key-missing refusal names the environment variable (the documented
+    // env NAME, never the key value).
+    h.live.consent = true;
+    h.live.key = "";
+    h.router.OnUtteranceBegin();
+    CHECK(h.router.Transcribe(std::vector<float>(1600, 0.1f)) == "local");
+    CHECK(h.router.LastEngine().gate_reason == "GNANI_API_KEY is not set");
+}
+
+TEST_CASE("a plain local choice records local with no gate reason (#54)") {
+    RouterHarness h("local", true, "key-1");
+    CHECK(h.router.Transcribe(std::vector<float>(1600, 0.1f)) == "local");
+    const SttEngineStatus status = h.router.LastEngine();
+    CHECK(status.valid);
+    CHECK(status.engine == "local");
+    CHECK(status.provider == "local");
+    CHECK_FALSE(status.fell_back);
+    CHECK(status.gate_reason.empty());
+    CHECK(FormatEngineStatus(status) == "engine: local");
+}
+
+TEST_CASE("a router without a cloud stack names the build degrade (#54)") {
+    // The Linux daemon shape: the live sources may select a cloud provider,
+    // but no cloud instance was constructed.
+    LiveRouting live;
+    live.provider = "gnani";
+    live.consent = true;
+    live.key = "key-1";
+    SttRoutingConfig config = Routing(live, "gnani");
+    SttRouter router(std::unique_ptr<IInferenceProvider>(new LocalFake()), nullptr,
+                     std::move(config));
+    CHECK(router.Transcribe(std::vector<float>(1600, 0.1f)) == "local");
+    const SttEngineStatus status = router.LastEngine();
+    CHECK(status.engine == "local");
+    CHECK(status.gate_reason == "the cloud STT stack is not available in this build");
+    CHECK(FormatEngineStatus(status) ==
+          "engine: local (gate: the cloud STT stack is not available in this build)");
+}
+
+TEST_CASE("a vendor switch records the restart rule (#54)") {
+    RouterHarness h("gnani", true, "key-1");
+    CHECK(h.router.Transcribe(std::vector<float>(1600, 0.1f)) == "cloud");
+    h.live.provider = "elevenlabs";
+    h.router.OnUtteranceBegin();
+    CHECK(h.router.Transcribe(std::vector<float>(1600, 0.1f)) == "local");
+    const SttEngineStatus status = h.router.LastEngine();
+    CHECK(status.engine == "local");
+    CHECK(status.gate_reason ==
+          "the running cloud instance was built for 'gnani' (restart to switch)");
+}
+
+TEST_CASE("the status sink receives every routing decision (#54)") {
+    RouterHarness h("gnani", true, "key-1");
+    std::vector<SttEngineStatus> pushed;
+    h.router.SetStatusSink([&pushed](const SttEngineStatus& status) { pushed.push_back(status); });
+    CHECK(h.router.Transcribe(std::vector<float>(1600, 0.1f)) == "cloud");
+    h.cloud->script = [] {
+        SttTranscription failure;
+        failure.success = false;
+        failure.error = SttErrorCategory::Timeout;
+        return failure;
+    };
+    h.router.OnUtteranceBegin();
+    CHECK(h.router.Transcribe(std::vector<float>(1600, 0.1f)) == "local");
+    REQUIRE(pushed.size() == 2);
+    CHECK(pushed[0].engine == "gnani");
+    CHECK(pushed[1].engine == "local");
+    CHECK(pushed[1].fell_back);
+    CHECK(pushed[1].fallback_error == SttErrorCategory::Timeout);
+}
+
+TEST_CASE("the engine status lines never carry key material (#54)") {
+    // The routing inputs hold a key-looking value; every rendering of the
+    // record must stay on the redacted vocabulary (engine name, category,
+    // gate reason built from config-key phrases).
+    RouterHarness h("gnani", true, "super-secret-key-value");
+    h.cloud->script = [] {
+        SttTranscription failure;
+        failure.success = false;
+        failure.error = SttErrorCategory::Network;
+        return failure;
+    };
+    CHECK(h.router.Transcribe(std::vector<float>(1600, 0.1f)) == "local");
+    const SttEngineStatus status = h.router.LastEngine();
+    const std::string line = FormatEngineStatus(status);
+    const std::string summary = EngineStatusSummary(status);
+    CHECK(line == "engine: local (fell back: provider=gnani error=network)");
+    CHECK(summary == "local (fell back: provider=gnani error=network)");
+    CHECK(line.find("super-secret-key-value") == std::string::npos);
+    CHECK(summary.find("super-secret-key-value") == std::string::npos);
+}

@@ -44,6 +44,13 @@ struct StatusSnapshot {
     bool config_quarantined = false;
     bool config_bad_lingers = false;
     std::string data_dir;
+    // Issue #54: the engine that handled the last completed dictation
+    // (EngineStatusSummary's shape: "cloud (gnani)" / "local (fell back:
+    // provider=gnani error=timeout)" / "local (gate: ...)"). Gathered from
+    // the persisted stats.json record the daemon writes - redacted metadata
+    // only, so the CLI process needs no live daemon. Empty when no dictation
+    // completed yet (the row says so instead of guessing "local").
+    std::string last_engine;
 };
 
 // The one-screen status (pure). Pinned by tests: every line's shape.
