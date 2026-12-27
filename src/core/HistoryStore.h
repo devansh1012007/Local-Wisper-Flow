@@ -7,7 +7,7 @@
 #include <vector>
 
 struct HistoryEntry {
-    std::int64_t timestamp = 0;
+    std::int64_t timestamp = 0;  // Unix epoch seconds, never a monotonic clock value.
     std::string raw;
     std::string text;
     std::string app_profile;
