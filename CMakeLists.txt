@@ -776,6 +776,15 @@ if(LWF_BUILD_FULL)
         # debug builds (-mconsole, i.e. the previous behaviour).
         if(NOT LWF_CONSOLE)
             set_target_properties(local-wisper-flow PROPERTIES WIN32_EXECUTABLE TRUE)
+            # KINK-10 revival (MSVC): /SUBSYSTEM:WINDOWS defaults the entry
+            # to WinMainCRTStartup, which demands WinMain - the mingw-w64
+            # runtime's stub forwards WinMain to main() for free (the
+            # historical MinGW-only shape above), but MSVC needs the explicit
+            # mainCRTStartup entry to keep the plain main() working (the
+            # windows-gu CI leg's first link failed on exactly this symbol).
+            if(MSVC)
+                target_link_options(local-wisper-flow PRIVATE "/ENTRY:mainCRTStartup")
+            endif()
         endif()
         # Followups-4 ("share the exe, must work on other PCs"): statically
         # link the GCC runtime. A dynamically linked MinGW C++ exe needs
