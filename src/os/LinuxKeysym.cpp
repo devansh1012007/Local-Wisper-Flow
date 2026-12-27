@@ -32,24 +32,29 @@ struct EvdevEntry {
 // Evdev KEY_* -> X11 keysym for the modifiers, navigation cluster, function
 // keys and the US printable layout. Values follow linux/input-event-codes.h.
 const EvdevEntry kEvdevTable[] = {
-    {KEY_ESC, XK_Escape},   {KEY_1, 0x31},         {KEY_TAB, XK_Tab},
-    {KEY_Q, 0x51},          {KEY_A, 0x41},         {KEY_Z, 0x5A},
-    {KEY_X, 0x58},          {KEY_C, 0x43},         {KEY_V, 0x56},
-    {KEY_B, 0x42},          {KEY_N, 0x4E},         {KEY_M, 0x4D},
+    {KEY_ESC, XK_Escape},
+    {KEY_1, 0x31}, {KEY_2, 0x32}, {KEY_3, 0x33}, {KEY_4, 0x34}, {KEY_5, 0x35},
+    {KEY_6, 0x36}, {KEY_7, 0x37}, {KEY_8, 0x38}, {KEY_9, 0x39}, {KEY_0, 0x30},
+    {KEY_BACKSPACE, XK_BackSpace}, {KEY_TAB, XK_Tab},
+    {KEY_Q, 0x51}, {KEY_W, 0x57}, {KEY_E, 0x45}, {KEY_R, 0x52}, {KEY_T, 0x54},
+    {KEY_Y, 0x59}, {KEY_U, 0x55}, {KEY_I, 0x49}, {KEY_O, 0x4F}, {KEY_P, 0x50},
     {KEY_ENTER, XK_Return}, {KEY_LEFTCTRL, XK_Control_L},
-    {KEY_SPACE, 0x20},      {KEY_CAPSLOCK, XK_Caps_Lock},
-    {KEY_F1, XK_F1},        {KEY_LEFTSHIFT, XK_Shift_L},
-    {KEY_LEFTALT, XK_Alt_L},{KEY_INSERT, XK_Insert},
+    {KEY_A, 0x41}, {KEY_S, 0x53}, {KEY_D, 0x44}, {KEY_F, 0x46}, {KEY_G, 0x47},
+    {KEY_H, 0x48}, {KEY_J, 0x4A}, {KEY_K, 0x4B}, {KEY_L, 0x4C},
+    {KEY_LEFTSHIFT, XK_Shift_L}, {KEY_LEFTALT, XK_Alt_L},
+    {KEY_Z, 0x5A}, {KEY_X, 0x58}, {KEY_C, 0x43}, {KEY_V, 0x56},
+    {KEY_B, 0x42}, {KEY_N, 0x4E}, {KEY_M, 0x4D},
+    {KEY_RIGHTSHIFT, XK_Shift_R}, {KEY_SPACE, 0x20}, {KEY_CAPSLOCK, XK_Caps_Lock},
     {KEY_SCROLLLOCK, XK_Scroll_Lock}, {KEY_PAUSE, XK_Pause},
-    {KEY_RIGHTSHIFT, XK_Shift_R}, {KEY_RIGHTCTRL, XK_Control_R},
-    {KEY_RIGHTALT, XK_Alt_R}, {KEY_LEFTMETA, XK_Super_L},
-    {KEY_RIGHTMETA, XK_Super_R},
-    {KEY_HOME, XK_Home},    {KEY_END, XK_End},     {KEY_UP, 0xff52},
-    {KEY_DOWN, 0xff54},     {KEY_LEFT, 0xff51},    {KEY_RIGHT, 0xff53},
+    {KEY_RIGHTCTRL, XK_Control_R}, {KEY_RIGHTALT, XK_Alt_R},
+    {KEY_HOME, XK_Home}, {KEY_UP, 0xff52}, {KEY_LEFT, 0xff51},
+    {KEY_RIGHT, 0xff53}, {KEY_END, XK_End}, {KEY_DOWN, 0xff54},
+    {KEY_INSERT, XK_Insert}, {KEY_LEFTMETA, XK_Super_L}, {KEY_RIGHTMETA, XK_Super_R},
 };
 
-// Digit and letter rows of the US layout: contiguous evdev ranges mapping to
-// contiguous keysym ranges, so they are expanded instead of listed.
+// F1..F10 are the only contiguous evdev range whose keysyms are also
+// contiguous. Printable key rows are intentionally explicit: QWERTY physical
+// codes do not follow alphabetical or numeric ASCII order.
 struct EvdevRange {
     std::uint16_t first_code;
     std::uint16_t last_code;
@@ -57,9 +62,6 @@ struct EvdevRange {
 };
 
 const EvdevRange kEvdevRanges[] = {
-    {2, 11, 0x31},    // KEY_1..KEY_0 -> '1'..'0'
-    {16, 25, 0x51},   // KEY_Q..KEY_P -> 'Q'..'P'
-    {30, 38, 0x41},   // KEY_A..KEY_L -> 'A'..'L'
     {59, 68, XK_F1},  // KEY_F1..KEY_F10
 };
 
