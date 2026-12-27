@@ -177,6 +177,9 @@ unknown keys are preserved on save. The important rows:
 | `whisper_model_path` | `ggml-base.en.bin` | local STT model |
 | `whisper_language` | `auto` | local whisper language |
 | `vad_threshold` | 0.6 | Silero VAD speech threshold |
+| `noise_suppression_enabled` | false | opt-in local noise suppression on the capture stream, before VAD and STT: overlap-add spectral subtraction with a running noise-floor estimate (in-repo DSP, no vendored model — see `Noise suppression and AGC (opt-in)` below); off by default, benchmarked in `lwf-dsp-bench` before it is ever enabled by default |
+| `noise_suppression_strength` | 60 | suppression strength 0-100 (overestimation factor and spectral gain floor derive from it) |
+| `agc_enabled` | false | opt-in automatic gain control on the capture stream: slow bounded amplification of quiet speech (gain in [1, 8], never attenuates, silence-safe, clip-clamped); distinct from `quiet_speech_boost`, which normalizes the finished STT buffer post-hoc |
 | `mic_device` | (empty) | capture device name — empty = system default (web GUI: Speech; the Linux settings TUI has a device picker — a change applies at the next dictation; the Windows app reads it once at startup) |
 | `quiet_speech_boost` | false | extra gain for quiet speech (web GUI: Speech) |
 | `llm_model_path` | (empty) | cleanup LLM model; empty disables cleanup |
@@ -210,6 +213,37 @@ unknown keys are preserved on save. The important rows:
 App-specific behavior (paste chord, tone profile) lives in `app_profiles.json` in
 the data dir; dictionary and snippets in `dictionary.json` / `snippets.json`; history in
 `history.jsonl`.
+
+## Noise suppression and AGC (opt-in)
+
+Issue #50: fans, keyboards and distant mics hurt accuracy, so there is an optional local
+DSP stage (`src/audio/Dsp.h`, wired into `DictationEngine::OnAudioChunk`) that runs on the
+capture stream **before VAD scoring and STT-bound accumulation**. It is entirely
+in-repo signal math - a 512-sample-frame (32 ms) FFT spectral-subtraction suppressor
+with a running noise-floor estimate plus a slow bounded AGC - no vendored model, no
+network, no file writes, no locks in the per-callback path. Three settings rows control
+it (`noise_suppression_enabled`, `noise_suppression_strength`, `agc_enabled`), all off
+by default; the Linux settings TUI lists them under Speech & STT.
+
+What it is honest about:
+
+- **WER is not measured here.** The issue's "done when" (measured word error rate
+  improves on noisy samples) needs a labeled speech corpus and a live STT run, which
+  this repo does not vendor; no WER number is claimed anywhere. `lwf-dsp-bench`
+  (bench/lwf_dsp_bench.cpp, numbers in docs/BENCHMARKS.md) measures what can be
+  measured offline and deterministically: SNR improvement on synthetic noisy
+  speech-like signals, AGC level-riding, and per-callback latency. Verifying WER on
+  real noisy speech is the documented follow-up gate for ever enabling either flag by
+  default.
+- **Stationary noise is the target.** Spectral subtraction suppresses what sits at a
+  stable floor (fans, hum, distant room tone); sharp transient noise (keyboard clacks)
+  is only partially reduced - an RNNoise-class model is the follow-up for that, and it
+  was deliberately not vendored here (the repo's dependency rules forbid inventing
+  vendor model data mid-feature).
+- **The stage keeps the sample count one-to-one** (a bounded 16 ms emission lag, and
+  the classic session-end flush drains it), so the tone-window trim and every other
+  raw-sample-space bookkeeping invariant keeps holding on the processed stream; the
+  engine pads the rolling-capture tone masks by one frame for the same reason.
 
 ## Cloud speech-to-text (opt-in)
 
