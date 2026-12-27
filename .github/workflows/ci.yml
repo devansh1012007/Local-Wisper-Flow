@@ -526,3 +526,69 @@ jobs:
       - name: Privacy gate (no-network)
         shell: bash
         run: sh scripts/check_no_network.sh
+
+  # KINK-10 revival (2026-12-28): LWF_GUI=ON compile proof under MSVC.
+  #
+  # Scope honesty (AGENTS.md): this leg COMPILES and LINKS the Windows app
+  # (glfw + imgui + whisper + llama + lwf_core + src/main.cpp's _WIN32 UI
+  # bridge + the src/ui tree) under MSVC on a real windows-2022 runner - the
+  # KINK-10 checklist's compile item. It does NOT claim runtime or visual
+  # verification (G-W stays "pending: no Windows box" for behavior); the
+  # packaging revival (release.yml's parked steps) stays a follow-up.
+  #
+  # Shape: the pre-2026-12-21 windows-release sequence (fetch_deps pins,
+  # VS 2022 generator, llama_ext phase-1 build - no expected-failure dance
+  # needed on Windows because phase 1 builds ONLY the llama_ext target,
+  # then phase-2 re-configure picks up llama's installed ggml/llama and the
+  # full app links) + -DLWF_GUI=ON in both configure passes.
+  windows-gui:
+    name: windows-2022 (MSVC GUI app, LWF_GUI=ON)
+    runs-on: windows-2022
+    # W10-5 sizing: the pre-park full-app leg ran 31-42 min; the GUI adds
+    # imgui + glfw. ~2x headroom over the observed app-build time.
+    timeout-minutes: 150
+    steps:
+      - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
+
+      - name: Cache vendored deps
+        uses: actions/cache@55cc8345863c7cc4c66a329aec7e433d2d1c52a9 # v6.1.0
+        with:
+          path: |
+            build/_deps
+            _deps-cache
+            build/llama-ext
+            build/llama-install
+          # Per-workflow prefix (R25-3) + the whisper patch hash (W10-6):
+          # FetchContent applies the patch at populate time, so a restored
+          # cache must never skip re-population of a changed patch. llama-ext
+          # /llama-install are cached so the phase-1 bootstrap is paid once.
+          key: ci-windows-gui-deps-${{ runner.os }}-${{ hashFiles('CMakeLists.txt', 'scripts/fetch_deps.ps1', 'patches/whisper-v1.9.3-ggml-alias.patch') }}
+
+      - name: Fetch dependencies (tarballs + grpc submodules at pinned SHAs)
+        run: pwsh scripts/fetch_deps.ps1
+
+      - name: Configure (phase 1, VS 2022 + LWF_GUI=ON)
+        run: |
+          $ws = $env:GITHUB_WORKSPACE -replace '\\','/'
+          cmake -S . -B build -G "Visual Studio 17 2022" -A x64 "-DGRPC_URL=file://$ws/_deps-cache/grpc-v1.71.0-full.tar.gz" "-DLLAMA_URL=file://$ws/_deps-cache/llama-b10603.tar.gz" -DLWF_GUI=ON
+
+      - name: Build llama_ext (phase 1, bootstrap only)
+        run: cmake --build build --config Release --target llama_ext -j 4
+
+      - name: Configure (phase 2, closure re-configure + LWF_GUI=ON)
+        run: |
+          $ws = $env:GITHUB_WORKSPACE -replace '\\','/'
+          cmake -S . -B build -G "Visual Studio 17 2022" -A x64 "-DGRPC_URL=file://$ws/_deps-cache/grpc-v1.71.0-full.tar.gz" "-DLLAMA_URL=file://$ws/_deps-cache/llama-b10603.tar.gz" -DLWF_GUI=ON
+
+      - name: Build the GUI app (target local-wisper-flow)
+        shell: bash
+        run: |
+          set -o pipefail
+          cmake --build build --config Release --target local-wisper-flow -j 4 2>&1 | tee build-msvc-gui.log
+
+      - name: Upload MSVC GUI build log (failure diagnostics)
+        if: failure()
+        uses: actions/upload-artifact@cf430e030ddbb5b0abf93d22962f4752f3646cd9 # v7.0.2
+        with:
+          name: build-msvc-gui-log
+          path: build-msvc-gui.log
