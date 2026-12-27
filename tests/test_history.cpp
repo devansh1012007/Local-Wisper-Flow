@@ -1,4 +1,5 @@
 #include "core/HistoryStore.h"
+#include "core/IClock.h"
 #include "test_env.h"
 
 #include <doctest/doctest.h>
@@ -131,6 +132,56 @@ TEST_CASE("retention caps entries and age on startup") {
     HistoryStore reloaded(aged_path, true, false, 50, 90);
     REQUIRE(reloaded.Size() == 1);
     CHECK(reloaded.Last()->text == "fresh text");
+}
+
+TEST_CASE("legacy steady-clock timestamps migrate and survive another restart") {
+    const std::string path = TempPath("legacy_clock");
+    std::filesystem::remove(path);
+    const std::int64_t before = NowSeconds();
+    const std::int64_t steady_ms =
+        std::chrono::duration_cast<std::chrono::milliseconds>(
+            std::chrono::steady_clock::now().time_since_epoch())
+            .count();
+    {
+        std::ofstream file(path, std::ios::trunc);
+        // Pre-fix history rows had no ts_unit and stored steady_clock ms.
+        file << "{\\\"ts\\\":" << (steady_ms - 5000)
+             << ",\\\"text\\\":\\\"legacy transcript\\\"}\\n";
+    }
+
+    std::int64_t migrated_timestamp = 0;
+    {
+        HistoryStore history(path, true, false, 50, 90);
+        const auto migrated = history.Last();
+        REQUIRE(migrated.has_value());
+        CHECK(migrated->text == "legacy transcript");
+        CHECK(migrated->timestamp >= before - 5);
+        CHECK(migrated->timestamp <= before + 5);
+        migrated_timestamp = migrated->timestamp;
+        CHECK(ReadAll(path).find("\\\"ts_unit\\\":\\\"unix_seconds\\\"") !=
+              std::string::npos);
+    }
+
+    HistoryStore reopened(path, true, false, 50, 90);
+    REQUIRE(reopened.Last().has_value());
+    CHECK(reopened.Last()->timestamp == migrated_timestamp);
+}
+
+TEST_CASE("real-clock history timestamps survive restart and retention compaction") {
+    const std::string path = TempPath("real_clock");
+    std::filesystem::remove(path);
+    RealClock clock;
+    const std::int64_t timestamp = clock.NowEpochSeconds();
+    {
+        HistoryStore history(path, true, false, 50, 90);
+        history.Append(MakeEntry(timestamp, "wall-clock transcript"));
+    }
+
+    HistoryStore reopened(path, true, false, 50, 90);
+    const auto last = reopened.Last();
+    REQUIRE(last.has_value());
+    CHECK(last->text == "wall-clock transcript");
+    CHECK(last->timestamp == timestamp);
 }
 
 TEST_CASE("corrupt lines are skipped and appends continue") {
