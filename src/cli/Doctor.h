@@ -70,6 +70,16 @@ struct DoctorInputs {
     // capture support.
     std::string mic_device;
     std::vector<std::string> capture_devices;
+    // Issue #55: the honest cloud STT verdict, gathered from the config +
+    // environment ("" stt_provider = not gathered, i.e. no cloud row at
+    // all - the default local daemon is offline by design and has nothing
+    // to check). The daemon only routes cloud when the build carries the
+    // libcurl transport (LWF_HAVE_CURL), consent is recorded and the
+    // provider's key is in the environment; anything else routes local.
+    std::string stt_provider;
+    bool stt_consent = false;
+    bool stt_api_key_present = false;
+    bool build_has_curl = false;
     // U10 (2026-12-21 review, cheap rows): $TERM ("" when unset) for the
     // settings-TUI cold-open row.
     std::string term;

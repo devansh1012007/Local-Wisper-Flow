@@ -1,5 +1,6 @@
 #include "cli/Doctor.h"
 
+#include "core/ConsentGate.h"
 #include "core/MessageCatalog.h"
 
 #include <algorithm>
@@ -85,6 +86,37 @@ std::vector<CheckResult> Diagnose(const DoctorInputs& in) {
         } else {
             row.ok = true;
             row.detail = "present (no catalog pin - unverified): " + in.model_path;
+        }
+        add(row);
+    }
+
+    // Cloud STT (issue #55) - advisory: only for a cloud provider selection
+    // (a local daemon is offline by design and gets no cloud row at all).
+    // Dictation keeps working locally whatever the verdict, so a red row
+    // never gates the exit code; it reports WHY cloud routing degrades.
+    if (IsKnownCloudProvider(in.stt_provider)) {
+        CheckResult row;
+        row.name = "cloud STT (" + in.stt_provider + ")";
+        row.required = false;
+        if (!in.build_has_curl) {
+            row.ok = false;
+            row.detail = "no libcurl transport in this build - routing local";
+            row.fix = "install libcurl4-openssl-dev and rebuild "
+                      "(see docs/UBUNTU_DEPS.md)";
+        } else if (!in.stt_consent) {
+            row.ok = false;
+            row.detail = "consent not accepted - routing local";
+            row.fix = "record cloud consent (stt_consent_accepted=true in "
+                      "config.json or the settings TUI)";
+        } else if (!in.stt_api_key_present) {
+            row.ok = false;
+            row.detail =
+                std::string(ApiKeyEnvFor(in.stt_provider)) + " not set - routing local";
+            row.fix = "export " + std::string(ApiKeyEnvFor(in.stt_provider)) +
+                      " for the daemon session (env-only, never stored)";
+        } else {
+            row.ok = true;
+            row.detail = "libcurl transport, consent accepted, key present";
         }
         add(row);
     }
