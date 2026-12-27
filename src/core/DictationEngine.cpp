@@ -1719,7 +1719,7 @@ void DictationEngine::StopAndTranscribe(std::int64_t now_ms, bool timeout_fired)
     // delivered text, saved text, or a stated reason - never nothing).
     {
         HistoryEntry entry;
-        entry.timestamp = clock_.NowMs();
+        entry.timestamp = clock_.NowEpochSeconds();
         entry.raw = raw;
         entry.text = final_text;
         entry.duration_ms =
