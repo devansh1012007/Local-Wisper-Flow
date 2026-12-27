@@ -12,5 +12,6 @@ public:
 
 class RealClock : public IClock {
 public:
+    std::int64_t NowEpochSeconds() const override;
     std::int64_t NowMs() const override;
 };
