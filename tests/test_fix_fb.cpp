@@ -379,6 +379,11 @@ TEST_CASE("min_hold_ms discards a speech-capturing release that is too short") {
             h.clock.Advance(30);
             h.capture.Append(chunk);
         }
+        // Issue #31: the drain point - the hold's speech must be scored
+        // (and the hold's end clock read) at capture time, so one engine
+        // turn stands in for the worker's <=20 ms drain cadence before the
+        // mid-session assertion.
+        engine->ProcessOne(0);
         REQUIRE(h.fsm.GetCurrentState() == State::CAPTURING);
         engine->PostEvent(EngineEventType::PttRelease);
         engine->ProcessOne(0);

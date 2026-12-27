@@ -349,6 +349,10 @@ add_executable(lwf_tests
     # pinned without libcurl - the header is curl-free by design and the
     # curl-backed .cpp compiles only into the app target.
     tests/curl_http_client_test.cpp
+    # Issue #31: the RT->worker SPSC sample transport's own unit pins
+    # (ordering across wraparound, drop-new overflow policy, cross-thread
+    # transport) - the engine and capture rework build on this component.
+    tests/test_audioring.cpp
     # N-3 (review 2026-12-21): the OpenRouter provider was compile-clean but
     # behavior-unpinned - wired test through the IHttpTransport fake seam.
     tests/test_openrouter.cpp

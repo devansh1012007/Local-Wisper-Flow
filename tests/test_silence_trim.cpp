@@ -505,9 +505,10 @@ TEST_CASE("zero pad trims the hangover tail to exactly the speech span") {
 TEST_CASE("speech delivered inside the hangover window extends the span") {
     // #25 interplay, the opposite tail: the user keeps talking past the
     // release, so the last speech windows land INSIDE the hangover window.
-    // OnAudioChunk keeps scoring while the mic is hot, so the span extends
-    // into the tail and the trim keeps every spoken window - only a span
-    // frozen at the release would cut the trailing words here.
+    // The drain keeps scoring while the mic is hot (issue #31 moved the
+    // chunk path onto the engine worker), so the span extends into the
+    // tail and the trim keeps every spoken window - only a span frozen at
+    // the release would cut the trailing words here.
     Harness h;
     h.settings.silence_trim_enabled = true;
     h.settings.silence_trim_pad_ms = 0;

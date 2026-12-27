@@ -204,7 +204,6 @@ class NullAudioCapture final : public IAudioCapture {
 public:
     void Start() override {}
     void Stop() override {}
-    std::vector<float> GetRecordedAudio() override { return {}; }
 };
 
 }  // namespace
@@ -963,7 +962,6 @@ class NullAudioCapture final : public IAudioCapture {
 public:
     void Start() override {}
     void Stop() override {}
-    std::vector<float> GetRecordedAudio() override { return {}; }
 };
 
 class PassthroughLlm final : public ILlmProvider {
