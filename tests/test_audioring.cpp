@@ -104,12 +104,16 @@ TEST_CASE("audio ring: a partial write reports the written prefix and the drop")
 TEST_CASE("audio ring: spsc transport across two threads moves every sample") {
     // The engine's production shape: one producer thread (the real-time
     // callback stand-in), one consumer thread (the worker stand-in).
+    // MSVC (C3493): a no-default-capture lambda that names an enclosing
+    // constexpr local demands an explicit capture, so both thread lambdas
+    // below carry kTotal by value (GCC/Clang accept the un-captured
+    // constant-fold too; the capture keeps all three compilers happy).
     constexpr std::size_t kTotal = 20000;
     constexpr std::size_t kCapacity = 64;  // tiny on purpose: constant wrap
     AudioRing ring(kCapacity);
 
     std::atomic<bool> producer_done{false};
-    std::thread producer([&ring, &producer_done] {
+    std::thread producer([&ring, &producer_done, kTotal] {
         const std::vector<float> chunk = Ramped(17, 0.0f);  // odd size, wraps ragged
         std::size_t sent = 0;
         while (sent < kTotal) {
@@ -137,7 +141,7 @@ TEST_CASE("audio ring: spsc transport across two threads moves every sample") {
 
     std::vector<float> received;
     received.reserve(kTotal);
-    std::thread consumer([&ring, &producer_done, &received] {
+    std::thread consumer([&ring, &producer_done, &received, kTotal] {
         float scratch[32];
         while (received.size() < kTotal) {
             const std::size_t n = ring.Read(scratch, sizeof(scratch) / sizeof(scratch[0]));
