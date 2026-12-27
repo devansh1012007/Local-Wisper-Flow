@@ -228,14 +228,20 @@ TEST_CASE("hands the inner transport the reduced per-request timeout") {
 
 TEST_CASE("hands the retry the remaining budget as its timeout") {
     // First attempt answers 429 instantly; the retry must run with a
-    // timeout no larger than the budget left after the backoff.
+    // timeout no larger than the budget left after the backoff. The
+    // contract is the UPPER bound (never more than the remainder); the
+    // floor guards against a degenerate slice. Budget generous + floor at
+    // two-thirds: Windows sleep granularity (~15.6 ms a slice) can burn
+    // two slices (the attempt's 0 ms sleep + the 1 ms backoff) before the
+    // retry, which flaked the old 50 ms budget's 40 ms floor at 34 ms on
+    // the MSVC leg (two slices + jitter ~ 16 ms).
     SleepingTransport inner(0, 429);
-    RetryingTransport wrapper(inner, std::chrono::milliseconds(50), kTinyBackoff);
+    RetryingTransport wrapper(inner, std::chrono::milliseconds(150), kTinyBackoff);
     const HttpResponse response = wrapper.Post(Request(5000));
     CHECK(response.status == 429);  // the retry also answered 429 and stands
     CHECK(inner.post_count == 2);
-    CHECK(inner.last_timeout_ms <= 50);
-    CHECK(inner.last_timeout_ms >= 40);
+    CHECK(inner.last_timeout_ms <= 150);
+    CHECK(inner.last_timeout_ms >= 100);
 }
 
 TEST_CASE("does not retry when the cancel signal fires before the request") {
