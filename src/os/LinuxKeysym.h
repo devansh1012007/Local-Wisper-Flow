@@ -140,7 +140,6 @@ constexpr std::uint16_t KEY_CAPSLOCK = 58;
 constexpr std::uint16_t KEY_LEFTCTRL = 29;
 constexpr std::uint16_t KEY_LEFTSHIFT = 42;
 constexpr std::uint16_t KEY_LEFTALT = 56;
-constexpr std::uint16_t KEY_TAB = 15;
 constexpr std::uint16_t KEY_ENTER = 28;
 constexpr std::uint16_t KEY_RIGHTCTRL = 97;
 constexpr std::uint16_t KEY_RIGHTSHIFT = 54;
