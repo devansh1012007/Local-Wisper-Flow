@@ -69,6 +69,12 @@ clip. Reading: client-side work is ~8 ms per 30 s clip; the round-trip is domina
 `clips x rtt` (2 x 100 ms here) plus real server time. A 5-minute dictation at 29.5 s
 clips is ~11 sequential requests, so per-clip latency matters more than encoding.
 
+2026-12-26 (issue #37): `ClipSplitter` no longer cuts on a fixed stride - when a clip
+would overflow the cap it scans the last 2.5 s before the cap point for the quietest
+100 ms span. Re-measured on this box, same parameters: `clip_split` p50 0.36 ms /
+p95 0.37 ms for one cut on a 30 s utterance - no longer exactly 0.00 but still noise
+next to the round-trip. The rows above are the pre-#37 record.
+
 Cost model (formula, not a quote): `cost = audio_hours x price_per_hour`. With the
 verified Muse Voice Transcribe price of $0.18 per audio hour (Meta Model API pricing
 page, 2026-11-04), a 30 s utterance costs $0.0015 and 1000 audio hours cost $180.

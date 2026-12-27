@@ -61,11 +61,15 @@ written to any file, log, or error message. Do not put it in `config.json`.
 2. `SttRouter` checks the consent gate, picks cloud or local, and owns the
    cloud-to-local fallback.
 3. `GnaniProvider` (`src/stt/cloud/GnaniProvider.*`) splits the audio into
-   fixed at-most-29.5 s clips (`ClipSplitter` cuts on exact frame counts - it
-   has no silence detection, so a clip boundary can land mid-word; the
-   per-clip transcripts are joined with a single space), encodes each clip
-   to an in-memory WAV (`WavEncoder`, 16-bit PCM mono), and builds the
-   multipart body from `GnaniContract.h` (`MultipartBuilder`, `GnaniRequest`).
+   at-most-29.5 s clips (`ClipSplitter`, issue #37: when the audio overflows
+   a clip it cuts at the quietest 100 ms span in the last 2.5 s before the
+   cap point - judged with the shared `kVadAmplitudeFloor` convention - so
+   the boundary lands in a pause instead of mid-word; when nothing near the
+   limit is quiet it falls back to the exact cap point, the old fixed-stride
+   behavior; the per-clip transcripts are joined with a single space),
+   encodes each clip to an in-memory WAV (`WavEncoder`, 16-bit PCM mono), and
+   builds the multipart body from `GnaniContract.h` (`MultipartBuilder`,
+   `GnaniRequest`).
 4. `WindowsHttpClient` (`src/stt/cloud/WindowsHttpClient.*`, one of the two
    WinHTTP transports allowed by the privacy gate - the other is
    `src/os/WindowsDownloader.*`) performs the HTTPS POST and returns
@@ -157,7 +161,8 @@ id, status, category, byte counts, and latency.
 ## Latency and cost model (S6)
 
 `lwf-cloud-bench` (Linux, portable) measures what can be measured without the live API:
-WAV encode ~3 ms and request build ~5 ms per 30 s clip, clip splitting free, the
+WAV encode ~3 ms and request build ~5 ms per 30 s clip, clip splitting a bounded
+quiet-point scan of the last 2.5 s of each overflowing clip (~0.4 ms, issue #37), the
 router/consent gate sub-0.1 ms, and a round-trip of roughly `clips x (rtt + server_ms)`
 through a loopback transport. Numbers and the reading are in `docs/BENCHMARKS.md`; the
 server-side half of the equation lands here after the first live run against the
