@@ -1,12 +1,12 @@
 #pragma once
 
 #include "core/DictionaryStore.h"
-#include "core/PersonalDictionary.h"
 #include "ui/theme/ThemePalette.h"
 #include "ui/widgets/Overlays.h"
 
 #include <algorithm>
 #include <cstdint>
+#include <functional>
 #include <string>
 #include <vector>
 
@@ -148,7 +148,7 @@ inline bool VisibleBanner(const DictionaryStore& store, const DictionaryPageStat
     return !state.banner_closed;
 }
 
-inline bool SubmitAdd(DictionaryStore& store, PersonalDictionary* dict,
+inline bool SubmitAdd(DictionaryStore& store, const std::function<void()>& on_engine_refresh,
                       const std::string& phrase, const std::string& replacement,
                       std::string* error) {
     if (!store.Add(phrase, replacement, error)) {
@@ -160,15 +160,15 @@ inline bool SubmitAdd(DictionaryStore& store, PersonalDictionary* dict,
         }
         return false;
     }
-    if (dict != nullptr) {
-        (void)dict->Reload();
+    if (on_engine_refresh) {
+        on_engine_refresh();
     }
     return true;
 }
 
-inline bool SubmitUpdate(DictionaryStore& store, PersonalDictionary* dict, std::int64_t id,
-                         const std::string& phrase, const std::string& replacement,
-                         std::string* error) {
+inline bool SubmitUpdate(DictionaryStore& store, const std::function<void()>& on_engine_refresh,
+                         std::int64_t id, const std::string& phrase,
+                         const std::string& replacement, std::string* error) {
     if (!store.Update(id, phrase, replacement, error)) {
         return false;
     }
@@ -178,14 +178,14 @@ inline bool SubmitUpdate(DictionaryStore& store, PersonalDictionary* dict, std::
         }
         return false;
     }
-    if (dict != nullptr) {
-        (void)dict->Reload();
+    if (on_engine_refresh) {
+        on_engine_refresh();
     }
     return true;
 }
 
 inline bool CommitPendingDelete(DictionaryStore& store, DictionaryPageState& state,
-                                PersonalDictionary* dict) {
+                                const std::function<void()>& on_engine_refresh) {
     if (!state.pending_delete) {
         return true;
     }
@@ -194,26 +194,26 @@ inline bool CommitPendingDelete(DictionaryStore& store, DictionaryPageState& sta
     const bool saved = store.Save();
     state.pending_delete = false;
     state.delete_at = -1.0f;
-    if (removed && saved && dict != nullptr) {
-        (void)dict->Reload();
+    if (removed && saved && on_engine_refresh) {
+        on_engine_refresh();
     }
     return removed && saved;
 }
 
 inline bool CommitPendingDelete(DictionaryStore& store, DictionaryPageState& state) {
-    return CommitPendingDelete(store, state, nullptr);
+    return CommitPendingDelete(store, state, std::function<void()>());
 }
 
 inline bool CommitExpiredPending(DictionaryStore& store, DictionaryPageState& state,
-                                 PersonalDictionary* dict, float now) {
+                                 const std::function<void()>& on_engine_refresh, float now) {
     if (!state.pending_delete || now < state.delete_at) {
         return false;
     }
-    return CommitPendingDelete(store, state, dict);
+    return CommitPendingDelete(store, state, on_engine_refresh);
 }
 
 inline bool CommitExpiredPending(DictionaryStore& store, DictionaryPageState& state, float now) {
-    return CommitExpiredPending(store, state, nullptr, now);
+    return CommitExpiredPending(store, state, std::function<void()>(), now);
 }
 
 inline void UndoPendingDelete(DictionaryPageState& state) {
@@ -222,7 +222,8 @@ inline void UndoPendingDelete(DictionaryPageState& state) {
 }
 
 inline bool RequestDelete(DictionaryStore& store, DictionaryPageState& state,
-                          PersonalDictionary* dict, std::int64_t id, float now) {
+                          const std::function<void()>& on_engine_refresh,
+                          std::int64_t id, float now) {
     bool found = false;
     for (const DictionaryStore::Entry& entry : store.Entries()) {
         if (entry.id == id) {
@@ -237,8 +238,8 @@ inline bool RequestDelete(DictionaryStore& store, DictionaryPageState& state,
         const std::int64_t previous_id = state.pending_entry.id;
         const bool previous_removed = store.Remove(previous_id);
         (void)store.Save();
-        if (previous_removed && dict != nullptr) {
-            (void)dict->Reload();
+        if (previous_removed && on_engine_refresh) {
+            on_engine_refresh();
         }
         state.pending_delete = false;
         state.delete_at = -1.0f;
@@ -256,12 +257,18 @@ inline bool RequestDelete(DictionaryStore& store, DictionaryPageState& state,
 
 inline bool RequestDelete(DictionaryStore& store, DictionaryPageState& state, std::int64_t id,
                           float now) {
-    return RequestDelete(store, state, nullptr, id, now);
+    return RequestDelete(store, state, std::function<void()>(), id, now);
 }
 
 class DictionaryPage {
 public:
-    DictionaryPage(DictionaryStore& store, PersonalDictionary* dict);
+    // KINK-10 port: the engine-side PersonalDictionary can no longer be
+    // hot-Reloaded in place (the Linux port removed that seam - a live
+    // reload raced the engine worker's Enforce pass; refresh now flows
+    // through a fresh load + the prompt-prefix push, i.e. the ApplySettings
+    // command). on_engine_refresh is the seam the wiring implements: call
+    // it after every store change that must reach the running engine.
+    DictionaryPage(DictionaryStore& store, std::function<void()> on_engine_refresh);
 
     void OpenAdd();
     void OpenEdit(std::int64_t id);
@@ -280,7 +287,7 @@ private:
     bool AttemptSubmit();
 
     DictionaryStore& store_;
-    PersonalDictionary* dict_;
+    std::function<void()> on_engine_refresh_;
     DictionaryPageState state_;
     widgets::Modal dialog_;
     widgets::Toast toast_;

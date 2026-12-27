@@ -38,11 +38,17 @@ inline std::string FormatTimestamp(std::int64_t ts) {
 
 class HistoryPage {
 public:
+    // history_path: the store's jsonl path (the KINK-10 port: HistoryStore
+    // no longer exposes Path()/NowSeconds() - the export derives its folder
+    // from the path handed in at construction, and the timestamp from
+    // std::time, the same epoch-seconds clock the store itself uses).
     HistoryPage(HistoryStore& store, SettingsStore& settings,
+                const std::string& history_path,
                 std::function<void(const std::string&)> open_file,
                 std::function<void()> open_privacy)
         : store_(store),
           settings_(settings),
+          history_path_(history_path),
           open_file_(std::move(open_file)),
           open_privacy_(std::move(open_privacy)) {}
 
@@ -54,6 +60,7 @@ public:
 private:
     HistoryStore& store_;
     SettingsStore& settings_;
+    std::string history_path_;
     std::function<void(const std::string&)> open_file_;
     std::function<void()> open_privacy_;
     char search_buffer_[256] = {};

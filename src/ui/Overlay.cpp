@@ -77,7 +77,10 @@ OverlayModel::Rect PrimaryWorkArea() {
 OverlayModel::Rect RectFromMonitor(HMONITOR monitor) {
     OverlayModel::Rect area;
 #ifdef _WIN32
-    MONITORINFOW info{};
+    // MONITORINFO (not MONITORINFOW): the W-suffixed alias exists in the
+    // MSVC SDK only - mingw-w64 (zig cc, the G3 Windows proxy) defines the
+    // un-suffixed name, and GetMonitorInfoW takes LPMONITORINFO on both.
+    MONITORINFO info{};
     info.cbSize = sizeof(info);
     if (monitor != nullptr && GetMonitorInfoW(monitor, &info)) {
         area.x = info.rcWork.left;

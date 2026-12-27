@@ -1,6 +1,6 @@
 #include "ui/pages/TransformsPage.h"
 
-#include "core/DictationEngine.h"
+#include "core/TransformManager.h"
 #include "ui/theme/ThemePalette.h"
 #include "ui/theme/ThemeStyle.h"
 #include "ui/widgets/Widgets.h"
@@ -9,23 +9,12 @@
 
 #include <algorithm>
 #include <cstddef>
+#include <mutex>
 #include <string>
+#include <utility>
 #include <vector>
 
 namespace lwf::ui {
-
-EngineDiffSource::EngineDiffSource(DictationEngine* engine) : engine_(engine) {}
-
-bool EngineDiffSource::HasTransformDiff() const {
-    return engine_ != nullptr && engine_->HasTransformDiff();
-}
-
-lwf::TransformDiff EngineDiffSource::TransformDiffSnapshot() const {
-    if (engine_ == nullptr) {
-        return {};
-    }
-    return engine_->TransformDiffSnapshot();
-}
 
 namespace {
 
@@ -113,7 +102,9 @@ float KeycapRowWidth(const std::vector<std::string>& tokens, float scale) {
 }
 
 void TransformsPage::Draw(float scale, const Palette& palette) {
+    PollRunResult();
     DrawHeader(scale, palette);
+    DrawRunInput(scale, palette);
     DrawMyTransforms(scale, palette);
     DrawGrid(scale, palette);
     DrawEditor(scale, palette);
@@ -177,6 +168,25 @@ void TransformsPage::DrawHeader(float scale, const Palette& palette) {
         }
     }
     ImGui::SetCursorScreenPos(ImVec2(start.x, title_max.y + 16.0f * scale));
+}
+
+void TransformsPage::DrawRunInput(float scale, const Palette& palette) {
+    // KINK-10 port: the run flow's text source. The old flow previewed the
+    // transform diff on the engine's held dictation text; the engine no
+    // longer holds a transform-diff preview, so the text is chosen here and
+    // the per-card Run buttons execute a transform on it.
+    ImGui::PushFont(nullptr, studio_metrics::font_helper_px);
+    ImGui::TextUnformatted("Text to transform");
+    ImGui::PopFont();
+    ImGui::InputTextMultiline("##transforms_run_text", run_buffer_, sizeof(run_buffer_),
+                              ImVec2(ImGui::GetContentRegionAvail().x, 88.0f * scale));
+    if (RunPending()) {
+        ImGui::Dummy(ImVec2(0.0f, studio_metrics::gap_inline * scale));
+        ImGui::PushFont(nullptr, studio_metrics::font_helper_px);
+        ImGui::TextColored(Color(palette.muted), "%s", "Running transform...");
+        ImGui::PopFont();
+    }
+    ImGui::Dummy(ImVec2(0.0f, studio_metrics::gap_block * scale));
 }
 
 void TransformsPage::DrawMyTransforms(float scale, const Palette& palette) {
@@ -296,10 +306,12 @@ void TransformsPage::DrawCard(const TransformStore::Entry& entry, float width, f
     // hover/click, and the overlay covers the rest of the card. Run is
     // anchored to the card's bottom edge.
     // Reserve exactly the LightButton height (40px tokens; not hit_size).
-    // Run is disabled while opted out; opening the editor stays
-    // available, as before.
-    // opening the editor stays available, as before.
-    const bool run_enabled = OptIn();
+    // Run is disabled while opted out or while a run is in flight (the
+    // TransformManager worker serializes runs; the pending flag keeps the
+    // queue honest); opening the editor stays available, as before.
+    // KINK-10: RunSlot executes this slot's transform on the run input's
+    // text through the injected TransformManager.
+    const bool run_enabled = OptIn() && !RunPending();
     if (!run_enabled) {
         ImGui::BeginDisabled();
     }
@@ -542,7 +554,11 @@ void TransformsPage::DrawDiff(float scale, const Palette& palette) {
             ImGui::TextUnformatted("No recent change.");
             ImGui::PopFont();
         } else {
-            const lwf::TransformDiff snapshot = diff_source_->TransformDiffSnapshot();
+            // KINK-10 port: this used to be the engine's transform-diff
+            // snapshot (the engine-held before/after pair); the page now
+            // diffs its own before/after pair when a local run completes
+            // (PollRunResult fills result_).
+            const lwf::TransformDiff& snapshot = result_;
             const float width = ImGui::GetContentRegionAvail().x;
             ImGui::PushFont(nullptr, studio_metrics::font_helper_px);
             const float line_h = ImGui::GetTextLineHeight();
@@ -617,6 +633,72 @@ void TransformsPage::DrawHowItWorks(float scale, const Palette& palette) {
         }
         how_modal_.End();
     }
+}
+
+bool TransformsPage::RunSlot(int slot) {
+    std::string name;
+    for (const TransformStore::Entry& entry : store_.Entries()) {
+        if (entry.slot == slot) {
+            name = entry.name;
+            break;
+        }
+    }
+    if (name.empty()) {
+        return false;
+    }
+    const std::string text = transforms::TrimCopy(run_buffer_);
+    if (text.empty()) {
+        toast_.Show("Enter text to transform first", "");
+        return false;
+    }
+    {
+        std::lock_guard<std::mutex> lock(run_mutex_);
+        run_pending_ = true;
+        run_text_ = text;
+    }
+    transform_manager_.ExecuteTransform(
+        name, text, [this](std::string result) { OnRunComplete(std::move(result)); });
+    return true;
+}
+
+void TransformsPage::OnRunComplete(std::string result) {
+    // TransformManager worker-thread context: stage the result only; Draw's
+    // PollRunResult adopts it on the UI thread.
+    std::lock_guard<std::mutex> lock(run_mutex_);
+    run_pending_ = false;
+    run_staged_ = true;
+    run_result_ = std::move(result);
+}
+
+bool TransformsPage::RunPending() const {
+    std::lock_guard<std::mutex> lock(run_mutex_);
+    return run_pending_;
+}
+
+void TransformsPage::PollRunResult() {
+    std::string before;
+    std::string after;
+    {
+        std::lock_guard<std::mutex> lock(run_mutex_);
+        if (!run_staged_) {
+            return;
+        }
+        run_staged_ = false;
+        before = std::move(run_text_);
+        after = std::move(run_result_);
+    }
+    if (after.empty()) {
+        // ExecuteTransform reports unknown-name/empty-text/provider failure
+        // as an empty result; keep the last good diff and say so.
+        toast_.Show("Transform returned no text", "");
+        return;
+    }
+    result_ = lwf::TransformDiff{};
+    result_.before = std::move(before);
+    result_.after = std::move(after);
+    result_.diff = lwf::Diff(result_.before, result_.after);
+    result_.valid = true;
+    OpenDiff();
 }
 
 }

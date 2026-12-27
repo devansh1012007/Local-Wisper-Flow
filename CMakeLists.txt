@@ -36,21 +36,22 @@ if(WIN32)
     set(LWF_BUILD_FULL ON CACHE BOOL "" FORCE)
 endif()
 
-# R24-1 / KINK-10 (review 2026-12-21): the WIN32 GUI frontend (MainWindow,
-# Overlay, pages, theme, widgets) does not compile at HEAD - the Linux port
-# removed 14 store APIs those files still call (AppContextResolver profile
-# editing, SnippetStore editing, PersonalDictionary::Reload, HistoryStore::
-# Path, lwf::EngineSettings, InsightsSummary::total_apps, ...). LWF_GUI gates
-# the GUI sources and their glfw/imgui/OpenGL deps out of the default graph;
-# the revival checklist lives in the KINK-10 PROGRESS row (docs/PROGRESS.md).
-# State at HEAD with LWF_GUI=OFF (default): Windows builds the portable
-# core + tests + benches under MSVC - the ci.yml windows-2022 leg's surface -
-# and there is NO Windows app binary: src/main.cpp's _WIN32 entry is
-# GUI-coupled (it instantiates MainWindow/Overlay and still uses the removed
-# lwf::EngineSettings API), so local-wisper-flow does not build on Windows
-# until the revival. The Windows packaging in .github/workflows/release.yml
-# is parked with the GUI.
-option(LWF_GUI "Build the Windows GUI frontend (KINK-10 revival pending)" OFF)
+# R24-1 / KINK-10 (revival 2026-12-28): the WIN32 GUI frontend (MainWindow,
+# Overlay, pages, theme, widgets) compiles again - the pages were ported to
+# the current portable-core APIs (read-only where the core is read-only:
+# profile inspection, snippet browsing, StatsStore-based insights,
+# TransformManager-run transforms; see docs/agent-ops/20261228-kink10/) and
+# src/main.cpp's _WIN32 bridge was restored (IEngineSink/IClock/DictationEngine/
+# SileroVadProvider includes, ToneGenerator::TonePlayer, global EngineSettings,
+# windows.h/shellapi.h, the FSM instance). LWF_GUI still gates the GUI sources
+# and their glfw/imgui/OpenGL deps out of the default graph; the compile proof
+# is ci.yml's windows-gu leg (MSVC, LWF_GUI=ON, the pre-2026-12-21 app-build
+# sequence) plus the zig x86_64-windows-gnu sweep of all 13 Windows-facing TUs
+# (evidence: docs/agent-ops/20261228-kink10/zig-sweep.log). Honesty limits
+# (unchanged): no runtime/visual verification is claimed - G-W stays
+# "pending: no Windows box" - and the Windows PACKAGING in
+# .github/workflows/release.yml stays parked as a follow-up.
+option(LWF_GUI "Build the Windows GUI frontend (KINK-10 revival: compiles; runtime unverified)" OFF)
 
 include(FetchContent)
 
@@ -323,8 +324,8 @@ add_executable(lwf_tests
     # Issue #54 (windows link, 2026-12-28): the `stt test` pure layers live
     # outside lwf_core; compiled directly into the test binary on every
     # platform (the D-9 orphan pattern) so tests/test_stt_test.cpp links
-    # under MSVC too - the Linux-only lwf_tests block below used to be the
-    # sole registration and the windows-2022 leg failed LNK2019 on the three
+    # under MSVC too - the Linux-only block below used to be the sole
+    # registration and the windows-2022 leg failed LNK2019 on the three
     # lwf::cli::SttTest* symbols.
     src/cli/SttTest.cpp
     tests/main.cpp
@@ -735,6 +736,14 @@ if(LWF_BUILD_FULL)
         # together with the glfw/imgui/OpenGL deps below.
         if(LWF_GUI)
             target_sources(local-wisper-flow PRIVATE
+                # KINK-10 (2026-12-28): the pages' core subjects - D-9 orphan
+                # subjects (compiled into lwf_tests there); the GUI pages are
+                # their only app-side consumers, so they ride the LWF_GUI
+                # registration here (InsightsPage -> InsightsModel,
+                # TransformsPage -> TransformStore + TextDiff).
+                src/core/InsightsModel.cpp
+                src/core/TextDiff.cpp
+                src/core/TransformStore.cpp
                 src/ui/MainWindow.cpp
                 src/ui/Overlay.cpp
                 src/ui/pages/DictionaryPage.cpp
@@ -767,6 +776,15 @@ if(LWF_BUILD_FULL)
         # debug builds (-mconsole, i.e. the previous behaviour).
         if(NOT LWF_CONSOLE)
             set_target_properties(local-wisper-flow PROPERTIES WIN32_EXECUTABLE TRUE)
+            # KINK-10 revival (MSVC): /SUBSYSTEM:WINDOWS defaults the entry
+            # to WinMainCRTStartup, which demands WinMain - the mingw-w64
+            # runtime's stub forwards WinMain to main() for free (the
+            # historical MinGW-only shape above), but MSVC needs the explicit
+            # mainCRTStartup entry to keep the plain main() working (the
+            # windows-gu CI leg's first link failed on exactly this symbol).
+            if(MSVC)
+                target_link_options(local-wisper-flow PRIVATE "/ENTRY:mainCRTStartup")
+            endif()
         endif()
         # Followups-4 ("share the exe, must work on other PCs"): statically
         # link the GCC runtime. A dynamically linked MinGW C++ exe needs

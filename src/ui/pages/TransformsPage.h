@@ -3,37 +3,28 @@
 #include "core/HotkeyBinding.h"
 #include "core/TextDiff.h"
 #include "core/TransformStore.h"
-#include "core/UiBus.h"
 #include "ui/theme/ThemePalette.h"
 #include "ui/widgets/Overlays.h"
 
 #include <cstddef>
 #include <exception>
 #include <map>
+#include <mutex>
 #include <string>
 #include <utility>
 #include <vector>
 
-class DictationEngine;
+class TransformManager;
 
 namespace lwf::ui {
 
-class ITransformDiffSource {
-public:
-    virtual ~ITransformDiffSource() = default;
-    virtual bool HasTransformDiff() const = 0;
-    virtual lwf::TransformDiff TransformDiffSnapshot() const = 0;
-};
-
-class EngineDiffSource : public ITransformDiffSource {
-public:
-    explicit EngineDiffSource(DictationEngine* engine);
-    bool HasTransformDiff() const override;
-    lwf::TransformDiff TransformDiffSnapshot() const override;
-
-private:
-    DictationEngine* engine_ = nullptr;
-};
+// KINK-10 port: the engine-held transform-diff preview is gone from the
+// core (DictationEngine::HasTransformDiff/TransformDiffSnapshot and
+// UiCommandType::StartTransform were removed), so the page dropped its
+// ITransformDiffSource/EngineDiffSource pair. Transforms run on demand
+// here: the per-card Run buttons execute the ctor-injected TransformManager
+// on the text chosen in the page's run input, and the completion callback
+// lands the result on the page's own state as a local before/after view.
 
 namespace transforms {
 
@@ -328,9 +319,14 @@ struct ResetPreview {
 
 class TransformsPage {
 public:
-    TransformsPage(TransformStore& store, UiBus* bus = nullptr,
-                   ITransformDiffSource* diff_source = nullptr)
-        : store_(store), bus_(bus), diff_source_(diff_source) {}
+    // KINK-10 port: the ctor takes the TransformManager that executes
+    // runs. The old ctor took a UiBus* (to post UiCommandType::
+    // StartTransform at the engine's held dictation text) and an
+    // ITransformDiffSource* for the engine-held preview; both engine seams
+    // are gone from the core, so the page keeps the run and its result
+    // locally instead.
+    TransformsPage(TransformStore& store, TransformManager& transform_manager)
+        : store_(store), transform_manager_(transform_manager) {}
 
     TransformsPage(const TransformsPage&) = delete;
     TransformsPage& operator=(const TransformsPage&) = delete;
@@ -577,22 +573,24 @@ public:
         return deleted;
     }
 
+    // The engine no longer holds a transform-diff preview; these read the
+    // page's own last-run result (result_), a local before/after pair.
     bool HasDiff() const {
-        return diff_source_ != nullptr && diff_source_->HasTransformDiff();
+        return result_.valid;
     }
 
     std::string CurrentChangeLabel() const {
         if (!HasDiff()) {
             return "0 Changes";
         }
-        return transforms::ChangeLabel(diff_source_->TransformDiffSnapshot().diff);
+        return transforms::ChangeLabel(result_.diff);
     }
 
     std::string CopyResult() const {
         if (!HasDiff()) {
             return {};
         }
-        return diff_source_->TransformDiffSnapshot().after;
+        return result_.after;
     }
 
     void OpenDiff() {
@@ -609,17 +607,14 @@ public:
         diff_modal_.Close();
     }
 
-    // T10c per-slot Run path: posts the caller's real slot so
-    // engine.RequestTransform(N) reaches slot N (main.cpp stoi consumer).
-    // (The retired banner's fixed-slot TryItOut helper went away with
-    // the built-ins in followups-2: slot 1 is a user slot now.)
-    bool RunSlot(int slot) {
-        if (bus_ == nullptr) {
-            return false;
-        }
-        bus_->PostCommand(UiCommandType::StartTransform, std::to_string(slot));
-        return true;
-    }
+    // T10c per-slot Run path (KINK-10 re-homed): Run executes the slot's
+    // transform on the run input's text through the ctor-injected
+    // TransformManager; the old StartTransform command post to the engine's
+    // held dictation text went away with the engine's transform surface.
+    // The completion callback lands the result on the page (PollRunResult
+    // in Draw opens the local diff view). (The retired banner's fixed-slot
+    // TryItOut helper went away with the built-ins in followups-2.)
+    bool RunSlot(int slot);
 
     void OpenHowItWorks() {
         how_modal_.Open();
@@ -647,6 +642,14 @@ public:
 
 private:
     void DrawHeader(float scale, const Palette& palette);
+    // KINK-10 run flow: the text input the Run buttons execute on, the
+    // pending flag, and the mutex-guarded staging slot the worker-thread
+    // completion callback (OnRunComplete) fills and Draw drains
+    // (PollRunResult) onto the UI thread.
+    void DrawRunInput(float scale, const Palette& palette);
+    void PollRunResult();
+    void OnRunComplete(std::string result);
+    bool RunPending() const;
     void DrawMyTransforms(float scale, const Palette& palette);
     void DrawGrid(float scale, const Palette& palette);
     void DrawCard(const TransformStore::Entry& entry, float width, float height, float scale,
@@ -682,8 +685,7 @@ private:
     }
 
     TransformStore& store_;
-    UiBus* bus_ = nullptr;
-    ITransformDiffSource* diff_source_ = nullptr;
+    TransformManager& transform_manager_;
     std::vector<Binding> hotkey_bindings_;
     int editing_slot_ = 0;
     bool editor_open_ = false;
@@ -694,6 +696,18 @@ private:
     std::string edit_error_;
     char name_buffer_[256] = {};
     char prompt_buffer_[8192] = {};
+    // KINK-10 local run state: the chosen-text buffer lives on the UI
+    // thread; the in-flight/result staging is written from the
+    // TransformManager worker (OnRunComplete) under run_mutex_ and drained
+    // by PollRunResult on the UI thread; result_ is the UI thread's copy
+    // of the last completed run.
+    char run_buffer_[2048] = {};
+    mutable std::mutex run_mutex_;
+    bool run_pending_ = false;
+    bool run_staged_ = false;
+    std::string run_text_;
+    std::string run_result_;
+    lwf::TransformDiff result_;
     widgets::Modal reset_modal_;
     widgets::Sheet editor_sheet_;
     widgets::Modal diff_modal_;
