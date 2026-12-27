@@ -118,7 +118,7 @@ void HistoryStore::LoadAllLocked() {
                 system_mtime.time_since_epoch())
                 .count();
         if (file_mtime_seconds > 0 && file_mtime_seconds <= now_seconds + 60) {
-            anchor_seconds = file_mtime_seconds;
+            anchor_seconds = std::min(file_mtime_seconds, now_seconds);
         }
     }
 
