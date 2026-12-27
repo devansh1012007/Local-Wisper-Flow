@@ -56,6 +56,7 @@ std::int64_t HistoryStore::NowSeconds() const {
 
 void HistoryStore::LoadAllLocked() {
     entries_.clear();
+    std::vector<std::size_t> legacy_indices;
     std::ifstream file(path_);
     if (!file.is_open()) {
         return;
@@ -75,10 +76,51 @@ void HistoryStore::LoadAllLocked() {
             entry.duration_ms = json.value("dur", std::int64_t{0});
             entry.language = json.value("lang", std::string());
             if (!entry.text.empty()) {
+                // Before the timestamp fix, ts was steady_clock milliseconds.
+                // New rows carry an explicit unit so a future format change
+                // cannot silently reinterpret persisted dates.
+                if (json.value("ts_unit", std::string()) != "unix_seconds") {
+                    legacy_indices.push_back(entries_.size());
+                }
                 entries_.push_back(std::move(entry));
             }
         } catch (const nlohmann::json::exception&) {
             continue;
+        }
+    }
+
+    if (legacy_indices.empty()) {
+        return;
+    }
+
+    // Migrate pre-fix rows. On the same OS boot, steady_clock milliseconds
+    // can be translated using the current wall/steady offset. If the OS
+    // rebooted, that offset may put the latest row in the future; preserve
+    // relative spacing and anchor the newest legacy row at load time instead.
+    const std::int64_t now_seconds = NowSeconds();
+    const std::int64_t steady_now_ms =
+        std::chrono::duration_cast<std::chrono::milliseconds>(
+            std::chrono::steady_clock::now().time_since_epoch())
+            .count();
+    const std::int64_t wall_steady_offset =
+        now_seconds - steady_now_ms / 1000;
+    std::int64_t latest_legacy_ms =
+        entries_[legacy_indices.front()].timestamp;
+    for (const std::size_t index : legacy_indices) {
+        latest_legacy_ms = std::max(latest_legacy_ms, entries_[index].timestamp);
+    }
+    const std::int64_t mapped_latest =
+        wall_steady_offset + latest_legacy_ms / 1000;
+    const bool same_boot = mapped_latest <= now_seconds + 60;
+
+    for (const std::size_t index : legacy_indices) {
+        const std::int64_t legacy_ms = entries_[index].timestamp;
+        if (same_boot) {
+            entries_[index].timestamp = wall_steady_offset + legacy_ms / 1000;
+        } else {
+            const std::int64_t age_seconds =
+                std::max<std::int64_t>(0, latest_legacy_ms - legacy_ms) / 1000;
+            entries_[index].timestamp = now_seconds - age_seconds;
         }
     }
 }
@@ -116,6 +158,7 @@ void HistoryStore::CompactLocked(std::int64_t now_seconds) {
         for (const HistoryEntry& entry : entries_) {
             nlohmann::json json;
             json["ts"] = entry.timestamp;
+            json["ts_unit"] = "unix_seconds";
             json["text"] = entry.text;
             if (keep_raw_ && !entry.raw.empty()) {
                 json["raw"] = entry.raw;
@@ -183,6 +226,7 @@ void HistoryStore::Append(const HistoryEntry& entry) {
 #endif
     nlohmann::json json;
     json["ts"] = entry.timestamp;
+    json["ts_unit"] = "unix_seconds";
     json["text"] = entry.text;
     if (keep_raw_ && !entry.raw.empty()) {
         json["raw"] = entry.raw;
