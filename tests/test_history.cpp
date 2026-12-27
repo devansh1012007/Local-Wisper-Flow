@@ -145,8 +145,8 @@ TEST_CASE("legacy steady-clock timestamps migrate and survive another restart") 
     {
         std::ofstream file(path, std::ios::trunc);
         // Pre-fix history rows had no ts_unit and stored steady_clock ms.
-        file << "{\\\"ts\\\":" << (steady_ms - 5000)
-             << ",\\\"text\\\":\\\"legacy transcript\\\"}\\n";
+        file << "{\"ts\":" << (steady_ms - 5000)
+             << ",\"text\":\"legacy transcript\"}\n";
     }
 
     std::int64_t migrated_timestamp = 0;
@@ -158,7 +158,7 @@ TEST_CASE("legacy steady-clock timestamps migrate and survive another restart") 
         CHECK(migrated->timestamp >= before - 5);
         CHECK(migrated->timestamp <= before + 5);
         migrated_timestamp = migrated->timestamp;
-        CHECK(ReadAll(path).find("\\\"ts_unit\\\":\\\"unix_seconds\\\"") !=
+        CHECK(ReadAll(path).find("\"ts_unit\":\"unix_seconds\"") !=
               std::string::npos);
     }
 
@@ -189,10 +189,10 @@ TEST_CASE("corrupt lines are skipped and appends continue") {
     std::filesystem::remove(path);
     {
         std::ofstream file(path);
-        file << "{\"ts\":" << (NowSeconds() - 50) << ",\"text\":\"good line\"}\n";
+        file << "{\"ts\":" << (NowSeconds() - 50) << ",\"ts_unit\":\"unix_seconds\",\"text\":\"good line\"}\n";
         file << "THIS IS NOT JSON\n";
         file << "\n";
-        file << "{\"ts\":" << (NowSeconds() - 40) << ",\"text\":\"another good\"}\n";
+        file << "{\"ts\":" << (NowSeconds() - 40) << ",\"ts_unit\":\"unix_seconds\",\"text\":\"another good\"}\n";
     }
     HistoryStore history(path, true, false, 50, 90);
     REQUIRE(history.Size() == 2);
@@ -241,8 +241,8 @@ TEST_CASE("compaction write failure keeps the existing history file") {
     const std::string path = dir + "/history.jsonl";
     {
         std::ofstream file(path, std::ios::trunc);
-        file << "{\"ts\":" << (NowSeconds() - 60) << ",\"text\":\"kept line one\"}\n";
-        file << "{\"ts\":" << (NowSeconds() - 30) << ",\"text\":\"kept line two\"}\n";
+        file << "{\"ts\":" << (NowSeconds() - 60) << ",\"ts_unit\":\"unix_seconds\",\"text\":\"kept line one\"}\n";
+        file << "{\"ts\":" << (NowSeconds() - 30) << ",\"ts_unit\":\"unix_seconds\",\"text\":\"kept line two\"}\n";
     }
 
     ::chmod(dir.c_str(), 0500);  // the compaction tmp cannot be created
