@@ -736,6 +736,14 @@ if(LWF_BUILD_FULL)
         # together with the glfw/imgui/OpenGL deps below.
         if(LWF_GUI)
             target_sources(local-wisper-flow PRIVATE
+                # KINK-10 (2026-12-28): the pages' core subjects - D-9 orphan
+                # subjects (compiled into lwf_tests there); the GUI pages are
+                # their only app-side consumers, so they ride the LWF_GUI
+                # registration here (InsightsPage -> InsightsModel,
+                # TransformsPage -> TransformStore + TextDiff).
+                src/core/InsightsModel.cpp
+                src/core/TextDiff.cpp
+                src/core/TransformStore.cpp
                 src/ui/MainWindow.cpp
                 src/ui/Overlay.cpp
                 src/ui/pages/DictionaryPage.cpp

@@ -53,7 +53,9 @@
 #include "stt/LocalWhisperProvider.h"
 #include "ui/MainWindow.h"
 #include "ui/Overlay.h"
+#ifdef LWF_HAVE_VAD
 #include "vad/SileroVadProvider.h"
+#endif
 
 #include <windows.h>
 #include <shellapi.h>  // ShellExecuteA + SW_SHOWNORMAL for the OpenLogsFolder command
@@ -556,6 +558,7 @@ int main() {
             g_fsm_diag.store(static_cast<int>(current), std::memory_order_relaxed);
         });
         RealClock clock;
+#ifdef LWF_HAVE_VAD
         std::unique_ptr<SileroVadProvider> vad_provider;
         try {
             vad_provider = std::make_unique<SileroVadProvider>(
@@ -569,6 +572,14 @@ int main() {
         }
         DictationEngine engine(audio_ref, vad_provider.get(), stt_router, pipeline, injector, fsm,
                                clock, bridge, settings);
+#else
+        // The Linux light-build shape (the guard the Linux-port commit put
+        // on both branches at 9fd9e5b; the Windows copy was lost in later
+        // drift): no ONNX Runtime in this build - the engine runs without
+        // silence gating instead of failing to link.
+        DictationEngine engine(audio_ref, /*vad=*/nullptr, stt_router, pipeline, injector, fsm,
+                               clock, bridge, settings);
+#endif
         engine.SetToneFeedback(&tone_player);
         engine.SetCommandController(&command_controller);
 
