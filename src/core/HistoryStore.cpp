@@ -93,35 +93,40 @@ void HistoryStore::LoadAllLocked() {
         return;
     }
 
-    // Migrate pre-fix rows. On the same OS boot, steady_clock milliseconds
-    // can be translated using the current wall/steady offset. If the OS
-    // rebooted, that offset may put the latest row in the future; preserve
-    // relative spacing and anchor the newest legacy row at load time instead.
+    // Migrate pre-fix rows. They contain steady_clock milliseconds, which
+    // cannot be compared directly with the wall-clock retention cutoff. The
+    // file modification time approximates the newest appended row and remains
+    // meaningful across OS reboots; use it as the anchor and retain the
+    // relative spacing between legacy rows.
     const std::int64_t now_seconds = NowSeconds();
-    const std::int64_t steady_now_ms =
-        std::chrono::duration_cast<std::chrono::milliseconds>(
-            std::chrono::steady_clock::now().time_since_epoch())
-            .count();
-    const std::int64_t wall_steady_offset =
-        now_seconds - steady_now_ms / 1000;
     std::int64_t latest_legacy_ms =
         entries_[legacy_indices.front()].timestamp;
     for (const std::size_t index : legacy_indices) {
         latest_legacy_ms = std::max(latest_legacy_ms, entries_[index].timestamp);
     }
-    const std::int64_t mapped_latest =
-        wall_steady_offset + latest_legacy_ms / 1000;
-    const bool same_boot = mapped_latest <= now_seconds + 60;
+
+    std::int64_t anchor_seconds = now_seconds;
+    std::error_code mtime_ec;
+    const auto file_mtime = std::filesystem::last_write_time(path_, mtime_ec);
+    if (!mtime_ec) {
+        const auto system_mtime =
+            std::chrono::time_point_cast<std::chrono::system_clock::duration>(
+                file_mtime - std::filesystem::file_time_type::clock::now() +
+                std::chrono::system_clock::now());
+        const std::int64_t file_mtime_seconds =
+            std::chrono::duration_cast<std::chrono::seconds>(
+                system_mtime.time_since_epoch())
+                .count();
+        if (file_mtime_seconds > 0 && file_mtime_seconds <= now_seconds + 60) {
+            anchor_seconds = file_mtime_seconds;
+        }
+    }
 
     for (const std::size_t index : legacy_indices) {
         const std::int64_t legacy_ms = entries_[index].timestamp;
-        if (same_boot) {
-            entries_[index].timestamp = wall_steady_offset + legacy_ms / 1000;
-        } else {
-            const std::int64_t age_seconds =
-                std::max<std::int64_t>(0, latest_legacy_ms - legacy_ms) / 1000;
-            entries_[index].timestamp = now_seconds - age_seconds;
-        }
+        const std::int64_t age_seconds =
+            std::max<std::int64_t>(0, latest_legacy_ms - legacy_ms) / 1000;
+        entries_[index].timestamp = anchor_seconds - age_seconds;
     }
 }
 
