@@ -320,6 +320,13 @@ add_executable(lwf_tests
     src/core/Utf8.cpp
     src/core/VersionCheck.cpp
     src/core/WhisperText.cpp
+    # Issue #54 (windows link, 2026-12-28): the `stt test` pure layers live
+    # outside lwf_core; compiled directly into the test binary on every
+    # platform (the D-9 orphan pattern) so tests/test_stt_test.cpp links
+    # under MSVC too - the Linux-only lwf_tests block below used to be the
+    # sole registration and the windows-2022 leg failed LNK2019 on the three
+    # lwf::cli::SttTest* symbols.
+    src/cli/SttTest.cpp
     tests/main.cpp
     tests/test_cleanup.cpp
     # kink 6 (2026-12-19): command-mode coverage restored (D-9 REV-2 debt);
@@ -478,7 +485,8 @@ if(CMAKE_SYSTEM_NAME STREQUAL "Linux")
         src/cli/ModelCommand.cpp
         src/cli/SetupFlow.cpp
         src/cli/StatusCommand.cpp
-        src/cli/SttTest.cpp
+        # (src/cli/SttTest.cpp moved up into the portable lwf_tests list -
+        # the #54 pure layers must link on Windows too.)
         src/cli/TriggerSocket.cpp
         tests/test_message_catalog.cpp
         tests/test_doctor.cpp
