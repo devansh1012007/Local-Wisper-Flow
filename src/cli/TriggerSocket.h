@@ -1,13 +1,15 @@
 #pragma once
 
-// `local-wisper-flow --trigger toggle|cancel|paste-last` (P2-7, FR-05
-// fallback 3): a Unix-socket control channel in $XDG_RUNTIME_DIR (falling
-// back to the per-user data dir), mode 0600, that hands Wayland desktop
-// shortcuts (and any launcher key) a way to drive the daemon without a
-// global hotkey. The daemon side is polled from its existing single-threaded
-// main loop (PollCommand) - no new engine-thread surfaces; the client side
-// is a short-lived connect/send/read. Peers are verified with SO_PEERCRED
-// and any other uid is refused, on top of the 0600 socket mode.
+// `local-wisper-flow --trigger toggle|cancel|paste-last|retry` (P2-7,
+// FR-05 fallback 3): a Unix-socket control channel in $XDG_RUNTIME_DIR
+// (falling back to the per-user data dir), mode 0600, that hands Wayland
+// desktop shortcuts (and any launcher key) a way to drive the daemon
+// without a global hotkey. The daemon side is polled from its existing
+// single-threaded main loop (PollCommand) - no new engine-thread surfaces;
+// the client side is a short-lived connect/send/read. Peers are verified
+// with SO_PEERCRED and any other uid is refused, on top of the 0600 socket
+// mode. Issue #53 added `retry`: re-run transcription of the last failed
+// dictation's held audio through the current provider and inject it.
 //
 // Queue semantics (R15-1): every accepted command line enters an internal
 // queue and is acked "ok: queued" only when it actually did - a full queue
@@ -29,10 +31,10 @@
 
 namespace lwf::cli::trigger {
 
-enum class Command { Toggle, Cancel, PasteLast };
+enum class Command { Toggle, Cancel, PasteLast, Retry };
 
-// "toggle" / "cancel" / "paste-last" (case-sensitive like every other CLI
-// token); whitespace tolerated. Pure - pinned by tests.
+// "toggle" / "cancel" / "paste-last" / "retry" (case-sensitive like every
+// other CLI token); whitespace tolerated. Pure - pinned by tests.
 std::optional<Command> ParseCommand(const std::string& text);
 const char* CommandName(Command command);
 

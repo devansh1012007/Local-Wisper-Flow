@@ -316,6 +316,10 @@ add_executable(lwf_tests
     tests/test_openrouter.cpp
     tests/test_crash.cpp
     tests/test_engine.cpp
+    # Issue #53: engine-level pins for the last-recording holder and the
+    # Retry event (holder lifecycle, bounded clip, current-provider re-route
+    # through a real SttRouter with fakes).
+    tests/test_retry.cpp
     tests/test_quiet_speech.cpp
     # Issue #51: fake-driven pins for the silence trim - pure slicing math
     # (SttTrimRange in EngineTypes.h) plus the engine's STT egress points

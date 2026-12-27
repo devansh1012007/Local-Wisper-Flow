@@ -981,6 +981,21 @@ public:
         result_pending_ = false;
     }
 
+    // Issue #53: the last failed dictation's audio is held in memory and a
+    // `--trigger retry` can recover it. The toast is the user's only cue
+    // that speaking again is NOT required - fire it exactly when the slot
+    // fills (the engine signals once per hold; the release toggle needs no
+    // toast, the recovered text itself is the signal). Same engine-thread
+    // contract as OnError's NotifyError above.
+    void OnRetryAvailable(bool available) override {
+        if (available) {
+            notifier_.Notify("Dictation",
+                             "speech recognition failed - retry available "
+                             "(local-wisper-flow --trigger retry)",
+                             5000, LinuxNotifier::Urgency::Normal);
+        }
+    }
+
 private:
     LinuxNotifier& notifier_;
     HistoryStore& history_;
@@ -1566,6 +1581,17 @@ int RunDaemon() {
                     engine.PostEvent(EngineEventType::PasteLast);
                     lwf::Log::Info("trigger: paste-last");
                     break;
+                case lwf::cli::trigger::Command::Retry:
+                    // Issue #53: recover the last failed dictation without
+                    // speaking again - the engine re-runs the held clip
+                    // through the CURRENT router, so a provider switch made
+                    // since the failure applies at retry time. Gated inside
+                    // the engine like PasteLast (a paused daemon must not
+                    // inject); with no clip held the engine answers with an
+                    // honest "nothing to retry" status.
+                    engine.PostEvent(EngineEventType::Retry);
+                    lwf::Log::Info("trigger: retry");
+                    break;
             }
         }
 
@@ -1780,14 +1806,14 @@ int main(int argc, char** argv) {
                 if (i + 1 >= argc) {
                     // R16-4: a valueless --trigger used to fall through to
                     // the unknown-flag message; name the real problem.
-                    std::cerr << "usage: local-wisper-flow --trigger toggle|cancel|paste-last"
+                    std::cerr << "usage: local-wisper-flow --trigger toggle|cancel|paste-last|retry"
                               << std::endl;
                     return 2;
                 }
                 const auto command = lwf::cli::trigger::ParseCommand(argv[i + 1]);
                 ++i;
                 if (!command.has_value()) {
-                    std::cerr << "usage: local-wisper-flow --trigger toggle|cancel|paste-last"
+                    std::cerr << "usage: local-wisper-flow --trigger toggle|cancel|paste-last|retry"
                               << std::endl;
                     return 2;
                 }
@@ -1802,8 +1828,9 @@ int main(int argc, char** argv) {
                     << "  --daemon     background service: hotkey -> dictate -> inject\n"
                     << "  --smoke      print the build banner and exit 0\n"
                     << "  --version    print the version\n"
-                    << "  --trigger toggle|cancel|paste-last\n"
-                    << "               send a command to the running daemon (FR-05 fallback)\n"
+                    << "  --trigger toggle|cancel|paste-last|retry\n"
+                    << "               send a command to the running daemon (FR-05 fallback\n"
+                    << "               - retry recovers the last failed dictation, #53)\n"
                     << "  setup        guided first run (session, key, model, mic, autostart)\n"
                     << "  calibrate    one-click VAD + noise-floor calibration (writes\n"
                     << "               vad_threshold, applies live via SIGHUP)\n"
