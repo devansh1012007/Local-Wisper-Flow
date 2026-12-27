@@ -927,7 +927,11 @@ int calibrate::CalibrateMain() {
     // calibration on another microphone would write a threshold for a mic
     // the daemon never uses.
     const std::string mic_device = config.Store().GetString("mic_device");
-    const std::vector<std::string> devices = EnumerateCaptureDevices();
+    // Namespaced like the other two call sites (Mains.cpp:206/804): the
+    // unqualified spelling only compiled in the light build's ifdef shape -
+    // the full build (LWF_BUILD_FULL, the only one that compiles this
+    // region) failed with 'EnumerateCaptureDevices was not declared'.
+    const std::vector<std::string> devices = lwf::audio::EnumerateCaptureDevices();
     const bool configured_found =
         std::find(devices.begin(), devices.end(), mic_device) != devices.end();
     if (!mic_device.empty() && !configured_found) {
