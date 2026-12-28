@@ -238,6 +238,10 @@ if(CMAKE_SYSTEM_NAME STREQUAL "Linux")
         src/os/LinuxHotkeyEvdev.cpp
         src/os/LinuxTextInjector.cpp
         src/os/SingleInstance.cpp
+        # Issue #78: the Xlib-free "binary replaced on disk" probe behind the
+        # daemon's upgrade restart hint (packaging/debian/postinst is the
+        # other half).
+        src/os/LinuxDaemonUpgrade.cpp
         src/ui/tui/SettingsMenuModel.cpp
     )
 
@@ -537,6 +541,10 @@ if(CMAKE_SYSTEM_NAME STREQUAL "Linux")
         tests/test_linux_keysym.cpp
         tests/test_linux_hotkey_bindings.cpp
         tests/test_linux_process.cpp
+        # Issue #78: the Xlib-free "binary replaced on disk" probe behind the
+        # daemon's upgrade restart hint, plus its predicate pins.
+        src/os/LinuxDaemonUpgrade.cpp
+        tests/test_linux_daemon_upgrade.cpp
         tests/test_linux_evdev.cpp
         tests/test_linux_hotkey_x11.cpp
         tests/test_linux_injector.cpp
