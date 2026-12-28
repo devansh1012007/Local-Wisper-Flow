@@ -56,6 +56,9 @@ jobs:
           sudo apt-get install -y --no-install-recommends \
             libx11-dev libxtst-dev libxi-dev libncurses-dev libnotify-bin libcurl4-openssl-dev
 
+      - name: Test gRPC text-processing mock opt-in contract
+        run: python3 -m unittest discover -s server -p 'test_*.py'
+
       - name: Configure (core build, platform layer on)
         run: cmake -S . -B build -DCMAKE_BUILD_TYPE=Release
 
