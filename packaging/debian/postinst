@@ -121,18 +121,20 @@ restart_daemon_of() {
 
 # DECISION: /run/user is root-owned (0755) and logind names each directory
 # after the uid it belongs to, so the directory NAME is the uid. Only
-# all-digit names are accepted, and nothing longer than a 32-bit uid, so no
-# unvalidated text ever reaches the systemctl argv. A user can place files
-# only in their own runtime dir, which at most restarts their own unit -
-# something they can do themselves.
+# all-digit names of at most 10 digits are accepted and then bounded to the
+# 32-bit uid range (uid_t is uint32_t; 4294967295 is UID_INVALID, (uid_t)-1),
+# so no unvalidated text ever reaches the systemctl argv. A user can place
+# files only in their own runtime dir, which at most restarts their own
+# unit - something they can do themselves.
 restart_running_daemons() {
     [ -d "$runuser_dir" ] || return 0
     for dir in "$runuser_dir"/*; do
         [ -d "$dir" ] || continue
         uid="${dir##*/}"
         case "$uid" in
-            ''|*[!0-9]*|??????????*) continue ;;
+            ''|*[!0-9]*|???????????*) continue ;;
         esac
+        [ "$uid" -le 4294967294 ] || continue
         [ -f "$dir/$lock_name" ] || continue
         [ -S "$dir/$manager_socket" ] || continue
         restart_daemon_of "$uid"

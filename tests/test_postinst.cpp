@@ -251,7 +251,10 @@ TEST_CASE("postinst does not mistake a plain file for the user manager socket") 
 
 TEST_CASE("postinst never passes a non-uid directory name to systemctl") {
     Harness h;
-    for (const char* name : {"nobody", "12x", "12345678901", "1e3"}) {
+    // A name, a digit run with a letter, 11 digits (above the 32-bit range
+    // by length), (uid_t)-1 (UID_INVALID), a value above the 32-bit
+    // maximum and scientific notation: none is a uid the script may use.
+    for (const char* name : {"nobody", "12x", "12345678901", "4294967295", "9999999999", "1e3"}) {
         h.AddDaemonLock(name);
         h.AddRunningManager(name);
     }
@@ -261,6 +264,23 @@ TEST_CASE("postinst never passes a non-uid directory name to systemctl") {
     const RunResult result = h.RunUpgrade();
     REQUIRE(result.exit_code == 0);
     CHECK(h.Invocations() == Harness::ExpectedTryRestart("7", "localwisperflow.service"));
+}
+
+// uid_t is uint32_t: valid uids run up to 4294967294, so a ten-digit
+// /run/user entry is a real user (large deployments allocate that high) and
+// must be restarted like any other - the filter must not stop at nine
+// digits.
+TEST_CASE("postinst accepts ten-digit uids up to the 32-bit maximum") {
+    Harness h;
+    h.AddDaemonLock("1000000000");
+    h.AddRunningManager("1000000000");
+    h.AddDaemonLock("4294967294");
+    h.AddRunningManager("4294967294");
+
+    const RunResult result = h.RunUpgrade();
+    REQUIRE(result.exit_code == 0);
+    CHECK(h.Invocations() == Harness::ExpectedTryRestart("1000000000", "localwisperflow.service") +
+                                Harness::ExpectedTryRestart("4294967294", "localwisperflow.service"));
 }
 
 TEST_CASE("postinst exits 0 even when systemctl fails") {
