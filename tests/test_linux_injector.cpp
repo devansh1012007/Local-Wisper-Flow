@@ -543,11 +543,12 @@ TEST_CASE("disabled notifier skips subprocesses entirely") {
     }
 }
 
-TEST_CASE("focus guard refuses focused windows owned by another uid (P1-3)") {
-    // FR-09 (audit H5): dictated text must never be typed into or pasted
-    // through a window owned by a different uid (a sudo password prompt, a
-    // root-owned editor). The probe seam replaces the real X11/_NET_WM_PID
-    // resolver so the guard is unit-testable.
+TEST_CASE("focus guard refuses other-user windows but cannot identify same-user sudo prompts (P1-3)") {
+    // FR-09 (audit H5): dictated text is blocked when the focused window
+    // belongs to another uid (for example a root-owned editor). A terminal
+    // running sudo is still owned by the logged-in user, so the UID-only
+    // resolver cannot identify its password prompt; the same-user path
+    // below deliberately demonstrates that documented limitation.
     LinuxTextInjector injector;
     int runner_calls = 0;
     injector.SetRunner([&runner_calls](const Command&, const std::string&, int) {
@@ -573,7 +574,9 @@ TEST_CASE("focus guard refuses focused windows owned by another uid (P1-3)") {
     CHECK(refused);
     CHECK(runner_calls == 0);
 
-    // Same-user focused window: the clipboard path proceeds.
+    // Same-user focused window: the clipboard path proceeds. This also
+    // models a terminal window displaying sudo's password prompt; the
+    // current UID probe cannot distinguish that state from ordinary use.
     injector.SetFocusedWindowProbe([] { return FocusedWindowOwner::SameUser; });
     injector.InjectText("dictated");
     CHECK(runner_calls == 1);
