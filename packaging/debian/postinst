@@ -40,10 +40,17 @@
 # systemctl implements that form as
 #   systemd-run -M .host -PGq --wait -pUser=<uid> -pPAMName=login \
 #     systemd-stdio-bridge -punix:path=${XDG_RUNTIME_DIR}/bus
-# (bus_set_address_machine(), verified in systemd v255 and current main). It
-# registers a short-lived PAM session for the user - which could bring a
-# user manager up - so the call is made ONLY for users whose manager already
-# runs (see below), never to start one.
+# (bus_set_address_machine(), verified in systemd v255, v257 and current
+# main). It registers a short-lived PAM session for the user - which could
+# bring a user manager up - so the call is made ONLY for users whose manager
+# already runs (see below), never to start one.
+# --no-block (systemctl(1): "Do not synchronously wait for the requested
+# operation to finish. If this is not specified, the job will be verified,
+# enqueued and systemctl will wait until the unit's start-up is completed.
+# By passing this argument, it is only verified and enqueued."): the
+# restart job is queued in the user's manager and the install goes on
+# without waiting for the daemon to stop and start again
+# (systemctl-start-unit.c skips bus_wait_for_jobs() under arg_no_block).
 #
 # Which users. pam_systemd(8) creates /run/user/$UID as the user's
 # $XDG_RUNTIME_DIR. The daemon holds its single-instance lock at
@@ -104,10 +111,12 @@ run_quiet() {
 
 # Asks the (already running) user manager of uid to restart the daemon unit.
 restart_daemon_of() {
-    # || true: a missing manager, a refused connection or a failing unit can
-    # never fail the package install.
-    run_quiet "$systemctl" --user --no-ask-password --machine="$1@.host" \
-        try-restart "$unit" || true
+    # --no-block: only enqueue the job, never wait for the stop/start to
+    #             finish - the install must not hang on a user's daemon.
+    # || true:    a missing manager, a refused connection or a failing unit
+    #            can never fail the package install.
+    run_quiet "$systemctl" --user --no-ask-password --no-block \
+        --machine="$1@.host" try-restart "$unit" || true
 }
 
 # DECISION: /run/user is root-owned (0755) and logind names each directory

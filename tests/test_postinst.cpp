@@ -34,7 +34,10 @@ using lwf::process::Command;
 using lwf::process::RunResult;
 
 const std::string kScript = std::string(LWF_SOURCE_DIR) + "/packaging/debian/postinst";
-const std::string kTryRestartPrefix = "--user --no-ask-password --machine=";
+// Everything before the uid: pinned field by field, so a dropped or reordered
+// option (e.g. --no-block, which keeps the install from waiting for the
+// restart job) fails every expectation built on it.
+const std::string kTryRestartPrefix = "--user --no-ask-password --no-block --machine=";
 
 std::string ReadFile(const std::string& path) {
     std::ifstream in(path);
