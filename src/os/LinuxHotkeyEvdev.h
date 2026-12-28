@@ -25,6 +25,7 @@
 #include <functional>
 #include <limits>
 #include <memory>
+#include <map>
 #include <mutex>
 #include <set>
 #include <string>
@@ -48,6 +49,64 @@ constexpr std::uint16_t kEvdevSynReportCode = 0x00;
 constexpr std::uint16_t kEvdevSynDroppedCode = 0x03;
 
 enum class EvdevSyncAction { Process, BeginDrop, Discard, EndDrop };
+
+class EvdevKeyState {
+public:
+    // Returns true when this is the first device to report the key down.
+    bool KeyDown(int fd, std::uint32_t vk) {
+        const bool new_for_device = keys_by_device_[fd].insert(vk).second;
+        return new_for_device && pressed_.insert(vk).second;
+    }
+
+    // Returns true when no device still holds the key and the tracker should
+    // receive its release.
+    bool KeyUp(int fd, std::uint32_t vk) {
+        const auto found = keys_by_device_.find(fd);
+        if (found == keys_by_device_.end() || found->second.erase(vk) == 0) {
+            return false;
+        }
+        if (found->second.empty()) {
+            keys_by_device_.erase(found);
+        }
+        for (const auto& device : keys_by_device_) {
+            if (device.second.count(vk) != 0) {
+                return false;
+            }
+        }
+        return pressed_.erase(vk) != 0;
+    }
+
+    // Returns keys that become globally released when a device disappears or
+    // its event stream is resynchronized after SYN_DROPPED.
+    std::vector<std::uint32_t> ReleaseDevice(int fd) {
+        std::vector<std::uint32_t> released;
+        const auto found = keys_by_device_.find(fd);
+        if (found == keys_by_device_.end()) {
+            return released;
+        }
+        for (const std::uint32_t vk : found->second) {
+            bool held_elsewhere = false;
+            for (const auto& device : keys_by_device_) {
+                if (device.first != fd && device.second.count(vk) != 0) {
+                    held_elsewhere = true;
+                    break;
+                }
+            }
+            if (!held_elsewhere && pressed_.erase(vk) != 0) {
+                released.push_back(vk);
+            }
+        }
+        keys_by_device_.erase(found);
+        return released;
+    }
+
+    bool IsDown(std::uint32_t vk) const { return pressed_.count(vk) != 0; }
+
+private:
+    std::map<int, std::set<std::uint32_t>> keys_by_device_;
+    std::set<std::uint32_t> pressed_;
+};
+
 
 // After SYN_DROPPED the kernel requires consumers to ignore input until the
 // next SYN_REPORT. EndDrop tells the worker to synthesize releases for keys
