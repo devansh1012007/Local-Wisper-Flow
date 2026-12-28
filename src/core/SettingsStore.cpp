@@ -27,10 +27,11 @@ const std::vector<SettingsStore::SchemaEntry>& BuildSchema() {
     // directly; the hand-mirrored kLinuxLiveKeys list is gone). ClassifyDiff
     // (SettingsUiModel) uses the same flag; the Windows GUI's ApplySettings
     // rebuild (main.cpp) pushes the same keys via engine setters, so the
-    // flag stays truthful there too. The 13 live keys: hotkey_keysym/ptt/
+    // flag stays truthful there too. The 14 live keys: hotkey_keysym/ptt/
     // handsfree/cancel/command/paste_last, cleanup_enabled,
     // spoken_commands_aggressive, snippet_mode, inject_delay_ms,
-    // dictation_enabled, daemon_toasts, and - since issue #49's one-click
+    // dictation_enabled, daemon_toasts, clipboard_restore_delay_ms (Linux
+    // TUI only), and - since issue #49's one-click
     // calibration - vad_threshold (the reload block pushes it into the
     // running engine via SetVadThreshold).
     static const std::vector<SettingsStore::SchemaEntry> schema = {
