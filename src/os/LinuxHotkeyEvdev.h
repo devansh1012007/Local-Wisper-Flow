@@ -126,10 +126,9 @@ using EvdevCapabilityProbe =
 struct EvdevDeviceSelection {
     std::vector<std::string> accepted;
     std::vector<std::string> excluded;  // "<path>: <reason>"
-    // N-1 (review 2026-12-21): how many of the accepted devices would open a
-    // NEW fd (path not in the selection's open_paths input). The caller adds
-    // this to its cumulative open counter after each scan; it is the
-    // counter's per-scan delta.
+    // How many accepted paths are not already open. The scanner uses this
+    // as an upper bound for one pass; the live counter advances only after
+    // each actual successful open.
     std::size_t new_devices = 0;
 };
 
@@ -152,8 +151,8 @@ EvdevDeviceSelection SelectEvdevDevices(
     std::vector<std::string> paths,
     const EvdevCapabilityProbe& is_keyboard,
     std::size_t max_devices,
-    std::size_t cumulative_opens = 0,
-    std::size_t max_cumulative_opens = std::numeric_limits<std::size_t>::max(),
+    std::size_t active_opens = 0,
+    std::size_t max_active_opens = std::numeric_limits<std::size_t>::max(),
     const std::set<std::string>& open_paths = {});
 
 // P1-4: true when a device's EV_KEY bitmap contains at least one code in
