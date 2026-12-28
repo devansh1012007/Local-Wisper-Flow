@@ -1,0 +1,45 @@
+issue #81 - Linux: X11 learn mode is unreachable and cannot capture modifier-only chords (part 1: listener semantics)
+date: 2026-12-28T17:18:02Z
+
+scope: part 1 of 2 - the listener side only (src/os/LinuxHotkeyListener.h, src/os/LinuxHotkeyListener.cpp, tests/test_linux_hotkey_x11.cpp).
+part 2 (trigger socket, daemon loop and TUI wiring that makes BeginLearnMode reachable) lands in the same PR via branch fix/issue-81-learn-mode-plumbing.
+
+fix: a modifier-only press can now be captured in X11 learn mode:
+  - root cause: EvaluateLearnEvent sees one event at a time and must Ignore a modifier press (the user may be starting a chord such as Ctrl+K); no state survived between events, so a modifier that was simply held could never become a binding
+  - LearnModifierTracker (pure, Xlib-free, header-only next to the existing table): a modifier press starts a lone-modifier candidate; a further modifier extends it (Ctrl, then Win) and restarts the hold window; an auto-repeat press of a held key changes nothing; the candidate is captured once the held modifiers stayed alone for kModifierOnlyHoldMs (600 ms, new constant next to kLearnModeTimeoutMs)
+  - OnTick reports the capture between events (the worker's existing 100 ms poll is the learn tick - no busy spin); an event arriving after the window reports it too, so a release after the window captures instead of losing the hold to loop timing (also covers a synthetic repeat release on servers without detectable auto-repeat)
+  - unchanged: a non-modifier KeyPress inside the window captures the chord on that key; Escape cancels (press or release, even with a held or matured candidate); the 10 s deadline cancels (unless the candidate matured before it); a modifier release inside the window cancels the candidate and the session stays active
+  - the captured binding uses the generic modifier VK (GenericModifierVkForKeysym: Ctrl, Shift, Alt, Win - Alt_L, Alt_R and AltGr all learn the generic Alt), the representation HotkeyBinding::Parse and the modifier-only grab plan already use, so either physical key satisfies it and the learned label round-trips
+  - both capture kinds share CaptureLearnedBinding, which flushes the keyboard ungrab (XSync) like the UP-N2 cancel path: a modifier-only capture happens while the key is still held, and its repeat presses and release would otherwise be routed to the stale learn grab as phantom presses of the just-bound key (this also covers the pre-existing chord capture path, which did not flush)
+  - learn-mode start hint now mentions the hold: 'press the new hotkey, or hold a modifier alone for 0.6 s to bind it by itself (Escape cancels; auto-cancels after 10 s)'
+  - src/core untouched (no AGENTS.md core condition applies); no Windows files touched
+
+pre-existing core finding (recorded, not changed - core is change-averse and out of scope):
+  - HotkeyBinding::Parse lower-cases its Binding::label ("ctrl+win") while HotkeyBinding::Serialize canonicalizes it ("Ctrl+Win"); the keys round-trip and the canonical label is stable through parse -> serialize, and nothing displays the parsed label (its only reader is the listener's capture log line, which uses the Serialize form)
+
+tests (tests/test_linux_hotkey_x11.cpp, +13 cases, 1 pin flipped):
+  - flipped: 'learn exit predicate: escape cancels, timeout cancels, key captures, modifier presses only start a candidate'
+  - 'learn modifier tracker: a lone modifier held for the hold window captures a modifier-only chord'
+  - 'learn modifier tracker: a key pressed inside the hold window captures the chord instead'
+  - 'learn modifier tracker: releasing the modifier inside the hold window cancels the candidate'
+  - 'learn modifier tracker: a release after the hold window captures instead of losing the hold'
+  - 'learn modifier tracker: a key pressed after the hold window captures the modifier alone'
+  - 'learn modifier tracker: a second modifier joins the chord and restarts the hold window'
+  - 'learn modifier tracker: auto-repeat presses of the held modifier do not restart the hold window'
+  - 'learn modifier tracker: escape cancels even with a modifier held or matured'
+  - 'learn modifier tracker: the deadline cancels unless the candidate matured before it'
+  - 'learn modifier tracker: an idle session never captures and times out'
+  - 'learn modifier tracker: every physical modifier keysym maps to its generic core vk'
+  - 'learn modifier tracker: reset clears the candidate'
+  - 'a learned modifier-only binding survives serialize, parse and the grab plan'
+
+gates (scripts/lwf-local-gates.sh <worktree> /tmp/build-81a all, then build/test/hygiene/network re-run after the final test edit):
+  - configure + build (-j2, Release): exit 0; G1 0 compiler warnings (grep -c 'warning:' on the build log = 0)
+  - G2 ctest: 100% tests passed, 1/1 (lwf-tests); doctest 966 cases / 49,368 assertions, 0 failed
+  - G4 scripts/check_hygiene.sh: hygiene: OK
+  - scripts/check_no_network.sh: no-network: OK
+
+not verified in this sandbox:
+  - real X11 learn mode (XGrabKeyboard, the event stream, the ungrab flush, the 600 ms hold against a live server) - no X server or desktop here; the state machine is covered through its pure seam only
+  - Wayland is out of scope (learn mode is X11-only)
+  - Windows: no Windows files touched
