@@ -67,6 +67,41 @@ TEST_CASE("conservative mode converts isolated segments only") {
           "hello world. LWF_NL next");
 }
 
+TEST_CASE("conservative mode preserves punctuation inside numbers, times and domains") {
+    SpokenCommandProcessor processor;
+    processor.SetAggressive(false);
+
+    struct Row {
+        std::string input;
+        std::string expected;
+    };
+    const Row rows[] = {
+        {"The result is 3.5, not 3. 5.", "The result is 3.5, not 3. 5."},
+        {"The population is 1,000,000 people.", "The population is 1,000,000 people."},
+        {"Meet at 10:30, not 10: 30.", "Meet at 10:30, not 10: 30."},
+        {"Visit example.com or docs.example.co.uk.", "Visit example.com or docs.example.co.uk."},
+        {"Email help@example.com for support.", "Email help@example.com for support."},
+    };
+
+    for (const Row& row : rows) {
+        INFO("input=", row.input);
+        const std::string sentineled = processor.ToSentinels(row.input);
+        CHECK(sentineled == row.expected);
+        CHECK(processor.ExpandSentinels(sentineled) == row.expected);
+    }
+}
+
+TEST_CASE("conservative mode still recognizes spoken commands at punctuation boundaries") {
+    SpokenCommandProcessor processor;
+    processor.SetAggressive(false);
+
+    CHECK(processor.ToSentinels("The value is 3.5. new line. Visit example.com.") ==
+          "The value is 3.5. LWF_NL Visit example.com.");
+    CHECK(processor.ExpandSentinels(
+              processor.ToSentinels("The value is 3.5. new line. Visit example.com.")) ==
+          "The value is 3.5.\nVisit example.com.");
+}
+
 TEST_CASE("llm that drops a sentinel falls back to raw with commands") {
     ScriptedLlm llm;
     llm.reply = "alpha beta";
