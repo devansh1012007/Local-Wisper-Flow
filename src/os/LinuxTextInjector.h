@@ -126,8 +126,11 @@ public:
     void SetSelectionOwnerFactory(SelectionOwnerFactory factory);
 
     // True while an injection's text is served by the in-process owner
-    // (false: the xclip/wl-copy fallback placed it).
-    bool OwnsClipboardInProcess() const { return clipboard_owner_ != nullptr; }
+    // (false: the xclip/wl-copy fallback placed it, or the owner has
+    // released the selection again).
+    bool OwnsClipboardInProcess() const {
+        return clipboard_owner_ != nullptr && clipboard_owner_->OwnershipHeld();
+    }
 
     // Session detection honoring the LWF_INJECT_MODE override (x11/wayland/
     // clipboard) so behavior is testable and users can force a path.

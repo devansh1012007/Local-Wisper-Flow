@@ -11,7 +11,9 @@
 #include <cstdlib>
 #include <filesystem>
 #include <fstream>
+#include <memory>
 #include <mutex>
+#include <stdexcept>
 #include <string>
 #include <thread>
 #include <unistd.h>
@@ -577,6 +579,252 @@ TEST_CASE("synchronous wayland restore is skipped with a notice (P1-6)") {
     }
     CHECK(left_in_place == 1);
     CHECK(press_ctrl_v == 1);
+}
+
+// --- Issue #63: the in-process CLIPBOARD owner path ------------------------
+//
+// The real owner (os/X11SelectionOwner) is Xlib glue and is not compiled into
+// lwf_tests; the injector drives it through the LinuxSelectionOwner seam
+// with this fake. A test plays the pasting application (SimulatePasteRequest)
+// or a copy made elsewhere (SimulateCopyElsewhere) from any thread, and the
+// simulated clipboard below hands the selection over when the restore copy
+// runs, as xclip's takeover does through a SelectionClear.
+
+namespace {
+
+class FakeSelectionOwner : public LinuxSelectionOwner {
+public:
+    bool own_result = true;      // Own() fails when false
+    bool own_throws = false;     // Own() throws (thread exhaustion)
+    bool copy_elsewhere_on_own = false;  // the selection is lost right after Own()
+    bool released = false;
+    std::string owned_text;
+
+    bool Own(const std::string& text) override {
+        owned_text = text;
+        if (own_throws) {
+            throw std::runtime_error("resource unavailable try again");
+        }
+        if (!own_result) {
+            return false;
+        }
+        const std::lock_guard<std::mutex> lock(mutex_);
+        held_ = true;
+        lost_ = false;
+        if (copy_elsewhere_on_own) {
+            held_ = false;
+            lost_ = true;
+        }
+        return true;
+    }
+
+    void Release() override {
+        released = true;
+        const std::lock_guard<std::mutex> lock(mutex_);
+        held_ = false;
+    }
+
+    RequestStats RequestsServed() const override {
+        const std::lock_guard<std::mutex> lock(mutex_);
+        return stats_;
+    }
+
+    bool OwnershipHeld() const override {
+        const std::lock_guard<std::mutex> lock(mutex_);
+        return held_;
+    }
+
+    bool LostToAnotherClient() const override {
+        const std::lock_guard<std::mutex> lock(mutex_);
+        return lost_;
+    }
+
+    void SimulatePasteRequest() {
+        const std::lock_guard<std::mutex> lock(mutex_);
+        stats_.last = std::chrono::steady_clock::now();
+        ++stats_.served;
+    }
+
+    void SimulateCopyElsewhere() {
+        const std::lock_guard<std::mutex> lock(mutex_);
+        held_ = false;
+        lost_ = true;
+    }
+
+private:
+    mutable std::mutex mutex_;
+    bool held_ = false;
+    bool lost_ = false;
+    RequestStats stats_;
+};
+
+// The P1-6 clipboard harness, extended so that the copy which puts the
+// previous text back hands the selection over to the "tool".
+lwf::process::Runner HarnessWithTakeover(ClipboardHarness& clip,
+                                         const std::shared_ptr<FakeSelectionOwner>& owner) {
+    const lwf::process::Runner inner = clip.runner();
+    return [inner, owner](const Command& command, const std::string& stdin_data,
+                         int timeout_ms) {
+        const RunResult result = inner(command, stdin_data, timeout_ms);
+        if (stdin_data == "user's old text") {
+            owner->SimulateCopyElsewhere();
+        }
+        return result;
+    };
+}
+
+}  // namespace
+
+TEST_CASE("in-process clipboard restore follows the paste request instead of the delay (issue #63)") {
+    ClipboardHarness clip;
+    const std::shared_ptr<FakeSelectionOwner> owner = std::make_shared<FakeSelectionOwner>();
+    LinuxTextInjector injector;
+    injector.SetRunner(HarnessWithTakeover(clip, owner));
+    injector.SetSelectionOwnerFactory([owner] { return owner; });
+    injector.SetRestoreAsync(false);
+    // A timer-based restore would take the full 10 s; the request is what
+    // triggers the restore here.
+    injector.SetClipboardRestoreDelayMs(10000);
+
+    EnvOverride mode("LWF_INJECT_MODE", "x11");
+    FakePath path;
+    path.Plant("xclip");
+
+    // The application asks for the selection 20 ms after the paste went
+    // out (the test build has no XTest, so no keystroke is synthesised).
+    std::thread paste([&owner] {
+        std::this_thread::sleep_for(std::chrono::milliseconds(20));
+        owner->SimulatePasteRequest();
+    });
+    const std::chrono::steady_clock::time_point start = std::chrono::steady_clock::now();
+    injector.InjectText("dictated text");
+    paste.join();
+    const auto elapsed = std::chrono::duration_cast<std::chrono::milliseconds>(
+                             std::chrono::steady_clock::now() - start)
+                             .count();
+
+    // The dictation was placed in-process, not through the tool...
+    CHECK(owner->owned_text == "dictated text");
+    CHECK_FALSE(clip.saw_copy_of("dictated text"));
+    // ... and the previous text went back shortly after the request, long
+    // before the configured delay would have fired.
+    CHECK(clip.saw_copy_of("user's old text"));
+    CHECK(elapsed < 5000);
+    CHECK(owner->released);
+}
+
+TEST_CASE("in-process clipboard restore waits for the configured delay when nothing requested the selection (issue #63)") {
+    ClipboardHarness clip;
+    const std::shared_ptr<FakeSelectionOwner> owner = std::make_shared<FakeSelectionOwner>();
+    LinuxTextInjector injector;
+    injector.SetRunner(HarnessWithTakeover(clip, owner));
+    injector.SetSelectionOwnerFactory([owner] { return owner; });
+    injector.SetClipboardRestoreDelayMs(1000);
+
+    EnvOverride mode("LWF_INJECT_MODE", "x11");
+    FakePath path;
+    path.Plant("xclip");
+
+    const std::chrono::steady_clock::time_point start = std::chrono::steady_clock::now();
+    injector.InjectText("dictated text");  // async restore thread; no request ever comes
+    CHECK(injector.OwnsClipboardInProcess());
+    std::this_thread::sleep_for(std::chrono::milliseconds(300));
+    CHECK_FALSE(clip.saw_copy_of("user's old text"));  // not before the delay
+    CHECK(clip.wait_for_copy("user's old text", 1500));
+    const auto elapsed = std::chrono::duration_cast<std::chrono::milliseconds>(
+                             std::chrono::steady_clock::now() - start)
+                             .count();
+    CHECK(elapsed >= 1000);
+}
+
+TEST_CASE("in-process clipboard restore keeps a copy made elsewhere (issue #63)") {
+    ClipboardHarness clip;
+    const std::shared_ptr<FakeSelectionOwner> owner = std::make_shared<FakeSelectionOwner>();
+    owner->copy_elsewhere_on_own = true;  // the user copies right after the dictation landed
+    LinuxTextInjector injector;
+    injector.SetRunner(HarnessWithTakeover(clip, owner));
+    injector.SetSelectionOwnerFactory([owner] { return owner; });
+    injector.SetRestoreAsync(false);
+
+    EnvOverride mode("LWF_INJECT_MODE", "x11");
+    FakePath path;
+    path.Plant("xclip");
+
+    injector.InjectText("dictated text");
+
+    CHECK(owner->owned_text == "dictated text");
+    CHECK_FALSE(clip.saw_copy_of("user's old text"));  // the user's copy wins (FR-11)
+    CHECK(owner->released);
+}
+
+TEST_CASE("in-process clipboard path falls back to the tool when the selection cannot be owned (issue #63)") {
+    ClipboardHarness clip;
+    const std::shared_ptr<FakeSelectionOwner> owner = std::make_shared<FakeSelectionOwner>();
+    owner->own_result = false;
+    LinuxTextInjector injector;
+    injector.SetRunner(HarnessWithTakeover(clip, owner));
+    injector.SetSelectionOwnerFactory([owner] { return owner; });
+    injector.SetRestoreAsync(false);
+
+    EnvOverride mode("LWF_INJECT_MODE", "x11");
+    FakePath path;
+    path.Plant("xclip");
+
+    injector.InjectText("dictated text");
+
+    CHECK_FALSE(injector.OwnsClipboardInProcess());
+    // The xclip path ran unchanged: the dictation copy through the tool and
+    // the timed readback-and-compare restore.
+    CHECK(clip.saw_copy_of("dictated text"));
+    CHECK(clip.saw_copy_of("user's old text"));
+}
+
+TEST_CASE("in-process clipboard path falls back to the tool when the owner throws (issue #63)") {
+    // Own() starting its event thread can throw under thread exhaustion; the
+    // injection must degrade to xclip rather than escape as a foreign
+    // exception, and the half-created owner must be released.
+    ClipboardHarness clip;
+    const std::shared_ptr<FakeSelectionOwner> owner = std::make_shared<FakeSelectionOwner>();
+    owner->own_throws = true;
+    LinuxTextInjector injector;
+    injector.SetRunner(HarnessWithTakeover(clip, owner));
+    injector.SetSelectionOwnerFactory([owner] { return owner; });
+    injector.SetRestoreAsync(false);
+
+    EnvOverride mode("LWF_INJECT_MODE", "x11");
+    FakePath path;
+    path.Plant("xclip");
+
+    injector.InjectText("dictated text");
+
+    CHECK(owner->released);
+    CHECK_FALSE(injector.OwnsClipboardInProcess());
+    CHECK(clip.saw_copy_of("dictated text"));
+    CHECK(clip.saw_copy_of("user's old text"));
+}
+
+TEST_CASE("an injection with no previous clipboard keeps serving the dictation in-process (issue #63)") {
+    ClipboardHarness clip;
+    clip.empty_clipboard = true;
+    clip.empty_diagnostic = "Error: target TARGETS not available";
+    const std::shared_ptr<FakeSelectionOwner> owner = std::make_shared<FakeSelectionOwner>();
+    LinuxTextInjector injector;
+    injector.SetRunner(HarnessWithTakeover(clip, owner));
+    injector.SetSelectionOwnerFactory([owner] { return owner; });
+    injector.SetRestoreAsync(false);
+
+    EnvOverride mode("LWF_INJECT_MODE", "x11");
+    FakePath path;
+    path.Plant("xclip");
+
+    injector.InjectText("dictated text");
+
+    // Nothing to restore: the owner keeps the dictation available for the
+    // user's own paste and is not torn down.
+    CHECK(owner->owned_text == "dictated text");
+    CHECK(injector.OwnsClipboardInProcess());
+    CHECK_FALSE(owner->released);
+    CHECK(clip.copy_stdins.empty());
 }
 
 TEST_CASE("notifier builds the notify-send argv without shell characters") {
