@@ -70,11 +70,6 @@ constexpr const char* kDaemonBinaryName = "local-wisper-flow";
 // kernel, so "local-wisper-flow" (17) surfaces as "local-wisper-fl".
 constexpr std::size_t kCommLengthLimit = 15;
 
-std::string BasenameOf(const std::string& path) {
-    const std::size_t slash = path.rfind('/');
-    return slash == std::string::npos ? path : path.substr(slash + 1);
-}
-
 // Reads a /proc/<pid>/<leaf> symlink target ("" when unreadable).
 std::string ReadProcSymlink(int pid, const char* leaf) {
     char buffer[4096];
@@ -152,7 +147,7 @@ bool IsDaemonProcess(int pid) {
     }
     const std::string exe = ReadProcSymlink(pid, "exe");
     if (!exe.empty()) {
-        return MatchesDaemonName(BasenameOf(exe), false);
+        return MatchesDaemonName(NormalizeProcExeBasename(exe), false);
     }
     const std::string comm = ReadProcComm(pid);
     return !comm.empty() && MatchesDaemonName(comm, true);
