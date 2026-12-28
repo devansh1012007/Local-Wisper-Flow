@@ -226,8 +226,8 @@ std::vector<EvdevDevicePoller::Device> OpenEventDevices(
 // a process-lifetime budget.
 EvdevDeviceSelection SelectEvdevDevices(
     std::vector<std::string> paths, const EvdevCapabilityProbe& is_keyboard,
-    std::size_t max_devices, std::size_t cumulative_opens,
-    std::size_t max_cumulative_opens, const std::set<std::string>& open_paths) {
+    std::size_t max_devices, std::size_t active_opens,
+    std::size_t max_active_opens, const std::set<std::string>& open_paths) {
     EvdevDeviceSelection selection;
     std::sort(paths.begin(), paths.end(), NaturalLess);
     std::size_t new_accepts = 0;  // N-1: budget slots consumed this scan
@@ -242,11 +242,11 @@ EvdevDeviceSelection SelectEvdevDevices(
         // N-1: checked before the probe, like the cap, so an exhausted
         // budget also stops the per-rescan probe churn; already-open
         // candidates skip this check entirely (they keep being accepted).
-        if (!already_open && cumulative_opens + new_accepts >= max_cumulative_opens) {
+        if (!already_open && active_opens + new_accepts >= max_active_opens) {
             selection.excluded.push_back(
-                path + ": excluded: cumulative device-open bound reached (" +
-                std::to_string(max_cumulative_opens) +
-                " device opens per listener session)");
+                path + ": excluded: active device-open limit reached (" +
+                std::to_string(max_active_opens) +
+                " live keyboard descriptors)");
             continue;
         }
         std::string reason;
