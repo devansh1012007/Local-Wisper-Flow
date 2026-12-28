@@ -137,7 +137,11 @@ evidence gathered so far.
    green + the windows-2022 leg green define "done" for the revival. G-W
    stays "pending: no Windows box" until then. Nothing is blocked on this
    for the Linux release: the .deb, daemon, TUI and CLI surfaces are fully
-   verified without it.
+   verified without it. Resolved 2026-12-28: the revival landed at the
+   compile+link level (PROGRESS.md IB-KINK10, ci.yml's windows-gui leg),
+   and the owner follow-up question - separate Windows/Ubuntu repos? - is
+   answered by docs/PLATFORM_REPO_STRATEGY.md: ONE repository, with the
+   five required CI legs (both platforms) as the standing guardrail.
 
 13. The two FINAL-REV for-the-record nits (owner disposition, 2026-12-22):
     R-FINAL-005 (rail focus-restore mouse-click clear) is explicitly

@@ -188,6 +188,12 @@ public:
     // loss safety net (FR-10). Appends are gated by the store itself.
     void OnDictationResult(const HistoryEntry& entry) override { history_.Append(entry); }
 
+    // Completion is signaled only after InjectText succeeds. The UI loop
+    // consumes this atomic signal instead of polling the transient EMITTING
+    // state (which can begin and end between two 50 ms loop iterations).
+    void OnDictationInjected() override { delivered_.store(true); }
+    bool TakeDeliveredSignal() { return delivered_.exchange(false); }
+
     // Issue #52 (live partial transcript): the overlay's live line - the
     // committed streaming text, or empty to clear (cancel / session end).
     // Deliberately NOT logged: the partial is transcript payload and the
@@ -200,6 +206,7 @@ private:
     PartialTranscriptBox& partial_;
     WindowsTray& tray_;
     HistoryStore& history_;
+    std::atomic<bool> delivered_{false};
 };
 
 class PassthroughLlm final : public ILlmProvider {
@@ -597,6 +604,8 @@ int main() {
         HotkeyTracker::Options hotkey_options;
         hotkey_options.avoid_altgr_conflict = config.Store().GetBool("avoid_altgr_conflict");
         hotkey_options.double_tap_window_ms = config.Store().GetInt("double_tap_window_ms");
+        hotkey_options.stuck_key_guard_ms = HotkeyTracker::StuckKeyGuardMsForRecording(
+            config.Store().GetInt("max_recording_ms"));
         WindowsHotkeyListener hotkey(hotkey_bindings, hotkey_options);
         hotkey.Start();
 
@@ -673,7 +682,6 @@ int main() {
         }
 
         std::atomic<bool> quit{false};
-        State previous_state = State::IDLE;
         auto done_flash_until = std::chrono::steady_clock::time_point{};
         const auto done_flash_duration = std::chrono::milliseconds(600);
         while (!quit.load()) {
@@ -822,7 +830,12 @@ int main() {
             }
 
             const State state = fsm.GetCurrentState();
-            hotkey.SetCancelArmed(state == State::CAPTURING || state == State::TRANSCRIBING);
+            // Issue #105 (2026-12-28): ARMED joins the armed set - a
+            // hands-free session that has not yet heard speech must be
+            // cancellable with Escape too (the FSM has always had the
+            // ARMED + CANCEL -> IDLE transition; only this gate hid it).
+            hotkey.SetCancelArmed(state == State::ARMED || state == State::CAPTURING ||
+                                  state == State::TRANSCRIBING);
 
             StatusSnapshotValue status;
             status.state = static_cast<int>(state);
@@ -849,7 +862,7 @@ int main() {
             std::string attention_message;
             if (attention.Take(attention_message)) {
                 overlay.SetState(OverlayModel::PillState::Attention, attention_message);
-            } else if (state == State::IDLE && previous_state == State::EMITTING) {
+            } else if (bridge.TakeDeliveredSignal()) {
                 done_flash_until = std::chrono::steady_clock::now() + done_flash_duration;
                 overlay.SetState(OverlayModel::PillState::Done, {});
             } else if (state != State::IDLE ||
@@ -872,7 +885,6 @@ int main() {
                 }
                 overlay.SetState(mini_state, {});
             }
-            previous_state = state;
 
             // Issue #52 (live partial transcript): drain the latest committed
             // streaming text (or its clear) into the badge's partial line,
@@ -969,6 +981,7 @@ int main() {
 #include "cli/Autostart.h"
 #include "cli/CalibrateCommand.h"
 #include "cli/Doctor.h"
+#include "cli/LibraryCommand.h"
 #include "cli/ModelCommand.h"
 #include "cli/SetupFlow.h"
 #include "cli/StatusCommand.h"
@@ -1120,6 +1133,15 @@ public:
     void OnDictationInjected() override {
         stats_.RecordDelivery(0);
         result_pending_ = false;
+        notifier_.Notify("Done", "text was delivered to the focused app", 2000,
+                         LinuxNotifier::Urgency::Low);
+    }
+
+    void OnDictationCopied() override {
+        // The Linux injector has already shown the actionable paste hint.
+        // A clipboard copy is not delivery and must not increment the counter.
+        result_pending_ = false;
+        lwf::Log::Info("dictation copied to clipboard; manual paste still required");
     }
 
     // Issue #53: the last failed dictation's audio is held in memory and a
@@ -1608,6 +1630,17 @@ int RunDaemon() {
     // available; otherwise it reports the first missing piece and never
     // claims readiness. The old unconditional "daemon ready" made a light
     // build look healthy while it could never transcribe.
+    // Issue #75 (2026-12-28): build capability and model load state are
+    // separate facts. On a FULL build whose model failed to load, the
+    // load-time handler above already notified the specific cause
+    // (ModelLoadFailed / ModelMissing, with the reason) - reporting E-01
+    // "no speech engine in this build" ON TOP of that both double-notifies
+    // and misleads (it tells a full-build user to install the full package
+    // they are already running). The classifier keeps the three states
+    // apart: a light build (E-01), a full build with no provider at all
+    // (E-02), and a full build with at least one live provider (the ready
+    // path - a failed local model next to a consented cloud provider
+    // dictates through the cloud).
     bool full_speech_build = false;
     bool local_stt_available = false;
 #ifdef LWF_BUILD_FULL
@@ -1625,11 +1658,16 @@ int RunDaemon() {
                         "with LWF_BUILD_FULL=ON (see docs/UBUNTU_DEPS.md)");
     } else if (speech_readiness == SpeechRuntimeReadiness::ProviderUnavailable) {
         // The binary has the full STT engine, but none of its configured
-        // providers initialized. In the common local case this is E-02 (the
-        // model is missing/invalid); it must never be mislabeled as E-01.
-        lwf::Log::Error("daemon degraded: full speech runtime is present, but no "
-                        "STT provider initialized (E-02); check the model file, "
-                        "cloud consent and provider credentials");
+        // providers initialized: the model failed to load (the load-time
+        // handler above already notified the specific cause - no second
+        // notification here) and no consented cloud provider took its place.
+        // In the common local case this is E-02 (the model is missing or
+        // invalid); it must never be mislabeled as E-01.
+        lwf::Log::Error("daemon degraded: the speech model failed to load (see the "
+                        "model error above) and no cloud STT provider "
+                        "initialized (E-02); dictation unavailable - check the "
+                        "model file, cloud consent and provider credentials; run "
+                        "local-wisper-flow model list and doctor");
     } else if (hotkey == nullptr) {
         notifier.Notify("Dictation daemon",
                         "no global hotkey in this session - dictation unavailable",
@@ -1696,7 +1734,16 @@ int RunDaemon() {
             // ungated - and a pause landing mid-session cancels the capture
             // in the engine like the cancel hotkey instead of leaving the mic
             // running until max_recording_ms.
-            engine.SetDictationEnabled(config.Store().GetBool("dictation_enabled"));
+            // Privacy switches apply live: disabling history stops subsequent
+            // writes, and disabling pre-roll stops the rolling capture between
+            // sessions and drops the retained in-memory ring. Keep the local
+            // startup snapshot in sync before using SetSettings so a reload
+            // cannot overwrite the dictation pause state with a stale value.
+            history.SetEnabled(config.Store().GetBool("history_enabled"));
+            settings.dictation_enabled = config.Store().GetBool("dictation_enabled");
+            settings.preroll_enabled = config.Store().GetBool("preroll_enabled");
+            settings.preroll_ms = config.Store().GetInt("preroll_ms");
+            engine.SetSettings(settings);
 #ifdef LWF_BUILD_FULL
             // #48 (mic picker): a CHANGED mic_device applies without a
             // restart on the live-capture path - pushed into the engine,
@@ -1882,15 +1929,15 @@ int RunDaemon() {
 
         const State state = fsm.GetCurrentState();
         if (hotkey != nullptr) {
-            hotkey->SetCancelArmed(state == State::CAPTURING || state == State::TRANSCRIBING);
+            // Issue #105: same fix on the live-daemon path - ARMED is
+            // armed (see the FSM note above).
+            hotkey->SetCancelArmed(state == State::ARMED || state == State::CAPTURING ||
+                                   state == State::TRANSCRIBING);
         }
         if (state == State::CAPTURING && previous_state != State::CAPTURING) {
             // Start cue: at most one per 2 s (P1-13, spec 3.6).
             notifier.NotifyStartCue("Listening...", "release the hotkey to transcribe", 2000,
                                     LinuxNotifier::Urgency::Low);
-        }
-        if (state == State::IDLE && previous_state == State::EMITTING) {
-            notifier.Notify("Done", "text was pasted", 2000, LinuxNotifier::Urgency::Low);
         }
         previous_state = state;
 
@@ -2062,6 +2109,39 @@ int main(int argc, char** argv) {
                 std::cerr << "usage: local-wisper-flow model install [--yes] NAME"
                           << " | model list | model remove NAME" << std::endl;
                 return 2;
+            }
+            if (first == "dictionary" || first == "snippet" || first == "history") {
+                // Issue #86: the CLI front for the three text stores - no
+                // more hand-editing JSON. The library layer (LibraryCommand)
+                // owns arity, output lines and exit codes; the glue only
+                // resolves the data-dir paths, prints and propagates. The
+                // history construction mirrors the daemon's (compaction
+                // parity); the history_enabled flag is NOT consulted - it
+                // gates recording in the daemon, not reading here.
+                const std::string action = argc >= 3 ? argv[2] : "";
+                const std::vector<std::string> args(argv + 3, argv + argc);
+                const std::string data_dir = GetDataDir();
+                lwf::cli::library::CommandResult result;
+                if (first == "dictionary") {
+                    result = lwf::cli::library::Dictionary(data_dir + "/dictionary.json",
+                                                          action, args);
+                } else if (first == "snippet") {
+                    result = lwf::cli::library::Snippets(data_dir + "/snippets.json",
+                                                        action, args);
+                } else {
+                    // The daemon's own construction (RunDaemon reads the
+                    // same two keys through ConfigPath) so compaction
+                    // behavior is identical.
+                    ConfigManager config(ConfigPath(data_dir));
+                    result = lwf::cli::library::History(
+                        data_dir + "/history.jsonl",
+                        config.Store().GetInt("history_max_entries"),
+                        config.Store().GetInt("history_max_age_days"), action, args);
+                }
+                for (const std::string& line : result.lines) {
+                    std::cout << line << "\n";
+                }
+                return result.exit_code;
             }
             if (first == "autostart") {
                 const std::string action = argc >= 3 ? argv[2] : "status";
