@@ -237,6 +237,10 @@ if(CMAKE_SYSTEM_NAME STREQUAL "Linux")
         src/os/LinuxHotkeyBindings.cpp
         src/os/LinuxProcess.cpp
         src/os/LinuxNotifier.cpp
+        # Issue #84: the tray indicator's pure model + daemon state feed
+        # (Xlib-free, D-Bus-free; the connection wrapper consumes them).
+        src/os/LinuxTrayModel.cpp
+        src/os/LinuxTrayStateSource.cpp
         src/os/LinuxPlatform.cpp
         # Issue #141: the SIGHUP reload-scope log line, derived from the
         # schema's hot_apply flags (Xlib-free; tested in the Linux test block).
@@ -560,6 +564,8 @@ if(CMAKE_SYSTEM_NAME STREQUAL "Linux")
         src/os/LinuxHotkeyBindings.cpp
         src/os/LinuxProcess.cpp
         src/os/LinuxNotifier.cpp
+        src/os/LinuxTrayModel.cpp
+        src/os/LinuxTrayStateSource.cpp
         src/os/LinuxHotkeyEvdev.cpp
         src/os/LinuxTextInjector.cpp
         src/os/SingleInstance.cpp
@@ -582,6 +588,9 @@ if(CMAKE_SYSTEM_NAME STREQUAL "Linux")
         tests/test_linux_hotkey_x11.cpp
         tests/test_linux_injector.cpp
         tests/test_linux_notifier.cpp
+        # Issue #84: the tray model, reducer, tracker and settings-command
+        # resolution (no session bus needed - the sink is a test double).
+        tests/test_linux_tray_model.cpp
         tests/test_linux_downloader.cpp
         tests/test_datadir_permissions.cpp
         tests/test_singleinstance.cpp

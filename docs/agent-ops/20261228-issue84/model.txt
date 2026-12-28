@@ -1,0 +1,60 @@
+issue #84 - tray indicator for daemon state (coder B: pure tray model + daemon state feed)
+date: 2026-12-28T21:18:57Z
+branch: feat/issue-84-tray-model (coder A owns the D-Bus connection wrapper; an integrator glues both)
+
+fix: pure model, Xlib-free and D-Bus-free (src/os/LinuxTrayModel.{h,cpp}, namespace lwf::tray):
+  - TrayState { Idle, Listening, Transcribing, Paused, Error }; ToString -> idle/listening/transcribing/paused/error
+  - TrayView + MakeTrayView(TrayState, bool dictation_enabled, const std::string& error_text = "")
+      Status: Passive (Idle) | Active (Listening, Transcribing, Paused) | NeedsAttention (Error)
+      icon_name: "audio-input-microphone" for every state - the only icon name the repo uses
+        (src/os/LinuxNotifier.cpp kIconName); no muted/busy variant exists, none invented
+      tooltip: fixed "Local WisperFlow - <state word>"; error_text is accepted and NEVER rendered
+      pause row: checked == !dictation_enabled, label "Pause dictation" / "Resume dictation",
+        both independent of the state (an error latched while paused still offers Resume)
+      status row label: "Status: <state word>"
+  - stable ids kMenuIdStatus=1 (disabled), kMenuIdTogglePause=2, kMenuIdSettings=3;
+    MakeMenu(view) -> 3 TrayMenuItem rows; ActionForMenuId -> TogglePause | OpenSettings | NoOp
+  - SettingsCommand(app = "local-wisper-flow") -> argv vector: {"xdg-terminal-exec", app} when that
+    tool is on PATH (lwf::process::Exists), else {TERMINAL, "-e", app} when $TERMINAL is a single
+    executable token that resolves, else {} (integrator shows a notice). $TERMINAL values with
+    whitespace or shell syntax are refused, not parsed (no shell string is ever built).
+
+fix: daemon state feed (src/os/LinuxTrayStateSource.{h,cpp}):
+  - TraySnapshot { state, dictation_enabled, detail }; TrayStateSink::OnTrayState(const TraySnapshot&);
+    NullTrayStateSink
+  - ReduceTrayState(dictation_enabled, mic_open, transcribing, error_active):
+    Error > Paused > Transcribing > Listening > Idle (16-row matrix pinned)
+  - TrayStateTracker: mutex-guarded; delivers only when (state, dictation_enabled, detail) changed.
+    FSM mapping: ARMED|CAPTURING -> mic_open (Listening); TRANSCRIBING|POSTPROCESSING|EMITTING ->
+    transcribing; IDLE -> neither (same two groups as the engine's IsCapturingLike/IsBusyFinishing).
+    Error latch: OnError(detail) sets it; the FSM entering a capturing state from outside clears it
+    (a new attempt) - returning to IDLE never does, because the engine emits the error BEFORE
+    FailToIdle; OnDictationResult clears it (the Retry path never touches the FSM).
+    detail vocabulary: ErrorCode names via ToString(code), or "degraded" for the readiness verdict.
+
+fix: src/main.cpp hook points (Linux block only; no D-Bus calls; each hunk a few lines):
+  - includes: os/LinuxTrayStateSource.h (after os/LinuxTextInjector.h)
+  - DaemonBridge ctor gains lwf::tray::TrayStateTracker& (member tray_)
+  - DaemonBridge::OnError -> tray_.OnError(ToString(code))   (fixed code name, never `detail`)
+  - DaemonBridge::OnDictationResult -> tray_.OnDictationResult()
+  - RunDaemon: std::shared_ptr<lwf::tray::TrayStateSink> tray_sink (null = no tray wired) +
+    TrayStateTracker tray(tray_sink, config.Store().GetBool("dictation_enabled")), declared
+    right before DaemonBridge bridge(...)
+  - DictationFSM::SetTransitionListener lambda captures &tray and calls tray.OnFsmState(current)
+  - readiness chain (after the ready/degraded if-else): degraded -> tray.OnError("degraded")
+  - SIGHUP reload block, after engine.SetSettings(settings): tray.SetDictationEnabled(settings.dictation_enabled)
+
+integrator notes:
+  - attach the D-Bus sink with tray.SetSink(sink) (a late-attached sink receives the current
+    snapshot); OnTrayState runs synchronously on the engine worker or main thread under the
+    tracker lock - hand off to a worker like LinuxNotifier, never block, never call back
+  - TogglePause: flip engine.SetDictationEnabled(!x) (the engine's CancelPausedSession path) and
+    call tray.SetDictationEnabled(x), or write the store + SIGHUP so the reload hook above fires
+  - OpenSettings: lwf::process::Run({SettingsCommand(...)}, "", timeout); empty argv -> notice
+  - known limit: with preroll_enabled the engine keeps the capture open between sessions while
+    the FSM sits in IDLE; the tray shows Idle (no public engine query exposes the rolling capture)
+
+tests: tests/test_linux_tray_model.cpp - 28 cases / 271 assertions (Linux test block)
+gates: light gates ALL GREEN - build 0 new warnings (-Wall -Wextra); ctest lwf-tests 997 cases,
+  50411 assertions passed; hygiene OK; no-network OK
+not verified here: no real session bus / StatusNotifierItem host; D-Bus wrapper is coder A's

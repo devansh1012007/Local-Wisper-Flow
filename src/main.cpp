@@ -988,6 +988,7 @@ int main() {
 #include "os/LinuxPlatform.h"
 #include "os/LinuxReloadScope.h"
 #include "os/LinuxTextInjector.h"
+#include "os/LinuxTrayStateSource.h"
 #include "os/SingleInstance.h"
 #include "cli/Autostart.h"
 #include "cli/CalibrateCommand.h"
@@ -1099,8 +1100,9 @@ public:
 // default no-op keeps this sink transcript-free.
 class DaemonBridge final : public IEngineSink {
 public:
-    DaemonBridge(LinuxNotifier& notifier, HistoryStore& history, StatsStore& stats)
-        : notifier_(notifier), history_(history), stats_(stats) {}
+    DaemonBridge(LinuxNotifier& notifier, HistoryStore& history, StatsStore& stats,
+                 lwf::tray::TrayStateTracker& tray)
+        : notifier_(notifier), history_(history), stats_(stats), tray_(tray) {}
 
     void OnStatus(const std::string& message) override {
         lwf::Log::Info("engine: " + message);
@@ -1109,6 +1111,9 @@ public:
     void OnError(ErrorCode code, const std::string& detail) override {
         lwf::Log::Error(std::string(ToString(code)) + ": " + detail);
         notifier_.NotifyError(code, detail);
+        // Issue #84: the tray latches the error under its fixed code name -
+        // never `detail`, which can carry a model path.
+        tray_.OnError(ToString(code));
         // P2-4 (FR-14): an injection failure right after a reported result
         // counts as a failed delivery, with the reason. OnDictationResult
         // runs on this same engine thread, so the pending flag is sound.
@@ -1127,6 +1132,9 @@ public:
     // used to live here is collapsed.
     void OnDictationResult(const HistoryEntry& entry) override {
         history_.Append(entry);
+        // Issue #84: a produced transcript means the attempt succeeded, so the
+        // tray drops a latched error (the Retry path never touches the FSM).
+        tray_.OnDictationResult();
         stats_.Record([&] {
             DictationRecord record;
             record.timestamp_local = entry.timestamp;
@@ -1173,6 +1181,7 @@ private:
     LinuxNotifier& notifier_;
     HistoryStore& history_;
     StatsStore& stats_;
+    lwf::tray::TrayStateTracker& tray_;
     bool result_pending_ = false;
 };
 
@@ -1498,7 +1507,13 @@ int RunDaemon() {
     // P2-4 (FR-14): local-only usage counters (words and delivery outcomes,
     // never transcripts - the file stays stats.json under the 0700 data dir).
     StatsStore stats(data_dir + "/stats.json");
-    DaemonBridge bridge(notifier, history, stats);
+    // Issue #84: the tray state feed. The sink is null until a tray
+    // connection is wired, so the hooks below only keep the tracker truthful
+    // (Current()) and nothing is delivered; the pause flag is the startup
+    // snapshot the engine gets below (same store read as settings).
+    std::shared_ptr<lwf::tray::TrayStateSink> tray_sink;
+    lwf::tray::TrayStateTracker tray(tray_sink, config.Store().GetBool("dictation_enabled"));
+    DaemonBridge bridge(notifier, history, stats, tray);
     // Issue #54: the router's routing decisions persist into stats.json's
     // reserved last_engine record and log as engine status lines - the
     // surfaces (`status`, the TUI overlay, the report) read the record
@@ -1592,8 +1607,9 @@ int RunDaemon() {
 #endif
 
     DictationFSM fsm;
-    fsm.SetTransitionListener([](State, Trigger, State current) {
+    fsm.SetTransitionListener([&tray](State, Trigger, State current) {
         g_fsm_diag.store(static_cast<int>(current), std::memory_order_relaxed);
+        tray.OnFsmState(current);  // issue #84: capture/transcription edges feed the tray
     });
     RealClock clock;
 #ifdef LWF_HAVE_VAD
@@ -1682,6 +1698,12 @@ int RunDaemon() {
                         LinuxNotifier::Urgency::Low);
         lwf::Log::Info("daemon ready: hold the hotkey and speak");
     }
+    // Issue #84: a degraded daemon shows "error" in the tray until the next
+    // attempt (a session opening clears the latch; a still-degraded daemon
+    // re-raises its real error through DaemonBridge::OnError right after).
+    if (model_load_failed || !engine_available || hotkey == nullptr || !capture_available) {
+        tray.OnError("degraded");
+    }
 
     State previous_state = State::IDLE;
     while (!g_quit_requested) {
@@ -1733,6 +1755,7 @@ int RunDaemon() {
             settings.preroll_enabled = config.Store().GetBool("preroll_enabled");
             settings.preroll_ms = config.Store().GetInt("preroll_ms");
             engine.SetSettings(settings);
+            tray.SetDictationEnabled(settings.dictation_enabled);  // issue #84: pause flag
 #ifdef LWF_BUILD_FULL
             // #48 (mic picker): a CHANGED mic_device applies without a
             // restart on the live-capture path - pushed into the engine,
