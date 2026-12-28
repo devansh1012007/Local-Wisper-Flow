@@ -597,6 +597,8 @@ int main() {
         HotkeyTracker::Options hotkey_options;
         hotkey_options.avoid_altgr_conflict = config.Store().GetBool("avoid_altgr_conflict");
         hotkey_options.double_tap_window_ms = config.Store().GetInt("double_tap_window_ms");
+        hotkey_options.stuck_key_guard_ms = HotkeyTracker::StuckKeyGuardMsForRecording(
+            config.Store().GetInt("max_recording_ms"));
         WindowsHotkeyListener hotkey(hotkey_bindings, hotkey_options);
         hotkey.Start();
 
