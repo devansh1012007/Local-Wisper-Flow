@@ -656,6 +656,16 @@ void LinuxHotkeyListener::HandlePendingEvents(void* display_ptr) {
     while (XPending(display) > 0) {
         XEvent event{};
         XNextEvent(display, &event);
+        if (event.type == MappingNotify) {
+            // Keyboard layouts may change while the daemon is running
+            // (setxkbmap, desktop settings, hot-plug). Refresh Xlib's
+            // keycode/keysym cache, then reuse the worker-owned re-grab path
+            // so every configured binding is resolved against the new map.
+            XRefreshKeyboardMapping(&event.xmapping);
+            impl_->regrab_requested.store(true);
+            lwf::Log::Info("x11 hotkey: keyboard mapping changed; refreshing grabs");
+            continue;
+        }
         if (event.type != KeyPress && event.type != KeyRelease) {
             continue;
         }
