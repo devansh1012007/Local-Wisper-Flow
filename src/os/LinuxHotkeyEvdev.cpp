@@ -16,7 +16,6 @@
 #include <cstring>
 #include <algorithm>
 #include <deque>
-#include <map>
 #include <set>
 #include <stdexcept>
 #include <string>
@@ -35,8 +34,6 @@ struct InputEvent {
 
 constexpr std::uint16_t kEvSyn = 0x00;
 constexpr std::uint16_t kEvKey = 0x01;
-constexpr std::uint16_t kSynReport = 0x00;
-constexpr std::uint16_t kSynDropped = 0x03;
 
 constexpr int kPollTimeoutMs = 100;
 
@@ -422,7 +419,7 @@ struct LinuxHotkeyEvdev::Impl {
     std::mutex state_mutex;  // guards bindings_, tracker_, and key state
     std::vector<Binding> bindings;
     HotkeyTracker tracker;
-    std::set<std::uint32_t> pressed;  // keys down on at least one open device
+    EvdevKeyState key_state;
 
     std::mutex queue_mutex;
     std::deque<EngineEvent> events;
@@ -431,9 +428,8 @@ struct LinuxHotkeyEvdev::Impl {
     std::atomic<bool> worker_running{false};
     std::atomic<bool> devices_open{false};
 
-    // Worker-thread-only maps: a device owns keys it reported down; sync
-    // loss is tracked until the next SYN_REPORT so stale input is discarded.
-    std::map<int, std::set<std::uint32_t>> pressed_by_device;
+    // Worker-thread-only set: ignore input from a device until SYN_REPORT
+    // after it signals SYN_DROPPED.
     std::set<int> sync_dropped_devices;
 
     // Active descriptor count, not lifetime opens. Incremented only after
@@ -562,21 +558,10 @@ void LinuxHotkeyEvdev::RunLoop(std::vector<EvdevDevicePoller::Device> devices) {
 
     const auto release_device_keys = [this](int fd) {
         std::vector<EngineEvent> generated;
-        const auto found = impl_->pressed_by_device.find(fd);
-        if (found != impl_->pressed_by_device.end()) {
+        {
             std::lock_guard<std::mutex> lock(impl_->state_mutex);
-            for (const std::uint32_t vk : found->second) {
-                bool held_elsewhere = false;
-                for (const auto& device : impl_->pressed_by_device) {
-                    if (device.first != fd && device.second.count(vk) != 0) {
-                        held_elsewhere = true;
-                        break;
-                    }
-                }
-                if (held_elsewhere) {
-                    continue;
-                }
-                impl_->pressed.erase(vk);
+            const std::vector<std::uint32_t> released = impl_->key_state.ReleaseDevice(fd);
+            for (const std::uint32_t vk : released) {
                 RawKeyEvent release;
                 release.vk = vk;
                 release.is_down = false;
@@ -585,7 +570,6 @@ void LinuxHotkeyEvdev::RunLoop(std::vector<EvdevDevicePoller::Device> devices) {
                 TrackerResult result = impl_->tracker.Feed(release);
                 generated.insert(generated.end(), result.events.begin(), result.events.end());
             }
-            impl_->pressed_by_device.erase(found);
         }
         impl_->sync_dropped_devices.erase(fd);
         PushEvents(generated);
@@ -654,30 +638,9 @@ void LinuxHotkeyEvdev::RunLoop(std::vector<EvdevDevicePoller::Device> devices) {
                 bool feed_tracker = false;
                 {
                     std::lock_guard<std::mutex> lock(impl_->state_mutex);
-                    std::set<std::uint32_t>& device_keys = impl_->pressed_by_device[fd];
-                    if (raw.is_down) {
-                        if (device_keys.insert(vk).second) {
-                            feed_tracker = impl_->pressed.insert(vk).second;
-                        }
-                    } else {
-                        const bool owned_by_device = device_keys.erase(vk) != 0;
-                        if (device_keys.empty()) {
-                            impl_->pressed_by_device.erase(fd);
-                        }
-                        if (owned_by_device) {
-                            bool held_elsewhere = false;
-                            for (const auto& device : impl_->pressed_by_device) {
-                                if (device.second.count(vk) != 0) {
-                                    held_elsewhere = true;
-                                    break;
-                                }
-                            }
-                            if (!held_elsewhere) {
-                                impl_->pressed.erase(vk);
-                                feed_tracker = true;
-                            }
-                        }
-                    }
+                    feed_tracker = raw.is_down
+                                       ? impl_->key_state.KeyDown(fd, vk)
+                                       : impl_->key_state.KeyUp(fd, vk);
                     if (feed_tracker) {
                         result = impl_->tracker.Feed(raw);
                     }
