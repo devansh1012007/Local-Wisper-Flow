@@ -1,5 +1,6 @@
 #pragma once
 
+#include <cmath>
 #include <vector>
 
 // Speech-activity seam the engine scores its capture windows against.
@@ -7,13 +8,31 @@
 // (see SileroVadProvider::kRequiredChunkSamples /
 // DictationEngine::kVadWindowSamples - both pin the same size).
 
-// #32/#22: amplitude floor shared by every "was there audio energy?" and
-// null-VAD window-scoring decision - an analysis window holding a sample
-// beyond it counts as speech. The engine's push-to-talk release fallback
-// and the null-VAD quiet-speech window scoring use this single definition
-// so the heuristic cannot drift between the no-VAD paths. Changing it is a
-// calibration decision.
+// #22: amplitude floor used only by the null-VAD window scorer and its
+// speech-ratio accounting. It is deliberately NOT sufficient evidence for
+// the no-speech rescue path: one ambient-noise peak above 0.002 used to force
+// arbitrary Whisper output into the focused application.
 inline constexpr float kVadAmplitudeFloor = 0.002f;
+
+// #140: calibrated RMS threshold for a single VAD-negative 512-sample
+// window. A release fallback additionally requires sustained qualifying
+// windows for kQuietSpeechMinimumDurationMs; this prevents isolated clicks
+// or low-level room noise from triggering transcription.
+inline constexpr float kQuietSpeechRmsFloor = 0.012f;
+inline constexpr int kQuietSpeechMinimumDurationMs = 200;
+
+inline bool HasCalibratedQuietSpeechEnergy(const std::vector<float>& samples) {
+    if (samples.empty()) {
+        return false;
+    }
+    double sum_squares = 0.0;
+    for (const float sample : samples) {
+        const double value = static_cast<double>(sample);
+        sum_squares += value * value;
+    }
+    const double rms = std::sqrt(sum_squares / static_cast<double>(samples.size()));
+    return rms >= static_cast<double>(kQuietSpeechRmsFloor);
+}
 class IVadProvider {
 public:
     virtual ~IVadProvider() = default;

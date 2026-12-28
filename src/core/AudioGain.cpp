@@ -35,18 +35,23 @@ std::vector<float> NormalizeLoudness(const std::vector<float>& pcm, bool enabled
         return pcm;
     }
 
-    double gain = kTargetRms / rms;
-    if (gain > kMaxGain) {
-        gain = kMaxGain;
+    double gain = std::min(kTargetRms / rms, kMaxGain);
+    // RMS-only gain can be much larger than the signal's transient headroom.
+    // Clamping individual samples to +/-0.95 then flattens peaks and changes
+    // waveform shape. Limit the single uniform gain by the observed peak so
+    // every sample retains its relative amplitude (including transients).
+    if (peak > 0.0f) {
+        gain = std::min(gain, kPeakLimit / static_cast<double>(peak));
     }
 
     std::vector<float> out;
     out.reserve(pcm.size());
     for (const float sample : pcm) {
         const double amplified = static_cast<double>(sample) * gain;
+        // Retain a tiny floating-point safety clamp; the peak-aware gain
+        // calculation keeps normal finite PCM strictly inside this bound.
         out.push_back(static_cast<float>(std::clamp(amplified, -kPeakLimit, kPeakLimit)));
     }
-    (void)peak;
     return out;
 }
 
