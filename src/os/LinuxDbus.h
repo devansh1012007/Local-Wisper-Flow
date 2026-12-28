@@ -1,0 +1,332 @@
+#pragma once
+
+// Linux lane (issue #84, part 1 of 3): a reusable libdbus-1 session-bus
+// wrapper. Generic D-Bus plumbing only - nothing tray-specific lives here;
+// the StatusNotifierItem is built on top of it by the integrator.
+//
+// Compile-time gate: this header and LinuxDbus.cpp exist only when CMake
+// found libdbus-1 (LWF_HAVE_DBUS). Nothing compiled without that define may
+// include this header, so a build without the library never sees it.
+//
+// Contract:
+//  - Never aborts the process. libdbus aborts (SIGABRT) on API misuse: an
+//    invalid name, an invalid UTF-8 string, a container written against its
+//    signature, a read past the end of a body. Every libdbus precondition is
+//    therefore checked here first; every failure logs a Warning and returns
+//    false. The process is never terminated on behalf of the bus.
+//  - One private connection to the session bus, served by one dispatch thread
+//    (dbus_connection_read_write_dispatch with a bounded timeout). Method
+//    handlers run on that thread, one at a time, never concurrently.
+//  - Public members may be called from any thread except from inside a
+//    method handler of the SAME connection: handlers run on the dispatch
+//    thread, and the blocking members (Shutdown, UnexportObject, RequestName,
+//    CallMethod) would make that thread wait on itself. Those members detect
+//    the dispatch thread and refuse with a Warning instead of hanging.
+//  - Shutdown is idempotent and safe on a never-connected or half-initialised
+//    object. Order: the owned name released (while the dispatch thread still
+//    completes calls), dispatch thread joined, objects unexported (so no
+//    handler is running once Shutdown/UnexportObject returns), connection
+//    closed and unreferenced.
+
+#include <dbus/dbus.h>
+
+#include <atomic>
+#include <condition_variable>
+#include <cstdint>
+#include <functional>
+#include <map>
+#include <memory>
+#include <mutex>
+#include <string>
+#include <thread>
+#include <vector>
+
+namespace lwf::dbus {
+
+// ---- Naming rules (D-Bus specification, section "Valid Names") -----------
+// Pure helpers: no bus, no connection, no library state. Every name handed
+// to libdbus is checked with these first, because libdbus aborts the process
+// on an invalid one.
+//
+// Bus names: at least two dot-separated elements, each non-empty, each only
+// [A-Za-z0-9_-]; an element may start with a digit only in a unique name
+// (":" prefix); at most 255 bytes. Interface names: at least two elements,
+// each only [A-Za-z0-9_] and never starting with a digit; at most 255 bytes.
+// Object paths: "/" or slash-separated non-empty elements of [A-Za-z0-9_],
+// no trailing slash. Member names: 1..255 bytes of [A-Za-z0-9_], not
+// starting with a digit. Error names follow the interface-name rule.
+//
+// These follow the specification exactly, which for ":" names is stricter
+// than libdbus's validator (libdbus also accepts ":", ":1" and ":.b"). That
+// is the safe direction: every name accepted here is accepted by libdbus,
+// so none of them can trip its abort, and spec-strict names are accepted
+// by every bus implementation.
+bool IsValidBusName(const std::string& name);
+bool IsValidObjectPath(const std::string& path);
+bool IsValidInterfaceName(const std::string& name);
+bool IsValidMemberName(const std::string& name);
+
+// Session bus address, resolved WITHOUT libdbus's X11 autolaunch (which
+// execs dbus-launch when $DISPLAY is set and no bus exists): the value of
+// $DBUS_SESSION_BUS_ADDRESS when set, else "unix:path=$XDG_RUNTIME_DIR/bus"
+// when that entry is a socket inside an absolute runtime directory owned by
+// the effective user (the same trust rule SingleInstance applies). Returns
+// "" when there is no session bus; Connect() then fails cleanly.
+std::string ResolveSessionBusAddress();
+
+// ---- Argument writer -----------------------------------------------------
+// Appends a message body through a DBusMessageIter. Failures are sticky:
+// once Failed() is true every further call returns false and Error() names
+// the first cause. Strings must be valid UTF-8 without an embedded NUL
+// (libdbus takes a const char*, so a NUL would silently truncate).
+//
+// Containers take a callback that writes the children through the sub-writer
+// it receives. Each write is checked against the declared signature BEFORE
+// libdbus is called (array elements, a variant's single value, a dict entry's
+// basic key and exactly two fields), so a wrong callback fails here instead
+// of aborting inside libdbus.
+class DbusArgWriter {
+public:
+    // Attaches to the body of a message for appending.
+    explicit DbusArgWriter(DBusMessage* message);
+
+    DbusArgWriter(const DbusArgWriter&) = delete;
+    DbusArgWriter& operator=(const DbusArgWriter&) = delete;
+
+    bool WriteString(const std::string& value);
+    bool WriteObjectPath(const std::string& value);  // validated with IsValidObjectPath
+    bool WriteInt32(std::int32_t value);
+    bool WriteUInt32(std::uint32_t value);
+    bool WriteInt64(std::int64_t value);
+    bool WriteBoolean(bool value);
+    bool WriteDouble(double value);
+    bool WriteByte(std::uint8_t value);
+    bool WriteStringArray(const std::vector<std::string>& values);
+
+    // element_signature / contained_signature is one complete type, e.g.
+    // "s", "(ii)" or "{sv}" for an array of string->variant dict entries.
+    bool WriteArray(const std::string& element_signature,
+                    const std::function<void(DbusArgWriter&)>& fill);
+    bool WriteStruct(const std::function<void(DbusArgWriter&)>& fill);
+    bool WriteVariant(const std::string& contained_signature,
+                      const std::function<void(DbusArgWriter&)>& fill);
+    // Only valid inside an array of dict entries ("{...}" elements).
+    bool WriteDictEntry(const std::function<void(DbusArgWriter&)>& fill);
+
+    bool Failed() const;
+    const std::string& Error() const;  // empty until Failed()
+
+private:
+    // Sticky failure shared by a writer and its sub-writers.
+    struct State {
+        bool failed = false;
+        std::string error;
+    };
+
+    // Sub-writer for an open container; the parent closes or abandons it.
+    DbusArgWriter(State& state, DBusMessageIter* iter, int container_type,
+                  const std::string& expected_signature);
+
+    bool AppendBasic(int type, const void* value);
+    bool WriteContainer(int type, const char* signature,
+                        const std::function<void(DbusArgWriter&)>& fill);
+    bool CheckNext(int type);      // may `type` be written at this position?
+    bool CheckComplete();          // is this level complete enough to close?
+    void NoteWritten();            // one value finished at this level
+    bool Fail(const std::string& what);
+
+    std::unique_ptr<State> owned_state_;  // set on the top-level writer only
+    State& state_;
+    // INVARIANT: writes go through the very iterator object the parent will
+    // close or abandon. libdbus keeps its write position inside that struct,
+    // so a sub-writer must not work on a copy of it.
+    DBusMessageIter owned_iter_{};  // used by the top-level writer only
+    DBusMessageIter* iter_;
+    int container_type_ = 0;   // 0 at the top level, else a DBUS_TYPE_* container code
+    std::string expected_;     // signature this level's writes must follow ("" = free)
+    std::size_t cursor_ = 0;   // bytes of expected_ consumed by the current value
+    int writes_ = 0;           // values written at this level
+};
+
+// ---- Argument reader -----------------------------------------------------
+// Reads a message body through a DBusMessageIter. Every successful read
+// advances to the next argument. A read of the wrong type fails (sticky,
+// like the writer) instead of returning garbage; a read past the end fails
+// instead of tripping libdbus's abort. Containers recurse through a callback.
+class DbusArgReader {
+public:
+    explicit DbusArgReader(DBusMessage* message);
+
+    DbusArgReader(const DbusArgReader&) = delete;
+    DbusArgReader& operator=(const DbusArgReader&) = delete;
+
+    bool AtEnd() const;            // no argument at the current position
+    int ArgType() const;           // DBUS_TYPE_* code, DBUS_TYPE_INVALID at the end
+    std::string Signature() const; // signature of the current argument ("as", "i"), "" at the end
+
+    bool ReadString(std::string& value);
+    bool ReadObjectPath(std::string& value);
+    bool ReadInt32(std::int32_t& value);
+    bool ReadUInt32(std::uint32_t& value);
+    bool ReadInt64(std::int64_t& value);
+    bool ReadBoolean(bool& value);
+    bool ReadDouble(double& value);
+    bool ReadByte(std::uint8_t& value);
+    bool ReadStringArray(std::vector<std::string>& values);
+    bool Skip();                   // advance past the current argument
+
+    // The callback reads the container's children through the sub-reader it
+    // receives; the parent then advances past the container. Inside an array
+    // or a struct, loop with AtEnd()/Skip(); a variant holds exactly one value.
+    bool ReadArray(const std::function<void(DbusArgReader&)>& read);
+    bool ReadStruct(const std::function<void(DbusArgReader&)>& read);
+    bool ReadVariant(const std::function<void(DbusArgReader&)>& read);
+    bool ReadDictEntry(const std::function<void(DbusArgReader&)>& read);
+
+    bool Failed() const;
+    const std::string& Error() const;  // empty until Failed()
+
+private:
+    // Sticky failure shared by a reader and its sub-readers.
+    struct State {
+        bool failed = false;
+        std::string error;
+    };
+
+    DbusArgReader(State& state, DBusMessageIter* iter);
+
+    bool ReadBasic(int type, void* value);
+    bool ReadContainer(int container_type, const std::function<void(DbusArgReader&)>& read);
+    void Advance();
+    bool Fail(const std::string& what);
+
+    std::unique_ptr<State> owned_state_;  // set on the top-level reader only
+    State& state_;
+    DBusMessageIter owned_iter_{};  // used by the top-level reader only
+    // The C inspection calls take a non-const iterator.
+    DBusMessageIter* iter_;
+    bool valid_ = false;  // a reader without a message sees an empty body
+};
+
+// Writes the body of an outgoing message (signals, method calls).
+using DbusArgAppender = std::function<void(DbusArgWriter&)>;
+// Reads the body of a reply.
+using DbusReplyReader = std::function<void(DbusArgReader&)>;
+
+// What a method handler returns: success, or an error name plus message.
+struct DbusMethodResult {
+    static DbusMethodResult Ok();
+    static DbusMethodResult Error(std::string name, std::string message);
+    static DbusMethodResult InvalidArgs(const std::string& message);  // wrong argument types
+    static DbusMethodResult Failed(const std::string& message);       // org.freedesktop.DBus.Error.Failed
+
+    bool IsError() const { return !error_name.empty(); }
+
+    // error_name must satisfy IsValidInterfaceName (the error-name rule);
+    // the wrapper substitutes org.freedesktop.DBus.Error.Failed otherwise.
+    std::string error_name;     // empty on success
+    std::string error_message;
+};
+
+// Receives the call's arguments and writes the reply body. Runs on the
+// dispatch thread. Exceptions escaping a handler are caught by the wrapper
+// and returned to the caller as org.freedesktop.DBus.Error.Failed.
+using DbusMethodHandler = std::function<DbusMethodResult(DbusArgReader& args, DbusArgWriter& reply)>;
+
+// One exported interface: its name and its methods by member name.
+struct DbusInterface {
+    std::string name;
+    std::map<std::string, DbusMethodHandler> methods;
+};
+
+// Outcome of CallMethod: ok, or the error name and message the peer returned
+// (or the libdbus error name for a local failure such as a timeout).
+struct DbusCallResult {
+    bool ok = false;
+    std::string error_name;
+    std::string error_message;
+};
+
+// Call timeout used when CallMethod is not given one.
+constexpr int kDefaultCallTimeoutMs = 2000;
+
+// ---- Session-bus connection ----------------------------------------------
+class SessionBus {
+public:
+    SessionBus() = default;
+    ~SessionBus();  // Shutdown()
+
+    SessionBus(const SessionBus&) = delete;
+    SessionBus& operator=(const SessionBus&) = delete;
+
+    // Opens a private connection to the session bus (ResolveSessionBusAddress)
+    // and starts the dispatch thread. Idempotent while connected. False (with
+    // a Warning naming the cause) when there is no session bus or the
+    // connection could not be opened.
+    bool Connect();
+
+    bool IsConnected() const;
+
+    // Owns a well-known name with DBUS_NAME_FLAG_DO_NOT_QUEUE: false when the
+    // name is invalid, is a unique name (":" prefix), is already owned by
+    // another connection, a different name is already owned here (one name
+    // per connection), or the bus did not answer within the call timeout.
+    // The name is released by Shutdown().
+    bool RequestName(const std::string& name);
+
+    // Routes method calls for `path` to the handlers of `interfaces`. False
+    // when the path or an interface/method name is invalid or the path is
+    // already exported. UnexportObject() (and Shutdown) guarantee that no
+    // handler of this object is running once they return.
+    bool ExportObject(const std::string& path, const std::vector<DbusInterface>& interfaces);
+    bool UnexportObject(const std::string& path);
+
+    // Queues a broadcast signal; the dispatch thread writes it out within its
+    // timeout. `append` may be empty for a signal without arguments.
+    bool EmitSignal(const std::string& path, const std::string& interface,
+                    const std::string& member, const DbusArgAppender& append = nullptr);
+
+    // Blocking method call bounded by timeout_ms, from a non-dispatch thread.
+    DbusCallResult CallMethod(const std::string& destination, const std::string& path,
+                              const std::string& interface, const std::string& member,
+                              int timeout_ms = kDefaultCallTimeoutMs,
+                              const DbusArgAppender& append = nullptr,
+                              const DbusReplyReader& read_reply = nullptr);
+
+    void Shutdown();
+
+private:
+    struct ExportedObject {
+        // interface name -> (member name -> handler)
+        std::map<std::string, std::map<std::string, DbusMethodHandler>> interfaces;
+    };
+
+    static DBusHandlerResult OnMessage(DBusConnection* connection, DBusMessage* message, void* user_data);
+    static const DBusObjectPathVTable& VTable();
+    DBusHandlerResult Dispatch(DBusMessage* message);
+    void AnswerPeer(DBusMessage* call, const char* member);
+    void ReplyWithError(DBusMessage* call, const std::string& name, const std::string& message);
+    void SendOrLog(DBusMessage* call, DBusMessage* reply);
+    void FinishHandler();  // one in-flight handler returned
+    void RunDispatch();
+    bool OnDispatchThread() const;  // true inside a handler: blocking members refuse
+    bool SendReply(DBusMessage* reply);
+    DbusCallResult SendWithReply(DBusMessage* call, int timeout_ms, const DbusReplyReader& read_reply);
+    bool ReleaseName(const std::string& name);
+
+    DBusConnection* connection_ = nullptr;
+    std::string owned_name_;
+    std::atomic<bool> stop_{false};
+    std::thread dispatch_thread_;
+    std::atomic<std::thread::id> dispatch_id_{};  // RunDispatch's thread while it runs
+
+    // INVARIANT: handlers are looked up under objects_mutex_ and run with it
+    // released; in_flight_ counts the running ones so UnexportObject can
+    // wait for them.
+    std::mutex objects_mutex_;
+    std::condition_variable idle_cv_;
+    std::map<std::string, ExportedObject> objects_;
+    int in_flight_ = 0;  // guarded by objects_mutex_
+};
+
+}  // namespace lwf::dbus
