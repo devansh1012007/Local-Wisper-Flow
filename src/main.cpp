@@ -1627,7 +1627,6 @@ int RunDaemon() {
             notifier.SetEnabled(config.Store().GetBool("daemon_toasts"));
             injector->SetInjectDelayMs(config.Store().GetInt("inject_delay_ms"));
             spoken.SetAggressive(config.Store().GetBool("spoken_commands_aggressive"));
-            snippets.SetMode(config.Store().GetString("snippet_mode"));
             cleanup.SetEnabled(cleanup_llm_available &&
                                config.Store().GetBool("cleanup_enabled"));
             // Issue #19: push the live pause switch into the engine (hot key
@@ -1691,25 +1690,32 @@ int RunDaemon() {
                                     LinuxNotifier::Urgency::Low);
                 }
             }
+            // Reload dictionary enforcement and snippets by swapping
+            // immutable snapshots. TextPipeline atomically acquires a shared
+            // snapshot at the start of each utterance, so an in-flight
+            // dictation may finish on the previous data but never races a
+            // mutation of PersonalDictionary or SnippetStore.
+            auto refreshed_dictionary = std::make_shared<PersonalDictionary>();
+            if (!refreshed_dictionary->Load(data_dir + "/dictionary.json")) {
+                lwf::Log::Warning("dictionary reload: no usable dictionary; "
+                                  "the empty dictionary is now active");
+            }
+            pipeline.SetDictionary(refreshed_dictionary);
+
+            auto refreshed_snippets = std::make_shared<SnippetStore>();
+            if (!refreshed_snippets->Load(data_dir + "/snippets.json")) {
+                refreshed_snippets->SetEntries({});
+                lwf::Log::Warning("snippet reload: no usable snippets; "
+                                  "the empty snippet set is now active");
+            }
+            refreshed_snippets->SetMode(config.Store().GetString("snippet_mode"));
+            pipeline.SetSnippets(refreshed_snippets);
 #ifdef LWF_BUILD_FULL
-            // Issue #24: the reload is the dictionary-change hook - a
-            // hand-edited (or TUI-written) dictionary.json reaches the local
-            // prompt prefix without a restart. The file is read into a FRESH
-            // object on purpose: the engine worker thread concurrently
-            // Enforces from the shared `dictionary`, and PersonalDictionary is
-            // not thread-safe, so the reload must not mutate it (the same
-            // read-only discipline the other reload setters follow, see the
-            // P1-5 note above). Only the provider sees the refresh, through
-            // its mutex-guarded SetPromptPrefix. The Enforce-side dictionary
-            // stays the startup snapshot until a restart - the pre-existing
-            // UP-N10 reload gap, unchanged here.
-            {
-                PersonalDictionary prompt_dictionary;
-                prompt_dictionary.Load(data_dir + "/dictionary.json");
-                if (local_stt) {
-                    local_stt->SetPromptPrefix(
-                        DictionaryPromptPrefix(prompt_dictionary));
-                }
+            // The local provider's prompt prefix is separately protected by
+            // its mutex; feed it the same new dictionary snapshot. Cloud
+            // provider keyterms are captured at startup and remain restart-only.
+            if (local_stt) {
+                local_stt->SetPromptPrefix(DictionaryPromptPrefix(*refreshed_dictionary));
             }
 #endif
             // Honest scope (FR-16): what a reload does NOT touch. The schema's
@@ -1728,9 +1734,10 @@ int RunDaemon() {
                 lwf::Log::Info(
                     "config reloaded (live: hotkey bindings, daemon_toasts, "
                     "inject_delay_ms, spoken_commands_aggressive, snippet_mode, "
-                    "cleanup_enabled, dictation_enabled, dictionary prompt "
-                    "prefix, vad_threshold, mic_device [full builds - re-"
-                    "opens the capture before the next dictation]); "
+                    "cleanup_enabled, dictation_enabled, dictionary enforcement, "
+                    "snippets and local dictionary prompt prefix, vad_threshold, "
+                    "mic_device [full builds - re-opens the capture before the "
+                    "next dictation]); "
                     "restart-only keys NOT "
                     "applied: engine settings (min_hold_ms, max_recording_ms, "
                     "hands_free_silence_ms, release_hangover_ms, streaming_*, "
@@ -1738,8 +1745,8 @@ int RunDaemon() {
                     "debug_log_transcripts, preroll_enabled, preroll_ms, "
                     "silence_trim_enabled, silence_trim_pad_ms), "
                     "sound_*, history_*, cleanup_min_words, "
-                    "cleanup_timeout_ms, model/stt paths, dictionary "
-                    "enforcement");
+                    "cleanup_timeout_ms, model/stt paths, cloud provider "
+                    "keyterms (restart-only)");
             }
         }
 
