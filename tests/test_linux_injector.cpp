@@ -521,7 +521,23 @@ TEST_CASE("wayland keeps the dictation on the clipboard instead of restoring (P1
     CHECK_FALSE(clip.saw_copy_of("user's old text"));  // no restore on Wayland
     CHECK(clip.saw_copy_of("dictated text"));         // the dictation stays
     // Two toasts: the Ctrl+V hint and the "previous clipboard left in place"
-    // notice (FR-11 wording).
+    // notice (FR-11 wording). The notice is sent by the restore thread after
+    // the 1500 ms settling delay, and WaitUntilIdleFor only observes toasts
+    // that are already queued - so wait for the notice itself (bounded)
+    // before settling the worker, otherwise an idle notifier lets the check
+    // run before the restore thread has enqueued anything.
+    bool notice_seen = false;
+    for (int waited = 0; waited < 3000 && !notice_seen; waited += 25) {
+        for (const Command& call : recorder.calls()) {
+            for (const std::string& arg : call.args) {
+                notice_seen |= arg.find("left in place") != std::string::npos;
+            }
+        }
+        if (!notice_seen) {
+            std::this_thread::sleep_for(std::chrono::milliseconds(25));
+        }
+    }
+    REQUIRE(notice_seen);
     REQUIRE(notifier.WaitUntilIdleFor(3000));
     std::vector<Command> notifier_calls = recorder.calls();
     int body_hits = 0;
