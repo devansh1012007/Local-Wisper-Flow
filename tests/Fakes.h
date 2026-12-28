@@ -314,6 +314,7 @@ public:
 class RecordingInjector final : public ITextInjector {
 public:
     bool fail = false;
+    InjectionOutcome outcome = InjectionOutcome::Delivered;
     std::vector<std::string> injected;
 
     void InjectText(const std::string& text) override {
@@ -322,6 +323,8 @@ public:
         }
         injected.push_back(text);
     }
+
+    InjectionOutcome LastOutcome() const override { return outcome; }
 };
 
 class RecordingSink final : public IEngineSink {
@@ -330,6 +333,8 @@ public:
     std::vector<ErrorCode> errors;
     std::vector<std::string> error_details;
     std::vector<HistoryEntry> results;
+    int injected_count = 0;
+    int copied_count = 0;
     // Issue #53: the structured retry-availability toggle, in order - read
     // after the engine worker is joined or after a synchronous ProcessOne
     // return (same discipline as statuses above).
@@ -343,6 +348,8 @@ public:
     }
 
     void OnDictationResult(const HistoryEntry& entry) override { results.push_back(entry); }
+    void OnDictationInjected() override { ++injected_count; }
+    void OnDictationCopied() override { ++copied_count; }
 
     // Issue #52 (#52 live partial transcript): arrives on the streamer
     // thread, so the list is guarded and read via the snapshot below; an
