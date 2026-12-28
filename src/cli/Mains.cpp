@@ -731,6 +731,8 @@ int setup::SetupMain() {
             }
             const std::uint32_t keysym = setup::HotkeyKeysymFor(selection);
             config.Store().SetInt("hotkey_keysym", static_cast<int>(keysym));
+            // An older chord would otherwise override the key just chosen (#57).
+            config.Store().SetString("hotkey_ptt", "");
             if (!config.Save()) {
                 // R14-5: the choice was never persisted - say so and fail
                 // instead of printing success.
