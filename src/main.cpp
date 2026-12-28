@@ -1333,6 +1333,8 @@ int RunDaemon() {
         lwf::Log::Warning("unknown stt_provider '" + stt_provider_name + "'; using local");
     }
 #endif
+    // Preserve provider readiness before ownership is moved into SttRouter.
+    const bool cloud_stt_available = cloud_provider != nullptr;
     SttRoutingConfig stt_routing;
     // Issue #20: provider and consent are live sources reading the same
     // SettingsStore the settings surfaces write (Get* are mutex-guarded, so
@@ -1549,15 +1551,24 @@ int RunDaemon() {
     // available; otherwise it reports the first missing piece and never
     // claims readiness. The old unconditional "daemon ready" made a light
     // build look healthy while it could never transcribe.
-    bool engine_available = false;
+    bool engine_built = false;
+    bool speech_provider_available = false;
 #ifdef LWF_BUILD_FULL
-    engine_available = local_stt != nullptr;
+    engine_built = true;
+    speech_provider_available = local_stt != nullptr || cloud_stt_available;
 #endif
-    if (!engine_available) {
+    if (!engine_built) {
         notifier.NotifyError(ErrorCode::EngineUnavailable, "");
         lwf::Log::Error("daemon degraded: no speech engine in this build (E-01); "
                         "dictation unavailable - install the full package or rebuild "
                         "with LWF_BUILD_FULL=ON (see docs/UBUNTU_DEPS.md)");
+    } else if (!speech_provider_available) {
+        // The binary has the full STT engine, but none of its configured
+        // providers initialized. In the common local case this is E-02 (the
+        // model is missing/invalid); it must never be mislabeled as E-01.
+        lwf::Log::Error("daemon degraded: full speech runtime is present, but no "
+                        "STT provider initialized (E-02); check the model file, "
+                        "cloud consent and provider credentials");
     } else if (hotkey == nullptr) {
         notifier.Notify("Dictation daemon",
                         "no global hotkey in this session - dictation unavailable",
