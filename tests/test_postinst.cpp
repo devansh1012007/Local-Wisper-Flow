@@ -155,7 +155,18 @@ public:
         // would become a positional parameter of the script instead.
         command.args = {"LWF_POSTINST_RUNUSER_DIR=" + RunUser().string(),
                         "PATH=" + Bin().string(),
-                        "LWF_TEST_SYSTEMCTL_LOG=" + LogPath()};
+                        "LWF_TEST_SYSTEMCTL_LOG=" + LogPath(),
+                        // The other seams and both debug switches are pinned
+                        // to EMPTY: an inherited value from the developer's
+                        // or CI's environment (DPKG_DEBUG=1, a stray
+                        // LWF_POSTINST_UNIT) must not change what a case
+                        // proves. `env` applies its assignments in order, so
+                        // extra_env below still overrides them.
+                        "LWF_POSTINST_SYSTEMCTL=",
+                        "LWF_POSTINST_UNIT=",
+                        "LWF_POSTINST_DEBUG=",
+                        "DPKG_DEBUG=",
+        };
         command.args.insert(command.args.end(), extra_env.begin(), extra_env.end());
         command.args.push_back("/bin/sh");
         command.args.push_back(kScript);
@@ -379,6 +390,27 @@ TEST_CASE("postinst honours the systemctl and unit test seams") {
         h.RunUpgrade({"LWF_POSTINST_SYSTEMCTL=" + alternate, "LWF_POSTINST_UNIT=other.service"});
     REQUIRE(result.exit_code == 0);
     CHECK(h.Invocations() == Harness::ExpectedTryRestart("1000", "other.service"));
+}
+
+// The harness pins every seam and debug switch, so values inherited from
+// the environment it runs in (a developer shell with DPKG_DEBUG=1, a CI
+// job that exports LWF_POSTINST_UNIT) cannot alter a case's outcome.
+TEST_CASE("postinst harness is immune to inherited seams and debug switches") {
+    Harness h;
+    h.AddDaemonLock("1000");
+    h.AddRunningManager("1000");
+    ScopedEnv debug("LWF_POSTINST_DEBUG", "1");
+    ScopedEnv dpkg_debug("DPKG_DEBUG", "1");
+    ScopedEnv systemctl_seam("LWF_POSTINST_SYSTEMCTL", "/nonexistent/systemctl");
+    ScopedEnv unit_seam("LWF_POSTINST_UNIT", "other.service");
+
+    const RunResult result = h.RunUpgrade();
+    REQUIRE(result.launched);
+    REQUIRE(result.exit_code == 0);
+    // The production defaults applied (fake systemctl on PATH, default
+    // unit) and the output was discarded despite both debug switches.
+    CHECK(h.Invocations() == Harness::ExpectedTryRestart("1000", "localwisperflow.service"));
+    CHECK(result.output.empty());
 }
 
 TEST_CASE("postinst abort actions restart nothing") {
