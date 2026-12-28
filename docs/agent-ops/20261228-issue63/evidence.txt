@@ -1,0 +1,30 @@
+issue #63 - Linux: clipboard can be restored before a slow app has pasted
+date: 2026-12-28T17:38:41Z
+
+root cause:
+  - the dictation was placed with an `xclip -selection clipboard` subprocess; xclip owns the X11 CLIPBOARD selection and answers the paste itself, so the daemon never observed the paste and could only guess the restore moment with a timer (clipboard_restore_delay_ms, 250-10000, default 1500 - already configurable and hot-applied by PR #162, which also refuses to overwrite a clipboard with non-text targets)
+  - a busy application pasting after the timer got the previous clipboard text back
+
+fix:
+  - src/os/X11SelectionOwner.{h,cpp} (app build, X11 gate only, never in lwf_tests): the injector takes the CLIPBOARD selection on a private X connection and serves the paste itself - TARGETS, TIMESTAMP, UTF8_STRING, STRING, TEXT, text/plain, text/plain;charset=utf-8 (UTF-8 bytes for the UTF-8 targets, Latin-1 for STRING/TEXT; no INCR, text above 1 MiB falls back to xclip). Every served request is counted with its time; a SelectionClear (another client copied) is recorded. Errors on the connection are trapped for its whole lifetime through the shared lwf::x11trap::X11ErrorTrap layer, never reaching Xlib's default handler. Xlib predefines no CLIPBOARD atom: it is interned by name.
+  - src/os/X11SelectionPolicy.h (Xlib-free, header-only): OfferedTargets, ShouldServeTarget, EncodeSelectionText, kMaxServedBytes, kSettleMs (50), kWatcherGraceMs (60) and DecideRestore - restore as soon as a request was served and the requestor has then been quiet for kSettleMs (a paste is TARGETS then the text, and a busy app can stall between the two); at the configured delay when nothing asked (the dictation never stays longer than before); GiveUp when the selection was lost to a copy made elsewhere (FR-11), which replaces the readback-and-compare for this path.
+  - src/os/LinuxTextInjector.{h,cpp}: the Xlib-free LinuxSelectionOwner interface (the seam lwf_tests drives with a fake), SetSelectionOwnerFactory, OwnsClipboardInProcess; InjectViaClipboard owns the selection in-process on X11 when xclip is the tool and falls back to the unchanged xclip copy when the selection cannot be owned (no display, X error, owner start failure, text above the cap). A restore thread left over from an earlier dictation is joined before the selection is owned again, so an old restore copy cannot interleave with a new ownership. The previous text is put back through the clipboard tool exactly like the timed path. Wayland branch untouched.
+  - signature note: DecideRestore takes a sixth parameter (ms_since_last_request) beyond the five in the task brief - the five-argument form cannot express both "quiet since the last request" and "never past the configured delay".
+
+tests:
+  - tests/test_x11_selection_policy.cpp (portable list): 9 cases - advertised targets, served targets, refused targets (COMPOUND_TEXT, image/png, text/html, text/uri-list, SAVE_TARGETS, MULTIPLE, empty), UTF-8/Latin-1 encoding incl. malformed UTF-8, the DecideRestore matrix (no request -> Restore at the delay; request served -> Restore after the settle window well before the delay; ownership lost -> GiveUp; held + no request + user copy -> GiveUp; trickling requests -> Restore at the delay), constants
+  - tests/test_linux_injector.cpp: 6 cases through the seam with a fake owner (paste request observed -> restore long before a 10 s delay, mutation-checked: ignoring the request makes the test fail with elapsed 10002 ms; no request -> restore at the delay; copy elsewhere -> kept; owner refuses -> xclip fallback; owner throws -> xclip fallback; no previous clipboard -> dictation keeps being served)
+  - repaired two pre-existing failures on the stacked branch: "inject throws on headless and falls back to clipboard on wayland" and "focus guard refuses other-user windows ..." planted only wl-copy, but the injector has inspected formats with wl-paste --list-types before every copy since #162; they threw ClipboardBusy before any assertion. wl-paste is now planted and the inspection call expected; payload assertions unchanged.
+
+gates (scripts/lwf-local-gates.sh <worktree> /tmp/build-63 all, Release, sysroot X11+Xtst, 2026-12-28):
+  G1 build: 0 warnings (app target compiles and links the Xlib owner; nm shows XSetSelectionOwner/XGetSelectionOwner/XChangeProperty/XSendEvent/XCheckIfEvent/XCreateSimpleWindow/XGetAtomName undefined from libX11.so.6)
+  G2 ctest: 1/1 Test #1: lwf-tests .... Passed 23.72 sec - 100% tests passed out of 1 (doctest: 977 test cases, 48790 assertions, 0 failed)
+  hygiene: OK
+  no-network: OK
+  light gates ALL GREEN
+
+not verified here:
+  - X11 runtime was NOT exercised: there is no X server in the sandbox. The owner's connection setup, server-timestamp round trip, SelectionRequest/SelectionClear handling, the watcher grace window and the xclip hand-over are compiled and linked but unverified on a live desktop; the policy and the target negotiation are unit-tested only.
+  - the xclip fallback path is unchanged and still covered by the existing injector tests; the Wayland branch is unchanged.
+  - known limit: a clipboard manager that inspects the selection later than kWatcherGraceMs after ownership is taken is indistinguishable from the pasting application and counts as a paste; the configured delay remains the upper bound.
+  - behaviour difference: with no previous clipboard text the in-process owner keeps serving the dictation; it is released when the daemon exits, where an xclip process would have outlived it.
