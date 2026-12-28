@@ -62,6 +62,7 @@ public:
 
     struct StepResult {
         std::vector<int> readable;  // fds with data ready to drain
+        std::vector<Device> dropped_devices;  // closed fds, including their path
         bool dropped_dead = false;   // at least one dead fd was dropped
         bool empty = false;          // the fd set is empty after this step
     };
@@ -105,22 +106,12 @@ private:
 // burn slots because non-key devices are filtered before the cap).
 constexpr std::size_t kEvdevMaxDevices = 16;
 
-// N-1 (review 2026-12-21): cumulative bound on device-fd opens per listener
-// session. The per-scan cap above bounds SIMULTANEOUS devices, but the
-// periodic hot-add rescan (kPeriodicRescanMs, R10-3) re-runs the selection
-// forever, so the per-scan cap alone does not bound how many NEW device fds
-// a long-running daemon may open over its uptime (pathological hot-add and
-// flapping churn). 16x the simultaneous cap = 256 opens: far above any
-// legitimate replug pattern (a replug usually gets a fresh /dev/input/eventN
-// node and costs exactly one open; a reused minor is equally safe - it is
-// absent from open_paths once its fd dropped, so it just consumes one slot),
-// while hard-bounding the churn. The counter counts accepted candidates that
-// would open a new fd (conservative: a failed open still consumed its slot)
-// and is reset at each Start() - see LinuxHotkeyEvdev::Start for why the
-// bound is per listening session rather than forever. The one user-visible
-// degradation: with the budget exhausted AND every device unplugged, the
-// session stays silent until Stop->Start, which resets the budget.
-constexpr std::size_t kEvdevMaxCumulativeDeviceOpens = kEvdevMaxDevices * 16;
+// N-1 follow-up (issue #67): this is an ACTIVE descriptor ceiling, not a
+// lifetime-open budget. OpenEventDevices increments it only for successful
+// opens and the poller reports each closed/dead descriptor so the worker can
+// decrement it. Replugging a keyboard therefore frees/reuses capacity rather
+// than exhausting the listener over time.
+constexpr std::size_t kEvdevMaxActiveDeviceOpens = kEvdevMaxDevices;
 
 // P1-4: capability probe for one /dev/input path. Returns true for devices
 // that emit keyboard keys; on false, exclude_reason receives a short human
@@ -152,18 +143,11 @@ struct EvdevDeviceSelection {
 // counted after filtering, and (4) every excluded device is reported with
 // its reason (cap-reached devices are excluded without probing).
 //
-// N-1 (review 2026-12-21): the selection also enforces the CUMULATIVE
-// device-open bound across rescans. cumulative_opens is the caller's
-// running count of accepted new-device opens for the current listening
-// session (precondition: <= max_cumulative_opens); a candidate whose path
-// is NOT in open_paths is excluded with an explicit cumulative reason once
-// that budget is spent, checked before the probe (like the cap) so an
-// exhausted budget also stops the per-rescan probe churn. Candidates
-// already in open_paths never consume cumulative budget (their fd is
-// already open; re-listing them opens nothing) and keep being accepted, so
-// already-open devices keep working when the bound is hit. The defaults
-// preserve the pre-N-1 behavior exactly (no cumulative bound, per-scan cap
-// only); the daemon passes kEvdevMaxCumulativeDeviceOpens as the bound.
+// N-1 follow-up (issue #67): the optional second bound is an ACTIVE
+// descriptor ceiling. The caller supplies its currently open fd count and
+// reclaims one slot for every fd the poller closes. A fresh eventN node after
+// an unplug is therefore eligible again; the counter never grows with daemon
+// uptime. Already-open paths continue to be accepted without consuming slots.
 EvdevDeviceSelection SelectEvdevDevices(
     std::vector<std::string> paths,
     const EvdevCapabilityProbe& is_keyboard,
