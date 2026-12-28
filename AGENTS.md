@@ -59,10 +59,14 @@ ctest --test-dir build
   namespace first. Applied by idempotent `patches/apply_vendor_patch.cmake`
   (-DPATCH_FILE=...); with FETCHCONTENT_SOURCE_DIR overrides the patch step is skipped,
   so apply it manually to the cached source once.
-- **ONNX Runtime is NOT fetched**. It expects prebuilt binaries at
-  `third_party/onnxruntime/{include,lib}` (override with `-DONNXRUNTIME_DIR=<path>`).
-  Missing dir => configure still succeeds; VAD targets are just skipped with a status
-  message.
+- ONNX Runtime is prebuilt rather than fetched by CMake. The pinned
+  `scripts/install_ubuntu_deps.sh` installer downloads/verifies ONNX Runtime
+  v1.20.1 and Silero VAD v6.3 into `third_party/onnxruntime` and
+  `models/silero_vad.onnx`. Developer builds may omit it and skip VAD;
+  production CI/release runs set `LWF_REQUIRE_VAD=ON` so missing headers,
+  shared libraries or model fail configuration. The Linux .deb installs
+  `libonnxruntime.so*` and the model beside the daemon, with `$ORIGIN`
+  runtime lookup and generated Debian shared-library dependencies.
 - **gRPC was REMOVED (issue #42)**: the never-constructed
   `src/stt/GrpcInferenceProvider.*` client, its FetchContent fetch, the
   protoc/grpc_cpp_plugin stub generation into `build/generated/` and the
