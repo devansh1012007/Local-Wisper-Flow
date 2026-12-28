@@ -238,12 +238,17 @@ if(CMAKE_SYSTEM_NAME STREQUAL "Linux")
         src/os/LinuxProcess.cpp
         src/os/LinuxNotifier.cpp
         src/os/LinuxPlatform.cpp
+        src/os/LinuxSelectionCapture.cpp
         # Issue #141: the SIGHUP reload-scope log line, derived from the
         # schema's hot_apply flags (Xlib-free; tested in the Linux test block).
         src/os/LinuxReloadScope.cpp
         src/os/LinuxHotkeyEvdev.cpp
         src/os/LinuxTextInjector.cpp
         src/os/SingleInstance.cpp
+        # Issue #78: the Xlib-free "binary replaced on disk" probe behind the
+        # daemon's upgrade restart hint (packaging/debian/postinst is the
+        # other half).
+        src/os/LinuxDaemonUpgrade.cpp
         src/ui/tui/SettingsMenuModel.cpp
     )
 
@@ -384,6 +389,7 @@ add_executable(lwf_tests
     tests/test_openrouter.cpp
     tests/test_crash.cpp
     tests/test_engine.cpp
+    tests/test_speech_runtime_readiness.cpp
     # Issue #53: engine-level pins for the last-recording holder and the
     # Retry event (holder lifecycle, bounded clip, current-provider re-route
     # through a real SttRouter with fakes).
@@ -548,8 +554,16 @@ if(CMAKE_SYSTEM_NAME STREQUAL "Linux")
         src/ui/tui/SettingsMenuModel.cpp
         tests/test_linux_platform.cpp
         tests/test_linux_keysym.cpp
+        src/os/LinuxSelectionCapture.cpp
+        tests/test_linux_selection_capture.cpp
         tests/test_linux_hotkey_bindings.cpp
         tests/test_linux_process.cpp
+        # Issue #78: the Xlib-free "binary replaced on disk" probe behind the
+        # daemon's upgrade restart hint plus its predicate pins, and the
+        # postinst harness (fake /run/user tree + recording fake systemctl).
+        src/os/LinuxDaemonUpgrade.cpp
+        tests/test_linux_daemon_upgrade.cpp
+        tests/test_postinst.cpp
         tests/test_linux_evdev.cpp
         tests/test_linux_hotkey_x11.cpp
         tests/test_linux_injector.cpp
@@ -933,11 +947,14 @@ endif()
 # Layout decision: the binary lives in a private lib dir (/usr/lib/
 # local-wisper-flow) next to the packaged defaults (config.json, models.json,
 # transforms.json) so GetExeDir() - the app's only asset-lookup rule - finds
-# them; /usr/bin/local-wisper-flow is a tiny exec wrapper. No maintainer
-# scripts run anything as root beyond placing files: CPack DEB generates no
-# postinst, the user unit is merely INSTALLED (activation is `local-wisper-flow
-# autostart enable`, a user-level systemctl call), and the desktop entry is a
-# plain file (FR-01). Build the package from a FULL tree: cmake -DLWF_BUILD_
+# them; /usr/bin/local-wisper-flow is a tiny exec wrapper. The only
+# maintainer script is packaging/debian/postinst (issue #78): a best-effort,
+# never-failing restart of a user daemon that is already running after an
+# upgrade - it runs systemctl as root towards user managers that already
+# run and nothing else. The user unit is merely INSTALLED (activation is
+# `local-wisper-flow autostart enable`, a user-level systemctl call), and
+# the desktop entry is a plain file (FR-01, amended by issue #78). Build
+# the package from a FULL tree: cmake -DLWF_BUILD_
 # FULL=ON ... && cpack -G DEB (D-1: the package ships the speech engine).
 if(CMAKE_SYSTEM_NAME STREQUAL "Linux")
     # All our install rules carry COMPONENT lwf and the CPack config below
@@ -1020,5 +1037,10 @@ if(CMAKE_SYSTEM_NAME STREQUAL "Linux")
     # Install ONLY our lwf component (see the COMPONENT note above): keeps
     # the FetchContent subprojects' install rules out of the package.
     set(CPACK_INSTALL_CMAKE_PROJECTS "${CMAKE_BINARY_DIR};${CMAKE_PROJECT_NAME};lwf;/")
+    # Issue #78: ship packaging/debian/postinst (best-effort restart of a
+    # running user daemon on upgrade; never fails the install). Must precede
+    # include(CPack), which snapshots the CPACK_* variables.
+    set(CPACK_DEBIAN_PACKAGE_CONTROL_EXTRA
+        "${CMAKE_CURRENT_SOURCE_DIR}/packaging/debian/postinst")
     include(CPack)
 endif()
