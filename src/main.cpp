@@ -1599,6 +1599,21 @@ int RunDaemon() {
 #ifdef LWF_BUILD_FULL
     engine_available = local_stt != nullptr;
 #endif
+    // Issue #88: answer read-only `ping` health probes with actual backend
+    // readiness and FSM state (no transcripts, no secrets).
+    const bool has_hotkey = hotkey != nullptr;
+    bool has_vad = false;
+#ifdef LWF_HAVE_VAD
+    has_vad = vad_provider != nullptr;
+#endif
+    trigger_server.SetStatusProvider(
+        [engine_available, has_hotkey, capture_available, has_vad, &fsm]() {
+            return std::string("engine=") + (engine_available ? "ok" : "missing") +
+                   " hotkey=" + (has_hotkey ? "ok" : "none") +
+                   " capture=" + (capture_available ? "ok" : "none") +
+                   " vad=" + (has_vad ? "ok" : "none") +
+                   " state=" + ToString(fsm.GetCurrentState());
+        });
     if (!engine_available) {
         notifier.NotifyError(ErrorCode::EngineUnavailable, "");
         lwf::Log::Error("daemon degraded: no speech engine in this build (E-01); "
@@ -1844,6 +1859,10 @@ int RunDaemon() {
                     engine.PostEvent(EngineEventType::Retry);
                     lwf::Log::Info("trigger: retry");
                     break;
+                case lwf::cli::trigger::Command::Ping:
+                    // Answered immediately by trigger::Server::PollCommand;
+                    // never queued onto the engine event stream.
+                    break;
             }
         }
 
@@ -1956,7 +1975,13 @@ int main(int argc, char** argv) {
         if (argc >= 2) {
             const std::string first = argv[1];
             if (first == "doctor") {
-                return lwf::cli::DoctorMain();
+                const std::vector<std::string> args(argv + 2, argv + argc);
+                const lwf::cli::DoctorArgs parsed = lwf::cli::ParseDoctorArgs(args);
+                if (!parsed.error.empty()) {
+                    std::cerr << parsed.error << std::endl;
+                    return 2;
+                }
+                return lwf::cli::DoctorMain(parsed);
             }
             if (first == "status") {
                 return lwf::cli::StatusMain();
@@ -2100,7 +2125,8 @@ int main(int argc, char** argv) {
                     << "  setup        guided first run (session, key, model, mic, autostart)\n"
                     << "  calibrate    one-click VAD + noise-floor calibration (writes\n"
                     << "               vad_threshold, applies live via SIGHUP)\n"
-                    << "  doctor       check the setup and print exact fix commands\n"
+                    << "  doctor [--e2e]\n"
+                    << "               check setup + behavioral probes (optional guided E2E dictation)\n"
                     << "  status       one-screen summary: daemon, backend, today's counters\n"
                     << "  stt test     check the configured cloud provider (consent + key +\n"
                     << "               connectivity; 0.1 s of silence, no real audio)\n"

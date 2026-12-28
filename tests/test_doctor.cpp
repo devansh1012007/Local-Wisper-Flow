@@ -12,7 +12,10 @@
 #include <doctest/doctest.h>
 
 #include <algorithm>
+#include <filesystem>
+#include <fstream>
 #include <string>
+#include <unistd.h>
 #include <vector>
 
 namespace {
@@ -388,4 +391,237 @@ TEST_CASE("#55: consent and env key degrades name the exact reason") {
         CHECK(cloud->fix.find("GNANI_API_KEY") != std::string::npos);
         CHECK(lwf::cli::AllRequiredPass(rows));
     }
+}
+
+// Issue #88: behavioral probes (model load, VAD load, live daemon readiness,
+// guided end-to-end dictation check, CLI arg parsing, and binary sanity).
+
+TEST_CASE("#88: ParseDoctorArgs handles --e2e and rejects unknown arguments") {
+    {
+        const auto parsed = lwf::cli::ParseDoctorArgs({});
+        CHECK_FALSE(parsed.e2e);
+        CHECK(parsed.error.empty());
+    }
+    {
+        const auto parsed = lwf::cli::ParseDoctorArgs({"--e2e"});
+        CHECK(parsed.e2e);
+        CHECK(parsed.error.empty());
+    }
+    {
+        const auto parsed = lwf::cli::ParseDoctorArgs({"--bogus"});
+        CHECK_FALSE(parsed.error.empty());
+        CHECK(parsed.error.find("usage: local-wisper-flow doctor [--e2e]") != std::string::npos);
+    }
+}
+
+TEST_CASE("#88: corrupt or unloadable speech model fails required check with E-03") {
+    lwf::cli::DoctorInputs in = BaseInputs();
+    in.model_load_probe = lwf::cli::ProbeStatus::Failed;
+    in.model_load_detail = "invalid ggml magic header";
+    const auto rows = lwf::cli::Diagnose(in);
+    const auto* model = Find(rows, "speech model");
+    REQUIRE(model != nullptr);
+    CHECK_FALSE(model->ok);
+    CHECK(model->required);
+    CHECK(model->catalog_id == "E-03");
+    CHECK(model->detail.find("invalid ggml magic header") != std::string::npos);
+    CHECK(model->fix.find("model install") != std::string::npos);
+    CHECK_FALSE(lwf::cli::AllRequiredPass(rows));
+}
+
+TEST_CASE("#88: speech model load probe Ok and Skipped report honestly") {
+    {
+        lwf::cli::DoctorInputs in = BaseInputs();
+        in.model_load_probe = lwf::cli::ProbeStatus::Ok;
+        in.model_load_detail = "loaded by whisper runtime";
+        const auto rows = lwf::cli::Diagnose(in);
+        const auto* model = Find(rows, "speech model");
+        REQUIRE(model != nullptr);
+        CHECK(model->ok);
+        CHECK(model->detail.find("loaded by whisper runtime") != std::string::npos);
+        CHECK(lwf::cli::AllRequiredPass(rows));
+    }
+    {
+        lwf::cli::DoctorInputs in = BaseInputs();
+        in.model_load_probe = lwf::cli::ProbeStatus::Skipped;
+        in.model_load_detail = "ggml header valid; full load skipped (core build)";
+        const auto rows = lwf::cli::Diagnose(in);
+        const auto* model = Find(rows, "speech model");
+        REQUIRE(model != nullptr);
+        CHECK(model->ok);
+        CHECK(model->detail.find("core build") != std::string::npos);
+    }
+}
+
+TEST_CASE("#88: degraded VAD load probe warns advisory with fix command") {
+    lwf::cli::DoctorInputs in = BaseInputs();
+    in.vad_model_present = true;
+    in.vad_load_probe = lwf::cli::ProbeStatus::Failed;
+    in.vad_load_detail = "truncated ONNX file (< 16 bytes)";
+    const auto rows = lwf::cli::Diagnose(in);
+    const auto* vad = Find(rows, "silence gating (VAD)");
+    REQUIRE(vad != nullptr);
+    CHECK_FALSE(vad->ok);
+    CHECK_FALSE(vad->required);
+    CHECK(vad->detail.find("truncated ONNX file") != std::string::npos);
+    CHECK(vad->fix.find("silero_vad.onnx") != std::string::npos);
+    CHECK(lwf::cli::AllRequiredPass(rows));
+
+    in.vad_load_probe = lwf::cli::ProbeStatus::Ok;
+    in.vad_load_detail = "loaded by ONNX Runtime";
+    const auto ok_rows = lwf::cli::Diagnose(in);
+    const auto* vad_ok = Find(ok_rows, "silence gating (VAD)");
+    REQUIRE(vad_ok != nullptr);
+    CHECK(vad_ok->ok);
+    CHECK(vad_ok->detail.find("loaded by ONNX Runtime") != std::string::npos);
+}
+
+TEST_CASE("#88: live daemon probe warns when PID exists but backend is unreachable or degraded") {
+    lwf::cli::DoctorInputs in = BaseInputs();
+    in.daemon_pid = 12345;
+    in.daemon_probe = lwf::cli::ProbeStatus::Failed;
+    in.daemon_probe_detail = "daemon not reachable: Connection refused";
+    const auto rows = lwf::cli::Diagnose(in);
+    const auto* daemon = Find(rows, "daemon");
+    REQUIRE(daemon != nullptr);
+    CHECK_FALSE(daemon->informational);
+    CHECK_FALSE(daemon->ok);
+    CHECK_FALSE(daemon->required);
+    CHECK(daemon->detail.find("12345") != std::string::npos);
+    CHECK(daemon->detail.find("Connection refused") != std::string::npos);
+    CHECK_FALSE(daemon->fix.empty());
+
+    const auto lines = lwf::cli::FormatChecks(rows);
+    const bool has_warn = std::any_of(lines.begin(), lines.end(), [](const std::string& l) {
+        return l.find("[warn]") != std::string::npos && l.find("daemon:") != std::string::npos;
+    });
+    CHECK(has_warn);
+    CHECK(lwf::cli::AllRequiredPass(rows));
+
+    // When responsive, daemon stays informational with readiness details.
+    in.daemon_probe = lwf::cli::ProbeStatus::Ok;
+    in.daemon_probe_detail = "engine=ok hotkey=ok capture=ok vad=ok state=IDLE";
+    const auto ok_rows = lwf::cli::Diagnose(in);
+    const auto* daemon_ok = Find(ok_rows, "daemon");
+    REQUIRE(daemon_ok != nullptr);
+    CHECK(daemon_ok->informational);
+    CHECK(daemon_ok->ok);
+    CHECK(daemon_ok->detail.find("responsive") != std::string::npos);
+    CHECK(daemon_ok->detail.find("engine=ok") != std::string::npos);
+}
+
+TEST_CASE("#88: guided E2E row is emitted only when probed and gates exit code on failure") {
+    {
+        const auto rows = lwf::cli::Diagnose(BaseInputs());
+        CHECK(Find(rows, "end-to-end dictation") == nullptr);
+    }
+    {
+        lwf::cli::DoctorInputs in = BaseInputs();
+        in.e2e_probe = lwf::cli::ProbeStatus::Ok;
+        in.e2e_probe_detail = "user confirmed dictation delivered";
+        const auto rows = lwf::cli::Diagnose(in);
+        const auto* e2e = Find(rows, "end-to-end dictation");
+        REQUIRE(e2e != nullptr);
+        CHECK(e2e->ok);
+        CHECK(e2e->required);
+        CHECK(lwf::cli::AllRequiredPass(rows));
+    }
+    {
+        lwf::cli::DoctorInputs in = BaseInputs();
+        in.e2e_probe = lwf::cli::ProbeStatus::Failed;
+        in.e2e_probe_detail = "dictation was not confirmed by user";
+        const auto rows = lwf::cli::Diagnose(in);
+        const auto* e2e = Find(rows, "end-to-end dictation");
+        REQUIRE(e2e != nullptr);
+        CHECK_FALSE(e2e->ok);
+        CHECK(e2e->required);
+        CHECK_FALSE(e2e->fix.empty());
+        CHECK_FALSE(lwf::cli::AllRequiredPass(rows));
+    }
+    {
+        lwf::cli::DoctorInputs in = BaseInputs();
+        in.e2e_probe = lwf::cli::ProbeStatus::Skipped;
+        in.e2e_probe_detail = "non-interactive stdin (EOF)";
+        const auto rows = lwf::cli::Diagnose(in);
+        const auto* e2e = Find(rows, "end-to-end dictation");
+        REQUIRE(e2e != nullptr);
+        CHECK(e2e->informational);
+        CHECK(e2e->ok);
+        CHECK_FALSE(e2e->required);
+        CHECK(lwf::cli::AllRequiredPass(rows));
+    }
+}
+
+TEST_CASE("#88: ValidateGgmlHeader and ValidateOnnxSanity reject corrupt files") {
+    const std::filesystem::path dir =
+        std::filesystem::temp_directory_path() /
+        ("lwf_doctor_probes_" + std::to_string(::getpid()));
+    std::error_code ec;
+    std::filesystem::create_directories(dir, ec);
+
+    // Valid GGML little-endian magic ("lmgg" = 0x67676d6c).
+    const std::string valid_ggml = (dir / "valid.bin").string();
+    {
+        std::ofstream f(valid_ggml, std::ios::binary);
+        const unsigned char bytes[] = {0x6c, 0x6d, 0x67, 0x67, 0x00, 0x00};
+        f.write(reinterpret_cast<const char*>(bytes), sizeof(bytes));
+    }
+    std::string detail;
+    CHECK(lwf::cli::ValidateGgmlHeader(valid_ggml, detail));
+    CHECK(detail.find("valid") != std::string::npos);
+
+    // Truncated GGML file.
+    const std::string trunc_ggml = (dir / "trunc.bin").string();
+    {
+        std::ofstream f(trunc_ggml, std::ios::binary);
+        f << "lm";
+    }
+    CHECK_FALSE(lwf::cli::ValidateGgmlHeader(trunc_ggml, detail));
+    CHECK(detail.find("truncated") != std::string::npos);
+
+    // HTML error page masquerading as model file.
+    const std::string html_ggml = (dir / "html.bin").string();
+    {
+        std::ofstream f(html_ggml, std::ios::binary);
+        f << "<!DOCTYPE html><html>404</html>";
+    }
+    CHECK_FALSE(lwf::cli::ValidateGgmlHeader(html_ggml, detail));
+    CHECK(detail.find("HTML") != std::string::npos);
+
+    // Random garbage magic.
+    const std::string garbage_ggml = (dir / "garbage.bin").string();
+    {
+        std::ofstream f(garbage_ggml, std::ios::binary);
+        const unsigned char bytes[] = {0xde, 0xad, 0xbe, 0xef};
+        f.write(reinterpret_cast<const char*>(bytes), sizeof(bytes));
+    }
+    CHECK_FALSE(lwf::cli::ValidateGgmlHeader(garbage_ggml, detail));
+
+    // Missing file.
+    CHECK_FALSE(lwf::cli::ValidateGgmlHeader((dir / "missing.bin").string(), detail));
+
+    // ONNX sanity: valid-looking binary >= 16 bytes vs truncated vs HTML.
+    const std::string valid_onnx = (dir / "valid.onnx").string();
+    {
+        std::ofstream f(valid_onnx, std::ios::binary);
+        const char bytes[24] = {0x08, 0x07, 0x12, 0x04, 't', 'e', 's', 't'};
+        f.write(bytes, sizeof(bytes));
+    }
+    CHECK(lwf::cli::ValidateOnnxSanity(valid_onnx, detail));
+
+    const std::string trunc_onnx = (dir / "trunc.onnx").string();
+    {
+        std::ofstream f(trunc_onnx, std::ios::binary);
+        f << "short";
+    }
+    CHECK_FALSE(lwf::cli::ValidateOnnxSanity(trunc_onnx, detail));
+
+    const std::string html_onnx = (dir / "html.onnx").string();
+    {
+        std::ofstream f(html_onnx, std::ios::binary);
+        f << "<html><body>Error</body></html>";
+    }
+    CHECK_FALSE(lwf::cli::ValidateOnnxSanity(html_onnx, detail));
+
+    std::filesystem::remove_all(dir, ec);
 }

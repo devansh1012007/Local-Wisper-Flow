@@ -4,7 +4,10 @@
 #include "core/MessageCatalog.h"
 
 #include <algorithm>
+#include <cstdint>
 #include <cstdio>
+#include <cstring>
+#include <fstream>
 
 namespace lwf::cli {
 namespace {
@@ -27,6 +30,78 @@ std::string HumanSize(std::uint64_t bytes) {
 }
 
 }  // namespace
+
+DoctorArgs ParseDoctorArgs(const std::vector<std::string>& args) {
+    DoctorArgs parsed;
+    const std::string usage = "usage: local-wisper-flow doctor [--e2e]";
+    for (const std::string& arg : args) {
+        if (arg == "--e2e") {
+            parsed.e2e = true;
+        } else {
+            parsed.error = "unknown argument: " + arg + "\n" + usage;
+            return parsed;
+        }
+    }
+    return parsed;
+}
+
+bool ValidateGgmlHeader(const std::string& path, std::string& detail) {
+    std::ifstream file(path, std::ios::binary);
+    if (!file.is_open()) {
+        detail = "unreadable file";
+        return false;
+    }
+    unsigned char header[4] = {};
+    file.read(reinterpret_cast<char*>(header), sizeof(header));
+    if (file.gcount() < 4) {
+        detail = "truncated model file (< 4 bytes)";
+        return false;
+    }
+    const std::uint32_t magic =
+        static_cast<std::uint32_t>(header[0]) |
+        (static_cast<std::uint32_t>(header[1]) << 8) |
+        (static_cast<std::uint32_t>(header[2]) << 16) |
+        (static_cast<std::uint32_t>(header[3]) << 24);
+    // Whisper.cpp accepts little-endian GGML magic constants.
+    if (magic == 0x67676d6cu || magic == 0x67676d66u ||
+        magic == 0x67676a74u || magic == 0x6767666du) {
+        detail = "ggml header valid";
+        return true;
+    }
+    if (header[0] == '<' || header[0] == '{') {
+        detail = "invalid model file (text/HTML instead of ggml binary)";
+        return false;
+    }
+    detail = "invalid ggml magic header";
+    return false;
+}
+
+bool ValidateOnnxSanity(const std::string& path, std::string& detail) {
+    std::ifstream file(path, std::ios::binary | std::ios::ate);
+    if (!file.is_open()) {
+        detail = "unreadable file";
+        return false;
+    }
+    const std::streamoff size = file.tellg();
+    if (size < 16) {
+        detail = "truncated ONNX file (< 16 bytes)";
+        return false;
+    }
+    file.seekg(0, std::ios::beg);
+    char prefix[16] = {};
+    file.read(prefix, sizeof(prefix));
+    if (file.gcount() < 16) {
+        detail = "failed reading ONNX header";
+        return false;
+    }
+    // Reject obvious HTML/JSON error pages saved as .onnx.
+    if (prefix[0] == '<' || prefix[0] == '{') {
+        detail = "invalid ONNX file (text/HTML instead of protobuf binary)";
+        return false;
+    }
+    detail = "ONNX file sanity OK";
+    return true;
+}
 
 std::vector<CheckResult> Diagnose(const DoctorInputs& in) {
     std::vector<CheckResult> results;
@@ -79,13 +154,39 @@ std::vector<CheckResult> Diagnose(const DoctorInputs& in) {
                          ")";
             row.fix = "local-wisper-flow model install  # re-download and verify";
             row.catalog_id = "E-03";
+        } else if (in.model_load_probe == ProbeStatus::Failed) {
+            row.ok = false;
+            row.detail = "load probe failed (" +
+                         (in.model_load_detail.empty() ? std::string("unloadable or corrupt")
+                                                       : in.model_load_detail) +
+                         "): " + in.model_path;
+            row.fix = "local-wisper-flow model install  # re-download and verify";
+            row.catalog_id = "E-03";
         } else if (!in.model_expected_sha.empty()) {
             row.ok = true;
             row.detail = "present, sha256 verified (" +
-                         HumanSize(in.model_size_bytes) + "): " + in.model_path;
+                         HumanSize(in.model_size_bytes) + ")";
+            if (in.model_load_probe == ProbeStatus::Ok) {
+                row.detail += ", " + (in.model_load_detail.empty()
+                                          ? std::string("load verified")
+                                          : in.model_load_detail);
+            } else if (in.model_load_probe == ProbeStatus::Skipped &&
+                       !in.model_load_detail.empty()) {
+                row.detail += ", " + in.model_load_detail;
+            }
+            row.detail += ": " + in.model_path;
         } else {
             row.ok = true;
-            row.detail = "present (no catalog pin - unverified): " + in.model_path;
+            row.detail = "present (no catalog pin - unverified)";
+            if (in.model_load_probe == ProbeStatus::Ok) {
+                row.detail += ", " + (in.model_load_detail.empty()
+                                          ? std::string("load verified")
+                                          : in.model_load_detail);
+            } else if (in.model_load_probe == ProbeStatus::Skipped &&
+                       !in.model_load_detail.empty()) {
+                row.detail += ", " + in.model_load_detail;
+            }
+            row.detail += ": " + in.model_path;
         }
         add(row);
     }
@@ -270,12 +371,31 @@ std::vector<CheckResult> Diagnose(const DoctorInputs& in) {
         CheckResult row;
         row.name = "silence gating (VAD)";
         row.required = false;
-        row.ok = in.vad_model_present;
-        if (in.vad_model_present) {
-            row.detail = "silero_vad.onnx present";
-        } else {
+        if (!in.vad_model_present) {
+            row.ok = false;
             row.detail = "silero_vad.onnx missing - no silence gating";
             row.fix = "scripts/install_ubuntu_deps.sh  # fetches silero_vad.onnx";
+        } else if (in.vad_load_probe == ProbeStatus::Failed) {
+            row.ok = false;
+            row.detail = "silero_vad.onnx load probe failed (" +
+                         (in.vad_load_detail.empty() ? std::string("unloadable or corrupt")
+                                                     : in.vad_load_detail) +
+                         ") - silence gating degraded";
+            row.fix = "scripts/install_ubuntu_deps.sh  # re-fetch silero_vad.onnx";
+        } else if (in.vad_load_probe == ProbeStatus::Ok) {
+            row.ok = true;
+            row.detail = "silero_vad.onnx " +
+                         (in.vad_load_detail.empty() ? std::string("load verified")
+                                                     : in.vad_load_detail);
+        } else if (in.vad_load_probe == ProbeStatus::Skipped) {
+            row.ok = true;
+            row.detail = "silero_vad.onnx present (" +
+                         (in.vad_load_detail.empty() ? std::string("load probe skipped")
+                                                     : in.vad_load_detail) +
+                         ")";
+        } else {
+            row.ok = true;
+            row.detail = "silero_vad.onnx present";
         }
         add(row);
     }
@@ -407,7 +527,8 @@ std::vector<CheckResult> Diagnose(const DoctorInputs& in) {
         add(row);
     }
 
-    // Daemon state (informational - status owns the live view).
+    // Daemon state (informational when not running or not probed; warns with
+    // an actionable fix when running PID fails the live backend probe).
     {
         CheckResult row;
         row.name = "daemon";
@@ -418,7 +539,27 @@ std::vector<CheckResult> Diagnose(const DoctorInputs& in) {
         row.informational = true;
         row.ok = true;
         if (in.daemon_pid > 0) {
-            row.detail = "running (pid " + std::to_string(in.daemon_pid) + ")";
+            if (in.daemon_probe == ProbeStatus::Failed) {
+                row.informational = false;
+                row.required = false;
+                row.ok = false;
+                row.detail = "running (pid " + std::to_string(in.daemon_pid) +
+                             ") but live probe failed: " +
+                             (in.daemon_probe_detail.empty()
+                                  ? std::string("backend unreachable or degraded")
+                                  : in.daemon_probe_detail);
+                row.fix = "restart the daemon (pkill -x local-wisper-flow && "
+                          "local-wisper-flow --daemon) and inspect "
+                          "local-wisper-flow report";
+            } else if (in.daemon_probe == ProbeStatus::Ok) {
+                row.detail = "running (pid " + std::to_string(in.daemon_pid) +
+                             ") - responsive";
+                if (!in.daemon_probe_detail.empty()) {
+                    row.detail += " (" + in.daemon_probe_detail + ")";
+                }
+            } else {
+                row.detail = "running (pid " + std::to_string(in.daemon_pid) + ")";
+            }
         } else if (in.autostart_unit_exists && in.autostart_state == "enabled") {
             row.detail = "not running - autostart is enabled, so it starts with the "
                          "next graphical session (or run: local-wisper-flow --daemon)";
@@ -427,6 +568,38 @@ std::vector<CheckResult> Diagnose(const DoctorInputs& in) {
                          "autostart unit is present but not enabled)";
         } else {
             row.detail = "not running (start: local-wisper-flow --daemon)";
+        }
+        add(row);
+    }
+
+    // Guided end-to-end dictation check (issue #88) - emitted only when
+    // explicitly requested (--e2e) or populated by tests so existing doctor
+    // output and fast reports stay unchanged.
+    if (in.e2e_probe != ProbeStatus::NotProbed) {
+        CheckResult row;
+        row.name = "end-to-end dictation";
+        row.required = true;
+        if (in.e2e_probe == ProbeStatus::Ok) {
+            row.ok = true;
+            row.detail = in.e2e_probe_detail.empty()
+                             ? "guided dictation confirmed"
+                             : in.e2e_probe_detail;
+        } else if (in.e2e_probe == ProbeStatus::Skipped) {
+            row.required = false;
+            row.informational = true;
+            row.ok = true;
+            row.detail = "skipped (" +
+                         (in.e2e_probe_detail.empty() ? std::string("non-interactive")
+                                                      : in.e2e_probe_detail) +
+                         ")";
+        } else {
+            row.ok = false;
+            row.detail = in.e2e_probe_detail.empty()
+                             ? "dictation did not complete"
+                             : in.e2e_probe_detail;
+            row.fix = "run `local-wisper-flow status`, inspect "
+                      "`local-wisper-flow report`, and retry `local-wisper-flow "
+                      "doctor --e2e`";
         }
         add(row);
     }

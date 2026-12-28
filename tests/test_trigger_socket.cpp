@@ -584,3 +584,29 @@ TEST_CASE("concurrent clients are capped and idle ones reaped (R29-3)") {
     CHECK(clients[0]->ReadAll(100).empty());
     CHECK(clients[0]->Closed());
 }
+
+TEST_CASE("ping probe returns live backend status immediately without queueing (#88)") {
+    using lwf::cli::trigger::Command;
+    CHECK(lwf::cli::trigger::ParseCommand("ping") == Command::Ping);
+    CHECK(lwf::cli::trigger::ParseCommand("ping\n") == Command::Ping);
+    CHECK(std::string(lwf::cli::trigger::CommandName(Command::Ping)) == "ping");
+
+    ScopedRuntime runtime;
+    lwf::cli::trigger::Server server;
+    server.SetStatusProvider([]() {
+        return std::string("engine=ok hotkey=ok capture=ok\nvad=ok state=IDLE");
+    });
+    REQUIRE(server.Start());
+
+    RawClient client(lwf::cli::trigger::SocketPath());
+    REQUIRE(client.Send("ping\n"));
+
+    Command received = Command::PasteLast;
+    // Ping must NOT be emitted from PollCommand's engine queue.
+    CHECK_FALSE(server.PollCommand(received));
+    CHECK(received == Command::PasteLast);
+
+    const std::string reply = client.ReadAll(200);
+    CHECK(reply.find("ok: pong engine=ok hotkey=ok capture=ok vad=ok state=IDLE\n") == 0);
+    server.Stop();
+}

@@ -44,6 +44,11 @@
 
 #ifdef LWF_BUILD_FULL
 #include "audio/MiniaudioCapture.h"
+#include "stt/LocalWhisperProvider.h"
+#endif
+
+#ifdef LWF_HAVE_VAD
+#include "vad/SileroVadProvider.h"
 #endif
 
 // Issue #49: the calibration capture harness is portable (IAudioCapture +
@@ -248,9 +253,137 @@ DoctorInputs GatherDoctorInputs(const std::string& data_dir,
     return in;
 }
 
+void ProbeSpeechModel(const std::string& model_path,
+                      ProbeStatus& status,
+                      std::string& detail) {
+    std::string header_detail;
+    if (!ValidateGgmlHeader(model_path, header_detail)) {
+        status = ProbeStatus::Failed;
+        detail = header_detail;
+        return;
+    }
+#ifdef LWF_BUILD_FULL
+    try {
+        LocalWhisperProvider probe(model_path);
+        (void)probe;
+        status = ProbeStatus::Ok;
+        detail = "loaded by whisper runtime";
+    } catch (const std::exception& e) {
+        status = ProbeStatus::Failed;
+        detail = e.what();
+    }
+#else
+    status = ProbeStatus::Skipped;
+    detail = header_detail + "; full load skipped (core build)";
+#endif
+}
+
+void ProbeVadModel(const std::string& vad_path,
+                   ProbeStatus& status,
+                   std::string& detail) {
+    std::string sanity_detail;
+    if (!ValidateOnnxSanity(vad_path, sanity_detail)) {
+        status = ProbeStatus::Failed;
+        detail = sanity_detail;
+        return;
+    }
+#ifdef LWF_HAVE_VAD
+    try {
+        SileroVadProvider probe(vad_path, 0.5f);
+        (void)probe;
+        status = ProbeStatus::Ok;
+        detail = "loaded by ONNX Runtime";
+    } catch (const std::exception& e) {
+        status = ProbeStatus::Failed;
+        detail = e.what();
+    }
+#else
+    status = ProbeStatus::Skipped;
+    detail = sanity_detail + "; runtime load skipped (built without ONNX Runtime)";
+#endif
+}
+
+void ProbeDaemonBackend(ProbeStatus& status, std::string& detail) {
+    const trigger::ClientResult reply = trigger::Send(trigger::Command::Ping, 1000);
+    if (!reply.ok) {
+        status = ProbeStatus::Failed;
+        detail = reply.response;
+        return;
+    }
+    std::string info = reply.response;
+    const std::string prefix = "ok: pong";
+    if (info.rfind(prefix, 0) == 0) {
+        info.erase(0, prefix.size());
+        while (!info.empty() && info.front() == ' ') {
+            info.erase(info.begin());
+        }
+    }
+    // Surface honest backend degradation reported by the live daemon even
+    // though its control socket responded.
+    if (info.find("engine=missing") != std::string::npos ||
+        info.find("hotkey=none") != std::string::npos ||
+        info.find("capture=none") != std::string::npos) {
+        status = ProbeStatus::Failed;
+        detail = info.empty() ? "daemon reported degraded backend" : info;
+        return;
+    }
+    status = ProbeStatus::Ok;
+    detail = info;
+}
+
+void RunGuidedE2eCheck(int daemon_pid, ProbeStatus& status, std::string& detail) {
+    if (daemon_pid <= 0) {
+        status = ProbeStatus::Failed;
+        detail = "daemon is not running (start it with: local-wisper-flow --daemon)";
+        return;
+    }
+    std::cout << "\nGuided end-to-end dictation check (--e2e)\n"
+              << "  1. Focus a text box or scratch editor.\n"
+              << "  2. Press Enter when ready to start a hands-free test dictation (or EOF to skip): ";
+    std::cout.flush();
+    const std::optional<std::string> ready = ReadLine();
+    if (!ready.has_value()) {
+        status = ProbeStatus::Skipped;
+        detail = "non-interactive stdin (EOF)";
+        return;
+    }
+    const trigger::ClientResult start = trigger::Send(trigger::Command::Toggle, 1500);
+    if (!start.ok) {
+        status = ProbeStatus::Failed;
+        detail = "failed to trigger daemon: " + start.response;
+        return;
+    }
+    std::cout << "  Speak a short phrase (e.g. \"testing one two three\"), then press Enter to stop: ";
+    std::cout.flush();
+    const std::optional<std::string> stop_prompt = ReadLine();
+    if (!stop_prompt.has_value()) {
+        (void)trigger::Send(trigger::Command::Cancel, 1500);
+        status = ProbeStatus::Skipped;
+        detail = "input closed during test dictation (cancelled)";
+        return;
+    }
+    (void)trigger::Send(trigger::Command::Toggle, 1500);
+    std::cout << "  Did the dictated text appear correctly in your focused app? [y/N]: ";
+    std::cout.flush();
+    const std::optional<std::string> answer = ReadLine();
+    if (!answer.has_value()) {
+        status = ProbeStatus::Skipped;
+        detail = "input closed before confirmation";
+        return;
+    }
+    const std::string norm = NormalizeAnswer(*answer);
+    if (norm == "y" || norm == "yes") {
+        status = ProbeStatus::Ok;
+        detail = "user confirmed dictation delivered";
+    } else {
+        status = ProbeStatus::Failed;
+        detail = "dictation was not confirmed by user";
+    }
+}
+
 }  // namespace
 
-int DoctorMain() {
+int DoctorMain(const DoctorArgs& args) {
     const std::string data_dir = GetDataDir();
     const std::string config_path = ConfigPathWithSeeding(data_dir);
 
@@ -270,13 +403,23 @@ int DoctorMain() {
                 in.model_actual_sha = digest;
             }
         }
+        if (in.model_expected_sha.empty() || in.model_expected_sha == in.model_actual_sha) {
+            ProbeSpeechModel(in.model_path, in.model_load_probe, in.model_load_detail);
+        }
     }
-    in.vad_model_present = std::filesystem::is_regular_file(data_dir + "/models/silero_vad.onnx");
+    const std::string vad_path = data_dir + "/models/silero_vad.onnx";
+    in.vad_model_present = std::filesystem::is_regular_file(vad_path);
+    if (in.vad_model_present) {
+        ProbeVadModel(vad_path, in.vad_load_probe, in.vad_load_detail);
+    }
     in.clipboard_tool = LinuxTextInjector::ChooseClipboardTool(
         LinuxTextInjector::DetectSession());
     in.toasts_available = in.caps.toasts;
     in.systemd_user = autostart::SystemdUserReachable();
     in.daemon_pid = lwf::linuxplatform::ReadDaemonPid();
+    if (in.daemon_pid > 0) {
+        ProbeDaemonBackend(in.daemon_probe, in.daemon_probe_detail);
+    }
     in.sound_cards_present = SoundCardsPresent();
     // U10 (2026-12-21 review, cheap rows): the TERM the settings TUI would
     // inherit, and the autostart enabled-state drift probe.
@@ -294,6 +437,10 @@ int DoctorMain() {
             case autostart::EnabledState::Unknown:
                 break;
         }
+    }
+
+    if (args.e2e) {
+        RunGuidedE2eCheck(in.daemon_pid, in.e2e_probe, in.e2e_probe_detail);
     }
 
     const std::vector<CheckResult> results = Diagnose(in);
