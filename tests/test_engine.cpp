@@ -99,6 +99,22 @@ TEST_CASE("press and release dictates and injects cleaned text") {
     CHECK(HasStatus(h.sink.statuses, "injected"));
 }
 
+TEST_CASE("dictation history timestamps use wall time while durations use monotonic time") {
+    Harness h;
+    auto engine = MakeEngine(h);
+    const std::int64_t before = h.clock.NowEpochSeconds();
+
+    PressAndSpeak(h, *engine);
+
+    REQUIRE(h.sink.results.size() == 1);
+    const HistoryEntry& entry = h.sink.results.front();
+    CHECK(entry.timestamp >= before);
+    CHECK(entry.timestamp <= h.clock.NowEpochSeconds());
+    CHECK(entry.timestamp > 1'700'000'000);
+    CHECK(entry.timestamp != h.clock.NowMs());
+    CHECK(entry.duration_ms >= 320);
+}
+
 TEST_CASE("tap shorter than the minimum hold is ignored") {
     Harness h;
     h.settings.min_hold_ms = 250;

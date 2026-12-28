@@ -35,6 +35,7 @@ constexpr std::uint32_t XK_Shift_L = 0xffe1;
 constexpr std::uint32_t XK_Shift_R = 0xffe2;
 constexpr std::uint32_t XK_Alt_L = 0xffe9;
 constexpr std::uint32_t XK_Alt_R = 0xffea;
+constexpr std::uint32_t XK_ISO_Level3_Shift = 0xfe03;  // AltGr on many layouts
 constexpr std::uint32_t XK_Super_L = 0xffeb;
 constexpr std::uint32_t XK_Super_R = 0xffec;
 constexpr std::uint32_t XK_Escape = 0xff1b;

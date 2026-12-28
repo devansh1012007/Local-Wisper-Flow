@@ -79,6 +79,14 @@ namespace lwf_test {
 
 class FakeClock final : public IClock {
 public:
+    FakeClock()
+        : epoch_seconds_(std::chrono::duration_cast<std::chrono::seconds>(
+              std::chrono::system_clock::now().time_since_epoch()).count()) {}
+
+    std::int64_t NowEpochSeconds() const override {
+        return epoch_seconds_ + (NowMs() - 1'000'000) / 1000;
+    }
+
     std::int64_t NowMs() const override {
         return now_ms_.load(std::memory_order_relaxed);
     }
@@ -87,6 +95,7 @@ public:
     }
 
 private:
+    const std::int64_t epoch_seconds_;
     // Tests call Advance() on the test thread while a started engine's worker
     // thread reads NowMs() in Tick(); an atomic keeps both sides TSan-clean
     // (P1-5) without changing any call site.
