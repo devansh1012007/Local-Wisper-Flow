@@ -215,6 +215,9 @@ if(CMAKE_SYSTEM_NAME STREQUAL "Linux")
         src/cli/Autostart.cpp
         src/cli/CalibrateCommand.cpp
         src/cli/Doctor.cpp
+        # Issue #86: dictionary/snippet/history CLI (the library command
+        # layer) - also registered into lwf_tests below.
+        src/cli/LibraryCommand.cpp
         src/cli/Mains.cpp
         src/cli/ModelCommand.cpp
         src/cli/SetupFlow.cpp
@@ -489,6 +492,9 @@ if(CMAKE_SYSTEM_NAME STREQUAL "Linux")
         src/cli/Autostart.cpp
         src/cli/CalibrateCommand.cpp
         src/cli/Doctor.cpp
+        # Issue #86: the library command layer links from the test binary
+        # (DictionaryStore/HistoryStore/SnippetStore are lwf_core subjects).
+        src/cli/LibraryCommand.cpp
         src/cli/ModelCommand.cpp
         src/cli/SetupFlow.cpp
         src/cli/StatusCommand.cpp
@@ -517,6 +523,7 @@ if(CMAKE_SYSTEM_NAME STREQUAL "Linux")
         tests/test_calibrate.cpp
         tests/test_model_command.cpp
         tests/test_setup_flow.cpp
+        tests/test_library_command.cpp
         tests/test_trigger_socket.cpp
         src/os/LinuxKeysym.cpp
         src/os/LinuxHotkeyBindings.cpp
