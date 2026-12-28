@@ -97,6 +97,23 @@ Known limits: Ubuntu 24.04 amd64 only; on Wayland the default path is the
 opt-in evdev backend (input group); single-language dictation English-first
 (see docs/UBUNTU_PROD_SPEC.md section 9).
 
+**Tray indicator.** On desktops with a StatusNotifierItem host (GNOME with the
+AppIndicator extension, KDE Plasma, XFCE, Mint) the daemon shows a tray item
+so the dictation state is visible at a glance instead of only in toasts:
+*idle*, *listening* (the microphone is open for a dictation), *transcribing*
+(the utterance is being processed), *paused* and *error* (also shown while
+the daemon is degraded - no speech model, hotkey or microphone - until the
+next attempt). The icon is the themed `audio-input-microphone`; the exact
+state is in the tooltip and in the menu's status row, and the item asks for
+attention while an error is showing. The menu offers *Pause dictation* /
+*Resume dictation* (the same `dictation_enabled` switch as the TUI - pausing
+mid-dictation cancels the capture like the cancel hotkey) and *Settings*,
+which opens the settings TUI in a new terminal via `xdg-terminal-exec` or
+`$TERMINAL -e` (neither present: a notice instead). The tooltip never carries
+transcripts, file paths or error details. The tray needs the optional
+`libdbus-1-dev` build dependency (`sudo apt install libdbus-1-dev`); without
+it the daemon runs exactly as before, just without the indicator.
+
 ## Windows build notes (integrated desktop release is not yet available)
 
 The Windows GUI host and installer are currently parked while GUI integration
