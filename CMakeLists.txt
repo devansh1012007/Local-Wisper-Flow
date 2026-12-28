@@ -514,6 +514,7 @@ if(CMAKE_SYSTEM_NAME STREQUAL "Linux")
         tests/test_setup_flow.cpp
         tests/test_trigger_socket.cpp
         src/os/LinuxKeysym.cpp
+        src/os/LinuxHotkeyBindings.cpp
         src/os/LinuxProcess.cpp
         src/os/LinuxNotifier.cpp
         src/os/LinuxHotkeyEvdev.cpp
