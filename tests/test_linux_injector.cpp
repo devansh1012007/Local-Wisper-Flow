@@ -337,6 +337,20 @@ public:
         return calls_;
     }
 
+    // Waits up to deadline_ms for at least <count> recorded calls. A toast
+    // posted from the restore thread arrives only after the restore delay,
+    // and WaitUntilIdleFor alone returns as soon as the worker happens to be
+    // idle - possibly before that toast exists.
+    bool WaitForCalls(std::size_t count, int deadline_ms) {
+        for (int waited = 0; waited < deadline_ms; waited += 25) {
+            if (calls().size() >= count) {
+                return true;
+            }
+            std::this_thread::sleep_for(std::chrono::milliseconds(25));
+        }
+        return calls().size() >= count;
+    }
+
 private:
     mutable std::mutex mutex_;
     std::vector<Command> calls_;
@@ -502,7 +516,11 @@ TEST_CASE("wayland keeps the dictation on the clipboard instead of restoring (P1
     CHECK_FALSE(clip.saw_copy_of("user's old text"));  // no restore on Wayland
     CHECK(clip.saw_copy_of("dictated text"));         // the dictation stays
     // Two toasts: the Ctrl+V hint and the "previous clipboard left in place"
-    // notice (FR-11 wording).
+    // notice (FR-11 wording). The notice is posted by the restore thread once
+    // the restore delay has passed, so it is waited for explicitly; the worker
+    // being idle earlier says nothing about it (the copy wait above ends at
+    // the same moment the delay does - a race, not a synchronisation).
+    REQUIRE(recorder.WaitForCalls(2, 3000));
     REQUIRE(notifier.WaitUntilIdleFor(3000));
     std::vector<Command> notifier_calls = recorder.calls();
     int body_hits = 0;
