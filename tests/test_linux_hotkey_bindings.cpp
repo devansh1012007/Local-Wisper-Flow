@@ -52,17 +52,15 @@ TEST_CASE("Linux keysym replaces the legacy Right Alt fallback") {
     CHECK(bindings.front().label == "CapsLock");
 }
 
-TEST_CASE("an explicit hotkey_ptt chord remains primary when a Linux keysym is set") {
+TEST_CASE("an explicit hotkey_ptt chord replaces the packaged Right Alt keysym") {
     SettingsStore settings = SettingsForTest("linux-hotkey-explicit");
     settings.SetString("hotkey_ptt", "Ctrl+Space");
-    settings.SetInt("hotkey_keysym", static_cast<int>(lwf::linuxkeys::XK_Caps_Lock));
+    settings.SetInt("hotkey_keysym", 65514);  // packaging/config.json
 
     const auto bindings = PushToTalkBindings(settings);
-    REQUIRE(bindings.size() == 2);
+    REQUIRE(bindings.size() == 1);
     CHECK(bindings[0].keys.size() == 2);
     CHECK(HotkeyBinding::Serialize(bindings[0]) == "Ctrl+Space");
-    REQUIRE(bindings[1].keys.size() == 1);
-    CHECK(bindings[1].keys.front() == HotkeyBinding::kCapsLock);
 }
 
 TEST_CASE("an invalid Linux keysym does not discard the legacy fallback") {

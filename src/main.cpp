@@ -188,6 +188,12 @@ public:
     // loss safety net (FR-10). Appends are gated by the store itself.
     void OnDictationResult(const HistoryEntry& entry) override { history_.Append(entry); }
 
+    // Completion is signaled only after InjectText succeeds. The UI loop
+    // consumes this atomic signal instead of polling the transient EMITTING
+    // state (which can begin and end between two 50 ms loop iterations).
+    void OnDictationInjected() override { delivered_.store(true); }
+    bool TakeDeliveredSignal() { return delivered_.exchange(false); }
+
     // Issue #52 (live partial transcript): the overlay's live line - the
     // committed streaming text, or empty to clear (cancel / session end).
     // Deliberately NOT logged: the partial is transcript payload and the
@@ -200,6 +206,7 @@ private:
     PartialTranscriptBox& partial_;
     WindowsTray& tray_;
     HistoryStore& history_;
+    std::atomic<bool> delivered_{false};
 };
 
 class PassthroughLlm final : public ILlmProvider {
@@ -675,7 +682,6 @@ int main() {
         }
 
         std::atomic<bool> quit{false};
-        State previous_state = State::IDLE;
         auto done_flash_until = std::chrono::steady_clock::time_point{};
         const auto done_flash_duration = std::chrono::milliseconds(600);
         while (!quit.load()) {
@@ -868,7 +874,7 @@ int main() {
             std::string attention_message;
             if (attention.Take(attention_message)) {
                 overlay.SetState(OverlayModel::PillState::Attention, attention_message);
-            } else if (state == State::IDLE && previous_state == State::EMITTING) {
+            } else if (bridge.TakeDeliveredSignal()) {
                 done_flash_until = std::chrono::steady_clock::now() + done_flash_duration;
                 overlay.SetState(OverlayModel::PillState::Done, {});
             } else if (state != State::IDLE ||
@@ -891,7 +897,6 @@ int main() {
                 }
                 overlay.SetState(mini_state, {});
             }
-            previous_state = state;
 
             // Issue #52 (live partial transcript): drain the latest committed
             // streaming text (or its clear) into the badge's partial line,
@@ -987,6 +992,7 @@ int main() {
 #include "cli/Autostart.h"
 #include "cli/CalibrateCommand.h"
 #include "cli/Doctor.h"
+#include "cli/LibraryCommand.h"
 #include "cli/ModelCommand.h"
 #include "cli/SetupFlow.h"
 #include "cli/StatusCommand.h"
@@ -1137,6 +1143,15 @@ public:
     void OnDictationInjected() override {
         stats_.RecordDelivery(0);
         result_pending_ = false;
+        notifier_.Notify("Done", "text was delivered to the focused app", 2000,
+                         LinuxNotifier::Urgency::Low);
+    }
+
+    void OnDictationCopied() override {
+        // The Linux injector has already shown the actionable paste hint.
+        // A clipboard copy is not delivery and must not increment the counter.
+        result_pending_ = false;
+        lwf::Log::Info("dictation copied to clipboard; manual paste still required");
     }
 
     // Issue #53: the last failed dictation's audio is held in memory and a
@@ -1918,9 +1933,6 @@ int RunDaemon() {
             notifier.NotifyStartCue("Listening...", "release the hotkey to transcribe", 2000,
                                     LinuxNotifier::Urgency::Low);
         }
-        if (state == State::IDLE && previous_state == State::EMITTING) {
-            notifier.Notify("Done", "text was pasted", 2000, LinuxNotifier::Urgency::Low);
-        }
         previous_state = state;
 
         std::this_thread::sleep_for(std::chrono::milliseconds(50));
@@ -2091,6 +2103,39 @@ int main(int argc, char** argv) {
                 std::cerr << "usage: local-wisper-flow model install [--yes] NAME"
                           << " | model list | model remove NAME" << std::endl;
                 return 2;
+            }
+            if (first == "dictionary" || first == "snippet" || first == "history") {
+                // Issue #86: the CLI front for the three text stores - no
+                // more hand-editing JSON. The library layer (LibraryCommand)
+                // owns arity, output lines and exit codes; the glue only
+                // resolves the data-dir paths, prints and propagates. The
+                // history construction mirrors the daemon's (compaction
+                // parity); the history_enabled flag is NOT consulted - it
+                // gates recording in the daemon, not reading here.
+                const std::string action = argc >= 3 ? argv[2] : "";
+                const std::vector<std::string> args(argv + 3, argv + argc);
+                const std::string data_dir = GetDataDir();
+                lwf::cli::library::CommandResult result;
+                if (first == "dictionary") {
+                    result = lwf::cli::library::Dictionary(data_dir + "/dictionary.json",
+                                                          action, args);
+                } else if (first == "snippet") {
+                    result = lwf::cli::library::Snippets(data_dir + "/snippets.json",
+                                                        action, args);
+                } else {
+                    // The daemon's own construction (RunDaemon reads the
+                    // same two keys through ConfigPath) so compaction
+                    // behavior is identical.
+                    ConfigManager config(ConfigPath(data_dir));
+                    result = lwf::cli::library::History(
+                        data_dir + "/history.jsonl",
+                        config.Store().GetInt("history_max_entries"),
+                        config.Store().GetInt("history_max_age_days"), action, args);
+                }
+                for (const std::string& line : result.lines) {
+                    std::cout << line << "\n";
+                }
+                return result.exit_code;
             }
             if (first == "autostart") {
                 const std::string action = argc >= 3 ? argv[2] : "status";

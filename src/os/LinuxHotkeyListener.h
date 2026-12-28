@@ -266,6 +266,9 @@ private:
 struct X11KeyGrab {
     std::uint32_t keycode = 0;
     unsigned int modifiers = 0;
+    // Human-readable binding retained through grab planning so a
+    // BadAccess/BadValue can identify the shortcut that was skipped.
+    std::string binding;
 };
 
 // R28-1: Stop()'s join policy, pinned as a pure seam. RunLoop exits on its
@@ -309,6 +312,8 @@ inline std::vector<X11KeyGrab> PlanX11Grabs(const std::vector<Binding>& bindings
         if (binding.role == BindingRole::Cancel && !cancel_armed) {
             continue;  // D-6: idle users keep the cancel key
         }
+        const std::string binding_name =
+            std::string(ToString(binding.role)) + " (" + HotkeyBinding::Serialize(binding) + ")";
         unsigned int modmask = 0;
         struct ModifierParticipant {
             std::uint32_t vk = 0;
@@ -377,7 +382,7 @@ inline std::vector<X11KeyGrab> PlanX11Grabs(const std::vector<Binding>& bindings
                 return;
             }
             for (const unsigned int lock : lock_masks) {
-                grabs.push_back(X11KeyGrab{keycode, mask | lock});
+                grabs.push_back(X11KeyGrab{keycode, mask | lock, binding_name});
             }
         };
         if (!main_keys.empty()) {
@@ -414,6 +419,24 @@ inline std::vector<X11KeyGrab> PlanX11Grabs(const std::vector<Binding>& bindings
         }
     }
     return grabs;
+}
+
+// A failed XGrabKey request affects only that keycode/modifier variant.
+// Keep the accepted variants so an optional collision cannot tear down
+// unrelated PTT or toggle shortcuts. Mismatched result lengths fail closed.
+inline std::vector<X11KeyGrab> FilterSuccessfulX11Grabs(
+    const std::vector<X11KeyGrab>& candidates, const std::vector<bool>& installed) {
+    if (candidates.size() != installed.size()) {
+        return {};
+    }
+    std::vector<X11KeyGrab> result;
+    result.reserve(candidates.size());
+    for (std::size_t index = 0; index < candidates.size(); ++index) {
+        if (installed[index]) {
+            result.push_back(candidates[index]);
+        }
+    }
+    return result;
 }
 
 // UP-N2 (learn-mode lockup): what one keyboard event - or the deadline -

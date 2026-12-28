@@ -1,0 +1,6 @@
+issue #80 - model remove path traversal
+date: 2026-12-28T13:51:07Z
+
+light-gates: ALL GREEN (G1/G2/G4/privacy/smoke/daemon) run Mon Dec 28 13:51:07 UTC 2026
+le-tsan: GREEN 0 race reports
+fix: src/cli/Mains.cpp RemoveMain guards IsBareModelFilename before path build; tests pin the classifier
