@@ -92,6 +92,16 @@ TEST_CASE("very long unbreakable run is cut hard") {
     CHECK(inner.injected.front().size() == 8);
 }
 
+TEST_CASE("chunked injector preserves clipboard-only outcome") {
+    RecordingInjector inner;
+    inner.outcome = InjectionOutcome::ClipboardOnly;
+    ChunkedInjector chunked(inner, 8);
+    chunked.InjectText("first second third fourth");
+
+    REQUIRE(inner.injected.size() > 1);
+    CHECK(chunked.LastOutcome() == InjectionOutcome::ClipboardOnly);
+}
+
 TEST_CASE("newlines act as break points") {
     RecordingInjector inner;
     ChunkedInjector chunked(inner, 12);

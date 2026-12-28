@@ -213,6 +213,7 @@ DoctorInputs GatherDoctorInputs(const std::string& data_dir,
     in.config_path = config_path;
     {
         ConfigManager config(config_path);
+        in.evdev_enabled = config.Store().GetBool("hotkey_evdev_enabled");
         in.model_path = ResolveModelPath(config.WhisperModelPath());
         in.config_ok = !config.Store().CorruptOnLastLoad();
         // #30: the same mic_device read the daemon does (config.Store().
@@ -350,6 +351,7 @@ int StatusMain() {
         // saying so on later runs while the .bad lingers and no config.json
         // exists).
         snapshot.config_quarantined = config.Store().CorruptOnLastLoad();
+        snapshot.evdev_enabled = config.Store().GetBool("hotkey_evdev_enabled");
         const std::string model_path = ResolveModelPath(config.WhisperModelPath());
         snapshot.model_name = std::filesystem::path(model_path).filename().string();
         bool exists = false;
@@ -663,11 +665,20 @@ int setup::SetupMain() {
     std::cout << "\n(1 of 5) Checking your desktop session...\n";
     const lwf::linuxplatform::Session session = lwf::linuxplatform::DetectSession();
     const lwf::linuxplatform::Capabilities caps = lwf::linuxplatform::ProbeCapabilities();
+    const bool evdev_enabled = config.Store().GetBool("hotkey_evdev_enabled");
     std::cout << "  session: " << lwf::linuxplatform::ToString(session) << "\n";
     if (session == lwf::linuxplatform::Session::X11 && caps.x11_hotkey) {
         std::cout << "  hotkey backend: X11 key grab               OK\n";
-    } else if (caps.evdev_hotkey) {
-        std::cout << "  hotkey backend: evdev (opt-in)            OK\n";
+    } else if (session == lwf::linuxplatform::Session::Wayland &&
+               evdev_enabled && caps.evdev_hotkey) {
+        std::cout << "  hotkey backend: evdev (enabled)            OK\n";
+    } else if (session == lwf::linuxplatform::Session::Wayland &&
+               caps.evdev_hotkey && !evdev_enabled) {
+        std::cout << "  hotkey backend: evdev available but DISABLED\n"
+                  << "  enable hotkey_evdev_enabled in the Hotkeys settings to use it\n";
+    } else if (session == lwf::linuxplatform::Session::Wayland && evdev_enabled) {
+        std::cout << "  hotkey backend: evdev enabled but /dev/input is not readable\n"
+                  << "  check the input group (see docs/UBUNTU_DEPS.md)\n";
     } else if (session == lwf::linuxplatform::Session::Wayland) {
         std::cout << "  hotkey backend: none - use the --trigger toggle fallback\n"
                   << "  (bind a desktop shortcut to: local-wisper-flow --trigger toggle)\n"
@@ -720,6 +731,8 @@ int setup::SetupMain() {
             }
             const std::uint32_t keysym = setup::HotkeyKeysymFor(selection);
             config.Store().SetInt("hotkey_keysym", static_cast<int>(keysym));
+            // An older chord would otherwise override the key just chosen (#57).
+            config.Store().SetString("hotkey_ptt", "");
             if (!config.Save()) {
                 // R14-5: the choice was never persisted - say so and fail
                 // instead of printing success.
