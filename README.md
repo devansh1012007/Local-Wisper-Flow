@@ -12,8 +12,11 @@ plus a provider API key.
 
 > **Current release status:** Ubuntu 24.04 amd64 is the production release
 > target, distributed as a `.deb`; an arm64 (aarch64) `.deb` is built from
-> the same recipe (issue #89) and install-tested in CI on an arm64 runner.
-> The Windows portable core is covered by
+> the same recipe (issue #89). The arm64 package is built and
+> install-tested in CI on an arm64 runner on every pull request; the
+> release workflow's arm64 job (which publishes the `.deb` to a GitHub
+> release) has not run yet - its first run is pending the next release
+> tag. The Windows portable core is covered by
 > CI, but the integrated desktop GUI host and Windows packaging are still
 > under development. See [Deployment](DEPLOYMENT.md) for the release status.
 

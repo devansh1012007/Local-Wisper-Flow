@@ -109,3 +109,72 @@ NOT executed here (no arm64 runner, no tag push, no root):
   - the ubuntu-release-arm64 release job (tag-triggered only);
   - the full (LWF_BUILD_FULL=ON) build on either architecture.
   - dpkg-shlibdeps-derived Depends (see the sandbox note above).
+
+round 2 (APPROVE WITH NITS review) - all seven findings applied:
+fix:
+  - ci.yml install smoke: doctor runs under `env -u DISPLAY -u WAYLAND_DISPLAY`
+    and the smoke asserts the exact line " [info] session: headless"; the
+    dpkg-query line is asserted ("install ok installed arm64", value echoed
+    first so a mismatch names what was installed).
+  - release.yml ubuntu-release-arm64: the attach poll also reads the amd64
+    job's conclusion (gh run view "$GITHUB_RUN_ID" --json jobs --jq '.jobs[]
+    | select(.name=="ubuntu-24.04 (production .deb)") | .conclusion') and
+    exits 1 on failure|cancelled; the build stays parallel. A failed probe is
+    logged (::warning::) and the deadline-bounded wait continues, so a
+    transient API error cannot fail a finished arm64 build.
+    SCOPE EXPANSION: the job gets `permissions: contents: write, actions:
+    read` - the jobs endpoint needs actions: read (GitHub REST docs,
+    workflow-jobs: "Actions" repository permissions (read)), which the
+    workflow-level `contents: write` does not grant.
+  - scripts/install_ubuntu_deps.sh: the install stamps the selected arch into
+    third_party/onnxruntime/.lwf-arch; the short-circuit needs the header AND
+    a matching stamp, so a pre-stamp tree or another arch's tree
+    re-downloads. The unreachable empty-pin guard is removed. The stamp lives
+    under the gitignored /third_party/ (.gitignore:30).
+  - tests/test_install_deps_arch.cpp: the fake uname exits 2 unless called
+    with -m.
+  - README.md: the arm64 status no longer claims an install test that has
+    not run; it says the CI leg runs on every pull request and that the
+    release job's first run is pending the next tag.
+
+why the pin (reproduced locally with the light build, LD_LIBRARY_PATH set):
+  env -u DISPLAY -u WAYLAND_DISPLAY -> " [info] session: headless",
+    summary "required checks: FAILED - speech engine (build); fix commands above"
+  DISPLAY= (exported, empty)       -> " [info] session: x11",
+    " [FAIL] hotkey backend: X11 session but no X11 grab available",
+    summary "... - speech engine (build), hotkey backend; ..."   (exit 1)
+  WAYLAND_DISPLAY= (exported)      -> " [info] session: wayland"
+  grep -qxF -- " [info] session: headless": matches the pinned output, not
+    the DISPLAY= output - the drift fails on a named line.
+
+jq probe over a mocked --json jobs payload (jq 1.7):
+  conclusion "failure" -> failure, fail fast; "cancelled" -> cancelled, fail
+  fast; "success" / "" (still running) / null -> no fail-fast. The job name
+  matches release.yml's `name: ubuntu-24.04 (production .deb)` verbatim.
+
+stamp harness (real script, fake uname/id/sudo/apt-get/curl/sha256sum on
+PATH, a planted third_party/onnxruntime, /bin/sh):
+  stamp x64 + uname aarch64        -> re-download of the aarch64 tarball URL
+  stamp aarch64 + uname aarch64    -> "already present ... (aarch64)", no curl
+  no stamp + uname x86_64          -> re-download of the x64 tarball URL
+  stamp x64, header absent         -> re-download
+  install path (fake tgz + fake sha) -> rc 0, stamp rewritten x64 -> aarch64
+  mutation `uname -m` -> `uname -p` -> fake uname exit 2 (caught)
+
+gates (scripts/lwf-local-gates.sh <worktree> /tmp/build-89 all, exit 0):
+  G1 0 new warnings; G2 100% tests passed, doctest 981 cases / 50346
+  assertions (unchanged counts: the round changed the harness, not the
+  case list); G4 hygiene: OK; no-network: OK.
+  ./lwf_tests -tc="install_ubuntu_deps*" -> 4 cases / 49 assertions passed.
+  sh scripts/install_ubuntu_deps.sh --self-test -> self-test: OK
+  python3 yaml.safe_load: both workflows parse; ci.yml 6 jobs,
+    linux-arm64-package 12 run blocks; release.yml 3 jobs,
+    ubuntu-release-arm64 9 run blocks (bash -n OK on every block).
+  release.yml ubuntu-release-arm64 permissions: contents write + actions read.
+
+NOT executed here (unchanged limits: no arm64 runner, no tag push, no
+  Actions token):
+  - the gh run view call with the workflow's GITHUB_TOKEN (the jq expression
+    and the permission requirement are verified against the docs and a mock,
+    not a live tag run); the first real run is the next tag;
+  - the linux-arm64-package leg on the arm64 runner.
