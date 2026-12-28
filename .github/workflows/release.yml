@@ -390,6 +390,23 @@ jobs:
           echo "packaged: ${debs[0]}"
           cat SHA256SUMS.txt
 
+      # Issue #90: block release publication if the production .deb cannot
+      # install, start (--smoke / doctor), retain LWF_HOME data across
+      # reinstall/upgrade, and remove cleanly inside a minimal ubuntu:24.04
+      # container (avoiding host -dev packages masking missing runtime deps).
+      - name: Smoke-test .deb in clean ubuntu:24.04 (Issue #90)
+        shell: bash
+        run: |
+          set -euo pipefail
+          shopt -s nullglob
+          debs=(build-full/local-wisper-flow_*_amd64.deb)
+          if [ "${#debs[@]}" -ne 1 ]; then
+            echo "::error::expected exactly one local-wisper-flow_*_amd64.deb in build-full, found ${#debs[@]}"
+            exit 1
+          fi
+          docker run --rm -v "$PWD:/work:ro" -w /work ubuntu:24.04 \
+            bash scripts/deb_install_smoke.sh --deb "${debs[0]}"
+
       - name: Publish GitHub Release
         env:
           GH_TOKEN: ${{ github.token }}

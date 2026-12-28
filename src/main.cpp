@@ -941,6 +941,7 @@ int main() {
 #include "audio/MiniaudioCapture.h"
 #include "audio/TonePlayer.h"
 #endif
+#include "core/CommandModeController.h"
 #include "core/AppVersion.h"
 #include "core/CloudKeyterms.h"
 #include "core/ConsentGate.h"
@@ -984,7 +985,9 @@ int main() {
 #endif
 #include "os/CrashHandler.h"
 #include "os/DataDir.h"
+#include "os/LinuxDaemonUpgrade.h"
 #include "os/LinuxNotifier.h"
+#include "os/LinuxSelectionCapture.h"
 #include "os/LinuxPlatform.h"
 #include "os/LinuxReloadScope.h"
 #include "os/LinuxTextInjector.h"
@@ -999,6 +1002,7 @@ int main() {
 #include "cli/SttTest.h"
 #include "cli/TriggerSocket.h"
 #include "core/StatsStore.h"
+#include "core/SpeechRuntimeReadiness.h"
 #ifdef LWF_HAVE_CURSES
 #include "ui/tui/TuiApp.h"
 #endif
@@ -1422,6 +1426,8 @@ int RunDaemon() {
         lwf::Log::Warning("unknown stt_provider '" + stt_provider_name + "'; using local");
     }
 #endif
+    // Preserve provider readiness before ownership is moved into SttRouter.
+    const bool cloud_stt_available = cloud_provider != nullptr;
     SttRoutingConfig stt_routing;
     // Issue #20: provider and consent are live sources reading the same
     // SettingsStore the settings surfaces write (Get* are mutex-guarded, so
@@ -1490,6 +1496,12 @@ int RunDaemon() {
     injector->SetInjectDelayMs(config.Store().GetInt("inject_delay_ms"));
     injector->SetClipboardRestoreDelayMs(
         config.Store().GetInt("clipboard_restore_delay_ms"));
+
+    // Linux command mode captures the active PRIMARY selection without
+    // mutating CLIPBOARD. These dependencies outlive the engine worker.
+    LinuxSelectionCapture selection_capture(lwf::linuxplatform::DetectSession());
+    CommandModeController command_controller(
+        selection_capture, cleanup_llm_available ? llm : nullptr, *injector);
 
     // --- engine -------------------------------------------------------------
     HistoryStore history(data_dir + "/history.jsonl",
@@ -1610,9 +1622,11 @@ int RunDaemon() {
     }
     DictationEngine engine(audio_ref, vad_provider.get(), stt_router, pipeline, *injector, fsm,
                            clock, bridge, settings);
+    engine.SetCommandController(&command_controller);
 #else
     DictationEngine engine(audio_ref, /*vad=*/nullptr, stt_router, pipeline, *injector, fsm,
                            clock, bridge, settings);
+    engine.SetCommandController(&command_controller);
 #endif
 #ifdef LWF_BUILD_FULL
     if (tone_player != nullptr) {
@@ -1642,22 +1656,38 @@ int RunDaemon() {
     // (ModelLoadFailed / ModelMissing, with the reason) - reporting E-01
     // "no speech engine in this build" ON TOP of that both double-notifies
     // and misleads (it tells a full-build user to install the full package
-    // they are already running).
-    bool engine_available = false;
-    bool model_load_failed = false;
+    // they are already running). The classifier keeps the three states
+    // apart: a light build (E-01), a full build with no provider at all
+    // (E-02), and a full build with at least one live provider (the ready
+    // path - a failed local model next to a consented cloud provider
+    // dictates through the cloud).
+    bool full_speech_build = false;
+    bool local_stt_available = false;
 #ifdef LWF_BUILD_FULL
-    engine_available = local_stt != nullptr;
-    model_load_failed = !engine_available;
+    full_speech_build = true;
+    local_stt_available = local_stt != nullptr;
 #endif
-    if (model_load_failed) {
-        lwf::Log::Error("daemon degraded: the speech model failed to load (see the "
-                        "model error above); dictation unavailable - run "
-                        "local-wisper-flow model list and doctor");
-    } else if (!engine_available) {
+    const SpeechRuntimeReadiness speech_readiness =
+        EvaluateSpeechRuntimeReadiness(full_speech_build,
+                                       local_stt_available,
+                                       cloud_stt_available);
+    if (speech_readiness == SpeechRuntimeReadiness::BuildUnavailable) {
         notifier.NotifyError(ErrorCode::EngineUnavailable, "");
         lwf::Log::Error("daemon degraded: no speech engine in this build (E-01); "
                         "dictation unavailable - install the full package or rebuild "
                         "with LWF_BUILD_FULL=ON (see docs/UBUNTU_DEPS.md)");
+    } else if (speech_readiness == SpeechRuntimeReadiness::ProviderUnavailable) {
+        // The binary has the full STT engine, but none of its configured
+        // providers initialized: the model failed to load (the load-time
+        // handler above already notified the specific cause - no second
+        // notification here) and no consented cloud provider took its place.
+        // In the common local case this is E-02 (the model is missing or
+        // invalid); it must never be mislabeled as E-01.
+        lwf::Log::Error("daemon degraded: the speech model failed to load (see the "
+                        "model error above) and no cloud STT provider "
+                        "initialized (E-02); dictation unavailable - check the "
+                        "model file, cloud consent and provider credentials; run "
+                        "local-wisper-flow model list and doctor");
     } else if (hotkey == nullptr) {
         notifier.Notify("Dictation daemon",
                         "no global hotkey in this session - dictation unavailable",
@@ -1719,7 +1749,6 @@ int RunDaemon() {
             injector->SetClipboardRestoreDelayMs(
                 config.Store().GetInt("clipboard_restore_delay_ms"));
             spoken.SetAggressive(config.Store().GetBool("spoken_commands_aggressive"));
-            snippets.SetMode(config.Store().GetString("snippet_mode"));
             cleanup.SetEnabled(cleanup_llm_available &&
                                config.Store().GetBool("cleanup_enabled"));
             // Issue #19: push the live pause switch into the engine (hot key
@@ -1792,36 +1821,45 @@ int RunDaemon() {
                                     LinuxNotifier::Urgency::Low);
                 }
             }
+            // Reload dictionary enforcement and snippets by swapping
+            // immutable snapshots. TextPipeline atomically acquires a shared
+            // snapshot at the start of each utterance, so an in-flight
+            // dictation may finish on the previous data but never races a
+            // mutation of PersonalDictionary or SnippetStore.
+            auto refreshed_dictionary = std::make_shared<PersonalDictionary>();
+            if (!refreshed_dictionary->Load(data_dir + "/dictionary.json")) {
+                lwf::Log::Warning("dictionary reload: no usable dictionary; "
+                                  "the empty dictionary is now active");
+            }
+            pipeline.SetDictionary(refreshed_dictionary);
+
+            auto refreshed_snippets = std::make_shared<SnippetStore>();
+            if (!refreshed_snippets->Load(data_dir + "/snippets.json")) {
+                refreshed_snippets->SetEntries({});
+                lwf::Log::Warning("snippet reload: no usable snippets; "
+                                  "the empty snippet set is now active");
+            }
+            refreshed_snippets->SetMode(config.Store().GetString("snippet_mode"));
+            pipeline.SetSnippets(refreshed_snippets);
+            // The schema-derived reload-scope line below names config keys
+            // only; the dictionary.json / snippets.json content is not a key,
+            // so the snapshot swap gets its own line (same reason as the
+            // prompt-prefix line in the full-build block below).
+            lwf::Log::Info("dictionary and snippets reloaded");
 #ifdef LWF_BUILD_FULL
-            // Issue #24: the reload is the dictionary-change hook - a
-            // hand-edited (or TUI-written) dictionary.json reaches the local
-            // prompt prefix without a restart. The file is read into a FRESH
-            // object on purpose: the engine worker thread concurrently
-            // Enforces from the shared `dictionary`, and PersonalDictionary is
-            // not thread-safe, so the reload must not mutate it (the same
-            // read-only discipline the other reload setters follow, see the
-            // P1-5 note above). Only the provider sees the refresh, through
-            // its mutex-guarded SetPromptPrefix. The Enforce-side dictionary
-            // stays the startup snapshot until a restart - the pre-existing
-            // UP-N10 reload gap, unchanged here.
-            {
-                PersonalDictionary prompt_dictionary;
-                prompt_dictionary.Load(data_dir + "/dictionary.json");
-                if (local_stt) {
-                    local_stt->SetPromptPrefix(
-                        DictionaryPromptPrefix(prompt_dictionary));
-                    // The old reload-scope literal also named "dictionary
-                    // prompt prefix" as live; the schema-derived line below
-                    // cannot (it is not a key), hence this separate line.
-                    // Load's result is deliberately not branched on: a
-                    // missing file is the normal Linux state (nothing on
-                    // this platform writes dictionary.json - it only ever
-                    // arrives from an outside editor), and the corrupt /
-                    // unsupported cases already warn from inside Load. The
-                    // prefix is pushed either way, so an unreadable file
-                    // clears it rather than leaving a stale glossary.
-                    lwf::Log::Info("dictionary prompt prefix refreshed");
-                }
+            // The local provider's prompt prefix is separately protected by
+            // its mutex; feed it the same new dictionary snapshot. Cloud
+            // provider keyterms are captured at startup and remain restart-only.
+            if (local_stt) {
+                local_stt->SetPromptPrefix(DictionaryPromptPrefix(*refreshed_dictionary));
+                // The old reload-scope literal also named "dictionary prompt
+                // prefix" as live; the schema-derived line below cannot (it is
+                // not a key), hence this separate line. The prefix is pushed
+                // from the snapshot even when the load above warned: the
+                // corrupt / unsupported cases already warn from inside Load
+                // and the reload logs the empty dictionary, so an unreadable
+                // file clears the prefix rather than leaving a stale glossary.
+                lwf::Log::Info("dictionary prompt prefix refreshed");
             }
 #endif
             // Honest scope (FR-16): what a reload does and does NOT touch -
@@ -1842,9 +1880,11 @@ int RunDaemon() {
             // only counts the restart-only keys: listing all of them made a
             // ~1.2 KB line that also named Windows-only keys (hotkey_code,
             // mini_x, ...) a Linux restart never reads either; the full list
-            // rides at Debug. Two live effects are not config keys and so are
-            // not named by the line: the hotkey bindings (reloaded above) and,
-            // in full builds, the dictionary.json prompt prefix (logged above).
+            // rides at Debug. Three live effects are not config keys and so
+            // are not named by the line: the hotkey bindings (reloaded above),
+            // the dictionary.json / snippets.json snapshots (swapped and logged
+            // above) and, in full builds, the dictionary.json prompt prefix
+            // (logged above as well).
             if (!reload_corrupt) {
                 std::vector<std::string> reloaded_keys;
                 for (const SettingsStore::SchemaEntry& entry : SettingsStore::Schema()) {
@@ -1854,6 +1894,9 @@ int RunDaemon() {
                     lwf::linuxplatform::FormatReloadScope(reloaded_keys, config.Store());
                 lwf::Log::Info(scope.InfoLine());
                 lwf::Log::Debug(scope.DebugLine());
+            }
+            if (lwf::linuxplatform::ExecutableReplacedOnDisk()) {
+                lwf::Log::Warning(lwf::linuxplatform::UpgradeRestartNotice());
             }
         }
 
