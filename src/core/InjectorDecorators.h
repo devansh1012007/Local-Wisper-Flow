@@ -11,6 +11,7 @@ public:
     explicit ChunkedInjector(ITextInjector& inner, std::size_t max_chunk_chars = 4000);
 
     void InjectText(const std::string& text) override;
+    InjectionOutcome LastOutcome() const override { return inner_.LastOutcome(); }
 
     static std::vector<std::string> Split(const std::string& text, std::size_t max_chunk_chars);
 
