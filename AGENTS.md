@@ -1,6 +1,6 @@
 # AGENTS.md — rules for agents working on Local WisperFlow
 
-Local WisperFlow is local-first voice dictation for Windows (press-to-talk,
+Local WisperFlow is local-first voice dictation for Windows and Ubuntu (press-to-talk,
 VAD gating, whisper STT, optional local LLM cleanup, text injection) with an
 opt-in cloud STT path behind a consent gate. Reconstructed rule sheet: the
 original was lost with the dev-environment reset; the paragraphs below are
@@ -25,7 +25,8 @@ ctest --test-dir build
   src/stt/cloud/CurlHttpClient.* — the gRPC inference client allowlist entry went
   with the removed client, issue #42; file-write APIs banned in
   src/audio|stt|vad|llm and most of core; cloud endpoint names only in
-  src/stt/cloud/*). CI (.github/workflows/ci.yml) runs three legs:
+  src/stt/cloud/*). CI (.github/workflows/ci.yml) legs include (see the file for the full list,
+  which also has ubuntu-26.04 and a windows-2022 `LWF_GUI=ON` compile job):
   ubuntu-24.04 core + linux-port (G1 warning gate, G2 ctest, G4 hygiene,
   privacy, smoke + daemon headless smoke, then the full two-phase
   LWF_BUILD_FULL build - phase 1 llama_ext bootstrap with the expected
