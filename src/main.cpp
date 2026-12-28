@@ -1790,9 +1790,16 @@ int RunDaemon() {
                 if (local_stt) {
                     local_stt->SetPromptPrefix(
                         DictionaryPromptPrefix(prompt_dictionary));
-                    // Keep the live effect visible: every other reload push
-                    // above logs what it applied, and this one used to be
-                    // silent, so a dictionary.json edit left no trace.
+                    // The old reload-scope literal also named "dictionary
+                    // prompt prefix" as live; the schema-derived line below
+                    // cannot (it is not a key), hence this separate line.
+                    // Load's result is deliberately not branched on: a
+                    // missing file is the normal Linux state (nothing on
+                    // this platform writes dictionary.json - it only ever
+                    // arrives from an outside editor), and the corrupt /
+                    // unsupported cases already warn from inside Load. The
+                    // prefix is pushed either way, so an unreadable file
+                    // clears it rather than leaving a stale glossary.
                     lwf::Log::Info("dictionary prompt prefix refreshed");
                 }
             }

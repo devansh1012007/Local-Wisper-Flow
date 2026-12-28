@@ -54,11 +54,11 @@ const std::vector<SettingsStore::SchemaEntry>& BuildSchema() {
         // instead of clipping the last syllable (0 = immediate stop, the
         // pre-fix behavior). A second press inside the tail window is consumed
         // by the ongoing session (HandlePress only starts from IDLE) - no
-        // double-start. hot_apply false: the Linux daemon builds
-        // EngineSettings at startup only and the SIGHUP reload does not push
-        // engine settings into the running engine - same restart-only class
-        // as min_hold_ms. The Windows GUI applies it live through its own
-        // ApplySettings -> SetSettings rebuild.
+        // double-start. hot_apply false: the Linux daemon's SIGHUP reload
+        // pushes the startup snapshot without refreshing this field, so a
+        // restart is required - same restart-only class as min_hold_ms. The
+        // Windows GUI applies it live through its own ApplySettings ->
+        // SetSettings rebuild.
         {"release_hangover_ms", SettingsStore::Type::Int, 200, "", 0, 500, false},
         // Issue #47: opt-in pre-roll buffer - when on, the engine keeps the
         // capture device open BETWEEN dictations and prepends the last
