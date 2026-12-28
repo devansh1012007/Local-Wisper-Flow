@@ -284,7 +284,8 @@ LinuxSelectionOwner::RequestStats X11SelectionOwner::RequestsServed() const {
     // is put back on the steady clock for the injector.
     const int last_ms = impl_->paste_tracker.last_counted_ms();
     if (last_ms >= 0) {
-        stats.last = SteadyFromNs(impl_->owned_at_ns + static_cast<std::int64_t>(last_ms) * 1000000);
+        stats.last =
+            SteadyFromNs(impl_->owned_at_ns + static_cast<std::int64_t>(last_ms) * 1000000);
     }
     return stats;
 }
