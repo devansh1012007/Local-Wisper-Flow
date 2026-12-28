@@ -27,6 +27,7 @@ lwf::process::RunResult Failure() {
 TEST_CASE("Linux selection capture returns selected PRIMARY text without changing the clipboard") {
     std::vector<lwf::process::Command> commands;
     LinuxSelectionCapture capture(
+        lwf::linuxplatform::Session::X11,
         [&](const lwf::process::Command& command, const std::string& input, int timeout_ms) {
             commands.push_back(command);
             CHECK(input.empty());
@@ -56,6 +57,7 @@ TEST_CASE("Linux selection capture returns selected PRIMARY text without changin
 TEST_CASE("Linux selection capture falls back when the preferred helper fails") {
     std::vector<lwf::process::Command> commands;
     LinuxSelectionCapture capture(
+        lwf::linuxplatform::Session::X11,
         [&](const lwf::process::Command& command, const std::string&, int) {
             commands.push_back(command);
             if (commands.size() == 1) {
@@ -73,6 +75,7 @@ TEST_CASE("Linux selection capture falls back when the preferred helper fails") 
 TEST_CASE("Linux selection capture returns no selection when all clipboard helpers fail or are empty") {
     int attempts = 0;
     LinuxSelectionCapture capture(
+        lwf::linuxplatform::Session::X11,
         [&](const lwf::process::Command&, const std::string&, int) {
             ++attempts;
             return Success("");
@@ -85,6 +88,7 @@ TEST_CASE("Linux selection capture returns no selection when all clipboard helpe
 TEST_CASE("Linux selection capture ignores timeout and failed process results") {
     int attempts = 0;
     LinuxSelectionCapture capture(
+        lwf::linuxplatform::Session::X11,
         [&](const lwf::process::Command&, const std::string&, int) {
             ++attempts;
             lwf::process::RunResult result;
