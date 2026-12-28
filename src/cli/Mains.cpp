@@ -362,7 +362,12 @@ void RunGuidedE2eCheck(int daemon_pid, ProbeStatus& status, std::string& detail)
         detail = "input closed during test dictation (cancelled)";
         return;
     }
-    (void)trigger::Send(trigger::Command::Toggle, 1500);
+    const trigger::ClientResult stop = trigger::Send(trigger::Command::Toggle, 1500);
+    if (!stop.ok) {
+        status = ProbeStatus::Failed;
+        detail = "failed to stop test dictation: " + stop.response;
+        return;
+    }
     std::cout << "  Did the dictated text appear correctly in your focused app? [y/N]: ";
     std::cout.flush();
     const std::optional<std::string> answer = ReadLine();

@@ -62,9 +62,11 @@ bool ValidateGgmlHeader(const std::string& path, std::string& detail) {
         (static_cast<std::uint32_t>(header[1]) << 8) |
         (static_cast<std::uint32_t>(header[2]) << 16) |
         (static_cast<std::uint32_t>(header[3]) << 24);
-    // Whisper.cpp accepts little-endian GGML magic constants.
+    // Whisper.cpp accepts little-endian GGML/GGUF magic constants
+    // (ggml, ggmf, ggjt, ggla, GGUF).
     if (magic == 0x67676d6cu || magic == 0x67676d66u ||
-        magic == 0x67676a74u || magic == 0x6767666du) {
+        magic == 0x67676a74u || magic == 0x67676c61u ||
+        magic == 0x46554747u) {
         detail = "ggml header valid";
         return true;
     }
@@ -88,15 +90,32 @@ bool ValidateOnnxSanity(const std::string& path, std::string& detail) {
         return false;
     }
     file.seekg(0, std::ios::beg);
-    char prefix[16] = {};
-    file.read(prefix, sizeof(prefix));
-    if (file.gcount() < 16) {
+    unsigned char prefix[64] = {};
+    file.read(reinterpret_cast<char*>(prefix), sizeof(prefix));
+    const std::streamsize count = file.gcount();
+    if (count < 16) {
         detail = "failed reading ONNX header";
         return false;
     }
-    // Reject obvious HTML/JSON error pages saved as .onnx.
-    if (prefix[0] == '<' || prefix[0] == '{') {
+    // Skip leading ASCII whitespace to catch indented HTML/JSON/text error pages.
+    std::streamsize first_non_ws = 0;
+    while (first_non_ws < count &&
+           (prefix[first_non_ws] == ' ' || prefix[first_non_ws] == '\t' ||
+            prefix[first_non_ws] == '\r' || prefix[first_non_ws] == '\n')) {
+        ++first_non_ws;
+    }
+    if (first_non_ws >= count || prefix[first_non_ws] == '<' ||
+        prefix[first_non_ws] == '{') {
         detail = "invalid ONNX file (text/HTML instead of protobuf binary)";
+        return false;
+    }
+    // Verify the first byte is a plausible protobuf ModelProto field tag:
+    // field number in [1, 14] and wire type 0 (varint) or 2 (length-delimited).
+    const unsigned char first = prefix[0];
+    const unsigned int wire_type = first & 0x07u;
+    const unsigned int field_number = first >> 3;
+    if (field_number < 1 || field_number > 14 || (wire_type != 0 && wire_type != 2)) {
+        detail = "invalid ONNX file (unexpected protobuf header)";
         return false;
     }
     detail = "ONNX file sanity OK";

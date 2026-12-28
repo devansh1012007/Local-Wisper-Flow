@@ -608,5 +608,28 @@ TEST_CASE("ping probe returns live backend status immediately without queueing (
 
     const std::string reply = client.ReadAll(200);
     CHECK(reply.find("ok: pong engine=ok hotkey=ok capture=ok vad=ok state=IDLE\n") == 0);
+
+    // Client helper path round-trips Ping via the same server poll loop.
+    std::thread poll_thread([&server]() {
+        Command cmd = Command::PasteLast;
+        for (int i = 0; i < 100; ++i) {
+            server.PollCommand(cmd);
+            std::this_thread::sleep_for(std::chrono::milliseconds(5));
+        }
+    });
+    const lwf::cli::trigger::ClientResult ping_result =
+        lwf::cli::trigger::Send(Command::Ping, 1000);
+    poll_thread.join();
+    CHECK(ping_result.ok);
+    CHECK(ping_result.response.find("ok: pong engine=ok hotkey=ok capture=ok vad=ok state=IDLE") == 0);
     server.Stop();
+
+    // Without a status provider, ping returns bare "ok: pong\n".
+    lwf::cli::trigger::Server bare_server;
+    REQUIRE(bare_server.Start());
+    RawClient bare_client(lwf::cli::trigger::SocketPath());
+    REQUIRE(bare_client.Send("ping\n"));
+    CHECK_FALSE(bare_server.PollCommand(received));
+    CHECK(bare_client.ReadAll(200) == "ok: pong\n");
+    bare_server.Stop();
 }

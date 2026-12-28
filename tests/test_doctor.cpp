@@ -570,6 +570,33 @@ TEST_CASE("#88: ValidateGgmlHeader and ValidateOnnxSanity reject corrupt files")
     CHECK(lwf::cli::ValidateGgmlHeader(valid_ggml, detail));
     CHECK(detail.find("valid") != std::string::npos);
 
+    // Valid ggla little-endian magic ("algg" = 0x67676c61).
+    const std::string valid_ggla = (dir / "valid_ggla.bin").string();
+    {
+        std::ofstream f(valid_ggla, std::ios::binary);
+        const unsigned char bytes[] = {0x61, 0x6c, 0x67, 0x67, 0x00, 0x00};
+        f.write(reinterpret_cast<const char*>(bytes), sizeof(bytes));
+    }
+    CHECK(lwf::cli::ValidateGgmlHeader(valid_ggla, detail));
+
+    // Valid GGUF magic ("GGUF" = 0x46554747 little-endian).
+    const std::string valid_gguf = (dir / "valid.gguf").string();
+    {
+        std::ofstream f(valid_gguf, std::ios::binary);
+        const unsigned char bytes[] = {'G', 'G', 'U', 'F', 0x03, 0x00, 0x00, 0x00};
+        f.write(reinterpret_cast<const char*>(bytes), sizeof(bytes));
+    }
+    CHECK(lwf::cli::ValidateGgmlHeader(valid_gguf, detail));
+
+    // Typoed "mfgg" (0x6767666d) must be rejected.
+    const std::string bad_mfgg = (dir / "mfgg.bin").string();
+    {
+        std::ofstream f(bad_mfgg, std::ios::binary);
+        const unsigned char bytes[] = {0x6d, 0x66, 0x67, 0x67, 0x00, 0x00};
+        f.write(reinterpret_cast<const char*>(bytes), sizeof(bytes));
+    }
+    CHECK_FALSE(lwf::cli::ValidateGgmlHeader(bad_mfgg, detail));
+
     // Truncated GGML file.
     const std::string trunc_ggml = (dir / "trunc.bin").string();
     {
@@ -600,7 +627,7 @@ TEST_CASE("#88: ValidateGgmlHeader and ValidateOnnxSanity reject corrupt files")
     // Missing file.
     CHECK_FALSE(lwf::cli::ValidateGgmlHeader((dir / "missing.bin").string(), detail));
 
-    // ONNX sanity: valid-looking binary >= 16 bytes vs truncated vs HTML.
+    // ONNX sanity: valid-looking protobuf >= 16 bytes vs truncated vs HTML vs garbage.
     const std::string valid_onnx = (dir / "valid.onnx").string();
     {
         std::ofstream f(valid_onnx, std::ios::binary);
@@ -622,6 +649,29 @@ TEST_CASE("#88: ValidateGgmlHeader and ValidateOnnxSanity reject corrupt files")
         f << "<html><body>Error</body></html>";
     }
     CHECK_FALSE(lwf::cli::ValidateOnnxSanity(html_onnx, detail));
+
+    const std::string ws_html_onnx = (dir / "ws_html.onnx").string();
+    {
+        std::ofstream f(ws_html_onnx, std::ios::binary);
+        f << "  \t\r\n<html><body>404</body></html>";
+    }
+    CHECK_FALSE(lwf::cli::ValidateOnnxSanity(ws_html_onnx, detail));
+    CHECK(detail.find("HTML") != std::string::npos);
+
+    const std::string text_onnx = (dir / "text.onnx").string();
+    {
+        std::ofstream f(text_onnx, std::ios::binary);
+        f << "404 Not Found - model missing";
+    }
+    CHECK_FALSE(lwf::cli::ValidateOnnxSanity(text_onnx, detail));
+
+    const std::string garbage_onnx = (dir / "garbage.onnx").string();
+    {
+        std::ofstream f(garbage_onnx, std::ios::binary);
+        const unsigned char bytes[24] = {0xde, 0xad, 0xbe, 0xef};
+        f.write(reinterpret_cast<const char*>(bytes), sizeof(bytes));
+    }
+    CHECK_FALSE(lwf::cli::ValidateOnnxSanity(garbage_onnx, detail));
 
     std::filesystem::remove_all(dir, ec);
 }
