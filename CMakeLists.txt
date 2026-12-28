@@ -266,6 +266,11 @@ if(CMAKE_SYSTEM_NAME STREQUAL "Linux")
     find_package(X11 QUIET)
     if(X11_FOUND)
         list(APPEND LWF_LINUX_SOURCES src/os/LinuxHotkeyListener.cpp)
+        # Issue #63: the in-process X11 CLIPBOARD owner (Xlib glue around the
+        # portable decisions in src/os/X11SelectionPolicy.h). App only: the
+        # tests pin the policy header and drive the injector through the
+        # LinuxSelectionOwner seam instead.
+        list(APPEND LWF_LINUX_SOURCES src/os/X11SelectionOwner.cpp)
     else()
         message(STATUS "X11 not found: global hotkey (X11) and XTest injection are disabled")
     endif()
@@ -478,6 +483,10 @@ add_executable(lwf_tests
     # (the IInferenceProvider default silently dropped the streaming
     # prompt). Compiles the header directly against tests/Fakes.h.
     tests/local_provider_stack_test.cpp
+    # Issue #63: the Xlib-free decisions of the in-process X11 CLIPBOARD
+    # owner (target negotiation, text encoding, restore-after-paste policy).
+    # Portable by design so lwf_tests pins them without an X server.
+    tests/test_x11_selection_policy.cpp
 )
 target_include_directories(lwf_tests PRIVATE "${CMAKE_CURRENT_SOURCE_DIR}/src" "${CMAKE_CURRENT_SOURCE_DIR}")
 target_compile_definitions(lwf_tests PRIVATE LWF_SOURCE_DIR="${CMAKE_CURRENT_SOURCE_DIR}")

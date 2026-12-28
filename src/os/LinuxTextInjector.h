@@ -11,10 +11,15 @@
 //             a notify-send toast asks the user to paste.
 //
 // On X11 the clipboard path uses Ctrl+Shift+V for recognized terminal WM_CLASS
-// values and Ctrl+V elsewhere. The previous text clipboard is restored only
-// if it still contains the injected text, after the configurable
-// clipboard_restore_delay_ms window (default 1500 ms); on Wayland restore is
-// skipped because the user pastes at an unknown time.
+// values and Ctrl+V elsewhere. On X11 the dictation is first placed by owning
+// the CLIPBOARD selection in-process (LinuxSelectionOwner below); the previous
+// text clipboard is then restored as soon as the pasting application has
+// requested the selection and gone quiet (os/X11SelectionPolicy.h), and at
+// the latest after the configurable clipboard_restore_delay_ms window
+// (default 1500 ms), never over a copy made elsewhere. When the selection
+// cannot be owned in-process the text goes through xclip as before and the
+// restore is the timed readback-and-compare after that same window. On
+// Wayland restore is skipped because the user pastes at an unknown time.
 //
 // FR-09 focus guard (P1-3): before either path runs, the owner of the
 // focused window is resolved (_NET_ACTIVE_WINDOW/XGetInputFocus ->
@@ -29,12 +34,62 @@
 #include "os/LinuxProcess.h"
 
 #include <atomic>
+#include <chrono>
 #include <cstdint>
 #include <functional>
+#include <memory>
 #include <string>
 #include <thread>
 
 class LinuxNotifier;
+
+// Issue #63 ("Linux: clipboard can be restored before a slow app has pasted"):
+// the in-process owner of the X11 CLIPBOARD selection, behind an Xlib-free
+// interface so the injector's restore-after-paste logic is testable without
+// a display. Owning the selection in-process (instead of through an xclip
+// subprocess, which answers the paste itself) makes the paste observable:
+// the pasting application has to send the owner a SelectionRequest before it
+// can read the text. The production implementation is os/X11SelectionOwner
+// (app build with X11 only); tests install a fake through
+// LinuxTextInjector::SetSelectionOwnerFactory.
+struct LinuxSelectionOwner {
+    virtual ~LinuxSelectionOwner() = default;
+
+    // Snapshot of the requests counted as the paste since Own() returned.
+    struct RequestStats {
+        // Replies that carried the dictation's text (not the TIMESTAMP and
+        // TARGETS bookkeeping) from windows other than those served during
+        // the watcher grace window (x11sel::PasteRequestTracker).
+        int served = 0;
+        // Time of the most recent counted request; epoch when served == 0.
+        // Consistent with <served>: read under one lock.
+        std::chrono::steady_clock::time_point last;
+    };
+
+    // Takes the CLIPBOARD selection and starts serving <text>. Blocks for the
+    // watcher grace window (x11sel::kWatcherGraceMs): requests from selection
+    // watchers inspecting the new owner are served during it, and neither
+    // they nor anything their windows ask later count as the paste
+    // (x11sel::PasteRequestTracker). Returns false when the selection cannot
+    // be owned in-process (no display, X error, text above the server's serve
+    // cap, x11sel::ServeCapBytes - at most x11sel::kMaxServedBytes) or when
+    // it was lost again inside the grace window (another client took it, or
+    // the owner's event loop stopped) - the caller then falls back to xclip.
+    virtual bool Own(const std::string& text) = 0;
+
+    // Stops serving and releases the X resources; idempotent. If the owner
+    // still held the selection, the clipboard becomes unowned.
+    virtual void Release() = 0;
+
+    virtual RequestStats RequestsServed() const = 0;
+    // False once a SelectionClear arrived for the clipboard (another client
+    // took the selection), the owner's event loop stopped, or the owner was
+    // released.
+    virtual bool OwnershipHeld() const = 0;
+    // True when the selection was taken away by another client (a copy made
+    // elsewhere), as opposed to lost by releasing the owner.
+    virtual bool LostToAnotherClient() const = 0;
+};
 
 class LinuxTextInjector final : public ITextInjector {
 public:
@@ -70,6 +125,30 @@ public:
     // in unit tests. Production keeps the default (async) path.
     void SetRestoreAsync(bool async) { restore_async_ = async; }
 
+    // Test seam for the paste-observed restore (issue #63): the loop reads
+    // the time and sleeps between its polls through this pair. Production
+    // keeps the default (the steady clock and real sleeps); tests install a
+    // fake whose every sleep advances the time by exactly its length, so a
+    // delay of seconds costs no wall time and the restore moment is pinned
+    // to the millisecond.
+    struct RestoreClock {
+        std::function<std::chrono::steady_clock::time_point()> now = [] {
+            return std::chrono::steady_clock::now();
+        };
+        std::function<void(std::chrono::milliseconds)> sleep_for = [](std::chrono::milliseconds d) {
+            std::this_thread::sleep_for(d);
+        };
+    };
+    void SetRestoreClock(RestoreClock clock) { restore_clock_ = std::move(clock); }
+
+    // Test seam for the in-process X11 clipboard path (issue #63): replaces
+    // the factory that creates the CLIPBOARD selection owner. The default
+    // creates X11SelectionOwner (os/X11SelectionOwner.h) in builds with X11
+    // and is empty without it (the xclip path then runs unchanged, as in
+    // lwf_tests).
+    using SelectionOwnerFactory = std::function<std::shared_ptr<LinuxSelectionOwner>()>;
+    void SetSelectionOwnerFactory(SelectionOwnerFactory factory);
+
     // Session detection honoring the LWF_INJECT_MODE override (x11/wayland/
     // clipboard) so behavior is testable and users can force a path.
     static Session DetectSession();
@@ -104,8 +183,18 @@ private:
     bool InjectViaTyping(const std::string& text);
     void InjectViaClipboard(const std::string& text);
     bool PasteViaXTest();
+    // Finishes a restore thread left over from an earlier dictation.
+    void JoinPendingRestore();
+    // Restore dispatcher: the in-process owner gets the paste-observed
+    // restore, the xclip/wl-copy fallback the timed readback-and-compare.
+    void ScheduleRestore(const std::shared_ptr<LinuxSelectionOwner>& owner,
+                         const std::string& saved, const std::string& injected);
     void RestoreClipboardLater(const std::string& saved, const std::string& injected);
     bool RestoreClipboardIfOurs(const std::string& saved, const std::string& injected);
+    // The paste-observed restore; when the owner reports the selection lost
+    // it waits for the configured delay and runs RestoreClipboardIfOurs.
+    bool RestoreAfterPasteObserved(const std::shared_ptr<LinuxSelectionOwner>& owner,
+                                   const std::string& saved, const std::string& injected);
 
     struct Impl;
     Impl* impl_;  // X11 state; opaque so this header stays X11-free
@@ -113,6 +202,12 @@ private:
     lwf::process::Runner runner_;
     std::function<FocusedWindowOwner()> focus_probe_;
     std::thread restore_thread_;
+    SelectionOwnerFactory selection_owner_factory_;
+    RestoreClock restore_clock_;
+    // Owner of the current (or, after a restore, last) in-process placement.
+    // Replaced on every injection; a still-serving owner keeps the
+    // dictation available when there was no previous text to restore.
+    std::shared_ptr<LinuxSelectionOwner> clipboard_owner_;
     // P1-5: SetInjectDelayMs runs on the main thread (SIGHUP reload)
     // while the engine thread's Inject path reads it - atomic so the
     // reload never tears the read.
