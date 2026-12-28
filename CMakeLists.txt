@@ -374,6 +374,7 @@ add_executable(lwf_tests
     tests/test_openrouter.cpp
     tests/test_crash.cpp
     tests/test_engine.cpp
+    tests/test_speech_runtime_readiness.cpp
     # Issue #53: engine-level pins for the last-recording holder and the
     # Retry event (holder lifecycle, bounded clip, current-provider re-route
     # through a real SttRouter with fakes).
