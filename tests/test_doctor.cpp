@@ -514,7 +514,8 @@ TEST_CASE("#88: a daemon without microphone capture fails doctor") {
     lwf::cli::DoctorInputs core = LiveDaemon(status);
     core.build_has_engine = false;
     core.build_has_capture = false;
-    const auto* core_live = Find(lwf::cli::Diagnose(core), "daemon (live)");
+    const auto core_rows = lwf::cli::Diagnose(core);
+    const auto* core_live = Find(core_rows, "daemon (live)");
     REQUIRE(core_live != nullptr);
     CHECK(core_live->ok);
     CHECK(core_live->fix.empty());
@@ -568,8 +569,20 @@ TEST_CASE("#88: a paused daemon is reported loudly but does not fail doctor") {
           std::string::npos);
 }
 
-TEST_CASE("#88: without an answer the live row is informational, never red") {
+// Without an answer the live row never gates the exit code, but it is
+// green only when there is demonstrably nothing to report on. A daemon that
+// is up and cannot report is advisory-red: doctor could not verify the live
+// backend, and the earlier green [info] hid exactly that.
+TEST_CASE("#88: without an answer the live row is informational only when nothing is up") {
     using lwf::cli::DoctorInputs;
+    const auto rendered = [](const std::vector<lwf::cli::CheckResult>& rows) {
+        const auto lines = lwf::cli::FormatChecks(rows);
+        const auto it = std::find_if(lines.begin(), lines.end(), [](const std::string& l) {
+            return l.find("daemon (live)") != std::string::npos;
+        });
+        REQUIRE(it != lines.end());
+        return *it;
+    };
     // Nothing listens, no lock-file pid: not running, with the start command.
     {
         DoctorInputs in = BaseInputs();
@@ -584,9 +597,33 @@ TEST_CASE("#88: without an answer the live row is informational, never red") {
         CHECK_FALSE(live->required);
         CHECK(live->detail.find("not running") == 0);
         CHECK(live->detail.find("--daemon") != std::string::npos);
+        CHECK(rendered(rows).find(" [info] ") == 0);
         CHECK(lwf::cli::AllRequiredPass(rows));
     }
-    // A pid but no socket: the daemon runs somewhere this session cannot reach.
+    // The report gathers inputs without probing: it must say so, not
+    // "not running" - and not turn red even though it knows a pid.
+    {
+        DoctorInputs in = BaseInputs();
+        in.daemon_pid = 7;
+        in.daemon_probe.outcome = DoctorInputs::DaemonProbe::NotRun;
+        const auto rows = lwf::cli::Diagnose(in);
+        const auto* live = Find(rows, "daemon (live)");
+        REQUIRE(live != nullptr);
+        CHECK(live->informational);
+        CHECK(live->ok);
+        CHECK(live->detail.find("not probed on this surface") == 0);
+        CHECK(rendered(rows).find(" [info] ") == 0);
+    }
+    // Everything below is a daemon that is up but cannot report: [warn],
+    // advisory (not required), counted in the red tally, with a fix line.
+    const auto advisory_red = [](const lwf::cli::CheckResult& live) {
+        CHECK_FALSE(live.informational);
+        CHECK_FALSE(live.ok);
+        CHECK_FALSE(live.required);
+        CHECK_FALSE(live.fix.empty());
+    };
+    // A pid but no socket: the daemon runs somewhere this session cannot
+    // reach.
     {
         DoctorInputs in = BaseInputs();
         in.daemon_pid = 7;
@@ -594,8 +631,12 @@ TEST_CASE("#88: without an answer the live row is informational, never red") {
         const auto rows = lwf::cli::Diagnose(in);
         const auto* live = Find(rows, "daemon (live)");
         REQUIRE(live != nullptr);
-        CHECK(live->informational);
+        advisory_red(*live);
         CHECK(live->detail.find("running (pid 7) but its trigger socket is not reachable") == 0);
+        CHECK(live->fix.find("restart the daemon") != std::string::npos);
+        CHECK(rendered(rows).find(" [warn] ") == 0);
+        // Advisory: doctor's exit code is still decided by the required rows.
+        CHECK(lwf::cli::AllRequiredPass(rows));
     }
     // A daemon too old for the command.
     {
@@ -606,9 +647,10 @@ TEST_CASE("#88: without an answer the live row is informational, never red") {
         const auto rows = lwf::cli::Diagnose(in);
         const auto* live = Find(rows, "daemon (live)");
         REQUIRE(live != nullptr);
-        CHECK(live->informational);
-        CHECK(live->detail.find("too old to report status") != std::string::npos);
-        CHECK(live->detail.find("restart") != std::string::npos);
+        advisory_red(*live);
+        CHECK(live->detail.find("running (pid 7) but too old to report status") == 0);
+        CHECK(live->fix.find("restart it so the new daemon takes over") == 0);
+        CHECK(rendered(rows).find(" [warn] ") == 0);
     }
     // A stalled daemon (client deadline) and an unreadable line.
     {
@@ -619,21 +661,28 @@ TEST_CASE("#88: without an answer the live row is informational, never red") {
         const auto rows = lwf::cli::Diagnose(in);
         const auto* live = Find(rows, "daemon (live)");
         REQUIRE(live != nullptr);
-        CHECK(live->informational);
-        CHECK(live->detail.find("running (pid 7) but sent no usable status: no reply") !=
-              std::string::npos);
+        advisory_red(*live);
+        CHECK(live->detail ==
+              "running (pid 7) but sent no usable status: no reply from the daemon");
+        CHECK(live->fix.find("restart the daemon") != std::string::npos);
+        CHECK(rendered(rows).find(" [warn] ") == 0);
     }
-    // The report gathers inputs without probing: it must say so, not
-    // "not running".
+    // The socket accepted but the lock file names no pid: something is up.
     {
-        const auto rows = lwf::cli::Diagnose(BaseInputs());
+        DoctorInputs in = BaseInputs();
+        in.daemon_pid = 0;
+        in.daemon_probe.outcome = DoctorInputs::DaemonProbe::NoStatus;
+        in.daemon_probe.error = "no reply from the daemon";
+        const auto rows = lwf::cli::Diagnose(in);
         const auto* live = Find(rows, "daemon (live)");
         REQUIRE(live != nullptr);
-        CHECK(live->informational);
-        CHECK(live->detail.find("not probed on this surface") == 0);
+        advisory_red(*live);
+        CHECK(live->detail.find("a daemon is listening (its lock file does not identify it) but "
+                                "sent no usable status") == 0);
     }
-    // An inconsistent input (Answered without a status) is treated as an
-    // unanswered probe rather than crashing or passing vacuously.
+    // An inconsistent input (Answered without a status) is handled as an
+    // unanswered probe: red, with a named reason - never a double space or
+    // an empty error where the reply should be.
     {
         DoctorInputs in = BaseInputs();
         in.daemon_pid = 7;
@@ -641,7 +690,42 @@ TEST_CASE("#88: without an answer the live row is informational, never red") {
         const auto rows = lwf::cli::Diagnose(in);
         const auto* live = Find(rows, "daemon (live)");
         REQUIRE(live != nullptr);
-        CHECK(live->informational);
-        CHECK_FALSE(live->required);
+        advisory_red(*live);
+        CHECK(live->detail == "running (pid 7) but sent no usable status: an empty reply");
+        CHECK(live->detail.find("  ") == std::string::npos);
+        CHECK(live->detail.find(":  ") == std::string::npos);
+    }
+    // The same fixed phrase when a NoStatus input carries no reply text.
+    {
+        DoctorInputs in = BaseInputs();
+        in.daemon_pid = 7;
+        in.daemon_probe.outcome = DoctorInputs::DaemonProbe::NoStatus;
+        const auto rows = lwf::cli::Diagnose(in);
+        const auto* live = Find(rows, "daemon (live)");
+        REQUIRE(live != nullptr);
+        advisory_red(*live);
+        CHECK(live->detail == "running (pid 7) but sent no usable status: an empty reply");
+    }
+    // The red tally doctor prints ("N advisory row(s) red") counts ok=false
+    // rows: an up-but-unreporting daemon adds exactly one to it, where the
+    // old [info] row (ok=true) added none.
+    {
+        const auto red = [](const lwf::cli::DoctorInputs& in) {
+            int n = 0;
+            for (const auto& row : lwf::cli::Diagnose(in)) {
+                if (!row.ok) {
+                    ++n;
+                }
+            }
+            return n;
+        };
+        DoctorInputs too_old = BaseInputs();
+        too_old.daemon_pid = 7;
+        too_old.daemon_probe.outcome = DoctorInputs::DaemonProbe::NoStatus;
+        too_old.daemon_probe.error = lwf::cli::trigger::kErrUnknownCommand;
+        DoctorInputs stopped = BaseInputs();
+        stopped.daemon_pid = 0;
+        stopped.daemon_probe.outcome = DoctorInputs::DaemonProbe::Unreachable;
+        CHECK(red(too_old) == red(stopped) + 1);
     }
 }

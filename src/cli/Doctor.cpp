@@ -481,9 +481,9 @@ std::vector<CheckResult> Diagnose(const DoctorInputs& in) {
     // required row: it fails only on a backend that cannot dictate (model
     // load failed, no engine in a full install, no microphone capture, no
     // working hotkey on X11); a paused dictation is an advisory line, not a
-    // failure. Without an answer the row is a state report ([info]) - "not
-    // running", "too old to report", "stalled" - and never gates the exit
-    // code.
+    // failure. Without an answer, "not probed" and "not running" are [info]
+    // and a daemon that is up but cannot report is [warn] - never required,
+    // so the row never gates the exit code in that case.
     {
         using namespace lwf::cli::trigger::status;
         const auto& probe = in.daemon_probe;
@@ -607,32 +607,54 @@ std::vector<CheckResult> Diagnose(const DoctorInputs& in) {
                                "resume it (settings TUI)"
                              : "enabled");
         } else {
-            row.informational = true;
-            row.ok = true;
+            // No answer. [info] only when there is demonstrably nothing to
+            // report on: this surface did not probe, or nothing listens and
+            // no pid is recorded ("not running"). Anything else is a daemon
+            // that is UP but cannot report - too old for the command, stalled
+            // inside the 1.5 s deadline, a socket this session cannot reach,
+            // or an inconsistent Answered without a status - and that is
+            // advisory-red ([warn]): doctor could not verify the live
+            // backend, and a green row hid exactly that. Advisory, never
+            // required: the file checks above gate the exit code on their
+            // own (same reasoning as the daemon row, U6).
+            const bool nothing_to_report =
+                probe.outcome == DoctorInputs::DaemonProbe::NotRun ||
+                (probe.outcome == DoctorInputs::DaemonProbe::Unreachable && in.daemon_pid == 0);
+            row.informational = nothing_to_report;
+            row.ok = nothing_to_report;
+            const std::string restart =
+                "systemctl --user restart localwisperflow.service, or relaunch "
+                "local-wisper-flow --daemon";
+            // Who is up: the pid when the lock file names it, else "a daemon
+            // is listening" (the socket accepted, so something runs).
+            const std::string who = in.daemon_pid > 0
+                                        ? "running (pid " + std::to_string(in.daemon_pid) + ")"
+                                        : "a daemon is listening (its lock file does not identify "
+                                          "it)";
             if (probe.outcome == DoctorInputs::DaemonProbe::NotRun) {
                 row.detail = "not probed on this surface (run: local-wisper-flow doctor)";
+            } else if (nothing_to_report) {
+                row.detail = "not running - nothing answers the trigger socket (start: "
+                             "local-wisper-flow --daemon)";
             } else if (probe.outcome == DoctorInputs::DaemonProbe::Unreachable) {
-                if (in.daemon_pid > 0) {
-                    row.detail = "running (pid " + std::to_string(in.daemon_pid) +
-                                 ") but its trigger socket is not reachable from this session (a "
-                                 "different $XDG_RUNTIME_DIR?)";
-                } else {
-                    row.detail = "not running - nothing answers the trigger socket (start: "
-                                 "local-wisper-flow --daemon)";
-                }
+                row.detail = who + " but its trigger socket is not reachable from this session (a "
+                                   "different $XDG_RUNTIME_DIR?)";
+                row.fix = "restart the daemon from the session doctor runs in (" + restart + ")";
             } else if (probe.error == lwf::cli::trigger::kErrUnknownCommand) {
-                // Answered is impossible here (handled above); NoStatus with
-                // this reply is the daemon-too-old case by construction.
-                row.detail = "running but too old to report status - restart it so the new daemon "
-                             "takes over (systemctl --user restart localwisperflow.service, or "
-                             "relaunch local-wisper-flow --daemon)";
+                // NoStatus with this reply is the daemon-too-old case by
+                // construction: a daemon that knows the command never says
+                // "unknown command" to it.
+                row.detail = who + " but too old to report status (it predates the status command)";
+                row.fix = "restart it so the new daemon takes over (" + restart + ")";
             } else {
-                row.detail = (in.daemon_pid > 0
-                                  ? "running (pid " + std::to_string(in.daemon_pid) + ") but sent "
-                                  : "a daemon is listening (its lock file does not identify it) "
-                                    "but sent ") +
-                             "no usable status: " + probe.error +
-                             " (a stalled daemon needs a restart)";
+                // NoStatus with any other reply (a stalled daemon answers
+                // "no reply from the daemon"), or the inconsistent
+                // Answered-without-status input. An empty error would render
+                // "no usable status:  (..." - name it instead of printing it.
+                const std::string reason =
+                    probe.error.empty() ? "an empty reply" : probe.error;
+                row.detail = who + " but sent no usable status: " + reason;
+                row.fix = "restart the daemon (" + restart + ")";
             }
         }
         add(row);
