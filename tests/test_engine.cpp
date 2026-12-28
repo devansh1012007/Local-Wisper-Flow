@@ -111,6 +111,23 @@ TEST_CASE("press and release dictates and injects cleaned text") {
     CHECK(engine->LastText() == "hello world");
     CHECK(h.stt.transcribe_count == 1);
     CHECK(HasStatus(h.sink.statuses, "injected"));
+    CHECK(h.sink.injected_count == 1);
+    CHECK(h.sink.copied_count == 0);
+}
+
+TEST_CASE("paste-last uses clipboard-only outcome without counting delivery") {
+    Harness h;
+    auto engine = MakeEngine(h);
+    PressAndSpeak(h, *engine);
+    REQUIRE(h.sink.injected_count == 1);
+
+    h.injector.outcome = InjectionOutcome::ClipboardOnly;
+    engine->PostEvent(EngineEventType::PasteLast);
+    engine->ProcessOne(0);
+
+    CHECK(h.sink.injected_count == 1);
+    CHECK(h.sink.copied_count == 1);
+    CHECK(HasStatus(h.sink.statuses, "last transcript copied; manual paste required"));
 }
 
 TEST_CASE("tap shorter than the minimum hold is ignored") {
