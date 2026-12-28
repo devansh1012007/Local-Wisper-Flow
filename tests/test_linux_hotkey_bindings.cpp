@@ -67,7 +67,7 @@ TEST_CASE("an explicit hotkey_ptt chord remains primary when a Linux keysym is s
 
 TEST_CASE("an invalid Linux keysym does not discard the legacy fallback") {
     SettingsStore settings = SettingsForTest("linux-hotkey-invalid");
-    settings.SetInt("hotkey_keysym", 0xFFFFFFFF);
+    settings.SetInt("hotkey_keysym", 0x12345678);
 
     const auto bindings = PushToTalkBindings(settings);
     REQUIRE(bindings.size() == 1);
