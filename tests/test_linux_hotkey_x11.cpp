@@ -535,7 +535,8 @@ TEST_CASE("learn exit predicate: escape cancels, timeout cancels, key captures, 
 // single-event table above ignores it, and no state survived between
 // events to notice that the modifier was simply held. LearnModifierTracker
 // is that state, driven here without Xlib exactly as the worker drives it
-// (OnEvent per key event, OnTick once per loop pass, at most ~100 ms apart).
+// (OnEvent per key event with the event's own state mask, OnTick once per
+// loop pass, at most ~100 ms apart).
 
 namespace {
 
@@ -544,22 +545,13 @@ constexpr std::int64_t kLearnDeadline = kLearnStart + kLearnModeTimeoutMs;
 
 constexpr std::uint32_t kKeyK = 0x4B;
 
-// Feeds one key event to the tracker with the learn session's clock.
-LearnExit FeedKey(LearnModifierTracker& tracker, std::uint32_t keysym, std::int64_t at_ms,
-              bool is_down = true) {
-    return tracker.OnEvent(is_down, lwf::linuxkeys::IsModifierKeysym(keysym),
-                           keysym == lwf::linuxkeys::XK_Escape, keysym, at_ms, kLearnDeadline);
-}
-
-LearnExit Tick(LearnModifierTracker& tracker, std::int64_t at_ms) {
-    return tracker.OnTick(at_ms, kLearnDeadline);
-}
-
-// The X11 modifier mask of a modifier keycode's family under the identity
-// resolver (0 for anything else): what the grab plan must leave out of the
-// grab's own mask and put in for every other participant.
-unsigned int FamilyMask(std::uint32_t keycode) {
-    switch (keycode) {
+// The X11 modifier mask of a modifier keysym's family under the identity
+// resolver (0 for anything else): what the server reports in an event's
+// state while that key is held, what the grab plan must leave out of the
+// grab's own mask and put in for every other participant. (AltGr counts as
+// Mod1 here: the layout where ISO_Level3_Shift is the Alt key.)
+unsigned int FamilyMask(std::uint32_t keysym) {
+    switch (keysym) {
         case lwf::linuxkeys::XK_Control_L:
         case lwf::linuxkeys::XK_Control_R:
             return kX11ControlMask;
@@ -578,6 +570,144 @@ unsigned int FamilyMask(std::uint32_t keycode) {
     }
 }
 
+// Feeds one key event to the tracker with the learn session's clock and the
+// X state mask the server reports for it: the modifiers held immediately
+// BEFORE the event, so a press excludes its own key and a release still
+// includes it.
+LearnExit FeedKey(LearnModifierTracker& tracker, std::uint32_t keysym, unsigned int state,
+                  std::int64_t at_ms, bool is_down = true) {
+    return tracker.OnEvent(is_down, lwf::linuxkeys::IsModifierKeysym(keysym),
+                           keysym == lwf::linuxkeys::XK_Escape, keysym, state, at_ms,
+                           kLearnDeadline);
+}
+
+LearnExit Tick(LearnModifierTracker& tracker, std::int64_t at_ms) {
+    return tracker.OnTick(at_ms, kLearnDeadline);
+}
+
+// The physical keysyms the grab plan resolves each modifier VK to (both
+// sides of the side-neutral families, the one key of an explicit left Alt,
+// RightAlt or AltGr for the right).
+std::vector<std::uint32_t> KeysymsOfVk(std::uint32_t vk) {
+    switch (vk) {
+        case lwf::linuxkeys::kVkCtrl:
+            return {lwf::linuxkeys::XK_Control_L, lwf::linuxkeys::XK_Control_R};
+        case lwf::linuxkeys::kVkShift:
+            return {lwf::linuxkeys::XK_Shift_L, lwf::linuxkeys::XK_Shift_R};
+        case lwf::linuxkeys::kVkLeftAlt:
+            return {lwf::linuxkeys::XK_Alt_L};
+        case lwf::linuxkeys::kVkRightAlt:
+            return {lwf::linuxkeys::XK_Alt_R, lwf::linuxkeys::XK_ISO_Level3_Shift};
+        case lwf::linuxkeys::kVkWin:
+            return {lwf::linuxkeys::XK_Super_L, lwf::linuxkeys::XK_Super_R};
+        default:
+            return {};
+    }
+}
+
+// One physical key press or release on the keyboard, before X11 decides
+// whether the daemon's grabs deliver it.
+struct PhysicalKey {
+    std::uint32_t keysym;
+    bool is_down;
+};
+
+// The events the daemon observes for a grab plan (passive-grab delivery as
+// measured on Xvfb): a key PRESS is delivered only when its keycode is
+// grabbed under exactly the tracked modifiers held immediately before it
+// (the lock bits never decide - the plan grabs every lock combination).
+// That press activates the passive grab, and from then on every key event
+// is delivered until the activating key is released - that release is
+// delivered too, whatever the modifier state by then, and once it is
+// processed the grab is over even if other keys are still down. Each
+// delivered event carries its mask and the key's own core VK - what
+// HandlePendingEvents feeds the synthesis.
+std::vector<ObservedXEvent> DeliverThroughGrabs(const std::vector<X11KeyGrab>& grabs,
+                                                 const std::vector<PhysicalKey>& physical) {
+    std::set<std::uint32_t> down;
+    std::uint32_t grabbed_keycode = 0;  // the key whose press activated the grab (0: none)
+    std::vector<ObservedXEvent> delivered;
+    for (const PhysicalKey& key : physical) {
+        unsigned int state = 0;
+        for (const std::uint32_t held : down) {
+            state |= FamilyMask(held);
+        }
+        state &= kX11TrackedModifierMask;
+        const std::uint32_t keycode = IdentityKeycode(key.keysym);
+        if (grabbed_keycode == 0 && key.is_down) {
+            const bool grabbed = std::any_of(grabs.begin(), grabs.end(),
+                                             [&](const X11KeyGrab& grab) {
+                                                 return grab.keycode == keycode &&
+                                                        (grab.modifiers &
+                                                         ~(kX11LockMask | kX11Mod2Mask)) == state;
+                                             });
+            if (grabbed) {
+                grabbed_keycode = keycode;
+            }
+        }
+        if (grabbed_keycode != 0) {
+            delivered.push_back(ObservedXEvent{
+                state, lwf::linuxkeys::KeysymToCoreVk(key.keysym), key.is_down});
+        }
+        if (!key.is_down && keycode == grabbed_keycode) {
+            grabbed_keycode = 0;  // the grab ends with the activating key's release
+        }
+        if (key.is_down) {
+            down.insert(key.keysym);
+        } else {
+            down.erase(key.keysym);
+        }
+    }
+    return delivered;
+}
+
+// A modifier-only chord the user can learn: the physical keys held, in press
+// order, and the canonical label HotkeyBinding::Serialize gives it.
+struct LearnedChord {
+    std::vector<std::uint32_t> keysyms;
+    const char* label;
+};
+
+// Both sides of every family, AltGr, and two-modifier chords.
+const std::vector<LearnedChord>& LearnedChords() {
+    static const std::vector<LearnedChord> chords = {
+        {{lwf::linuxkeys::XK_Control_L}, "Ctrl"},
+        {{lwf::linuxkeys::XK_Control_R}, "Ctrl"},
+        {{lwf::linuxkeys::XK_Shift_L}, "Shift"},
+        {{lwf::linuxkeys::XK_Shift_R}, "Shift"},
+        {{lwf::linuxkeys::XK_Alt_L}, "Leftalt"},
+        {{lwf::linuxkeys::XK_Alt_R}, "Rightalt"},
+        {{lwf::linuxkeys::XK_ISO_Level3_Shift}, "Rightalt"},
+        {{lwf::linuxkeys::XK_Super_L}, "Win"},
+        {{lwf::linuxkeys::XK_Super_R}, "Win"},
+        {{lwf::linuxkeys::XK_Control_L, lwf::linuxkeys::XK_Super_L}, "Ctrl+Win"},
+        {{lwf::linuxkeys::XK_Control_L, lwf::linuxkeys::XK_Shift_L}, "Ctrl+Shift"},
+        {{lwf::linuxkeys::XK_Shift_L, lwf::linuxkeys::XK_Alt_L}, "Leftalt+Shift"},
+    };
+    return chords;
+}
+
+// Learns a chord the way the worker does - every keysym pressed with the
+// state mask the earlier presses produced, then the hold window elapsed on
+// a tick - and returns the published binding (role, keys, Serialize label).
+Binding LearnModifierOnly(const std::vector<std::uint32_t>& keysyms) {
+    LearnModifierTracker tracker;
+    std::int64_t at = kLearnStart;
+    unsigned int held = 0;
+    for (const std::uint32_t keysym : keysyms) {
+        CHECK(FeedKey(tracker, keysym, held, at) == LearnExit::Ignore);
+        held |= FamilyMask(keysym);
+        at += 100;
+    }
+    CHECK(Tick(tracker, at + kModifierOnlyHoldMs) == LearnExit::Capture);
+    CHECK(tracker.ModifierOnlyPending());
+    Binding learned;
+    learned.role = BindingRole::PushToTalk;
+    learned.keys = tracker.HeldModifierVks();
+    learned.label = HotkeyBinding::Serialize(learned);
+    return learned;
+}
+
 }  // namespace
 
 TEST_CASE("learn modifier tracker: a lone modifier held for the hold window captures a modifier-only chord") {
@@ -590,7 +720,7 @@ TEST_CASE("learn modifier tracker: a lone modifier held for the hold window capt
     LearnModifierTracker tracker;
     // The press itself never captures (the user may be starting Ctrl+K);
     // it only starts the candidate.
-    CHECK(FeedKey(tracker, lwf::linuxkeys::XK_Control_L, kLearnStart) == LearnExit::Ignore);
+    CHECK(FeedKey(tracker, lwf::linuxkeys::XK_Control_L, 0, kLearnStart) == LearnExit::Ignore);
     CHECK(tracker.ModifierOnlyPending());
     CHECK(tracker.HeldModifierVks() == std::vector<std::uint32_t>{HotkeyBinding::kCtrl});
 
@@ -609,10 +739,11 @@ TEST_CASE("learn modifier tracker: a lone modifier held for the hold window capt
 
 TEST_CASE("learn modifier tracker: a key pressed inside the hold window captures the chord instead") {
     LearnModifierTracker tracker;
-    CHECK(FeedKey(tracker, lwf::linuxkeys::XK_Control_L, kLearnStart) == LearnExit::Ignore);
-    // Ctrl, then K 300 ms later: a chord, not "Ctrl" alone - today's
-    // behaviour is kept and the event's key completes the binding.
-    CHECK(FeedKey(tracker, kKeyK, kLearnStart + 300) == LearnExit::Capture);
+    CHECK(FeedKey(tracker, lwf::linuxkeys::XK_Control_L, 0, kLearnStart) == LearnExit::Ignore);
+    // Ctrl, then K 300 ms later (K's press reports Ctrl held): a chord, not
+    // "Ctrl" alone - today's behaviour is kept and the event's key completes
+    // the binding.
+    CHECK(FeedKey(tracker, kKeyK, kX11ControlMask, kLearnStart + 300) == LearnExit::Capture);
     // Not a modifier-only capture: the caller builds the chord from the
     // event's state mask plus its own key.
     CHECK_FALSE(tracker.ModifierOnlyPending());
@@ -621,18 +752,20 @@ TEST_CASE("learn modifier tracker: a key pressed inside the hold window captures
 
 TEST_CASE("learn modifier tracker: releasing the modifier inside the hold window cancels the candidate") {
     LearnModifierTracker tracker;
-    CHECK(FeedKey(tracker, lwf::linuxkeys::XK_Control_L, kLearnStart) == LearnExit::Ignore);
-    // Released too early: nothing is captured and the session stays
-    // active - a later tick does not resurrect the candidate.
-    CHECK(FeedKey(tracker, lwf::linuxkeys::XK_Control_L, kLearnStart + 300, false) ==
-          LearnExit::Ignore);
+    CHECK(FeedKey(tracker, lwf::linuxkeys::XK_Control_L, 0, kLearnStart) == LearnExit::Ignore);
+    // Released too early (its release still reports Ctrl held): nothing is
+    // captured and the session stays active - a later tick does not
+    // resurrect the candidate.
+    CHECK(FeedKey(tracker, lwf::linuxkeys::XK_Control_L, kX11ControlMask, kLearnStart + 300,
+                  false) == LearnExit::Ignore);
     CHECK_FALSE(tracker.ModifierOnlyPending());
     CHECK(Tick(tracker, kLearnStart + kModifierOnlyHoldMs) == LearnExit::Ignore);
     CHECK(Tick(tracker, kLearnStart + kModifierOnlyHoldMs + 5'000) == LearnExit::Ignore);
 
     // The user tries again: a new press starts a fresh candidate that
     // matures normally.
-    CHECK(FeedKey(tracker, lwf::linuxkeys::XK_Control_L, kLearnStart + 6'000) == LearnExit::Ignore);
+    CHECK(FeedKey(tracker, lwf::linuxkeys::XK_Control_L, 0, kLearnStart + 6'000) ==
+          LearnExit::Ignore);
     CHECK(Tick(tracker, kLearnStart + 6'000 + kModifierOnlyHoldMs - 1) == LearnExit::Ignore);
     CHECK(Tick(tracker, kLearnStart + 6'000 + kModifierOnlyHoldMs) == LearnExit::Capture);
 }
@@ -643,9 +776,9 @@ TEST_CASE("learn modifier tracker: a release after the hold window captures inst
     // enough, and it captures (this also covers a synthetic repeat release
     // on servers without detectable auto-repeat).
     LearnModifierTracker tracker;
-    CHECK(FeedKey(tracker, lwf::linuxkeys::XK_Control_L, kLearnStart) == LearnExit::Ignore);
-    CHECK(FeedKey(tracker, lwf::linuxkeys::XK_Control_L, kLearnStart + kModifierOnlyHoldMs + 50,
-              false) == LearnExit::Capture);
+    CHECK(FeedKey(tracker, lwf::linuxkeys::XK_Control_L, 0, kLearnStart) == LearnExit::Ignore);
+    CHECK(FeedKey(tracker, lwf::linuxkeys::XK_Control_L, kX11ControlMask,
+                  kLearnStart + kModifierOnlyHoldMs + 50, false) == LearnExit::Capture);
     CHECK(tracker.ModifierOnlyPending());
     CHECK(tracker.HeldModifierVks() == std::vector<std::uint32_t>{HotkeyBinding::kCtrl});
 }
@@ -655,18 +788,21 @@ TEST_CASE("learn modifier tracker: a key pressed after the hold window captures 
     // already held alone for the window, so "Ctrl" is captured, not Ctrl+K
     // - the outcome does not depend on whether the tick ran first.
     LearnModifierTracker tracker;
-    CHECK(FeedKey(tracker, lwf::linuxkeys::XK_Control_L, kLearnStart) == LearnExit::Ignore);
-    CHECK(FeedKey(tracker, kKeyK, kLearnStart + kModifierOnlyHoldMs + 50) == LearnExit::Capture);
+    CHECK(FeedKey(tracker, lwf::linuxkeys::XK_Control_L, 0, kLearnStart) == LearnExit::Ignore);
+    CHECK(FeedKey(tracker, kKeyK, kX11ControlMask, kLearnStart + kModifierOnlyHoldMs + 50) ==
+          LearnExit::Capture);
     CHECK(tracker.ModifierOnlyPending());
     CHECK(tracker.HeldModifierVks() == std::vector<std::uint32_t>{HotkeyBinding::kCtrl});
 }
 
 TEST_CASE("learn modifier tracker: a second modifier joins the chord and restarts the hold window") {
     LearnModifierTracker tracker;
-    CHECK(FeedKey(tracker, lwf::linuxkeys::XK_Control_L, kLearnStart) == LearnExit::Ignore);
-    // Win 400 ms into Ctrl's window: the candidate grows to both held
-    // modifiers and the window restarts, so the pair is what gets bound.
-    CHECK(FeedKey(tracker, lwf::linuxkeys::XK_Super_L, kLearnStart + 400) == LearnExit::Ignore);
+    CHECK(FeedKey(tracker, lwf::linuxkeys::XK_Control_L, 0, kLearnStart) == LearnExit::Ignore);
+    // Win 400 ms into Ctrl's window (its press reports Ctrl held): the
+    // candidate grows to both held modifiers and the window restarts, so
+    // the pair is what gets bound.
+    CHECK(FeedKey(tracker, lwf::linuxkeys::XK_Super_L, kX11ControlMask, kLearnStart + 400) ==
+          LearnExit::Ignore);
     CHECK(tracker.HeldModifierVks() ==
           std::vector<std::uint32_t>{HotkeyBinding::kCtrl, HotkeyBinding::kWin});
     // Ctrl's original window (600 ms) must not fire on the pair.
@@ -682,13 +818,16 @@ TEST_CASE("learn modifier tracker: auto-repeat presses of the held modifier do n
     // events; each one must leave the window running, or a held modifier
     // would never mature.
     LearnModifierTracker tracker;
-    CHECK(FeedKey(tracker, lwf::linuxkeys::XK_Control_L, kLearnStart) == LearnExit::Ignore);
+    CHECK(FeedKey(tracker, lwf::linuxkeys::XK_Control_L, 0, kLearnStart) == LearnExit::Ignore);
     for (std::int64_t at = 100; at < kModifierOnlyHoldMs; at += 50) {
-        CHECK(FeedKey(tracker, lwf::linuxkeys::XK_Control_L, kLearnStart + at) == LearnExit::Ignore);
+        // A repeat press reports the held key itself in its state.
+        CHECK(FeedKey(tracker, lwf::linuxkeys::XK_Control_L, kX11ControlMask, kLearnStart + at) ==
+              LearnExit::Ignore);
     }
     // The other physical Ctrl key is the same modifier to the binding
     // vocabulary: it is a repeat too, not a new participant.
-    CHECK(FeedKey(tracker, lwf::linuxkeys::XK_Control_R, kLearnStart + 550) == LearnExit::Ignore);
+    CHECK(FeedKey(tracker, lwf::linuxkeys::XK_Control_R, kX11ControlMask, kLearnStart + 550) ==
+          LearnExit::Ignore);
     CHECK(tracker.HeldModifierVks() == std::vector<std::uint32_t>{HotkeyBinding::kCtrl});
     CHECK(Tick(tracker, kLearnStart + kModifierOnlyHoldMs) == LearnExit::Capture);
 }
@@ -696,24 +835,25 @@ TEST_CASE("learn modifier tracker: auto-repeat presses of the held modifier do n
 TEST_CASE("learn modifier tracker: escape cancels even with a modifier held or matured") {
     SUBCASE("escape inside the hold window") {
         LearnModifierTracker tracker;
-        CHECK(FeedKey(tracker, lwf::linuxkeys::XK_Control_L, kLearnStart) == LearnExit::Ignore);
-        CHECK(FeedKey(tracker, lwf::linuxkeys::XK_Escape, kLearnStart + 100) == LearnExit::Cancel);
+        CHECK(FeedKey(tracker, lwf::linuxkeys::XK_Control_L, 0, kLearnStart) == LearnExit::Ignore);
+        CHECK(FeedKey(tracker, lwf::linuxkeys::XK_Escape, kX11ControlMask, kLearnStart + 100) ==
+              LearnExit::Cancel);
         CHECK_FALSE(tracker.ModifierOnlyPending());
         // The modifier's release arrives on a session that is already over
         // as far as the tracker is concerned: nothing captures and nothing
         // restarts a candidate on its own.
-        CHECK(FeedKey(tracker, lwf::linuxkeys::XK_Control_L, kLearnStart + 150, false) ==
-              LearnExit::Ignore);
+        CHECK(FeedKey(tracker, lwf::linuxkeys::XK_Control_L, kX11ControlMask, kLearnStart + 150,
+                      false) == LearnExit::Ignore);
         CHECK_FALSE(tracker.ModifierOnlyPending());
         CHECK(Tick(tracker, kLearnStart + kModifierOnlyHoldMs) == LearnExit::Ignore);
     }
     SUBCASE("escape after the hold window, before the tick") {
         LearnModifierTracker tracker;
-        CHECK(FeedKey(tracker, lwf::linuxkeys::XK_Control_L, kLearnStart) == LearnExit::Ignore);
+        CHECK(FeedKey(tracker, lwf::linuxkeys::XK_Control_L, 0, kLearnStart) == LearnExit::Ignore);
         // Escape wins over a matured candidate: it never becomes the
         // binding and never lets the held modifier capture.
-        CHECK(FeedKey(tracker, lwf::linuxkeys::XK_Escape, kLearnStart + kModifierOnlyHoldMs + 50) ==
-              LearnExit::Cancel);
+        CHECK(FeedKey(tracker, lwf::linuxkeys::XK_Escape, kX11ControlMask,
+                      kLearnStart + kModifierOnlyHoldMs + 50) == LearnExit::Cancel);
         CHECK_FALSE(tracker.ModifierOnlyPending());
         CHECK(Tick(tracker, kLearnStart + kModifierOnlyHoldMs + 100) == LearnExit::Ignore);
     }
@@ -722,13 +862,13 @@ TEST_CASE("learn modifier tracker: escape cancels even with a modifier held or m
 TEST_CASE("learn modifier tracker: the deadline cancels unless the candidate matured before it") {
     SUBCASE("matured before the deadline: captured") {
         LearnModifierTracker tracker;
-        CHECK(FeedKey(tracker, lwf::linuxkeys::XK_Control_L, kLearnDeadline - 700) ==
+        CHECK(FeedKey(tracker, lwf::linuxkeys::XK_Control_L, 0, kLearnDeadline - 700) ==
               LearnExit::Ignore);
         CHECK(Tick(tracker, kLearnDeadline - 100) == LearnExit::Capture);
     }
     SUBCASE("still pending at the deadline: cancelled, timeout winning") {
         LearnModifierTracker tracker;
-        CHECK(FeedKey(tracker, lwf::linuxkeys::XK_Control_L, kLearnDeadline - 300) ==
+        CHECK(FeedKey(tracker, lwf::linuxkeys::XK_Control_L, 0, kLearnDeadline - 300) ==
               LearnExit::Ignore);
         CHECK(Tick(tracker, kLearnDeadline - 1) == LearnExit::Ignore);
         CHECK(Tick(tracker, kLearnDeadline) == LearnExit::Cancel);
@@ -736,10 +876,10 @@ TEST_CASE("learn modifier tracker: the deadline cancels unless the candidate mat
     }
     SUBCASE("the modifier's own release after the deadline: cancelled, not captured") {
         LearnModifierTracker tracker;
-        CHECK(FeedKey(tracker, lwf::linuxkeys::XK_Control_L, kLearnDeadline - 300) ==
+        CHECK(FeedKey(tracker, lwf::linuxkeys::XK_Control_L, 0, kLearnDeadline - 300) ==
               LearnExit::Ignore);
-        CHECK(FeedKey(tracker, lwf::linuxkeys::XK_Control_L, kLearnDeadline + 50, false) ==
-              LearnExit::Cancel);
+        CHECK(FeedKey(tracker, lwf::linuxkeys::XK_Control_L, kX11ControlMask, kLearnDeadline + 50,
+                      false) == LearnExit::Cancel);
         CHECK_FALSE(tracker.ModifierOnlyPending());
     }
 }
@@ -753,13 +893,14 @@ TEST_CASE("learn modifier tracker: an idle session never captures and times out"
     }
     CHECK(Tick(tracker, kLearnDeadline) == LearnExit::Cancel);
     // A non-modifier release is not a capture key either.
-    CHECK(FeedKey(tracker, kKeyK, kLearnStart + 100, false) == LearnExit::Ignore);
+    CHECK(FeedKey(tracker, kKeyK, 0, kLearnStart + 100, false) == LearnExit::Ignore);
     CHECK_FALSE(tracker.ModifierOnlyPending());
 }
 
-TEST_CASE("learn modifier tracker: every physical modifier keysym maps to its generic core vk") {
-    // The mapping covers exactly IsModifierKeysym's set, so a modifier the
-    // listener classifies as one always produces a bindable key.
+TEST_CASE("learn modifier tracker: every physical modifier keysym maps to the core vk its own event reports") {
+    // Review finding 1: a learned modifier must be stored as the VK the
+    // event path produces for the same keysym (KeysymToCoreVk in
+    // HandlePendingEvents), or the binding can never match the key.
     const std::uint32_t modifier_keysyms[] = {
         lwf::linuxkeys::XK_Control_L,     lwf::linuxkeys::XK_Control_R,
         lwf::linuxkeys::XK_Shift_L,       lwf::linuxkeys::XK_Shift_R,
@@ -769,12 +910,18 @@ TEST_CASE("learn modifier tracker: every physical modifier keysym maps to its ge
     };
     for (const std::uint32_t keysym : modifier_keysyms) {
         REQUIRE(lwf::linuxkeys::IsModifierKeysym(keysym));
-        CHECK(GenericModifierVkForKeysym(keysym) != 0);
+        CAPTURE(keysym);
+        // Always bindable, and exactly the event path's VK - the invariant
+        // the real-event-path case below relies on.
+        CHECK(ModifierVkForKeysym(keysym) != 0);
+        CHECK(ModifierVkForKeysym(keysym) == lwf::linuxkeys::KeysymToCoreVk(keysym));
+        // Never the generic Alt: no key reports it as its own event.
+        CHECK(ModifierVkForKeysym(keysym) != lwf::linuxkeys::kVkAlt);
     }
     // Non-modifiers never map to a modifier VK.
-    CHECK(GenericModifierVkForKeysym(kKeyK) == 0);
-    CHECK(GenericModifierVkForKeysym(lwf::linuxkeys::XK_Escape) == 0);
-    CHECK(GenericModifierVkForKeysym(lwf::linuxkeys::XK_Caps_Lock) == 0);
+    CHECK(ModifierVkForKeysym(kKeyK) == 0);
+    CHECK(ModifierVkForKeysym(lwf::linuxkeys::XK_Escape) == 0);
+    CHECK(ModifierVkForKeysym(lwf::linuxkeys::XK_Caps_Lock) == 0);
 
     struct Expectation {
         std::uint32_t keysym;
@@ -785,76 +932,280 @@ TEST_CASE("learn modifier tracker: every physical modifier keysym maps to its ge
         {lwf::linuxkeys::XK_Control_R, lwf::linuxkeys::kVkCtrl},
         {lwf::linuxkeys::XK_Shift_L, lwf::linuxkeys::kVkShift},
         {lwf::linuxkeys::XK_Shift_R, lwf::linuxkeys::kVkShift},
-        {lwf::linuxkeys::XK_Alt_L, lwf::linuxkeys::kVkAlt},
-        // Either physical Alt, and AltGr, learn the generic Alt chord -
-        // the representation HotkeyBinding::Parse("Alt") produces.
-        {lwf::linuxkeys::XK_Alt_R, lwf::linuxkeys::kVkAlt},
-        {lwf::linuxkeys::XK_ISO_Level3_Shift, lwf::linuxkeys::kVkAlt},
+        // The physical key decides the Alt side: Alt_L learns "Leftalt";
+        // Alt_R and AltGr learn "Rightalt" (the canonical labels of
+        // kVkLeftAlt / kVkRightAlt: core capitalizes only the first letter
+        // of the parser's "leftalt" / "rightalt").
+        {lwf::linuxkeys::XK_Alt_L, lwf::linuxkeys::kVkLeftAlt},
+        {lwf::linuxkeys::XK_Alt_R, lwf::linuxkeys::kVkRightAlt},
+        {lwf::linuxkeys::XK_ISO_Level3_Shift, lwf::linuxkeys::kVkRightAlt},
         {lwf::linuxkeys::XK_Super_L, lwf::linuxkeys::kVkWin},
         {lwf::linuxkeys::XK_Super_R, lwf::linuxkeys::kVkWin},
     };
     for (const Expectation& expectation : expectations) {
         CAPTURE(expectation.keysym);
-        CHECK(GenericModifierVkForKeysym(expectation.keysym) == expectation.vk);
+        CHECK(ModifierVkForKeysym(expectation.keysym) == expectation.vk);
 
-        // Through the tracker: the held key captures as its generic VK.
+        // Through the tracker: the held key captures as that VK.
         LearnModifierTracker tracker;
-        CHECK(FeedKey(tracker, expectation.keysym, kLearnStart) == LearnExit::Ignore);
+        CHECK(FeedKey(tracker, expectation.keysym, 0, kLearnStart) == LearnExit::Ignore);
         CHECK(Tick(tracker, kLearnStart + kModifierOnlyHoldMs) == LearnExit::Capture);
         CHECK(tracker.HeldModifierVks() == std::vector<std::uint32_t>{expectation.vk});
     }
+
+    // A family the state mask reports without a physical key takes the VK
+    // of either key of the family; Mod1 (no side in the mask) takes the
+    // code the chord synthesis derives from it for either Alt.
+    CHECK(ModifierFamilyVk(kX11ControlMask) == ModifierVkForKeysym(lwf::linuxkeys::XK_Control_L));
+    CHECK(ModifierFamilyVk(kX11ControlMask) == ModifierVkForKeysym(lwf::linuxkeys::XK_Control_R));
+    CHECK(ModifierFamilyVk(kX11ShiftMask) == ModifierVkForKeysym(lwf::linuxkeys::XK_Shift_L));
+    CHECK(ModifierFamilyVk(kX11ShiftMask) == ModifierVkForKeysym(lwf::linuxkeys::XK_Shift_R));
+    CHECK(ModifierFamilyVk(kX11Mod4Mask) == ModifierVkForKeysym(lwf::linuxkeys::XK_Super_L));
+    CHECK(ModifierFamilyVk(kX11Mod4Mask) == ModifierVkForKeysym(lwf::linuxkeys::XK_Super_R));
+    CHECK(ModifierFamilyVk(kX11Mod1Mask) == lwf::linuxkeys::kVkLeftAlt);
+    CHECK(ModifierFamilyVk(kX11Mod1Mask) != lwf::linuxkeys::kVkAlt);
+    CHECK(ModifierFamilyVk(0) == 0);
+    CHECK(ModifierFamilyVk(kX11LockMask) == 0);
 }
 
 TEST_CASE("learn modifier tracker: reset clears the candidate") {
     LearnModifierTracker tracker;
-    CHECK(FeedKey(tracker, lwf::linuxkeys::XK_Control_L, kLearnStart) == LearnExit::Ignore);
+    CHECK(FeedKey(tracker, lwf::linuxkeys::XK_Control_L, 0, kLearnStart) == LearnExit::Ignore);
     tracker.Reset();
     CHECK_FALSE(tracker.ModifierOnlyPending());
     CHECK(tracker.HeldModifierVks().empty());
     // The next session's tick must not inherit the previous candidate.
     CHECK(Tick(tracker, kLearnStart + kModifierOnlyHoldMs) == LearnExit::Ignore);
     // A fresh press starts over with its own window.
-    CHECK(FeedKey(tracker, lwf::linuxkeys::XK_Control_L, kLearnStart + 1'000) == LearnExit::Ignore);
+    CHECK(FeedKey(tracker, lwf::linuxkeys::XK_Control_L, 0, kLearnStart + 1'000) ==
+          LearnExit::Ignore);
     CHECK(Tick(tracker, kLearnStart + 1'000 + kModifierOnlyHoldMs - 1) == LearnExit::Ignore);
     CHECK(Tick(tracker, kLearnStart + 1'000 + kModifierOnlyHoldMs) == LearnExit::Capture);
+    // Reset forgets the physical keys too: a release on the reset tracker
+    // rebuilds nothing.
+    tracker.Reset();
+    CHECK(FeedKey(tracker, lwf::linuxkeys::XK_Control_L, kX11ControlMask, kLearnStart + 2'000,
+                  false) == LearnExit::Ignore);
+    CHECK_FALSE(tracker.ModifierOnlyPending());
 }
 
-TEST_CASE("a learned modifier-only binding survives serialize, parse and the grab plan") {
-    // The chord the user holds (physical keysyms, in press order) and the
-    // label HotkeyBinding::Parse canonically gives it.
-    struct Chord {
-        std::vector<std::uint32_t> keysyms;
-        const char* label;
-    };
-    const Chord chords[] = {
-        {{lwf::linuxkeys::XK_Control_L}, "Ctrl"},
-        {{lwf::linuxkeys::XK_Control_R}, "Ctrl"},
-        {{lwf::linuxkeys::XK_Shift_L}, "Shift"},
-        {{lwf::linuxkeys::XK_Alt_L}, "Alt"},
-        {{lwf::linuxkeys::XK_Alt_R}, "Alt"},
-        {{lwf::linuxkeys::XK_ISO_Level3_Shift}, "Alt"},
-        {{lwf::linuxkeys::XK_Super_R}, "Win"},
-        {{lwf::linuxkeys::XK_Control_L, lwf::linuxkeys::XK_Super_L}, "Ctrl+Win"},
-        {{lwf::linuxkeys::XK_Shift_L, lwf::linuxkeys::XK_Alt_L}, "Alt+Shift"},
-    };
+// Review finding 2: the candidate used to be built from key events alone,
+// so a partial release lost the still-held modifiers - Ctrl+Shift, Ctrl
+// released, left nothing although Shift was held, and re-pressing Ctrl
+// then produced "Ctrl" alone. The release event's own state mask still
+// reports every held modifier (including the released key itself), so the
+// candidate is rebuilt from it minus the released key's family.
+TEST_CASE("learn modifier tracker: a partially released chord keeps the still-held modifiers as the candidate") {
+    LearnModifierTracker tracker;
+    CHECK(FeedKey(tracker, lwf::linuxkeys::XK_Control_L, 0, kLearnStart) == LearnExit::Ignore);
+    CHECK(FeedKey(tracker, lwf::linuxkeys::XK_Shift_L, kX11ControlMask, kLearnStart + 100) ==
+          LearnExit::Ignore);
+    CHECK(tracker.HeldModifierVks() ==
+          std::vector<std::uint32_t>{HotkeyBinding::kShift, HotkeyBinding::kCtrl});
+    // Ctrl released 200 ms in, Shift still held (the release reports both).
+    CHECK(FeedKey(tracker, lwf::linuxkeys::XK_Control_L, kX11ControlMask | kX11ShiftMask,
+                  kLearnStart + 200, false) == LearnExit::Ignore);
+    CHECK(tracker.ModifierOnlyPending());
+    CHECK(tracker.HeldModifierVks() == std::vector<std::uint32_t>{HotkeyBinding::kShift});
 
-    for (const Chord& chord : chords) {
-        INFO(chord.label);
-        // Learn it: press every keysym, let the hold window elapse.
+    // What remains must be held alone afresh: the original window (which
+    // would elapse at +600) must not fire on Shift alone; the fresh window
+    // captures "Shift".
+    CHECK(Tick(tracker, kLearnStart + 600) == LearnExit::Ignore);
+    CHECK(Tick(tracker, kLearnStart + 200 + kModifierOnlyHoldMs - 1) == LearnExit::Ignore);
+    CHECK(Tick(tracker, kLearnStart + 200 + kModifierOnlyHoldMs) == LearnExit::Capture);
+    CHECK(tracker.HeldModifierVks() == std::vector<std::uint32_t>{HotkeyBinding::kShift});
+
+    // The same chord learned end to end: "Shift", not "Ctrl+Shift" and not
+    // nothing.
+    LearnModifierTracker fresh;
+    CHECK(FeedKey(fresh, lwf::linuxkeys::XK_Control_L, 0, kLearnStart) == LearnExit::Ignore);
+    CHECK(FeedKey(fresh, lwf::linuxkeys::XK_Shift_L, kX11ControlMask, kLearnStart + 100) ==
+          LearnExit::Ignore);
+    CHECK(FeedKey(fresh, lwf::linuxkeys::XK_Control_L, kX11ControlMask | kX11ShiftMask,
+                  kLearnStart + 200, false) == LearnExit::Ignore);
+    CHECK(Tick(fresh, kLearnStart + 800) == LearnExit::Capture);
+    Binding learned;
+    learned.role = BindingRole::PushToTalk;
+    learned.keys = fresh.HeldModifierVks();
+    CHECK(HotkeyBinding::Serialize(learned) == "Shift");
+}
+
+TEST_CASE("learn modifier tracker: re-pressing a released modifier restores the full chord, never the pressed key alone") {
+    // Ctrl+Shift, Ctrl released (Shift stays held), Ctrl pressed again: the
+    // new press reports Shift in its state, so the candidate is the pair
+    // again - the old tracker produced {Ctrl} alone here and would have
+    // bound "Ctrl" while the user was holding Ctrl+Shift.
+    LearnModifierTracker tracker;
+    CHECK(FeedKey(tracker, lwf::linuxkeys::XK_Control_L, 0, kLearnStart) == LearnExit::Ignore);
+    CHECK(FeedKey(tracker, lwf::linuxkeys::XK_Shift_L, kX11ControlMask, kLearnStart + 100) ==
+          LearnExit::Ignore);
+    CHECK(FeedKey(tracker, lwf::linuxkeys::XK_Control_L, kX11ControlMask | kX11ShiftMask,
+                  kLearnStart + 200, false) == LearnExit::Ignore);
+    CHECK(tracker.HeldModifierVks() == std::vector<std::uint32_t>{HotkeyBinding::kShift});
+    // The re-press reports Shift held and starts a fresh window on the pair.
+    CHECK(FeedKey(tracker, lwf::linuxkeys::XK_Control_L, kX11ShiftMask, kLearnStart + 300) ==
+          LearnExit::Ignore);
+    CHECK(tracker.HeldModifierVks() ==
+          std::vector<std::uint32_t>{HotkeyBinding::kShift, HotkeyBinding::kCtrl});
+    // Shift's rebuilt window (elapsing at +800) must not fire on the pair.
+    CHECK(Tick(tracker, kLearnStart + 800) == LearnExit::Ignore);
+    CHECK(Tick(tracker, kLearnStart + 300 + kModifierOnlyHoldMs - 1) == LearnExit::Ignore);
+    CHECK(Tick(tracker, kLearnStart + 300 + kModifierOnlyHoldMs) == LearnExit::Capture);
+    CHECK(tracker.HeldModifierVks() ==
+          std::vector<std::uint32_t>{HotkeyBinding::kShift, HotkeyBinding::kCtrl});
+
+    // The other order - Shift released while Ctrl stays held, then a repeat
+    // press of the held Ctrl - leaves Ctrl alone: a key that was released
+    // does not come back through a later press of another key.
+    LearnModifierTracker other;
+    CHECK(FeedKey(other, lwf::linuxkeys::XK_Control_L, 0, kLearnStart) == LearnExit::Ignore);
+    CHECK(FeedKey(other, lwf::linuxkeys::XK_Shift_L, kX11ControlMask, kLearnStart + 100) ==
+          LearnExit::Ignore);
+    CHECK(FeedKey(other, lwf::linuxkeys::XK_Shift_L, kX11ControlMask | kX11ShiftMask,
+                  kLearnStart + 200, false) == LearnExit::Ignore);
+    CHECK(other.HeldModifierVks() == std::vector<std::uint32_t>{HotkeyBinding::kCtrl});
+    CHECK(FeedKey(other, lwf::linuxkeys::XK_Control_L, kX11ControlMask, kLearnStart + 300) ==
+          LearnExit::Ignore);
+    CHECK(other.HeldModifierVks() == std::vector<std::uint32_t>{HotkeyBinding::kCtrl});
+    CHECK(Tick(other, kLearnStart + 200 + kModifierOnlyHoldMs) == LearnExit::Capture);
+    CHECK(other.HeldModifierVks() == std::vector<std::uint32_t>{HotkeyBinding::kCtrl});
+}
+
+TEST_CASE("learn modifier tracker: a partially released Alt chord keeps the Alt side the user pressed") {
+    // The state mask carries no Alt side; the side comes from the keysym
+    // the session saw pressed, so the rebuilt candidate is not the generic
+    // Alt (which can never fire) and not the other physical key.
+    SUBCASE("left Alt + Ctrl, Ctrl released") {
         LearnModifierTracker tracker;
-        std::int64_t at = kLearnStart;
-        for (const std::uint32_t keysym : chord.keysyms) {
-            CHECK(FeedKey(tracker, keysym, at) == LearnExit::Ignore);
-            at += 100;
-        }
-        CHECK(Tick(tracker, at + kModifierOnlyHoldMs) == LearnExit::Capture);
+        CHECK(FeedKey(tracker, lwf::linuxkeys::XK_Alt_L, 0, kLearnStart) == LearnExit::Ignore);
+        CHECK(FeedKey(tracker, lwf::linuxkeys::XK_Control_L, kX11Mod1Mask, kLearnStart + 100) ==
+              LearnExit::Ignore);
+        CHECK(tracker.HeldModifierVks() ==
+              std::vector<std::uint32_t>{lwf::linuxkeys::kVkCtrl, lwf::linuxkeys::kVkLeftAlt});
+        // AddStateModifiers reports Mod1 as both kVkAlt and kVkLeftAlt;
+        // neither may leak into the candidate as a second Alt.
+        CHECK(FeedKey(tracker, lwf::linuxkeys::XK_Control_L,
+                      kX11ControlMask | kX11Mod1Mask, kLearnStart + 200, false) ==
+              LearnExit::Ignore);
+        CHECK(tracker.HeldModifierVks() == std::vector<std::uint32_t>{lwf::linuxkeys::kVkLeftAlt});
+        CHECK(Tick(tracker, kLearnStart + 200 + kModifierOnlyHoldMs) == LearnExit::Capture);
+        CHECK(tracker.HeldModifierVks() == std::vector<std::uint32_t>{lwf::linuxkeys::kVkLeftAlt});
+    }
+    SUBCASE("right Alt + Ctrl, Ctrl released") {
+        LearnModifierTracker tracker;
+        CHECK(FeedKey(tracker, lwf::linuxkeys::XK_Alt_R, 0, kLearnStart) == LearnExit::Ignore);
+        CHECK(FeedKey(tracker, lwf::linuxkeys::XK_Control_L, kX11Mod1Mask, kLearnStart + 100) ==
+              LearnExit::Ignore);
+        CHECK(FeedKey(tracker, lwf::linuxkeys::XK_Control_L,
+                      kX11ControlMask | kX11Mod1Mask, kLearnStart + 200, false) ==
+              LearnExit::Ignore);
+        CHECK(tracker.HeldModifierVks() == std::vector<std::uint32_t>{lwf::linuxkeys::kVkRightAlt});
+    }
+    SUBCASE("releasing the Alt ends the Alt family even though another Alt-held key is still reported") {
+        // Ctrl stays held when the Alt is released: Ctrl remains.
+        LearnModifierTracker tracker;
+        CHECK(FeedKey(tracker, lwf::linuxkeys::XK_Alt_R, 0, kLearnStart) == LearnExit::Ignore);
+        CHECK(FeedKey(tracker, lwf::linuxkeys::XK_Control_L, kX11Mod1Mask, kLearnStart + 100) ==
+              LearnExit::Ignore);
+        CHECK(FeedKey(tracker, lwf::linuxkeys::XK_Alt_R, kX11ControlMask | kX11Mod1Mask,
+                      kLearnStart + 200, false) == LearnExit::Ignore);
+        CHECK(tracker.HeldModifierVks() == std::vector<std::uint32_t>{lwf::linuxkeys::kVkCtrl});
+    }
+}
 
-        // The listener publishes the serialized learned binding, and the
-        // daemon stores that string as hotkey_ptt.
+TEST_CASE("learn modifier tracker: both physical keys of a family held, one released, keep the family") {
+    // The mask cannot tell that the second Ctrl is still down once the
+    // first is released (both are the same bit); the physical keys the
+    // session saw pressed can.
+    LearnModifierTracker tracker;
+    CHECK(FeedKey(tracker, lwf::linuxkeys::XK_Control_L, 0, kLearnStart) == LearnExit::Ignore);
+    CHECK(FeedKey(tracker, lwf::linuxkeys::XK_Control_R, kX11ControlMask, kLearnStart + 100) ==
+          LearnExit::Ignore);
+    CHECK(tracker.HeldModifierVks() == std::vector<std::uint32_t>{HotkeyBinding::kCtrl});
+    CHECK(FeedKey(tracker, lwf::linuxkeys::XK_Control_L, kX11ControlMask, kLearnStart + 200,
+                  false) == LearnExit::Ignore);
+    CHECK(tracker.ModifierOnlyPending());
+    CHECK(tracker.HeldModifierVks() == std::vector<std::uint32_t>{HotkeyBinding::kCtrl});
+    CHECK(Tick(tracker, kLearnStart + 200 + kModifierOnlyHoldMs) == LearnExit::Capture);
+    // The worker resets the tracker on the capture; the last Ctrl release,
+    // on the reset tracker, rebuilds nothing.
+    tracker.Reset();
+    CHECK(FeedKey(tracker, lwf::linuxkeys::XK_Control_R, kX11ControlMask, kLearnStart + 1'500,
+                  false) == LearnExit::Ignore);
+    CHECK_FALSE(tracker.ModifierOnlyPending());
+
+    // Both Alts held learn both sides; releasing one keeps the other.
+    LearnModifierTracker alts;
+    CHECK(FeedKey(alts, lwf::linuxkeys::XK_Alt_L, 0, kLearnStart) == LearnExit::Ignore);
+    CHECK(FeedKey(alts, lwf::linuxkeys::XK_Alt_R, kX11Mod1Mask, kLearnStart + 100) ==
+          LearnExit::Ignore);
+    CHECK(alts.HeldModifierVks() ==
+          std::vector<std::uint32_t>{lwf::linuxkeys::kVkLeftAlt, lwf::linuxkeys::kVkRightAlt});
+    CHECK(FeedKey(alts, lwf::linuxkeys::XK_Alt_L, kX11Mod1Mask, kLearnStart + 200, false) ==
+          LearnExit::Ignore);
+    CHECK(alts.HeldModifierVks() == std::vector<std::uint32_t>{lwf::linuxkeys::kVkRightAlt});
+}
+
+TEST_CASE("learn modifier tracker: a modifier held before the session joins the candidate through the state mask") {
+    // The session never saw the press of a key held before learn mode
+    // grabbed the keyboard; every later event reports it in its state, and
+    // the captured chord is every modifier held.
+    SUBCASE("Shift held before, Ctrl pressed in-session: Ctrl+Shift") {
+        LearnModifierTracker tracker;
+        CHECK(FeedKey(tracker, lwf::linuxkeys::XK_Control_L, kX11ShiftMask, kLearnStart) ==
+              LearnExit::Ignore);
+        CHECK(tracker.HeldModifierVks() ==
+              std::vector<std::uint32_t>{HotkeyBinding::kShift, HotkeyBinding::kCtrl});
+        // Ctrl released again: the pre-held Shift remains a candidate on
+        // its own and learns "Shift".
+        CHECK(FeedKey(tracker, lwf::linuxkeys::XK_Control_L,
+                      kX11ControlMask | kX11ShiftMask, kLearnStart + 100, false) ==
+              LearnExit::Ignore);
+        CHECK(tracker.HeldModifierVks() == std::vector<std::uint32_t>{HotkeyBinding::kShift});
+        CHECK(Tick(tracker, kLearnStart + 100 + kModifierOnlyHoldMs) == LearnExit::Capture);
         Binding learned;
         learned.role = BindingRole::PushToTalk;
         learned.keys = tracker.HeldModifierVks();
-        learned.label = HotkeyBinding::Serialize(learned);
+        CHECK(HotkeyBinding::Serialize(learned) == "Shift");
+    }
+    SUBCASE("Alt held before, Ctrl pressed in-session: Ctrl+Leftalt") {
+        // The mask has no Alt side, so the family takes kVkLeftAlt - the
+        // code the chord synthesis derives from Mod1 for either Alt.
+        LearnModifierTracker tracker;
+        CHECK(FeedKey(tracker, lwf::linuxkeys::XK_Control_L, kX11Mod1Mask, kLearnStart) ==
+              LearnExit::Ignore);
+        CHECK(tracker.HeldModifierVks() ==
+              std::vector<std::uint32_t>{HotkeyBinding::kCtrl, lwf::linuxkeys::kVkLeftAlt});
+    }
+    SUBCASE("a modifier held before the session alone starts no candidate") {
+        // Only a press starts a candidate: a pre-held key plus a non-modifier
+        // release keeps the session idle.
+        LearnModifierTracker tracker;
+        CHECK(FeedKey(tracker, kKeyK, kX11ControlMask, kLearnStart, false) == LearnExit::Ignore);
+        CHECK_FALSE(tracker.ModifierOnlyPending());
+        CHECK(Tick(tracker, kLearnStart + kModifierOnlyHoldMs) == LearnExit::Ignore);
+    }
+    SUBCASE("lock bits in the state never join the candidate") {
+        LearnModifierTracker tracker;
+        CHECK(FeedKey(tracker, lwf::linuxkeys::XK_Control_L,
+                      kX11LockMask | kX11Mod2Mask | kX11ShiftMask, kLearnStart) ==
+              LearnExit::Ignore);
+        CHECK(tracker.HeldModifierVks() ==
+              std::vector<std::uint32_t>{HotkeyBinding::kShift, HotkeyBinding::kCtrl});
+        CHECK(FeedKey(tracker, lwf::linuxkeys::XK_Control_L,
+                      kX11LockMask | kX11Mod2Mask | kX11ControlMask | kX11ShiftMask,
+                      kLearnStart + 100, false) == LearnExit::Ignore);
+        CHECK(tracker.HeldModifierVks() == std::vector<std::uint32_t>{HotkeyBinding::kShift});
+    }
+}
+
+TEST_CASE("a learned modifier-only binding survives serialize, parse and the grab plan") {
+    for (const LearnedChord& chord : LearnedChords()) {
+        INFO(chord.label);
+        const Binding learned = LearnModifierOnly(chord.keysyms);
+        // The listener publishes the serialized learned binding, and the
+        // daemon stores that string as hotkey_ptt.
         CHECK(learned.label == chord.label);
 
         // Next start / reload parses it back to the same keys - what the
@@ -876,17 +1227,21 @@ TEST_CASE("a learned modifier-only binding survives serialize, parse and the gra
         CHECK_FALSE(parsed->label.empty());
 
         // The grab planner accepts it as a modifier-only chord: every grab
-        // is a physical modifier keycode, under the lock combinations and
-        // the mask of the OTHER participants (its own family left out), so
-        // pressing the last modifier completes the chord.
-        const std::vector<X11KeyGrab> grabs =
-            PlanX11Grabs({*parsed}, false, IdentityKeycode);
-        CHECK_FALSE(grabs.empty());
+        // is a physical modifier keycode of a key in the chord, under the
+        // lock combinations and the mask of the OTHER participants (its own
+        // family left out), so pressing the last modifier completes the
+        // chord.
+        const std::vector<X11KeyGrab> grabs = PlanX11Grabs({*parsed}, false, IdentityKeycode);
         unsigned int family_masks = 0;
+        std::set<std::uint32_t> expected_keycodes;
         for (const std::uint32_t vk : parsed->keys) {
             family_masks |= ModifierMaskForVk(vk);
+            for (const std::uint32_t keysym : KeysymsOfVk(vk)) {
+                expected_keycodes.insert(IdentityKeycode(keysym));
+            }
         }
         REQUIRE(family_masks != 0);
+        CHECK_FALSE(grabs.empty());
         std::set<std::uint32_t> grabbed_keycodes;
         for (const X11KeyGrab& grab : grabs) {
             CHECK(grab.keycode != 0);
@@ -897,10 +1252,87 @@ TEST_CASE("a learned modifier-only binding survives serialize, parse and the gra
             CHECK(others == (family_masks & ~own));
             grabbed_keycodes.insert(grab.keycode);
         }
-        // Both physical keys of every family in the chord are grabbed (the
-        // planner resolves each generic modifier to its left/right pair).
-        const std::size_t expected_keycodes = parsed->keys.size() * 2;
-        CHECK(grabbed_keycodes.size() == expected_keycodes);
-        CHECK(grabs.size() == expected_keycodes * 4);  // x 0, Lock, Mod2, Lock|Mod2
+        // Exactly the physical keys of every family in the chord are
+        // grabbed (the planner resolves each VK to its keysyms), each
+        // under all four lock combinations.
+        CHECK(grabbed_keycodes == expected_keycodes);
+        CHECK(grabs.size() == expected_keycodes.size() * 4);  // x 0, Lock, Mod2, Lock|Mod2
     }
+}
+
+// Review finding 1: the round-trip above stops at the grab plan and gave
+// false assurance for the generic "Alt" - the plan accepted it while the
+// event path could never match it (an Alt key's own event is its left or
+// right code, never kVkAlt, and HotkeyTracker matches VKs exactly). Every
+// learned chord is therefore held again on a physical keyboard model: only
+// the events the plan's passive grabs deliver reach the synthesis and the
+// tracker, exactly the HandlePendingEvents path, and must produce a press
+// and a release.
+TEST_CASE("a learned modifier-only chord fires through the real x11 event path") {
+    for (const LearnedChord& chord : LearnedChords()) {
+        INFO(chord.label);
+        const Binding learned = LearnModifierOnly(chord.keysyms);
+        CHECK(learned.label == chord.label);
+        const auto parsed = HotkeyBinding::Parse(learned.label, BindingRole::PushToTalk);
+        REQUIRE(parsed.has_value());
+        const std::vector<X11KeyGrab> grabs = PlanX11Grabs({*parsed}, false, IdentityKeycode);
+        REQUIRE_FALSE(grabs.empty());
+
+        // The chord is held the way it was learned (keys pressed in the
+        // same order) and released in either order, twice: the second cycle
+        // proves the synthesis previous-state reset after the tracker's
+        // chord reset.
+        for (const bool release_in_reverse : {true, false}) {
+            CAPTURE(release_in_reverse);
+            std::vector<PhysicalKey> physical;
+            for (int cycle = 0; cycle < 2; ++cycle) {
+                for (const std::uint32_t keysym : chord.keysyms) {
+                    physical.push_back(PhysicalKey{keysym, true});
+                }
+                if (release_in_reverse) {
+                    for (auto it = chord.keysyms.rbegin(); it != chord.keysyms.rend(); ++it) {
+                        physical.push_back(PhysicalKey{*it, false});
+                    }
+                } else {
+                    for (const std::uint32_t keysym : chord.keysyms) {
+                        physical.push_back(PhysicalKey{keysym, false});
+                    }
+                }
+            }
+            const std::vector<ObservedXEvent> delivered = DeliverThroughGrabs(grabs, physical);
+            REQUIRE_FALSE(delivered.empty());
+
+            HotkeyTracker tracker;
+            tracker.SetBindings({*parsed});
+            X11ModifierStateTracker synthesis;
+            const auto emitted = FeedObservedXEvents(tracker, synthesis, delivered, 5'000'000);
+            CHECK(JoinTypes(emitted) == "PttPress,PttRelease,PttPress,PttRelease");
+        }
+    }
+}
+
+// The generic Alt that part 1 first used is the counter-example: the same
+// physical Alt_L hold, learned as "Alt", is accepted by the grab plan but
+// never fires, because the key's own event reports kVkLeftAlt and nothing
+// synthesizes kVkAlt for a lone key. Pinned so the representation cannot
+// drift back to it.
+TEST_CASE("a generic Alt binding never fires through the x11 event path") {
+    const auto generic_alt = HotkeyBinding::Parse("Alt", BindingRole::PushToTalk);
+    REQUIRE(generic_alt.has_value());
+    REQUIRE(generic_alt->keys == std::vector<std::uint32_t>{lwf::linuxkeys::kVkAlt});
+    const std::vector<X11KeyGrab> grabs = PlanX11Grabs({*generic_alt}, false, IdentityKeycode);
+    REQUIRE_FALSE(grabs.empty());
+
+    const std::vector<PhysicalKey> alt_l_hold = {
+        {lwf::linuxkeys::XK_Alt_L, true},
+        {lwf::linuxkeys::XK_Alt_L, false},
+    };
+    const std::vector<ObservedXEvent> delivered = DeliverThroughGrabs(grabs, alt_l_hold);
+    REQUIRE(delivered.size() == 2);  // the plan does deliver the Alt_L press and release
+
+    HotkeyTracker tracker;
+    tracker.SetBindings({*generic_alt});
+    X11ModifierStateTracker synthesis;
+    const auto emitted = FeedObservedXEvents(tracker, synthesis, delivered, 6'000'000);
+    CHECK(emitted.empty());
 }
