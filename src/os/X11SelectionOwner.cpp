@@ -153,7 +153,11 @@ struct X11SelectionOwner::Impl {
         const unsigned char* data = nullptr;
         int count = 0;
         std::string encoded;  // keeps the bytes alive through XChangeProperty
-        if (request.selection == clipboard && request.requestor != None) {
+        // ICCCM 2.2: a request stamped before this ownership began was meant
+        // for the previous owner; it is refused like an unsupported target.
+        const bool in_period = lwf::x11sel::RequestTimeWithinOwnership(
+            static_cast<std::uint32_t>(request.time), static_cast<std::uint32_t>(owned_since));
+        if (request.selection == clipboard && request.requestor != None && in_period) {
             if (request.target == timestamp_atom) {
                 type = XA_INTEGER;
                 format = 32;  // 32-bit items are passed as long
@@ -168,7 +172,9 @@ struct X11SelectionOwner::Impl {
                 const std::string name = AtomName(request.target);
                 if (lwf::x11sel::ShouldServeTarget(name, lwf::x11sel::OfferedTargets())) {
                     encoded = lwf::x11sel::EncodeSelectionText(name, text);
-                    type = request.target;
+                    // ICCCM 2.6.2: TEXT is polymorphic and never the type of
+                    // the property; the Latin-1 targets answer as STRING.
+                    type = lwf::x11sel::IsLatin1Target(name) ? XA_STRING : request.target;
                     format = 8;
                     data = reinterpret_cast<const unsigned char*>(encoded.data());
                     count = static_cast<int>(encoded.size());

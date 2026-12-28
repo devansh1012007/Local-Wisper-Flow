@@ -99,9 +99,16 @@ inline bool DecodeUtf8At(const std::string& text, std::size_t& index, std::uint3
     return true;
 }
 
+// The targets whose reply is Latin-1 (ICCCM 2.6.2: STRING and TEXT). One
+// predicate serves both decisions that depend on it - how the bytes are
+// encoded (EncodeSelectionText) and which property type the owner writes -
+// so the two can never disagree.
+inline bool IsLatin1Target(const std::string& target) {
+    return target == "STRING" || target == "TEXT";
+}
+
 inline std::string EncodeSelectionText(const std::string& target, const std::string& utf8) {
-    const bool latin1 = target == "STRING" || target == "TEXT";
-    if (!latin1) {
+    if (!IsLatin1Target(target)) {
         return utf8;
     }
     std::string out;
@@ -116,6 +123,23 @@ inline std::string EncodeSelectionText(const std::string& target, const std::str
         out.push_back(codepoint <= 0xFFu ? static_cast<char>(codepoint) : '?');
     }
     return out;
+}
+
+// Xlib's CurrentTime: the requestor let the server stamp its request, so the
+// SelectionRequest carries no time the owner could compare against.
+constexpr std::uint32_t kCurrentTime = 0;
+
+// ICCCM 2.2 (selection owner responsibilities): the owner serves a request
+// only when the requestor's timestamp lies within its period of ownership -
+// a request stamped earlier was meant for the previous owner. Server time is
+// a 32-bit millisecond counter that wraps about every 49.7 days, so the
+// comparison is made on the signed difference rather than on the values.
+inline bool RequestTimeWithinOwnership(std::uint32_t request_time,
+                                       std::uint32_t owned_since) {
+    if (request_time == kCurrentTime) {
+        return true;
+    }
+    return static_cast<std::int32_t>(request_time - owned_since) >= 0;
 }
 
 // A dictation longer than this is not served in-process: a single property

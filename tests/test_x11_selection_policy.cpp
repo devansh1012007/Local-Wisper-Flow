@@ -108,6 +108,55 @@ TEST_CASE("x11 selection owner degrades malformed utf-8 to question marks instea
     CHECK(lwf::x11sel::EncodeSelectionText("STRING", "\xc3\xa9\xc3z") == "\xe9?z");
 }
 
+TEST_CASE("x11 selection owner answers string and text as the xa_string property type") {
+    // ICCCM 2.6.2: TEXT is a polymorphic target and is never the type of the
+    // property written in reply. Both Latin-1 targets carry the bytes of a
+    // STRING property, so the property type is STRING (XA_STRING) for both
+    // - the same set of targets EncodeSelectionText encodes as Latin-1.
+    CHECK(lwf::x11sel::IsLatin1Target("STRING"));
+    CHECK(lwf::x11sel::IsLatin1Target("TEXT"));
+    CHECK_FALSE(lwf::x11sel::IsLatin1Target("UTF8_STRING"));
+    CHECK_FALSE(lwf::x11sel::IsLatin1Target("text/plain"));
+    CHECK_FALSE(lwf::x11sel::IsLatin1Target("text/plain;charset=utf-8"));
+    CHECK_FALSE(lwf::x11sel::IsLatin1Target("TARGETS"));
+    CHECK_FALSE(lwf::x11sel::IsLatin1Target("TIMESTAMP"));
+    CHECK_FALSE(lwf::x11sel::IsLatin1Target(""));
+    // Every target gets Latin-1 bytes exactly when it answers as STRING.
+    const std::string utf8 = "h\xc3\xa9llo \xe2\x82\xac";
+    for (const std::string& target : offered()) {
+        const std::string encoded = lwf::x11sel::EncodeSelectionText(target, utf8);
+        const bool latin1 = encoded != utf8;
+        CHECK(latin1 == lwf::x11sel::IsLatin1Target(target));
+    }
+}
+
+TEST_CASE("x11 selection owner refuses requests stamped before it took the selection") {
+    using lwf::x11sel::RequestTimeWithinOwnership;
+    // ICCCM 2.2: the owner serves only requests whose timestamp lies within
+    // its period of ownership. The ownership started at 5000 (server ms).
+    CHECK(RequestTimeWithinOwnership(5000, 5000));    // the very moment of ownership
+    CHECK(RequestTimeWithinOwnership(5001, 5000));
+    CHECK(RequestTimeWithinOwnership(99999, 5000));
+    // A request stamped before the ownership began is obsolete: it asked
+    // the previous owner and must not be answered with this dictation.
+    CHECK_FALSE(RequestTimeWithinOwnership(4999, 5000));
+    CHECK_FALSE(RequestTimeWithinOwnership(2500, 5000));
+    CHECK_FALSE(RequestTimeWithinOwnership(1, 5000));
+    // CurrentTime: the requestor let the server stamp the request, so the
+    // owner has nothing to compare against and serves it (xclip and most
+    // toolkits convert with CurrentTime). CurrentTime is the value 0, which
+    // the protocol cannot tell apart from a server time of exactly zero.
+    CHECK(RequestTimeWithinOwnership(lwf::x11sel::kCurrentTime, 5000));
+    CHECK(RequestTimeWithinOwnership(lwf::x11sel::kCurrentTime, 0));
+    // The server time is a 32-bit millisecond counter that wraps about every
+    // 49.7 days; the comparison is on the signed difference, so an ownership
+    // that straddles the wrap still serves the requests made after it.
+    CHECK(RequestTimeWithinOwnership(10, 0xFFFFFF00u));
+    CHECK(RequestTimeWithinOwnership(0xFFFFFF10u, 0xFFFFFF00u));
+    CHECK_FALSE(RequestTimeWithinOwnership(0xFFFFFEF0u, 0xFFFFFF00u));
+    CHECK_FALSE(RequestTimeWithinOwnership(0xFFFFFF00u, 10));
+}
+
 TEST_CASE("x11 clipboard restore waits for the configured delay when nothing requested the selection") {
     // No request before the delay: the dictation stays available and the
     // decision is to keep waiting...
