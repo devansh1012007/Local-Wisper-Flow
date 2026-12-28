@@ -93,15 +93,17 @@ microphone test and autostart. The command surface:
 
 `doctor` also carries a **daemon (live)** row (issue #88, part 1): instead of only
 checking that files exist, it asks the *running* daemon over the trigger socket
-(`--trigger status`) what its engine, VAD, hotkey and text injection are actually
-doing right now and prints one line per field plus the dictation state and pause
-switch. The row fails `doctor` only when the live backend cannot dictate (the
-daemon's model failed to load, the running daemon has no speech engine while this
-is a full install, or no hotkey works on an X11 session); a paused dictation is
-reported as an advisory. With no daemon, a daemon too old to answer, or one that
-is stalled, the row is informational and says which of these it is. The line
-uses a fixed vocabulary only - never a path or a transcript - so it is safe to
-paste into a bug report.
+(`--trigger status`) what its engine, VAD, microphone capture, hotkey and text
+injection are actually doing right now and prints one line per field plus the
+dictation state and pause switch. The row fails `doctor` only when the live
+backend cannot dictate (the daemon's model failed to load, the running daemon has
+no speech engine while this is a full install, the daemon could not open a
+microphone, or no hotkey works on an X11 session); a paused dictation is reported
+as an advisory. With no daemon running, or on a surface that does not probe, the
+row is informational and says so; a daemon that is up but cannot answer (too old
+for the command, stalled, or listening somewhere this session cannot reach) is a
+warning with a restart hint. The line uses a fixed vocabulary only - never a path
+or a transcript - so it is safe to paste into a bug report.
 
 Every setting shows `[applies now]` (live on daemon reload) or `[restart]`.
 Known limits: Ubuntu 24.04 amd64 only; on Wayland the default path is the
