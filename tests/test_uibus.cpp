@@ -3,6 +3,7 @@
 #include <doctest/doctest.h>
 #include <atomic>
 #include <cstdio>
+#include <mutex>
 #include <string>
 #include <thread>
 #include <vector>
@@ -204,5 +205,101 @@ TEST_CASE("#54: snapshot reads are never torn while the engine line is republish
 
     const StatusSnapshotValue final_value = snapshot.Read();
     CHECK(final_value.engine_valid);
+    CHECK(std::string(final_value.engine_line) == "engine-20000");
+}
+
+// Issue #200: the seqlock ordering contract, exercised through every field.
+// One writer publishes all ten StatusSnapshotValue fields from a single
+// index and two readers rebuild the expected set from error_counter, so a
+// snapshot mixing two publications is caught whichever field moved. The
+// writer alternates engine_valid so the flag/line pair is republished
+// through both transitions. x86's total store order hides the bug this
+// guards (a data store visible before the odd "writing" marker); the arm64
+// CI leg is the proof that the test passes for the right reason, and the
+// recorded witness names the mixed fields if it ever fails there.
+TEST_CASE("#200: a snapshot read through every field is never torn while a writer publishes") {
+    StatusSnapshot snapshot;
+    std::atomic<bool> stop{false};
+    std::atomic<bool> torn{false};
+    std::mutex witness_mutex;
+    StatusSnapshotValue witness{};
+
+    const auto check = [&](const StatusSnapshotValue& value) {
+        if (value.error_counter == 0) {
+            return;  // nothing published yet
+        }
+        const int index = value.error_counter;
+        char buffer[64];
+        std::snprintf(buffer, sizeof(buffer), "error-%d", index);
+        const bool message_ok = std::string(value.error_message) == buffer;
+        std::snprintf(buffer, sizeof(buffer), "engine-%d", index);
+        const bool engine_ok = value.engine_valid
+                                   ? std::string(value.engine_line) == buffer
+                                   : std::string(value.engine_line).empty();
+        const bool consistent = value.state == index
+                                && value.audio_level == static_cast<float>(index) / 4.0f
+                                && value.error_code == index
+                                && value.error_timestamp == static_cast<std::int64_t>(index) * 1000
+                                && value.mode == index % 3
+                                && value.enabled == (index % 2 == 0)
+                                && message_ok
+                                && engine_ok;
+        if (!consistent) {
+            std::lock_guard<std::mutex> lock(witness_mutex);
+            if (!torn.exchange(true)) {
+                witness = value;
+            }
+        }
+    };
+
+    std::thread writer([&] {
+        for (int i = 1; i <= 20000; ++i) {
+            StatusSnapshotValue value;
+            value.state = i;
+            value.audio_level = static_cast<float>(i) / 4.0f;
+            value.error_code = i;
+            value.error_counter = i;
+            value.error_timestamp = static_cast<std::int64_t>(i) * 1000;
+            value.mode = i % 3;
+            value.enabled = (i % 2 == 0);
+            std::snprintf(value.error_message, sizeof(value.error_message), "error-%d", i);
+            value.engine_valid = (i % 3 != 0);
+            std::snprintf(value.engine_line, sizeof(value.engine_line), "engine-%d", i);
+            snapshot.Publish(value);
+        }
+        stop.store(true);
+    });
+
+    std::thread reader_a([&] {
+        while (!stop.load()) {
+            check(snapshot.Read());
+        }
+    });
+    std::thread reader_b([&] {
+        while (!stop.load()) {
+            check(snapshot.Read());
+        }
+    });
+
+    writer.join();
+    reader_a.join();
+    reader_b.join();
+
+    CHECK_FALSE(torn.load());
+    if (torn.load()) {
+        MESSAGE("first torn snapshot: state=" << witness.state
+                << " audio_level=" << witness.audio_level
+                << " error_code=" << witness.error_code
+                << " error_counter=" << witness.error_counter
+                << " error_timestamp=" << witness.error_timestamp
+                << " mode=" << witness.mode << " enabled=" << witness.enabled
+                << " error_message=" << witness.error_message
+                << " engine_valid=" << witness.engine_valid
+                << " engine_line=" << witness.engine_line);
+    }
+
+    const StatusSnapshotValue final_value = snapshot.Read();
+    CHECK(final_value.error_counter == 20000);
+    CHECK(std::string(final_value.error_message) == "error-20000");
     CHECK(std::string(final_value.engine_line) == "engine-20000");
 }
