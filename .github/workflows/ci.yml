@@ -10,8 +10,28 @@ name: ci
 # the SHA and the version comment together, in BOTH workflows.
 
 on:
+  # Queue-load dedup (2026-12-28, review W10-4 follow-up): a branch push
+  # fires BOTH a push-event run (ref = the branch) and a pull_request-event
+  # run (merge ref). Branch protection's required checks are satisfied by
+  # the pull_request-event runs (empirically: on 2026-12-28 PR #150 stayed
+  # unmerged at 07:02 with a green push-event run and a cancelled
+  # pull_request-event run, and merged at 12:39 only after the
+  # pull_request-event run went green), so the push-event run per branch
+  # update is pure queue load - with ~20 fix branches in flight it doubles
+  # the backlog (2 runs x 5 legs x 31-42 min each per update). Restrict the
+  # push trigger to main (direct pushes there keep coverage); tag pushes
+  # were never gated on ci.yml (release.yml owns tag validation).
   push:
+    branches:
+      - main
   pull_request:
+  # Merge queue (2026-12-28): the queue tests each batch on a temporary
+  # gh-readonly-queue/main/pr-* branch and gates the batch on the checks
+  # reported for THAT commit, so the workflow must also run on merge_group
+  # events - without this trigger a queued batch would wait forever for
+  # checks that never arrive. No job reads github.event.pull_request, so the
+  # same jobs serve both pull_request and merge_group runs.
+  merge_group:
 
 # W10-4 (post-fix review 2026-12-21): group by workflow + ref so a
 # superseded run (rapid follow-up pushes to the same branch, or repeated
@@ -42,6 +62,9 @@ jobs:
           # release actually ships would never be compiled or gated here.
           sudo apt-get install -y --no-install-recommends \
             libx11-dev libxtst-dev libxi-dev libncurses-dev libnotify-bin libcurl4-openssl-dev
+
+      - name: Test gRPC text-processing mock opt-in contract
+        run: python3 -m unittest discover -s server -p 'test_*.py'
 
       - name: Configure (core build, platform layer on)
         run: cmake -S . -B build -DCMAKE_BUILD_TYPE=Release
@@ -188,6 +211,25 @@ jobs:
 
       - name: Test full
         run: ctest --test-dir build-full --output-on-failure
+
+      # Issue #90: verify the production build-full/ .deb payload installs
+      # cleanly, passes ldd / --smoke / doctor, retains LWF_HOME user data
+      # across reinstall/upgrade, and removes cleanly inside a minimal
+      # ubuntu:24.04 container (avoiding host -dev packages masking missing
+      # runtime deps).
+      - name: Package .deb (build-full) and smoke-test in clean ubuntu:24.04 (Issue #90)
+        shell: bash
+        run: |
+          set -euo pipefail
+          (cd build-full && cpack -G DEB)
+          shopt -s nullglob
+          debs=(build-full/local-wisper-flow_*_amd64.deb)
+          if [ "${#debs[@]}" -ne 1 ]; then
+            echo "::error::expected exactly one local-wisper-flow_*_amd64.deb in build-full, found ${#debs[@]}"
+            exit 1
+          fi
+          docker run --rm -v "$PWD:/work:ro" -w /work ubuntu:24.04 \
+            bash scripts/deb_install_smoke.sh --deb "${debs[0]}"
 
   # ubuntu-26.04 leg: mirror of linux-ubuntu-24 (same steps) for the
   # Ubuntu 26 build check (GitHub issue #108).

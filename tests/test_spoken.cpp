@@ -1,10 +1,15 @@
 #include "Fakes.h"
 
 #include "core/DictationCleanup.h"
+#include "core/PersonalDictionary.h"
+#include "core/SnippetStore.h"
 #include "core/SpokenCommandProcessor.h"
 #include "core/TextPipeline.h"
 
 #include <doctest/doctest.h>
+#include <atomic>
+#include <memory>
+#include <thread>
 #include <string>
 
 namespace {
@@ -121,6 +126,74 @@ TEST_CASE("llm that keeps sentinels passes them through to expansion") {
 
     const std::string result = pipeline.Process("alpha comma beta period");
     CHECK(result == "alpha, beta.");
+}
+
+TEST_CASE("text pipeline atomically swaps immutable dictionary and snippet snapshots") {
+    DictationCleanup cleanup(nullptr);
+    cleanup.SetEnabled(false);
+    TextPipeline pipeline(cleanup);
+
+    auto dictionary_v1 = std::make_shared<PersonalDictionary>();
+    dictionary_v1->SetWords({});
+    dictionary_v1->SetReplacements({{"teh", "the"}});
+    auto snippets_v1 = std::make_shared<SnippetStore>();
+    snippets_v1->SetEntries({{"sig", "old signature"}});
+    // Mid-text expansion needs the "contains" mode; the default mode is
+    // "whole" (whole-utterance trigger match), which would leave "sig"
+    // unexpanded inside a longer utterance.
+    snippets_v1->SetMode("contains");
+    pipeline.SetDictionary(dictionary_v1);
+    pipeline.SetSnippets(snippets_v1);
+
+    CHECK(pipeline.Process("teh sig") == "the old signature");
+
+    // Simulate SIGHUP: publish brand-new objects rather than mutating objects
+    // an in-flight Process() may still be reading.
+    auto dictionary_v2 = std::make_shared<PersonalDictionary>();
+    dictionary_v2->SetWords({});
+    dictionary_v2->SetReplacements({{"teh", "THE"}});
+    auto snippets_v2 = std::make_shared<SnippetStore>();
+    snippets_v2->SetEntries({{"sig", "new signature"}});
+    snippets_v2->SetMode("contains");
+    pipeline.SetDictionary(dictionary_v2);
+    pipeline.SetSnippets(snippets_v2);
+
+    CHECK(pipeline.Process("teh sig") == "THE new signature");
+    // Previously acquired snapshots remain alive and unchanged after swap.
+    CHECK(dictionary_v1->Enforce("teh", false) == "the");
+    CHECK(snippets_v1->Expand("sig") == "old signature");
+}
+
+TEST_CASE("text pipeline snapshot swap is safe while dictations process") {
+    DictationCleanup cleanup(nullptr);
+    cleanup.SetEnabled(false);
+    TextPipeline pipeline(cleanup);
+
+    auto first = std::make_shared<PersonalDictionary>();
+    first->SetWords({});
+    first->SetReplacements({{"alpha", "one"}});
+    auto second = std::make_shared<PersonalDictionary>();
+    second->SetWords({});
+    second->SetReplacements({{"alpha", "two"}});
+    pipeline.SetDictionary(first);
+
+    std::atomic<bool> stop{false};
+    std::atomic<int> invalid_results{0};
+    std::thread reader([&] {
+        while (!stop.load()) {
+            const std::string result = pipeline.Process("alpha");
+            if (result != "one" && result != "two") {
+                invalid_results.fetch_add(1);
+            }
+        }
+    });
+
+    for (int i = 0; i < 250; ++i) {
+        pipeline.SetDictionary((i % 2) == 0 ? second : first);
+    }
+    stop.store(true);
+    reader.join();
+    CHECK(invalid_results.load() == 0);
 }
 
 TEST_CASE("scratch that removes everything before it in this utterance") {

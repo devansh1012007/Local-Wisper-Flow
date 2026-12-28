@@ -54,6 +54,18 @@ std::vector<std::string> FormatList(const std::vector<Row>& rows);
 // holds.
 std::string HostFor(const std::string& catalog_path, const std::string& name);
 
+// Issue #80 (2026-12-28): `model remove NAME` must accept a bare model
+// filename only. A NAME with a path separator ("/" or "\\"), or "." / ".."
+// itself, would otherwise be appended to the models directory unchecked and
+// `model remove ../config.json` deletes a file OUTSIDE it. Pure - pinned by
+// tests; RemoveMain refuses these before touching the filesystem.
+inline bool IsBareModelFilename(const std::string& name) {
+    if (name.empty() || name == "." || name == "..") {
+        return false;
+    }
+    return name.find('/') == std::string::npos && name.find('\\') == std::string::npos;
+}
+
 // The host part of a catalog URL ("https://host/path" -> "host") for the
 // consent prompt; a non-https URL is shown verbatim. Pure - a URL operation,
 // never a catalog read.

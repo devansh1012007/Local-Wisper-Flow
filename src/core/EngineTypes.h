@@ -102,9 +102,10 @@ struct EngineSettings {
     // noise suppression (overlap-add spectral subtraction with a running
     // noise-floor estimate) plus a slow AGC. Both off by default - the issue
     // asks for benchmarking before enabling (bench/lwf_dsp_bench.cpp). The
-    // engine applies the flags per session (BeginCapture snapshot) - the
-    // same restart-only class as the other engine keys for the Linux daemon
-    // (the SIGHUP reload does not push EngineSettings); the Windows GUI's
+    // engine applies the flags per session (BeginCapture snapshot); the
+    // Linux daemon's SIGHUP reload pushes the startup snapshot without
+    // refreshing these fields, so a restart is required (the same
+    // restart-only class as the other engine keys); the Windows GUI's
     // SetSettings rebuild picks them up at the next session.
     bool noise_suppression_enabled = false;
     // Issue #50: suppression strength, 0-100 (overestimation factor and

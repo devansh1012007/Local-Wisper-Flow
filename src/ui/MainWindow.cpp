@@ -1,5 +1,6 @@
 #include "ui/MainWindow.h"
 
+#include "audio/CaptureDevices.h"
 #include "audio/MicPreview.h"
 #include "audio/MiniaudioCapture.h"
 #include "core/AppVersion.h"
@@ -843,6 +844,62 @@ void MainWindow::DrawSpeechPage(float scale) {
             ImGui::TextColored(Color(kDarkPalette.err), "%s", validation_error_.c_str());
         }
         ImGui::TextDisabled("Restart is needed after changing the model path.");
+    }
+    EndCard(scale);
+
+    BeginCard("##card_mic_device", width, scale);
+    {
+        ImGui::SetWindowFontScale(15.0f / kBaseFontPx);
+        ImGui::TextUnformatted("Microphone");
+        ImGui::SetWindowFontScale(1.0f);
+
+        if (!capture_devices_loaded_) {
+            capture_devices_ = lwf::audio::EnumerateCaptureDevices();
+            capture_devices_loaded_ = true;
+        }
+        const std::string current = settings_.GetString("mic_device");
+        const int selected_index =
+            SettingsUiModel::MatchMicDeviceIndex(capture_devices_, current);
+        const char* preview =
+            selected_index == 0 ? "System default"
+                                : capture_devices_[static_cast<std::size_t>(selected_index - 1)].c_str();
+
+        ImGui::SetNextItemWidth(-1.0f);
+        if (ImGui::BeginCombo("##mic_pick", preview)) {
+            if (ImGui::Selectable("System default", selected_index == 0)) {
+                if (!current.empty()) {
+                    settings_.SetString("mic_device", "");
+                    restart_needed_ = true;
+                    ApplyAndSave();
+                }
+            }
+            for (std::size_t i = 0; i < capture_devices_.size(); ++i) {
+                ImGui::PushID(static_cast<int>(i));
+                const bool is_selected = static_cast<int>(i) + 1 == selected_index;
+                if (ImGui::Selectable(capture_devices_[i].c_str(), is_selected)) {
+                    if (current != capture_devices_[i]) {
+                        settings_.SetString("mic_device", capture_devices_[i]);
+                        restart_needed_ = true;
+                        ApplyAndSave();
+                    }
+                }
+                if (is_selected) {
+                    ImGui::SetItemDefaultFocus();
+                }
+                ImGui::PopID();
+            }
+            ImGui::EndCombo();
+        }
+        if (ImGui::Button("Refresh list")) {
+            capture_devices_ = lwf::audio::EnumerateCaptureDevices();
+        }
+        if (capture_devices_.empty()) {
+            ImGui::TextDisabled("No capture devices found. Using system default.");
+        } else if (!current.empty() && selected_index == 0) {
+            ImGui::TextDisabled("Saved device is not connected. Falling back to system default.");
+        } else {
+            ImGui::TextDisabled("Restart is needed after changing the microphone.");
+        }
     }
     EndCard(scale);
 
