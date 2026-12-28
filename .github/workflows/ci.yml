@@ -146,6 +146,17 @@ jobs:
           cmake -S . -B build-full -DCMAKE_BUILD_TYPE=Release -DLWF_BUILD_FULL=ON -DLWF_REQUIRE_VAD=ON
           cmake --build build-full -j4 2>&1 | tee build-full.log
 
+      - name: Verify full build includes working VAD dependencies
+        run: |
+          test -f third_party/onnxruntime/lib/libonnxruntime.so
+          test -f models/silero_vad.onnx
+          ldd build-full/local-wisper-flow | tee build-full-ldd.txt
+          if grep -q 'not found' build-full-ldd.txt; then
+            echo "::error::full build has unresolved shared-library dependencies"
+            exit 1
+          fi
+          grep -q 'libonnxruntime' build-full-ldd.txt
+
       # W10-7: G1 now covers the FULL build's log too (the gate used to
       # inspect only the light build's build.log, leaving the full-only
       # TUs - LocalWhisperProvider, GrpcInferenceProvider,
@@ -291,6 +302,17 @@ jobs:
         run: |
           cmake -S . -B build-full -DCMAKE_BUILD_TYPE=Release -DLWF_BUILD_FULL=ON -DLWF_REQUIRE_VAD=ON
           cmake --build build-full -j4 2>&1 | tee build-full.log
+
+      - name: Verify full build includes working VAD dependencies
+        run: |
+          test -f third_party/onnxruntime/lib/libonnxruntime.so
+          test -f models/silero_vad.onnx
+          ldd build-full/local-wisper-flow | tee build-full-ldd.txt
+          if grep -q 'not found' build-full-ldd.txt; then
+            echo "::error::full build has unresolved shared-library dependencies"
+            exit 1
+          fi
+          grep -q 'libonnxruntime' build-full-ldd.txt
 
       # W10-7: G1 now covers the FULL build's log too (the gate used to
       # inspect only the light build's build.log, leaving the full-only
