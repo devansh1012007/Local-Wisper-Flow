@@ -541,6 +541,7 @@ TEST_CASE("a status query is answered inline from the provider and never queued 
         lwf::cli::trigger::Send(Command::Status, 3000);
     const lwf::cli::trigger::ClientResult toggle =
         lwf::cli::trigger::Send(Command::Toggle, 3000);
+    const std::thread::id loop_thread = daemon_loop.get_id();  // read before the join
     daemon_loop.join();
 
     REQUIRE(status.ok);
@@ -555,7 +556,7 @@ TEST_CASE("a status query is answered inline from the provider and never queued 
 
     CHECK(calls == 1);
     CHECK(provider_thread != std::this_thread::get_id());
-    CHECK(provider_thread == daemon_loop.get_id());
+    CHECK(provider_thread == loop_thread);
     // Only the toggle reached the engine side - the status never did.
     CHECK(polled == 1);
     CHECK(received == Command::Toggle);
@@ -571,7 +572,7 @@ TEST_CASE("a status query reflects the live provider on every call (#88)") {
     ScopedRuntime runtime;
     lwf::cli::trigger::Server server;
     REQUIRE(server.Start());
-    std::string state = lwf::cli::trigger::status::kStateIdle;
+    std::string state(lwf::cli::trigger::status::kStateIdle);
     server.SetStatusProvider([&state]() {
         return lwf::cli::trigger::FormatDaemonStatus(
             {lwf::cli::trigger::status::kEngineReady, lwf::cli::trigger::status::kVadActive,

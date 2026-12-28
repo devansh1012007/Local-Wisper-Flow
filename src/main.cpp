@@ -1677,18 +1677,18 @@ int RunDaemon() {
     // daemon through this line.
     trigger_server.SetStatusProvider([&]() -> std::string {
         using namespace lwf::cli::trigger::status;
-        const char* engine_token = kEngineUnavailable;
+        std::string_view engine_token = kEngineUnavailable;
 #ifdef LWF_BUILD_FULL
         engine_token = model_load_failed ? kEngineModelLoadFailed : kEngineReady;
 #endif
-        const char* vad_token = kVadUnavailable;
+        std::string_view vad_token = kVadUnavailable;
 #ifdef LWF_HAVE_VAD
         vad_token = vad_provider ? kVadActive : kVadOff;
 #endif
         // The interface has no backend name; the concrete Linux listener
         // types are the only honest source (same capability-discovery
         // pattern as the providers' dynamic_cast in core).
-        const char* hotkey_token = kHotkeyNone;
+        std::string_view hotkey_token = kHotkeyNone;
         if (dynamic_cast<const LinuxHotkeyEvdev*>(hotkey.get()) != nullptr) {
             hotkey_token = kHotkeyEvdev;
         } else if (const auto* x11 = dynamic_cast<const LinuxHotkeyListener*>(hotkey.get())) {
@@ -1698,7 +1698,7 @@ int RunDaemon() {
             hotkey_token = x11->HookInstalled() ? kHotkeyX11 : kHotkeyX11Ungrabbed;
         }
         // The same session decision LinuxTextInjector::InjectText makes.
-        const char* injection_token = kInjectionNone;
+        std::string_view injection_token = kInjectionNone;
         switch (LinuxTextInjector::DetectSession()) {
             case LinuxTextInjector::Session::X11:
 #ifdef LWF_HAVE_XTST
@@ -1716,7 +1716,7 @@ int RunDaemon() {
         }
         // One token per FSM state; a new State fails this switch (no
         // default) until it gets a vocabulary token.
-        const char* state_token = kStateIdle;
+        std::string_view state_token = kStateIdle;
         switch (fsm.CurrentState()) {
             case State::IDLE: state_token = kStateIdle; break;
             case State::ARMED: state_token = kStateArmed; break;
@@ -1940,6 +1940,11 @@ int RunDaemon() {
                     // session-starting event - a paused daemon must not inject.
                     engine.PostEvent(EngineEventType::PasteLast);
                     lwf::Log::Info("trigger: paste-last");
+                    break;
+                case lwf::cli::trigger::Command::Status:
+                    // Issue #88: a query answered inside PollCommand from
+                    // the status provider - it is never queued, so this is
+                    // unreachable; the case keeps the switch exhaustive.
                     break;
                 case lwf::cli::trigger::Command::Retry:
                     // Issue #53: recover the last failed dictation without

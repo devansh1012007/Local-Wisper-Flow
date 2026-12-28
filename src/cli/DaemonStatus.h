@@ -201,6 +201,9 @@ inline std::optional<DaemonStatus> ParseDaemonStatus(const std::string& reply) {
         if (space == std::string_view::npos) {
             break;
         }
+        if (space + 1 == line.size()) {
+            return std::nullopt;  // trailing space
+        }
         line.remove_prefix(space + 1);
     }
     if (seen != 63) {
