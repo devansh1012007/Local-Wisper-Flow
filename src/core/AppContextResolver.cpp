@@ -214,6 +214,16 @@ const AppProfile& AppContextResolver::ProfileByName(const std::string& name) con
     return it != profiles_.end() ? it->second : FallbackProfile();
 }
 
+std::vector<std::string> AppContextResolver::ProfileNames() const {
+    std::vector<std::string> names;
+    names.reserve(profiles_.size());
+    for (const auto& entry : profiles_) {
+        names.push_back(entry.first);
+    }
+    std::sort(names.begin(), names.end());
+    return names;
+}
+
 const std::vector<std::string>& AppContextResolver::Warnings() const {
     return warnings_;
 }

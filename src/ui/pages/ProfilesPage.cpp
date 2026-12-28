@@ -6,7 +6,6 @@
 
 #include "imgui.h"
 
-#include <algorithm>
 #include <cstddef>
 #include <string>
 #include <vector>
@@ -17,6 +16,23 @@ namespace {
 
 using lwf::ui::Color;
 using lwf::ui::Pack;
+
+// Actual width the chord keycaps will occupy in a Row control slot:
+// Keycap = text + 2 * 12px padding, gap_inline between keys (the same
+// width math TransformsPage uses for its hotkey rows).
+float ChordRowWidth(const std::vector<std::string>& tokens, float scale) {
+    float width = 0.0f;
+    ImGui::PushFont(nullptr, studio_metrics::font_helper_px);
+    for (std::size_t i = 0; i < tokens.size(); ++i) {
+        const float text_w = ImGui::CalcTextSize(tokens[i].c_str()).x;
+        width += text_w + 24.0f * scale;
+        if (i + 1 < tokens.size()) {
+            width += studio_metrics::gap_inline * scale;
+        }
+    }
+    ImGui::PopFont();
+    return width;
+}
 
 }  // namespace
 
@@ -29,16 +45,34 @@ void ProfilesPage::Draw(float scale, const lwf::ui::Palette& palette) {
     ImGui::TextDisabled("How dictation adapts to each app.");
     ImGui::PopFont();
     ImGui::Dummy(ImVec2(0.0f, studio_metrics::gap_section * scale));
-    ImGui::GetWindowDrawList()->AddText(ImGui::GetCursorScreenPos(),
-                                       Pack(palette.text), "");
-    ImGui::PushStyleColor(ImGuiCol_ChildBg, Color(palette.bg));
-    ImGui::PopStyleColor();
 
-    if (restart_needed_) {
+    // Honest note where the in-app editor used to be: this is the spot that
+    // carried the editing state ("Applies after restart." after
+    // AssignCategory/SetEnabled + Save - all gone with the profile-category
+    // model). The dropped category combo and per-profile enable toggle are
+    // both covered here; the rows below are read-only.
+    ImGui::PushFont(nullptr, studio_metrics::font_helper_px);
+    ImGui::TextDisabled(
+        "Profiles are managed by editing app_profiles.json - the in-app "
+        "editor was removed with the profile-category model.");
+    if (!data_dir_.empty()) {
+        const std::string where = ProfileFilePath(data_dir_);
+        ImGui::TextDisabled("%s", where.c_str());
+    }
+    ImGui::PopFont();
+    ImGui::Dummy(ImVec2(0.0f, studio_metrics::gap_section * scale));
+
+    // Read-only surface for the warnings Load() collects (a rule with an
+    // invalid regex etc.): the core reports them but nothing else shows
+    // them, and this is the page about the file they came from.
+    const std::vector<std::string>& warnings = resolver_.Warnings();
+    for (const std::string& warning : warnings) {
         ImGui::PushFont(nullptr, studio_metrics::font_helper_px);
-        ImGui::TextColored(Color(palette.err), "Applies after restart.");
+        ImGui::TextColored(Color(palette.err), "%s", warning.c_str());
         ImGui::PopFont();
-        ImGui::Dummy(ImVec2(0.0f, studio_metrics::gap * scale));
+    }
+    if (!warnings.empty()) {
+        ImGui::Dummy(ImVec2(0.0f, studio_metrics::gap_section * scale));
     }
 
     const std::vector<std::string> names = ProfileNames(resolver_);
@@ -52,53 +86,49 @@ void ProfilesPage::Draw(float scale, const lwf::ui::Palette& palette) {
         return;
     }
 
-    const auto& categories = AppContextResolver::CategoryNames();
-
     for (const std::string& name : names) {
         const AppProfile& profile = resolver_.ProfileByName(name);
 
-        // Category row.
+        // Inspector row (the old category row): profile name and prompt
+        // addendum on the left, the paste chord as read-only keycaps in the
+        // control slot where the category combo used to be - AppProfile::
+        // category is gone, paste_chord is a field that survived.
         {
             const std::string row_id = "##profile_" + name;
-            const std::string combo_id = "##profile_cat_" + name;
+            const std::vector<std::string> tokens = PasteChordTokens(profile.paste_chord);
             lwf::ui::widgets::Row(row_id.c_str(), name.c_str(),
                                   profile.prompt_addendum.empty() ? "\xE2\x80\x94"
                                                                   : profile.prompt_addendum.c_str(),
-                                  248.0f * scale, scale, palette);
-            int idx = CategoryIndex(profile.category);
-            std::string preview = (idx >= 0 && idx < static_cast<int>(categories.size()))
-                                      ? categories[static_cast<std::size_t>(idx)]
-                                      : categories.back();
-            if (ImGui::BeginCombo(combo_id.c_str(), preview.c_str())) {
-                for (int i = 0; i < static_cast<int>(categories.size()); ++i) {
-                    const bool selected = (i == idx);
-                    if (ImGui::Selectable(categories[static_cast<std::size_t>(i)].c_str(),
-                                          selected)) {
-                        resolver_.AssignCategory(name, categories[static_cast<std::size_t>(i)]);
-                        resolver_.Save();
-                        restart_needed_ = true;
-                    }
-                    if (selected) {
-                        ImGui::SetItemDefaultFocus();
-                    }
+                                  ChordRowWidth(tokens, scale), scale, palette);
+            for (std::size_t i = 0; i < tokens.size(); ++i) {
+                if (i > 0) {
+                    ImGui::SameLine(0.0f, studio_metrics::gap_inline * scale);
                 }
-                ImGui::EndCombo();
+                lwf::ui::widgets::Keycap(tokens[i].c_str(), scale, palette);
             }
             lwf::ui::widgets::RowEnd(scale);
         }
 
-        // Enabled row.
+        // Behavior row (the old "Enabled" toggle row): the flags that
+        // survived the port, read-only, in the toggle's slot. Enable /
+        // disable itself was dropped with the editing API - per-rule
+        // disabled flags live in app_profiles.json and stay core-private,
+        // so the page cannot and does not pretend to show them.
         {
-            const std::string row_id = "##profile_enabled_" + name;
-            const std::string toggle_id = "##profile_toggle_" + name;
-            const bool enabled = resolver_.ProfileEnabled(name);
-            lwf::ui::widgets::Row(row_id.c_str(), "Enabled", nullptr, 52.0f * scale, scale,
+            const std::string row_id = "##profile_behavior_" + name;
+            const std::string summary = BehaviorSummary(profile);
+            ImGui::PushFont(nullptr, studio_metrics::font_helper_px);
+            const ImVec2 text_size = ImGui::CalcTextSize(summary.c_str());
+            ImGui::PopFont();
+            lwf::ui::widgets::Row(row_id.c_str(), "Behavior", nullptr, text_size.x, scale,
                                   palette);
-            if (lwf::ui::widgets::ToggleSwitch(toggle_id.c_str(), enabled, scale, palette)) {
-                resolver_.SetEnabled(name, !enabled);
-                resolver_.Save();
-                restart_needed_ = true;
-            }
+            const ImVec2 slot = ImGui::GetCursorScreenPos();
+            const float band_h = studio_metrics::hit_size * scale;
+            ImGui::PushFont(nullptr, studio_metrics::font_helper_px);
+            ImGui::GetWindowDrawList()->AddText(
+                ImVec2(slot.x, slot.y + (band_h - text_size.y) * 0.5f),
+                Pack(palette.muted), summary.c_str());
+            ImGui::PopFont();
             lwf::ui::widgets::RowEnd(scale);
         }
 

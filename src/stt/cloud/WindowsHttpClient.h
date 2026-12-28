@@ -24,4 +24,14 @@ public:
 private:
     HttpResponse Execute(const HttpRequest& request, const wchar_t* verb,
                          const std::atomic<bool>* cancel);
+
+    // Issue #38: one WinHTTP session for the client's lifetime, kept as an
+    // opaque pointer so this header stays free of Windows types (it is read
+    // by platforms that never compile the .cpp). WindowsHttpClient.cpp casts
+    // it to HINTERNET. WinHTTP pools keep-alive connections per session
+    // handle, so holding it open across Posts lets every clip after the
+    // first reuse the server's TLS connection instead of re-opening a
+    // session (and a TLS handshake) per request. Lazily created on the
+    // first Execute; closed once in the destructor.
+    void* session_ = nullptr;
 };

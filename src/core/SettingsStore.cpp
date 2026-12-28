@@ -180,6 +180,28 @@ const std::vector<SettingsStore::SchemaEntry>& BuildSchema() {
         // milliseconds (default 150, clamp 0-500). Restart-only for the same
         // reason as silence_trim_enabled above.
         {"silence_trim_pad_ms", SettingsStore::Type::Int, 150, "", 0, 500, false},
+        // Issue #50: opt-in local noise suppression (spectral subtraction on
+        // the capture stream, before VAD and STT - src/audio/Dsp.h). Off by
+        // default per the issue's "benchmarked before enabling" ask; the
+        // measurements live in bench/lwf_dsp_bench.cpp + docs/BENCHMARKS.md.
+        // hot_apply false: the Linux daemon builds EngineSettings at
+        // startup only (the SIGHUP reload does not push engine settings),
+        // same restart-only class as silence_trim_enabled; the engine
+        // applies the flag per session, so the Windows GUI's SetSettings
+        // path picks it up at the next dictation.
+        {"noise_suppression_enabled", SettingsStore::Type::Bool, 0, "", 0, 0, false},
+        // Issue #50: suppression strength 0-100 (the overestimation factor
+        // and the spectral gain floor derive from it, Dsp.h). Default and
+        // clamp range are the EngineTypes defaults (ClampNoiseStrength
+        // mirrors this row).
+        {"noise_suppression_strength", SettingsStore::Type::Int, 60, "", 0, 100, false},
+        // Issue #50: opt-in automatic gain control - slow bounded
+        // amplification of quiet speech (gain in [1, 8], never attenuates,
+        // silence-safe, clip-clamped). Distinct from quiet_speech_boost,
+        // which normalizes the finished STT buffer post-hoc; this one acts
+        // on the live capture stream, so the VAD and the null-VAD energy
+        // heuristic hear the amplified audio too.
+        {"agc_enabled", SettingsStore::Type::Bool, 0, "", 0, 0, false},
     };
     return schema;
 }

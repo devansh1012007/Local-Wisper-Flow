@@ -203,15 +203,22 @@ TEST_CASE("trigger command parsing") {
     CHECK(lwf::cli::trigger::ParseCommand("toggle") == Command::Toggle);
     CHECK(lwf::cli::trigger::ParseCommand("cancel") == Command::Cancel);
     CHECK(lwf::cli::trigger::ParseCommand("paste-last") == Command::PasteLast);
+    // Issue #53: the retry command recovers the last failed dictation.
+    CHECK(lwf::cli::trigger::ParseCommand("retry") == Command::Retry);
+    CHECK(lwf::cli::trigger::ParseCommand("retry\n") == Command::Retry);
+    CHECK(lwf::cli::trigger::ParseCommand(" retry\r\n") == Command::Retry);
     CHECK(lwf::cli::trigger::ParseCommand("toggle\n") == Command::Toggle);
     CHECK(lwf::cli::trigger::ParseCommand(" toggle\r\n") == Command::Toggle);
     CHECK_FALSE(lwf::cli::trigger::ParseCommand("TOGGLE").has_value());
     CHECK_FALSE(lwf::cli::trigger::ParseCommand("paste_last").has_value());
+    CHECK_FALSE(lwf::cli::trigger::ParseCommand("RETRY").has_value());
+    CHECK_FALSE(lwf::cli::trigger::ParseCommand("retries").has_value());
     CHECK_FALSE(lwf::cli::trigger::ParseCommand("").has_value());
     CHECK_FALSE(lwf::cli::trigger::ParseCommand("explode").has_value());
 
     CHECK(std::string(lwf::cli::trigger::CommandName(Command::Toggle)) == "toggle");
     CHECK(std::string(lwf::cli::trigger::CommandName(Command::PasteLast)) == "paste-last");
+    CHECK(std::string(lwf::cli::trigger::CommandName(Command::Retry)) == "retry");
 }
 
 TEST_CASE("the socket lives in the runtime dir, never /tmp") {
@@ -339,6 +346,33 @@ TEST_CASE("server binds 0600 and serves a client round-trip") {
 
     server.Stop();
     CHECK_FALSE(std::filesystem::exists(lwf::cli::trigger::SocketPath()));
+}
+
+// Issue #53: the retry command is a first-class protocol citizen - a
+// full client<->server round-trip (queue, honest "ok: retry queued" ack,
+// one-command-per-poll drain), mirroring the toggle round-trip above. The
+// engine side of the dispatched command is pinned in tests/test_retry.cpp.
+TEST_CASE("a retry command round-trips through the socket (#53)") {
+    using lwf::cli::trigger::Command;
+    ScopedRuntime runtime;
+    lwf::cli::trigger::Server server;
+    REQUIRE(server.Start());
+
+    RawClient client(lwf::cli::trigger::SocketPath());
+    REQUIRE(client.Send("retry\n"));
+
+    Command received = Command::PasteLast;  // sentinel: never Retry
+    bool got = false;
+    for (int i = 0; i < 100 && !got; ++i) {
+        if (server.PollCommand(received)) {
+            got = true;
+        }
+    }
+    REQUIRE(got);
+    CHECK(received == Command::Retry);
+    CHECK(client.ReadAll(200).find("ok: retry queued") != std::string::npos);
+
+    server.Stop();
 }
 
 TEST_CASE("client fails honestly when no daemon is listening") {

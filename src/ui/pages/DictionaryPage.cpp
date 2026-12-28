@@ -8,6 +8,7 @@
 #include "imgui.h"
 
 #include <cstddef>
+#include <utility>
 #include <string>
 
 namespace lwf::ui::pages {
@@ -72,8 +73,8 @@ const char* SortLabel(DictionarySort sort) {
 
 }
 
-DictionaryPage::DictionaryPage(DictionaryStore& store, PersonalDictionary* dict)
-    : store_(store), dict_(dict) {}
+DictionaryPage::DictionaryPage(DictionaryStore& store, std::function<void()> on_engine_refresh)
+    : store_(store), on_engine_refresh_(std::move(on_engine_refresh)) {}
 
 void DictionaryPage::OpenAdd() {
     editing_id_ = 0;
@@ -103,8 +104,9 @@ void DictionaryPage::OpenEdit(std::int64_t id) {
 bool DictionaryPage::AttemptSubmit() {
     std::string error;
     const bool ok = editing_id_ == 0
-                        ? SubmitAdd(store_, dict_, phrase_buffer_, replacement_buffer_, &error)
-                        : SubmitUpdate(store_, dict_, editing_id_, phrase_buffer_,
+                        ? SubmitAdd(store_, on_engine_refresh_, phrase_buffer_,
+                                   replacement_buffer_, &error)
+                        : SubmitUpdate(store_, on_engine_refresh_, editing_id_, phrase_buffer_,
                                        replacement_buffer_, &error);
     if (ok) {
         dialog_error_.clear();
@@ -121,15 +123,14 @@ void DictionaryPage::Draw(float scale, const lwf::ui::Palette& palette) {
     if (!state_.load_attempted) {
         state_.load_attempted = true;
         (void)store_.Load();
-        if (dict_ != nullptr && !dict_->Loaded()) {
-            (void)dict_->Load(store_.Path());
-        }
+
     }
     if (state_.pending_delete) {
         if (toast_.TakeAction()) {
             UndoPendingDelete(state_);
         } else if (!toast_.IsVisible()) {
-            (void)CommitExpiredPending(store_, state_, dict_, ImGui::GetTime());
+            (void)CommitExpiredPending(store_, state_, on_engine_refresh_,
+                                      ImGui::GetTime());
         }
     }
     DrawHeader(scale, palette);
@@ -192,8 +193,12 @@ void DictionaryPage::DrawToolbar(float scale, const lwf::ui::Palette& palette) {
     ImGui::SameLine(0.0f, studio_metrics::gap_inline * scale);
     if (widgets::LightButton("dict_refresh", "Refresh", scale, palette)) {
         (void)store_.Reload();
-        if (dict_ != nullptr) {
-            (void)dict_->Reload();
+        // The engine-side refresh seam: reload the DictionaryStore here and
+        // notify the wiring (the ApplySettings path) so the running engine
+        // picks the words up; PersonalDictionary itself has no in-place
+        // Reload anymore (the seam raced the engine's Enforce pass).
+        if (on_engine_refresh_) {
+            on_engine_refresh_();
         }
     }
     ImGui::Dummy(ImVec2(0.0f, studio_metrics::gap_section * scale));
@@ -324,7 +329,8 @@ void DictionaryPage::DrawRows(float scale, const lwf::ui::Palette& palette) {
             const std::string delete_id =
                 std::string("dict_delete_") + std::to_string(entry.id);
             if (widgets::LightButton(delete_id.c_str(), "Delete", scale, palette)) {
-                if (RequestDelete(store_, state_, dict_, entry.id, ImGui::GetTime())) {
+                if (RequestDelete(store_, state_, on_engine_refresh_, entry.id,
+                                  ImGui::GetTime())) {
                     toast_.Show(std::string("Deleted \"") + entry.phrase + "\"", "Undo");
                 }
             }

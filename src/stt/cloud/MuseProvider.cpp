@@ -78,6 +78,10 @@ SttTranscription MuseProvider::Transcribe(const std::vector<float>& audio_pcm,
     options.keywords = settings_.keywords;
     std::string text;
     std::size_t requests = 0;
+    // Issue #38: mark the utterance boundary so the retry/deadline transport
+    // (when one is wrapped around the client) re-arms its utterance budget
+    // for this clip loop. Plain clients ignore the call.
+    transport_.BeginUtterance();
     for (const AudioClip& clip : clips) {
         if (requests >= settings_.max_clips) {
             // Issue #36: audio is left but the stt_max_clips budget is spent.
