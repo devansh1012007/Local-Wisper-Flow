@@ -861,6 +861,7 @@ int main() {
 #include "audio/MiniaudioCapture.h"
 #include "audio/TonePlayer.h"
 #endif
+#include "core/CommandModeController.h"
 #include "core/AppVersion.h"
 #include "core/CloudKeyterms.h"
 #include "core/ConsentGate.h"
@@ -905,6 +906,7 @@ int main() {
 #include "os/CrashHandler.h"
 #include "os/DataDir.h"
 #include "os/LinuxNotifier.h"
+#include "os/LinuxSelectionCapture.h"
 #include "os/LinuxPlatform.h"
 #include "os/LinuxTextInjector.h"
 #include "os/SingleInstance.h"
@@ -1398,6 +1400,12 @@ int RunDaemon() {
     injector->SetNotifier(&notifier);
     injector->SetInjectDelayMs(config.Store().GetInt("inject_delay_ms"));
 
+    // Linux command mode captures the active PRIMARY selection without
+    // mutating CLIPBOARD. These dependencies outlive the engine worker.
+    LinuxSelectionCapture selection_capture;
+    CommandModeController command_controller(
+        selection_capture, cleanup_llm_available ? llm : nullptr, *injector);
+
     // --- engine -------------------------------------------------------------
     HistoryStore history(data_dir + "/history.jsonl",
                          config.Store().GetBool("history_enabled"),
@@ -1513,9 +1521,11 @@ int RunDaemon() {
     }
     DictationEngine engine(audio_ref, vad_provider.get(), stt_router, pipeline, *injector, fsm,
                            clock, bridge, settings);
+    engine.SetCommandController(&command_controller);
 #else
     DictationEngine engine(audio_ref, /*vad=*/nullptr, stt_router, pipeline, *injector, fsm,
                            clock, bridge, settings);
+    engine.SetCommandController(&command_controller);
 #endif
 #ifdef LWF_BUILD_FULL
     if (tone_player != nullptr) {
