@@ -1876,7 +1876,9 @@ int RunDaemon() {
                 config.Store().SetString("hotkey_ptt", previous_hotkey);
                 lwf::Log::Error("learn mode: could not persist captured hotkey; previous "
                                 "binding remains active");
-                notifier.NotifyError(ErrorCode::ConfigWrite, "captured hotkey was not saved");
+                notifier.Notify("Hotkey not saved",
+                                "could not write config.json; the previous binding remains active",
+                                5000, LinuxNotifier::Urgency::Normal);
             } else {
                 hotkey->UpdateBindings(
                     lwf::linuxplatform::LoadBindingsLinux(config.Store()));
