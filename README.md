@@ -37,8 +37,9 @@ user-facing application is branded **Local WisperFlow**.
   the first configure for FetchContent deps (nlohmann/json, doctest, and -
   with `LWF_BUILD_FULL=ON` - llama.cpp, whisper.cpp, miniaudio, gRPC, GLFW,
   Dear ImGui).
-- Full build extras: whisper `ggml` model, optional Qwen GGUF for cleanup,
-  optional ONNX Runtime for the Silero VAD gate.
+- Full build extras: whisper `ggml` model and optional Qwen GGUF for cleanup.
+  The production Linux .deb includes the pinned ONNX Runtime library and
+  Silero VAD v6.3 model; developer full builds may omit VAD unless requested.
 
 ## Build
 
@@ -117,11 +118,14 @@ cmake --build build --config Release
 |---|---|---|
 | Whisper `ggml` (e.g. ggml-base.en.bin) | speech-to-text | `whisper_model_path` |
 | Qwen2.5 1.5B Instruct GGUF | cleanup LLM | `llm_model_path` |
-| silero_vad.onnx | silence gating | data dir `models/` |
+| silero_vad.onnx | silence gating | data dir `models/` (overrides the packaged fallback) |
 
-Model files are never shipped by the installer; the onboarding wizard
-downloads them on first run with a SHA-256 check when the entry carries a
-known hash (unverified entries warn in the UI).
+The Linux production `.deb` includes the pinned Silero VAD v6.3 model and
+ONNX Runtime shared library. A user-managed `models/silero_vad.onnx` takes
+precedence; otherwise the daemon loads the packaged model beside its
+executable. Whisper and Qwen model weights are not bundled: the onboarding
+wizard downloads them on first run with SHA-256 verification when the
+catalog entry carries a known hash (unverified entries warn in the UI).
 
 ## First run
 
@@ -309,8 +313,10 @@ transcript text from the log tail before writing anything (FR-14).
 ## Model license notes
 
 whisper.cpp models are distributed under their own licenses (check the model
-page before bundling); Qwen2.5 GGUF follows the Qwen license; silero_vad.onnx
-is MIT. The installer bundles no model weights.
+page before bundling); Qwen2.5 GGUF follows the Qwen license. The Linux
+production `.deb` bundles the Silero VAD v6.3 model under its upstream MIT
+license and the ONNX Runtime shared library (see `NOTICE.md`). Whisper and
+Qwen model weights remain downloaded separately.
 
 ## Documentation
 
