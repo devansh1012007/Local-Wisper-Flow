@@ -75,8 +75,11 @@ long ClockTicksPerSecond() {
 // closing the write end must drop the read end from the set (closed, not
 // re-polled) and must not busy-loop.
 TEST_CASE("evdev unplug synthesizes PTT release so a new device can trigger again") {
+    // 0x41 = the 'A' virtual key. A bare "A" is not a parseable binding
+    // token (the grammar accepts named modifiers, f-keys and hex codes),
+    // so the binding is expressed in its canonical hex form.
     const auto binding =
-        HotkeyBinding::Parse("A", BindingRole::PushToTalk);
+        HotkeyBinding::Parse("0x41", BindingRole::PushToTalk);
     REQUIRE(binding.has_value());
 
     HotkeyTracker tracker;
@@ -101,7 +104,11 @@ TEST_CASE("evdev unplug synthesizes PTT release so a new device can trigger agai
     CHECK(released.events.front().type == EngineEventType::PttRelease);
 
     // The replacement keyboard can now press the same binding normally.
+    // The timestamp must move past the double-tap window first: pressing the
+    // same key again inside the window is a double-tap and the tracker
+    // deliberately answers that with a Toggle event, not a fresh PttPress.
     CHECK(key_state.KeyDown(11, raw.vk));
+    raw.timestamp_ms += 5'000;
     raw.is_down = true;
     TrackerResult replacement_press = tracker.Feed(raw);
     REQUIRE(replacement_press.events.size() == 1);
@@ -500,9 +507,13 @@ TEST_CASE("evdev selection enforces live descriptor limit and accepts after a re
     CHECK(full.new_devices == 0);
 
     // Once event1 is unplugged and its fd is closed, the live count falls to
-    // two; event3 is eligible immediately on the next scan.
+    // two; event3 is eligible immediately on the next scan. The unplugged
+    // node is gone from the scan list - a rescan only sees the devices that
+    // still exist, so the candidates are event0, event2, event3, event4.
     const EvdevDeviceSelection reclaimed =
-        SelectEvdevDevices(nodes, counting, kEvdevMaxDevices, 2, kLimit,
+        SelectEvdevDevices({"/dev/input/event0", "/dev/input/event2",
+                             "/dev/input/event3", "/dev/input/event4"},
+                           counting, kEvdevMaxDevices, 2, kLimit,
                            {"/dev/input/event0", "/dev/input/event2"});
     REQUIRE(reclaimed.accepted.size() == 3);
     CHECK(reclaimed.accepted[2] == "/dev/input/event3");
