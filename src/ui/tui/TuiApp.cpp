@@ -10,7 +10,7 @@
 #include "audio/MiniaudioCapture.h"
 #endif
 
-#include <ncurses.h>
+#include <ncursesw/ncurses.h>
 
 #include <algorithm>
 #include <cmath>
@@ -146,7 +146,7 @@ int TuiApp::Run() {
     if (std::setlocale(LC_ALL, "") == nullptr) {
         std::fprintf(stderr,
                      "local-wisper-flow: could not activate the environment locale; "
-                     "Unicode TUI rendering may be limited\\n");
+                     "Unicode TUI rendering may be limited\n");
     }
     initscr();
     // R09-6: ncurses' default ESCDELAY is 1000ms, so every lone Esc (cancel
