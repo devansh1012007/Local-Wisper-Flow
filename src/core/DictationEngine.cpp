@@ -346,7 +346,7 @@ void DictationEngine::ProcessAudioChunk(const float* samples, std::size_t frame_
     // Issue #50: the optional local DSP stage (noise suppression + AGC)
     // runs FIRST, before every consumer below - the level meter, the
     // between-session pre-roll ring feed, the session_pcm_ accumulation,
-    // the #33 tone-window budget and the #51 VAD window scoring - so the
+    // the #33 tone-window budget and the #51/#140 VAD energy scoring - so the
     // VAD and every STT-bound buffer hear the processed stream. The stage
     // never changes the sample count per call (beyond the bounded emission
     // lag documented in src/audio/Dsp.h), so all sample-count arithmetic
