@@ -17,7 +17,27 @@ class MiniaudioCapture;
 class SettingsStore;
 class UiBus;
 
-// The Full window: rail navigation plus pages (Home, Speech, Cloud, Cleanup,
+// KINK-10 wiring (2026-12-28): the six ported studio pages (History,
+// Insights, Dictionary, Snippets, Transforms, Profiles) are owned here
+// and injected by main.cpp via the Set*Page() setters - the pre-2026-12-21
+// injection shape, so the pages' store dependencies stay constructed in
+// main.cpp next to the engine wiring that owns them. The three namespace
+// blocks mirror the pages' headers (pages/insights/transforms).
+namespace lwf::ui::pages {
+class DictionaryPage;
+class HistoryPage;
+class ProfilesPage;
+class SnippetsPage;
+}  // namespace lwf::ui::pages
+namespace lwf::ui::insights {
+class InsightsPage;
+}  // namespace lwf::ui::insights
+namespace lwf::ui {
+class TransformsPage;
+}  // namespace lwf::ui
+
+// The Full window: rail navigation plus pages (Home, History, Insights,
+// Dictionary, Snippets, Transforms, Profiles, Speech, Cloud, Cleanup,
 // Privacy, About, and the first-run Welcome). Owns its GLFW window and its
 // Dear ImGui context (one context per OS window, docs/UI_AUDIT.md section 1).
 //
@@ -51,6 +71,21 @@ public:
 
     bool FirstRunNeeded() const;
 
+    // KINK-10 wiring: page ownership is injected after construction (the
+    // stores live in main.cpp; see the namespace comment above). An
+    // uninjected page renders its honest "Not available yet." stub.
+    void SetDictionaryPage(std::unique_ptr<lwf::ui::pages::DictionaryPage> page);
+    void SetHistoryPage(std::unique_ptr<lwf::ui::pages::HistoryPage> page);
+    void SetInsightsPage(std::unique_ptr<lwf::ui::insights::InsightsPage> page);
+    void SetProfilesPage(std::unique_ptr<lwf::ui::pages::ProfilesPage> page);
+    void SetSnippetsPage(std::unique_ptr<lwf::ui::pages::SnippetsPage> page);
+    void SetTransformsPage(std::unique_ptr<lwf::ui::TransformsPage> page);
+
+    // Navigation seams: the tray's OpenHistory command (previously the
+    // logs-folder stand-in) and HistoryPage's "retention" link.
+    void OpenHistoryPage();
+    void OpenPrivacyPage();
+
 private:
     // GLFW trampoline: stores the new monitor scale; it is applied on the
     // next RunOnce with this window's ImGui context current.
@@ -61,6 +96,12 @@ private:
     void DrawRail(float scale);
     void DrawPageChrome(const char* title, const char* subtitle, float scale);
     void DrawHomePage(float scale);
+    void DrawHistoryPage(float scale);
+    void DrawInsightsPage(float scale);
+    void DrawDictionaryPage(float scale);
+    void DrawSnippetsPage(float scale);
+    void DrawTransformsPage(float scale);
+    void DrawProfilesPage(float scale);
     void DrawSpeechPage(float scale);
     void DrawCloudPage(float scale);
     void DrawCleanupPage(float scale);
@@ -76,12 +117,35 @@ private:
     void DrawRestartBanner(float scale);
     void DrawHotkeyChips(const std::string& chord, float scale);
 
-    enum class Page { Welcome, Home, Speech, Cloud, Cleanup, Privacy, About };
+    enum class Page {
+        Welcome,
+        Home,
+        History,
+        Insights,
+        Dictionary,
+        Snippets,
+        Transforms,
+        Profiles,
+        Speech,
+        Cloud,
+        Cleanup,
+        Privacy,
+        About
+    };
 
     const DictationFSM& fsm_;
     const IAudioCapture& audio_;
     SettingsStore& settings_;
     UiBus& bus_;
+
+    // KINK-10 wiring: the injected pages (null until main.cpp sets them;
+    // the Draw*Page wrappers render the honest stub in that state).
+    std::unique_ptr<lwf::ui::pages::DictionaryPage> dictionary_page_;
+    std::unique_ptr<lwf::ui::pages::HistoryPage> history_page_;
+    std::unique_ptr<lwf::ui::insights::InsightsPage> insights_page_;
+    std::unique_ptr<lwf::ui::pages::ProfilesPage> profiles_page_;
+    std::unique_ptr<lwf::ui::pages::SnippetsPage> snippets_page_;
+    std::unique_ptr<lwf::ui::TransformsPage> transforms_page_;
 
     GLFWwindow* window_ = nullptr;
     ImGuiContext* imgui_context_ = nullptr;
