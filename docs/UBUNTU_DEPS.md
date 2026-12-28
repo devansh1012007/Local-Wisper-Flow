@@ -18,6 +18,7 @@ elevates only for `apt-get`). Everything below is what it installs and why.
 | `libxtst-dev` (+ `libxi-dev`, pulled in) | Text injection via the XTest extension | Clipboard-only injection (copy + Ctrl+V) |
 | `libncurses-dev` | The settings TUI (`./local-wisper-flow`, no flags) | Banner mode only |
 | `libcurl4-openssl-dev` | The model downloader (`model install` / `setup`, P2-2/D-4): the ONLY Linux network surface, allowlisted in `scripts/check_no_network.sh` with justification | `model install` degrades to an honest refusal with the manual-copy instructions (FR-03) |
+| `libdbus-1-dev` | **Optional** (issue #84): the D-Bus session-bus connection behind the tray indicator. Probed at configure time with `find_path`/`find_library` - deliberately not pkg-config, because Debian's `dbus-1.pc` requires libsystemd - and compiled behind `LWF_HAVE_DBUS` | Tray indicator disabled: configure prints `libdbus-1 not found: tray indicator disabled` and the daemon otherwise builds and runs unchanged. At run time a missing session bus (`DBUS_SESSION_BUS_ADDRESS` unset and no `$XDG_RUNTIME_DIR/bus` socket) degrades the same way with a log line; the daemon never starts a session bus of its own |
 | `libnotify-bin` | `notify-send` toasts (runtime, not build-time) | Toasts degrade to log lines |
 | `wl-clipboard`, `xclip` | Clipboard handoff (runtime) | Injection fails with "install wl-clipboard or xclip" |
 

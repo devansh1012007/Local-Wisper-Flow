@@ -281,6 +281,28 @@ if(CMAKE_SYSTEM_NAME STREQUAL "Linux")
         message(STATUS "wide-character ncursesw not found: Unicode TUI disabled (banner mode only)")
     endif()
 
+    # Issue #84 (part 1): libdbus-1 is OPTIONAL (the tray indicator). Probed
+    # with find_path/find_library on purpose: Debian's dbus-1.pc requires
+    # libsystemd, so a pkg-config lookup fails on boxes that have
+    # libdbus-1-dev but not libsystemd-dev. dbus-arch-deps.h is installed
+    # under the LIBDIR (multiarch: lib/<arch>), not the includedir, hence the
+    # hint derived from where the library was found.
+    find_path(DBUS_INCLUDE_DIR dbus/dbus.h HINTS ${CMAKE_PREFIX_PATH} PATH_SUFFIXES dbus-1.0)
+    find_library(DBUS_LIBRARY NAMES dbus-1)
+    if(DBUS_LIBRARY)
+        get_filename_component(DBUS_LIB_DIR "${DBUS_LIBRARY}" DIRECTORY)
+    endif()
+    find_path(DBUS_ARCH_INCLUDE_DIR dbus/dbus-arch-deps.h
+              HINTS ${DBUS_LIB_DIR} ${CMAKE_PREFIX_PATH}
+              PATH_SUFFIXES dbus-1.0/include dbus-1.0/include/dbus dbus)
+    if(DBUS_INCLUDE_DIR AND DBUS_ARCH_INCLUDE_DIR AND DBUS_LIBRARY)
+        set(LWF_DBUS_FOUND TRUE)
+        message(STATUS "libdbus-1 found: D-Bus features (tray indicator) enabled")
+    else()
+        message(STATUS "libdbus-1 not found: tray indicator disabled "
+                       "(install libdbus-1-dev and reconfigure to enable it)")
+    endif()
+
     target_sources(local-wisper-flow PRIVATE ${LWF_LINUX_SOURCES})
     if(CURL_FOUND)
         target_compile_definitions(local-wisper-flow PRIVATE LWF_HAVE_CURL)
@@ -309,6 +331,12 @@ if(CMAKE_SYSTEM_NAME STREQUAL "Linux")
         target_include_directories(local-wisper-flow PRIVATE ${CURSES_INCLUDE_DIRS})
         target_compile_definitions(local-wisper-flow PRIVATE LWF_HAVE_CURSES)
         target_link_libraries(local-wisper-flow PRIVATE ${CURSES_LIBRARIES})
+    endif()
+    if(LWF_DBUS_FOUND)
+        target_sources(local-wisper-flow PRIVATE src/os/LinuxDbus.cpp)
+        target_compile_definitions(local-wisper-flow PRIVATE LWF_HAVE_DBUS)
+        target_include_directories(local-wisper-flow PRIVATE ${DBUS_INCLUDE_DIR} ${DBUS_ARCH_INCLUDE_DIR})
+        target_link_libraries(local-wisper-flow PRIVATE ${DBUS_LIBRARY})
     endif()
 endif()
 
@@ -562,6 +590,15 @@ if(CMAKE_SYSTEM_NAME STREQUAL "Linux")
         tests/test_linux_reload_scope.cpp
         tests/test_tui_model.cpp
     )
+    # Issue #84 (part 1): the D-Bus wrapper and its tests ride on the same
+    # optional libdbus-1 detection as the app (LWF_HAVE_DBUS). Its live bus
+    # case skips unless DBUS_SESSION_BUS_ADDRESS is set.
+    if(LWF_DBUS_FOUND)
+        target_sources(lwf_tests PRIVATE src/os/LinuxDbus.cpp tests/test_linux_dbus.cpp)
+        target_compile_definitions(lwf_tests PRIVATE LWF_HAVE_DBUS)
+        target_include_directories(lwf_tests PRIVATE ${DBUS_INCLUDE_DIR} ${DBUS_ARCH_INCLUDE_DIR})
+        target_link_libraries(lwf_tests PRIVATE ${DBUS_LIBRARY})
+    endif()
 endif()
 
 add_executable(lwf-bench bench/lwf_bench.cpp)

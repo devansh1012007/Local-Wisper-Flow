@@ -116,6 +116,7 @@ $NEED_SUDO apt-get install -y --no-install-recommends \
     libx11-dev libxtst-dev libxi-dev \
     libncurses-dev \
     libcurl4-openssl-dev \
+    libdbus-1-dev \
     libnotify-bin \
     wl-clipboard xclip
 

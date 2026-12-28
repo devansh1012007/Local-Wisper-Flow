@@ -60,8 +60,10 @@ jobs:
           # and the .deb's own Depends (CMakeLists CPACK_DEBIAN_PACKAGE_DEPENDS);
           # without it CURL_FOUND is false and the model-downloader surface the
           # release actually ships would never be compiled or gated here.
+          # Issue #84: libdbus-1-dev is optional at configure time, but without it
+          # the D-Bus wrapper is never compiled, so G1 would not cover it.
           sudo apt-get install -y --no-install-recommends \
-            libx11-dev libxtst-dev libxi-dev libncurses-dev libnotify-bin libcurl4-openssl-dev
+            libx11-dev libxtst-dev libxi-dev libncurses-dev libnotify-bin libcurl4-openssl-dev libdbus-1-dev
 
       - name: Test gRPC text-processing mock opt-in contract
         run: python3 -m unittest discover -s server -p 'test_*.py'
@@ -214,8 +216,10 @@ jobs:
           # and the .deb's own Depends (CMakeLists CPACK_DEBIAN_PACKAGE_DEPENDS);
           # without it CURL_FOUND is false and the model-downloader surface the
           # release actually ships would never be compiled or gated here.
+          # Issue #84: libdbus-1-dev is optional at configure time, but without it
+          # the D-Bus wrapper is never compiled, so G1 would not cover it.
           sudo apt-get install -y --no-install-recommends \
-            libx11-dev libxtst-dev libxi-dev libncurses-dev libnotify-bin libcurl4-openssl-dev
+            libx11-dev libxtst-dev libxi-dev libncurses-dev libnotify-bin libcurl4-openssl-dev libdbus-1-dev
 
       - name: Configure (core build, platform layer on)
         run: cmake -S . -B build -DCMAKE_BUILD_TYPE=Release
@@ -380,8 +384,10 @@ jobs:
           # job - keep every Linux leg's compiled surface identical to the
           # shipped .deb so the release build is never the first to compile
           # the curl-backed downloader path.
+          # Issue #84: libdbus-1-dev is optional at configure time, but without it
+          # the D-Bus wrapper is never compiled, so G1 would not cover it.
           sudo apt-get install -y --no-install-recommends \
-            libx11-dev libxtst-dev libxi-dev libncurses-dev libnotify-bin libcurl4-openssl-dev
+            libx11-dev libxtst-dev libxi-dev libncurses-dev libnotify-bin libcurl4-openssl-dev libdbus-1-dev
 
       - name: Configure (TSan build)
         # W10-9: -O1 must land in CMAKE_CXX_FLAGS_RELWITHDEBINFO, not

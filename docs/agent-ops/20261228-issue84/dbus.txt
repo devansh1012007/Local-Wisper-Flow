@@ -1,0 +1,114 @@
+issue #84 - Feature: tray indicator for daemon state (part 1 of 3: D-Bus wrapper + optional libdbus-1 detection)
+date: 2026-12-28T22:15:37Z
+
+fix: libdbus-1 is an OPTIONAL build dependency, detected without pkg-config
+  - CMakeLists.txt: find_path(dbus/dbus.h, PATH_SUFFIXES dbus-1.0) + find_library(dbus-1) +
+    find_path(dbus/dbus-arch-deps.h, hinted from the library's own directory: upstream installs
+    that header under the libdir (multiarch lib/<arch>), not the includedir - the brief's
+    PATH_SUFFIXES alone did not find it in this sysroot). Debian's dbus-1.pc requires
+    libsystemd >= 209, hence no pkg-config.
+  - found: LWF_HAVE_DBUS for local-wisper-flow and lwf_tests; src/os/LinuxDbus.cpp compiles into
+    the app and tests/test_linux_dbus.cpp into lwf_tests.
+  - not found: STATUS "libdbus-1 not found: tray indicator disabled (install libdbus-1-dev and
+    reconfigure to enable it)"; nothing D-Bus is compiled or linked.
+  - scripts/install_ubuntu_deps.sh and the three Linux apt lists in .github/workflows/ci.yml gain
+    libdbus-1-dev so CI's G1 (zero warnings) and G2 cover the wrapper.
+
+fix: src/os/LinuxDbus.{h,cpp} - lwf::dbus (generic; nothing tray-specific)
+  - SessionBus: private connection opened with dbus_connection_open_private +
+    dbus_connection_set_exit_on_disconnect(FALSE) + dbus_bus_register; one dispatch thread running
+    dbus_connection_read_write_dispatch with a 100 ms timeout and a stop flag; RequestName
+    (DO_NOT_QUEUE, false when taken), ExportObject/UnexportObject ((interface, member) routing,
+    no handler runs after UnexportObject returns), EmitSignal, CallMethod (bounded), Shutdown.
+  - DbusArgWriter / DbusArgReader over string, object path, int32, uint32, int64, boolean, double,
+    byte, string arrays, arrays, structs, variants and dict entries (a{sv}).
+  - Pure helpers: IsValidBusName, IsValidObjectPath, IsValidInterfaceName, IsValidMemberName
+    (D-Bus specification, "Valid Names") and ResolveSessionBusAddress.
+  - Errors: every failure logs a Warning and returns false; the destructor is safe on a
+    never-connected object; dbus_error_free on every path; no process abort.
+
+why the wrapper checks so much before calling libdbus (probes against libdbus 1.16.6, each run in
+a forked child so the abort is observed rather than fatal):
+  - SIGABRT: array element of the wrong type; append of an invalid UTF-8 string; append of an
+    invalid object path; dbus_message_new_method_call with an invalid path/bus name/member;
+    dbus_connection_register_object_path with an invalid path; dbus_message_new_error with an
+    invalid name or a non-UTF-8 message; a dict entry closed with one field or a non-basic key;
+    a variant closed with two values; a struct shorter than its declared signature.
+  - SIGSEGV: dbus_message_iter_recurse on a basic value.
+  - silent garbage: dbus_message_iter_get_basic with a type different from the argument's.
+  - safe: dbus_message_iter_abandon_container after any partial write; next() at the end.
+  -> the writer enforces signature conformance before every write and exact field counts before
+     every close; the reader type-checks before every read; names/UTF-8 are validated first.
+
+DECISION: no dbus_bus_get_private. With DBUS_SESSION_BUS_ADDRESS unset, DISPLAY=:99 and no bus,
+libdbus 1.16.6 execs /usr/bin/dbus-launch (error org.freedesktop.DBus.Error.Spawn.ExecFailed,
+"/usr/bin/dbus-launch terminated abnormally"); without DISPLAY it reports "Unable to autolaunch a
+dbus-daemon without a $DISPLAY for X11". It does not fall back to $XDG_RUNTIME_DIR/bus. A dictation
+daemon must not start a session bus as a side effect, so the address is resolved here
+($DBUS_SESSION_BUS_ADDRESS, else unix:path=$XDG_RUNTIME_DIR/bus when that is a socket in an
+absolute directory owned by the effective user) and opened with dbus_connection_open_private.
+
+DECISION: method replies are completed by the dispatch thread. dbus_connection_send_with_reply_and_block
+on the caller thread while that thread loops on the same connection measured 4807 ms and 16521 ms
+for two consecutive Peer.Ping calls to the bus driver (raw libdbus without a dispatch thread:
+0.1-0.2 ms). CallMethod now queues with dbus_connection_send_with_reply(DBUS_TIMEOUT_INFINITE),
+libdbus's completion callback (heap-shared state) wakes the caller, and the caller's own timeout
+bounds the wait; measured afterwards: 0.1-100 ms per call (one dispatch slice), Shutdown 200 ms.
+Shutdown therefore releases the name BEFORE joining the dispatch thread (the release is a call).
+
+gates (scripts/lwf-local-gates.sh <worktree> /tmp/build-84a all, sysroot with libdbus-1 1.16.6):
+  -- libdbus-1 found: D-Bus features (tray indicator) enabled
+  G1: 0 warning: lines (LinuxDbus.cpp compiled into local-wisper-flow and lwf_tests)
+  G2: 100% tests passed, 1/1 (21.23 s) - doctest 981 cases / 50460 assertions, all passed
+  G4: hygiene: OK ; hygiene self-test: OK ; no-network: OK
+
+no-dbus proof (/tmp/build-84a-nodbus: a copy of /tmp/sysroot without the dbus headers, library,
+dbus-1.pc and DBus1 cmake config; X11/Xtst/ncurses/libcurl kept; CMAKE_PREFIX_PATH pointed at it):
+  -- libcurl found: model install downloads enabled
+  -- Xtst found: direct-typing injection enabled
+  -- wide-character ncurses found: building the Unicode TUI
+  -- libdbus-1 not found: tray indicator disabled (install libdbus-1-dev and reconfigure to enable it)
+  configure exit=0 ; build exit=0 ; warnings: 0 ; LinuxDbus/test_linux_dbus objects compiled: 0 ;
+  LWF_HAVE_DBUS in flags.make: 0 ; ctest: 100% tests passed out of 1 (21.23 s)
+  (-DDBUS_INCLUDE_DIR=NOTFOUND -DDBUS_LIBRARY=NOTFOUND also evaluated to "not found" on CMake
+  4.5.2, but the sysroot copy is the faithful simulation and does not depend on CMake's handling
+  of NOTFOUND cache values.)
+
+live bus test (tests/test_linux_dbus.cpp, case "dbus live: a second connection calls an exported
+method over the session bus"; skipped with a MESSAGE unless DBUS_SESSION_BUS_ADDRESS is set):
+  $ dbus-run-session -- ctest --test-dir /tmp/build-84a -R lwf-tests --output-on-failure
+  100% tests passed out of 1
+  Total Test time (real) =  27.34 sec
+  $ dbus-run-session -- lwf_tests -tc="dbus live*" -s
+  [doctest] test cases:   1 |   1 passed | 0 failed | 980 skipped
+  [doctest] assertions: 185 | 185 passed | 0 failed
+  [doctest] Status: SUCCESS!
+  subcases: echo round trip (Ping s -> "echo: hello"), wrong argument type -> InvalidArgs,
+  UnknownMethod vs UnknownInterface, handler error name+message, handler exception -> Failed,
+  a{sv} dictionary round trip, Peer.Ping answered, broadcast signal received by a raw libdbus
+  subscriber with path/interface/member and body "is" (7, "x"), unexport removes the object,
+  Shutdown releases the name (a waiting connection then owns it).
+  Without a bus: the live case prints "skipped: DBUS_SESSION_BUS_ADDRESS is not set (run under
+  dbus-run-session)" and the case "dbus session bus degrades cleanly when no session bus exists"
+  runs instead (Connect/RequestName/ExportObject/EmitSignal/CallMethod all fail without crashing);
+  under dbus-run-session that case skips instead. 981 cases / 50637 assertions green under the bus.
+
+ThreadSanitizer (focused probe, -O1 -fsanitize=thread, LinuxDbus.cpp + Log.cpp + a probe that
+runs signals, calls, export/unexport churn, calls to the churned object and slow handlers on five
+threads against the dispatch thread, under dbus-run-session):
+  calls served: 60 (slow in flight at the end: 0)
+  done
+  race report files: 0
+  (a full lwf_tests TSan build could not be completed: the shared sandbox disk was full; the two
+  -Wtsan notes seen while it built are in src/core/UiBus.cpp, pre-existing and outside this change.)
+
+naming rules vs libdbus: interfaces, object paths and members match libdbus exactly on the test
+tables; for bus names the wrapper follows the specification and is stricter than libdbus, which
+also accepts ":", ":1" and ":.b" (spec: at least two non-empty elements). Every name the wrapper
+accepts is accepted by libdbus, so none can trip its abort.
+
+not verified here:
+  - Ubuntu 24.04's libdbus 1.14.10 (this sandbox has 1.16.6; the Peer fallback exists because the
+    version that started answering Peer before the object could not be pinned).
+  - a real desktop with a StatusNotifierWatcher / tray host (no desktop here).
+  - Windows: not applicable (Linux lane only; no core change).
