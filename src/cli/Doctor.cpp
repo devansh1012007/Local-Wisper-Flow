@@ -476,13 +476,14 @@ std::vector<CheckResult> Diagnose(const DoctorInputs& in) {
     }
 
     // Daemon (live) - Issue #88 part 1: what the RUNNING daemon says its
-    // engine, VAD, hotkey and injection are doing (trigger socket `status`),
-    // which no file check can prove. A daemon that answered is a required
-    // row: it fails only on a backend that cannot dictate (model load
-    // failed, no engine in a full install, no working hotkey on X11); a
-    // paused dictation is an advisory line, not a failure. Without an
-    // answer the row is a state report ([info]) - "not running", "too old
-    // to report", "stalled" - and never gates the exit code.
+    // engine, VAD, capture, hotkey and injection are doing (trigger socket
+    // `status`), which no file check can prove. A daemon that answered is a
+    // required row: it fails only on a backend that cannot dictate (model
+    // load failed, no engine in a full install, no microphone capture, no
+    // working hotkey on X11); a paused dictation is an advisory line, not a
+    // failure. Without an answer the row is a state report ([info]) - "not
+    // running", "too old to report", "stalled" - and never gates the exit
+    // code.
     {
         using namespace lwf::cli::trigger::status;
         const auto& probe = in.daemon_probe;
@@ -528,6 +529,24 @@ std::vector<CheckResult> Diagnose(const DoctorInputs& in) {
                            "did not load)";
             } else {
                 vad_line = "vad: unavailable (the running daemon was built without VAD)";
+            }
+            // Capture: the daemon's own E-10 verdict - with no microphone
+            // nothing reaches the engine, whatever engine= says. Same
+            // ownership rule as the engine check above: a core daemon has
+            // no capture by build and a core doctor's microphone row already
+            // reports that (E-01), so only a capture-capable doctor counts
+            // "unavailable" as the daemon's problem.
+            std::string capture_line;
+            if (s.capture == kCaptureOk) {
+                capture_line = "capture: ok (the daemon's microphone is open)";
+            } else {
+                capture_line = "capture: unavailable (the daemon could not open a microphone)";
+                if (in.build_has_capture) {
+                    fail("the daemon has no microphone capture",
+                         "connect a microphone (see the microphone row above), then restart the "
+                         "daemon (systemctl --user restart localwisperflow.service, or relaunch "
+                         "local-wisper-flow --daemon)");
+                }
             }
             // Hotkey: mirrors the hotkey backend row's policy - required on
             // X11, advisory elsewhere (--trigger toggle keeps dictation
@@ -579,6 +598,7 @@ std::vector<CheckResult> Diagnose(const DoctorInputs& in) {
             row.detail = headline +
                          "\n        " + engine_line +
                          "\n        " + vad_line +
+                         "\n        " + capture_line +
                          "\n        " + hotkey_line +
                          "\n        " + injection_line +
                          "\n        state: " + std::string(s.state) +

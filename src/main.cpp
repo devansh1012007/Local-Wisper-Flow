@@ -1747,6 +1747,15 @@ int RunDaemon() {
 #ifdef LWF_HAVE_VAD
         vad_token = vad_provider ? kVadActive : kVadOff;
 #endif
+        // The E-10 path's own verdict. A light build runs the null capture
+        // by design - no capture object exists - so it reports unavailable
+        // rather than claiming a microphone it does not have;
+        // capture_available is only ever set false in the full build, by
+        // its capture constructor's failure path.
+        std::string_view capture_token = kCaptureUnavailable;
+#ifdef LWF_BUILD_FULL
+        capture_token = capture_available ? kCaptureOk : kCaptureUnavailable;
+#endif
         // The interface has no backend name; the concrete Linux listener
         // types are the only honest source (same capability-discovery
         // pattern as the providers' dynamic_cast in core).
@@ -1788,7 +1797,7 @@ int RunDaemon() {
             case State::EMITTING: state_token = kStateEmitting; break;
         }
         return lwf::cli::trigger::FormatDaemonStatus(
-            {engine_token, vad_token, hotkey_token, injection_token, state_token,
+            {engine_token, vad_token, capture_token, hotkey_token, injection_token, state_token,
              settings.dictation_enabled ? kDictationEnabled : kDictationPaused});
     });
 

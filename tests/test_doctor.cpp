@@ -417,7 +417,8 @@ lwf::cli::DoctorInputs LiveDaemon(const DaemonStatus& status, int pid = 4242) {
 
 DaemonStatus HealthyX11() {
     using namespace lwf::cli::trigger::status;
-    return {kEngineReady, kVadActive, kHotkeyX11, kInjectionXtest, kStateIdle, kDictationEnabled};
+    return {kEngineReady, kVadActive, kCaptureOk, kHotkeyX11, kInjectionXtest, kStateIdle,
+            kDictationEnabled};
 }
 
 }  // namespace
@@ -433,8 +434,8 @@ TEST_CASE("#88: a healthy live daemon is a required row that passes") {
     CHECK(lwf::cli::AllRequiredPass(rows));
     CHECK(live->detail.find("pid 4242 reports a backend that can dictate") == 0);
     // one human-readable line per reported field
-    for (const char* field : {"engine: ready", "vad: active", "hotkey: x11", "injection: xtest",
-                              "state: idle", "dictation: enabled"}) {
+    for (const char* field : {"engine: ready", "vad: active", "capture: ok", "hotkey: x11",
+                              "injection: xtest", "state: idle", "dictation: enabled"}) {
         CHECK(live->detail.find(field) != std::string::npos);
     }
     // the row renders as one [ok] line followed by its field lines
@@ -479,6 +480,45 @@ TEST_CASE("#88: an engineless daemon fails only a full install") {
     REQUIRE(core_live != nullptr);
     CHECK(core_live->ok);
     CHECK(core_live->detail.find("engine: unavailable") != std::string::npos);
+}
+
+TEST_CASE("#88: a daemon without microphone capture fails doctor") {
+    DaemonStatus status = HealthyX11();
+    status.capture = lwf::cli::trigger::status::kCaptureUnavailable;
+    // A capture-capable doctor: the daemon's own E-10 state is its problem.
+    const auto rows = lwf::cli::Diagnose(LiveDaemon(status));
+    const auto* live = Find(rows, "daemon (live)");
+    REQUIRE(live != nullptr);
+    CHECK(live->required);
+    CHECK_FALSE(live->ok);
+    CHECK_FALSE(live->informational);
+    CHECK(live->detail.find("capture: unavailable") != std::string::npos);
+    CHECK(live->detail.find("the daemon has no microphone capture") != std::string::npos);
+    CHECK(live->fix.find("microphone") != std::string::npos);
+    CHECK(live->fix.find("restart the daemon") != std::string::npos);
+    CHECK_FALSE(lwf::cli::AllRequiredPass(rows));
+    // The failure stacks with the engine's: a model that failed to load
+    // AND no microphone names both, and the first problem keeps the fix.
+    status.engine = lwf::cli::trigger::status::kEngineModelLoadFailed;
+    const auto both_rows = lwf::cli::Diagnose(LiveDaemon(status));
+    const auto* both = Find(both_rows, "daemon (live)");
+    REQUIRE(both != nullptr);
+    CHECK_FALSE(both->ok);
+    CHECK(both->detail.find("the speech model failed to load in the daemon; the daemon has no "
+                            "microphone capture") != std::string::npos);
+    CHECK(both->fix.find("speech model row") != std::string::npos);
+    // A core doctor: a core daemon has no capture by build, and the
+    // microphone row already reports that (E-01) - the live row does not
+    // pile a second, misleading "connect a microphone" onto it.
+    status.engine = lwf::cli::trigger::status::kEngineReady;
+    lwf::cli::DoctorInputs core = LiveDaemon(status);
+    core.build_has_engine = false;
+    core.build_has_capture = false;
+    const auto* core_live = Find(lwf::cli::Diagnose(core), "daemon (live)");
+    REQUIRE(core_live != nullptr);
+    CHECK(core_live->ok);
+    CHECK(core_live->fix.empty());
+    CHECK(core_live->detail.find("capture: unavailable") != std::string::npos);
 }
 
 TEST_CASE("#88: no working hotkey fails on X11 and is advisory elsewhere") {

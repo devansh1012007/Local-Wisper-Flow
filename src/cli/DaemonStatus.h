@@ -9,6 +9,7 @@
 //
 //   ok: engine=<ready|model_load_failed|unavailable>
 //       vad=<active|off|unavailable>
+//       capture=<ok|unavailable>
 //       hotkey=<x11|x11-ungrabbed|evdev|none>
 //       injection=<xtest|clipboard|wayland-manual|none>
 //       state=<idle|armed|capturing|transcribing|postprocessing|emitting>
@@ -37,6 +38,7 @@ namespace lwf::cli::trigger {
 // drift).
 inline constexpr std::string_view kStatusKeyEngine = "engine";
 inline constexpr std::string_view kStatusKeyVad = "vad";
+inline constexpr std::string_view kStatusKeyCapture = "capture";
 inline constexpr std::string_view kStatusKeyHotkey = "hotkey";
 inline constexpr std::string_view kStatusKeyInjection = "injection";
 inline constexpr std::string_view kStatusKeyState = "state";
@@ -53,6 +55,11 @@ inline constexpr std::string_view kEngineUnavailable = "unavailable";
 inline constexpr std::string_view kVadActive = "active";
 inline constexpr std::string_view kVadOff = "off";
 inline constexpr std::string_view kVadUnavailable = "unavailable";
+
+// capture= - whether the daemon's audio capture initialized (its E-10
+// path). Without it nothing reaches the engine, whatever engine= says.
+inline constexpr std::string_view kCaptureOk = "ok";
+inline constexpr std::string_view kCaptureUnavailable = "unavailable";
 
 // hotkey= - the backend the daemon is actually running. `x11-ungrabbed`
 // is reported when the X11 listener is up but holds no key grab (every
@@ -83,13 +90,14 @@ inline constexpr std::string_view kDictationPaused = "paused";
 
 }  // namespace status
 
-// The six fields of the status line. Every member must be one of the
+// The seven fields of the status line. Every member must be one of the
 // vocabulary tokens above (the daemon fills it from them, the parser only
 // ever stores vocabulary tokens) - which is also why string_view is safe
 // here: the views point at static storage, never at a caller's buffer.
 struct DaemonStatus {
     std::string_view engine;
     std::string_view vad;
+    std::string_view capture;
     std::string_view hotkey;
     std::string_view injection;
     std::string_view state;
@@ -100,7 +108,7 @@ struct DaemonStatus {
 // pinned by tests together with the parser as a round trip.
 inline std::string FormatDaemonStatus(const DaemonStatus& s) {
     std::string out;
-    out.reserve(112);
+    out.reserve(128);
     const auto field = [&out](std::string_view key, std::string_view value) {
         if (!out.empty()) {
             out.push_back(' ');
@@ -111,6 +119,7 @@ inline std::string FormatDaemonStatus(const DaemonStatus& s) {
     };
     field(kStatusKeyEngine, s.engine);
     field(kStatusKeyVad, s.vad);
+    field(kStatusKeyCapture, s.capture);
     field(kStatusKeyHotkey, s.hotkey);
     field(kStatusKeyInjection, s.injection);
     field(kStatusKeyState, s.state);
@@ -129,11 +138,12 @@ namespace detail {
 enum StatusField : std::uint32_t {
     Engine = 1u << 0,
     Vad = 1u << 1,
-    Hotkey = 1u << 2,
-    Injection = 1u << 3,
-    State = 1u << 4,
-    Dictation = 1u << 5,
-    All = Engine | Vad | Hotkey | Injection | State | Dictation,
+    Capture = 1u << 2,
+    Hotkey = 1u << 3,
+    Injection = 1u << 4,
+    State = 1u << 5,
+    Dictation = 1u << 6,
+    All = Engine | Vad | Capture | Hotkey | Injection | State | Dictation,
 };
 
 template <std::size_t N>
@@ -196,6 +206,10 @@ inline std::optional<DaemonStatus> ParseDaemonStatus(const std::string& reply) {
             ok = accept(detail::Vad,
                         std::array{status::kVadActive, status::kVadOff, status::kVadUnavailable},
                         value, s.vad);
+        } else if (key == kStatusKeyCapture) {
+            ok = accept(detail::Capture,
+                        std::array{status::kCaptureOk, status::kCaptureUnavailable}, value,
+                        s.capture);
         } else if (key == kStatusKeyHotkey) {
             ok = accept(detail::Hotkey, std::array{status::kHotkeyX11, status::kHotkeyX11Ungrabbed,
                                                    status::kHotkeyEvdev, status::kHotkeyNone},

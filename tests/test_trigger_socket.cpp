@@ -239,6 +239,7 @@ TEST_CASE("daemon status line round-trips every vocabulary token (#88)") {
                                                 status::kEngineUnavailable};
     const std::vector<std::string_view> vads{status::kVadActive, status::kVadOff,
                                              status::kVadUnavailable};
+    const std::vector<std::string_view> captures{status::kCaptureOk, status::kCaptureUnavailable};
     const std::vector<std::string_view> hotkeys{status::kHotkeyX11, status::kHotkeyX11Ungrabbed,
                                                 status::kHotkeyEvdev, status::kHotkeyNone};
     const std::vector<std::string_view> injections{
@@ -252,51 +253,93 @@ TEST_CASE("daemon status line round-trips every vocabulary token (#88)") {
     std::size_t round_trips = 0;
     for (const auto engine : engines) {
         for (const auto vad : vads) {
-            for (const auto hotkey : hotkeys) {
-                for (const auto injection : injections) {
-                    for (const auto state : states) {
-                        for (const auto dictation : dictations) {
-                            const DaemonStatus built{engine, vad, hotkey, injection, state,
-                                                     dictation};
-                            const std::string payload = FormatDaemonStatus(built);
-                            CHECK(payload.find('\n') == std::string::npos);
-                            CHECK(payload.find("  ") == std::string::npos);
-                            CHECK(payload.front() != ' ');
-                            CHECK(payload.back() != ' ');
-                            const std::string reply = "ok: " + payload;
-                            const auto parsed = ParseDaemonStatus(reply);
-                            REQUIRE(parsed.has_value());
-                            CHECK(parsed->engine == engine);
-                            CHECK(parsed->vad == vad);
-                            CHECK(parsed->hotkey == hotkey);
-                            CHECK(parsed->injection == injection);
-                            CHECK(parsed->state == state);
-                            CHECK(parsed->dictation == dictation);
-                            ++round_trips;
+            for (const auto capture : captures) {
+                for (const auto hotkey : hotkeys) {
+                    for (const auto injection : injections) {
+                        for (const auto state : states) {
+                            for (const auto dictation : dictations) {
+                                const DaemonStatus built{engine, vad, capture, hotkey, injection,
+                                                         state, dictation};
+                                const std::string payload = FormatDaemonStatus(built);
+                                CHECK(payload.find('\n') == std::string::npos);
+                                CHECK(payload.find("  ") == std::string::npos);
+                                CHECK(payload.front() != ' ');
+                                CHECK(payload.back() != ' ');
+                                const std::string reply = "ok: " + payload;
+                                const auto parsed = ParseDaemonStatus(reply);
+                                REQUIRE(parsed.has_value());
+                                CHECK(parsed->engine == engine);
+                                CHECK(parsed->vad == vad);
+                                CHECK(parsed->capture == capture);
+                                CHECK(parsed->hotkey == hotkey);
+                                CHECK(parsed->injection == injection);
+                                CHECK(parsed->state == state);
+                                CHECK(parsed->dictation == dictation);
+                                ++round_trips;
+                            }
                         }
                     }
                 }
             }
         }
     }
-    // 3 * 3 * 4 * 4 * 6 * 2: proves the loops really covered the whole vocabulary.
-    CHECK(round_trips == 1728);
+    // 3 * 3 * 2 * 4 * 4 * 6 * 2: proves the loops really covered the whole
+    // vocabulary.
+    CHECK(round_trips == 3456);
     // The wire shape doctor's tests and the docs quote.
-    DaemonStatus sample{status::kEngineReady,  status::kVadActive,
+    DaemonStatus sample{status::kEngineReady,  status::kVadActive,    status::kCaptureOk,
                         status::kHotkeyX11,    status::kInjectionXtest,
                         status::kStateIdle,    status::kDictationEnabled};
     CHECK(FormatDaemonStatus(sample) ==
-          "engine=ready vad=active hotkey=x11 injection=xtest state=idle dictation=enabled");
+          "engine=ready vad=active capture=ok hotkey=x11 injection=xtest state=idle "
+          "dictation=enabled");
 }
 
-// Anything that is not exactly "ok: " followed by six in-vocabulary pairs
+// Every field is required: a line that lacks any ONE of them is refused
+// (doctor then reports "no usable status" rather than a half-filled view).
+// This is also the guard that keeps detail::StatusField::All honest - a new
+// field that is not added to All would let its absence through here.
+TEST_CASE("daemon status parser refuses a line that lacks any one field (#88)") {
+    using namespace lwf::cli::trigger;
+    const std::vector<std::string> keys{
+        std::string(kStatusKeyEngine),     std::string(kStatusKeyVad),
+        std::string(kStatusKeyCapture),    std::string(kStatusKeyHotkey),
+        std::string(kStatusKeyInjection),  std::string(kStatusKeyState),
+        std::string(kStatusKeyDictation)};
+    const std::vector<std::string> values{"ready", "active", "ok", "x11", "xtest", "idle",
+                                          "enabled"};
+    REQUIRE(keys.size() == values.size());
+    std::string line = "ok: ";
+    for (std::size_t i = 0; i < keys.size(); ++i) {
+        if (i > 0) {
+            line += ' ';
+        }
+        line += keys[i] + '=' + values[i];
+    }
+    REQUIRE(ParseDaemonStatus(line).has_value());
+    for (std::size_t missing = 0; missing < keys.size(); ++missing) {
+        std::string without = "ok: ";
+        for (std::size_t i = 0; i < keys.size(); ++i) {
+            if (i == missing) {
+                continue;
+            }
+            if (without != "ok: ") {
+                without += ' ';
+            }
+            without += keys[i] + '=' + values[i];
+        }
+        CHECK_FALSE(ParseDaemonStatus(without).has_value());
+    }
+}
+
+// Anything that is not exactly "ok: " followed by seven in-vocabulary pairs
 // is refused: an old daemon's "err:" reply, a client error string, free
 // text, a path, a duplicate, a missing field, a value this doctor does not
 // know. Doctor reports nullopt as "no status" rather than guessing.
 TEST_CASE("daemon status parser refuses everything outside the vocabulary (#88)") {
     using lwf::cli::trigger::ParseDaemonStatus;
-    const std::string good = "ok: engine=ready vad=active hotkey=x11 injection=xtest state=idle "
-                             "dictation=enabled";
+    const std::string good = "ok: engine=ready vad=active capture=ok hotkey=x11 injection=xtest "
+                             "state=idle dictation=enabled";
     REQUIRE(ParseDaemonStatus(good).has_value());
     // Old daemon / client-side errors.
     CHECK_FALSE(ParseDaemonStatus("err: unknown command").has_value());
@@ -313,30 +356,41 @@ TEST_CASE("daemon status parser refuses everything outside the vocabulary (#88)"
     CHECK_FALSE(ParseDaemonStatus("ok: engine=hello world").has_value());
     CHECK_FALSE(ParseDaemonStatus("ok: engine=READY").has_value());
     CHECK_FALSE(ParseDaemonStatus("ok: engine=sk-123456").has_value());
+    CHECK_FALSE(ParseDaemonStatus("ok: capture=/dev/snd/pcmC0D0c").has_value());
     // Malformed tokens.
     CHECK_FALSE(ParseDaemonStatus("ok: engine").has_value());
     CHECK_FALSE(ParseDaemonStatus("ok: engine= ").has_value());
     CHECK_FALSE(ParseDaemonStatus("ok: =ready").has_value());
     CHECK_FALSE(ParseDaemonStatus("ok: " + good.substr(4) + " ").has_value());  // trailing space
-    CHECK_FALSE(ParseDaemonStatus("ok: engine=ready  vad=active hotkey=x11 injection=xtest "
-                                  "state=idle dictation=enabled").has_value());  // double space
+    CHECK_FALSE(ParseDaemonStatus("ok: engine=ready  vad=active capture=ok hotkey=x11 "
+                                  "injection=xtest state=idle dictation=enabled")
+                    .has_value());  // double space
     // Duplicates and unknown values for a known key.
-    CHECK_FALSE(ParseDaemonStatus("ok: engine=ready engine=ready vad=active hotkey=x11 "
-                                  "injection=xtest state=idle dictation=enabled").has_value());
-    CHECK_FALSE(ParseDaemonStatus("ok: engine=loading vad=active hotkey=x11 injection=xtest "
-                                  "state=idle dictation=enabled").has_value());
-    // A missing field.
-    CHECK_FALSE(ParseDaemonStatus("ok: engine=ready vad=active hotkey=x11 injection=xtest "
-                                  "state=idle").has_value());
+    CHECK_FALSE(ParseDaemonStatus("ok: engine=ready engine=ready vad=active capture=ok hotkey=x11 "
+                                  "injection=xtest state=idle dictation=enabled")
+                    .has_value());
+    CHECK_FALSE(ParseDaemonStatus("ok: engine=ready vad=active capture=ok capture=ok hotkey=x11 "
+                                  "injection=xtest state=idle dictation=enabled")
+                    .has_value());
+    CHECK_FALSE(ParseDaemonStatus("ok: engine=loading vad=active capture=ok hotkey=x11 "
+                                  "injection=xtest state=idle dictation=enabled")
+                    .has_value());
+    CHECK_FALSE(ParseDaemonStatus("ok: engine=ready vad=active capture=open hotkey=x11 "
+                                  "injection=xtest state=idle dictation=enabled")
+                    .has_value());
+    // A missing field (the per-field sweep lives in its own test case).
+    CHECK_FALSE(ParseDaemonStatus("ok: engine=ready vad=active capture=ok hotkey=x11 "
+                                  "injection=xtest state=idle")
+                    .has_value());
     CHECK_FALSE(ParseDaemonStatus("ok: ").has_value());
 }
 
 // Expand-and-contract: a newer daemon may add a key. An older doctor must
-// still read the six fields it knows instead of reporting "no status".
+// still read the seven fields it knows instead of reporting "no status".
 TEST_CASE("daemon status parser ignores keys a newer daemon adds (#88)") {
     using lwf::cli::trigger::ParseDaemonStatus;
     const auto parsed = ParseDaemonStatus(
-        "ok: engine=ready vad=active hotkey=evdev injection=wayland-manual state=idle "
+        "ok: engine=ready vad=active capture=ok hotkey=evdev injection=wayland-manual state=idle "
         "dictation=paused model=base.en");
     REQUIRE(parsed.has_value());
     CHECK(parsed->engine == lwf::cli::trigger::status::kEngineReady);
@@ -517,6 +571,7 @@ TEST_CASE("a status query is answered inline from the provider and never queued 
         ++calls;
         return lwf::cli::trigger::FormatDaemonStatus(
             {lwf::cli::trigger::status::kEngineReady, lwf::cli::trigger::status::kVadOff,
+             lwf::cli::trigger::status::kCaptureUnavailable,
              lwf::cli::trigger::status::kHotkeyNone,
              lwf::cli::trigger::status::kInjectionWaylandManual,
              lwf::cli::trigger::status::kStateCapturing,
@@ -547,10 +602,11 @@ TEST_CASE("a status query is answered inline from the provider and never queued 
     REQUIRE(status.ok);
     CHECK(status.connected);
     CHECK(status.response ==
-          "ok: engine=ready vad=off hotkey=none injection=wayland-manual state=capturing "
-          "dictation=enabled");
+          "ok: engine=ready vad=off capture=unavailable hotkey=none injection=wayland-manual "
+          "state=capturing dictation=enabled");
     const auto parsed = lwf::cli::trigger::ParseDaemonStatus(status.response);
     REQUIRE(parsed.has_value());
+    CHECK(parsed->capture == lwf::cli::trigger::status::kCaptureUnavailable);
     CHECK(parsed->hotkey == lwf::cli::trigger::status::kHotkeyNone);
     CHECK(parsed->state == lwf::cli::trigger::status::kStateCapturing);
 
@@ -576,8 +632,9 @@ TEST_CASE("a status query reflects the live provider on every call (#88)") {
     server.SetStatusProvider([&state]() {
         return lwf::cli::trigger::FormatDaemonStatus(
             {lwf::cli::trigger::status::kEngineReady, lwf::cli::trigger::status::kVadActive,
-             lwf::cli::trigger::status::kHotkeyX11, lwf::cli::trigger::status::kInjectionXtest,
-             state, lwf::cli::trigger::status::kDictationEnabled});
+             lwf::cli::trigger::status::kCaptureOk, lwf::cli::trigger::status::kHotkeyX11,
+             lwf::cli::trigger::status::kInjectionXtest, state,
+             lwf::cli::trigger::status::kDictationEnabled});
     });
 
     const auto ask = [&server]() {
