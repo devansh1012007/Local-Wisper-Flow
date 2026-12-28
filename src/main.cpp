@@ -1108,7 +1108,7 @@ public:
         history_.Append(entry);
         stats_.Record([&] {
             DictationRecord record;
-            record.timestamp_local = entry.timestamp / 1000;
+            record.timestamp_local = entry.timestamp;
             record.duration_ms = entry.duration_ms;
             record.session_ms = entry.duration_ms;
             record.final_text = entry.text;
