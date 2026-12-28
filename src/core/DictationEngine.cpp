@@ -1394,6 +1394,17 @@ void DictationEngine::HandlePress(const EngineEvent& event) {
     if (event.queued_while_busy) {
         return;
     }
+    // #139: release_hangover_ms is a tail window, not a new-session lockout.
+    // A fresh PTT press inside it resumes the still-open capture instead of
+    // being silently discarded. The next release arms a new tail deadline.
+    if (CurrentState(fsm_) == State::CAPTURING &&
+        hangover_deadline_ms_ > 0 && event.timestamp_ms < hangover_deadline_ms_) {
+        hangover_deadline_ms_ = 0;
+        hangover_release_ms_ = 0;
+        hangover_release_samples_ = -1;
+        sink_.OnStatus("push-to-talk resumed during release hangover");
+        return;
+    }
     if (CurrentState(fsm_) != State::IDLE) {
         return;
     }
@@ -1412,6 +1423,20 @@ void DictationEngine::HandleToggle(const EngineEvent& event) {
     }
     const std::int64_t now_ms = event.timestamp_ms;
     const State state = CurrentState(fsm_);
+    // #139: with no VAD, a PTT release enters CAPTURING immediately and arms
+    // the tail window. The double-tap Toggle then used to stop/transcribe
+    // that first tap (or be ignored after it finished), never entering
+    // hands-free. Cancel the pending release while it is still live and
+    // convert the existing session in place; this also preserves its audio.
+    if (state == State::CAPTURING && hangover_deadline_ms_ > 0 &&
+        now_ms < hangover_deadline_ms_) {
+        hangover_deadline_ms_ = 0;
+        hangover_release_ms_ = 0;
+        hangover_release_samples_ = -1;
+        SetHandsFree(true);
+        sink_.OnStatus("hands-free dictation enabled");
+        return;
+    }
     if (state == State::IDLE) {
         if (!fsm_.TriggerEvent(Trigger::HOTKEY_PRESS)) {
             return;
