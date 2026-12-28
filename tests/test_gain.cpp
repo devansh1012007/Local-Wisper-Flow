@@ -47,6 +47,27 @@ TEST_CASE("boosted audio never clips") {
     }
 }
 
+TEST_CASE("peak-aware gain preserves transients without hard clipping") {
+    std::vector<float> pcm(1000, 0.02f);
+    pcm[500] = 0.90f;  // quiet body with a large transient peak
+
+    const std::vector<float> boosted = AudioGain::NormalizeLoudness(pcm, true, 0.8);
+    REQUIRE(boosted.size() == pcm.size());
+    const double uniform_gain = static_cast<double>(boosted[0]) / pcm[0];
+
+    CHECK(uniform_gain > 1.0);
+    CHECK(uniform_gain < 2.0);  // peak headroom, not RMS target, is limiting
+    CHECK(std::fabs(boosted[500]) <= 0.9500001f);
+    CHECK(std::fabs(std::fabs(boosted[500]) - 0.95f) < 0.00001f);
+
+    // A transient must not be flattened independently of the quieter body:
+    // all output samples are the same uniform gain times the original.
+    for (std::size_t i = 0; i < pcm.size(); ++i) {
+        CHECK(std::fabs(static_cast<double>(boosted[i]) -
+                        static_cast<double>(pcm[i]) * uniform_gain) < 0.000001);
+    }
+}
+
 TEST_CASE("loud audio passes through unchanged") {
     std::vector<float> loud;
     for (int i = 0; i < 4000; ++i) {
