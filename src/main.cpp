@@ -1844,6 +1844,45 @@ int RunDaemon() {
                     engine.PostEvent(EngineEventType::Retry);
                     lwf::Log::Info("trigger: retry");
                     break;
+                case lwf::cli::trigger::Command::LearnHotkey:
+                    // Capture through the daemon-owned X11 listener so its
+                    // keyboard grab does not conflict with a second listener
+                    // in the CLI/TUI process. The listener auto-cancels on
+                    // Escape or after ten seconds.
+                    if (hotkey == nullptr || !hotkey->BeginLearnMode()) {
+                        notifier.Notify("Hotkey learning unavailable",
+                                        "the running daemon has no available X11 keyboard "
+                                        "capture session",
+                                        5000, LinuxNotifier::Urgency::Normal);
+                        lwf::Log::Warning("trigger: learn-hotkey unavailable");
+                    } else {
+                        notifier.Notify("Set push-to-talk hotkey",
+                                        "press the new chord; Escape cancels (10 s timeout)",
+                                        5000, LinuxNotifier::Urgency::Normal);
+                        lwf::Log::Info("trigger: learn-hotkey started");
+                    }
+                    break;
+            }
+        }
+
+        // Persist a completed key-learning session on the daemon thread,
+        // then rebind the same listener immediately. Restore the previous
+        // in-memory value if the atomic config save fails.
+        std::string learned_hotkey;
+        if (hotkey != nullptr && hotkey->TryTakeLearnedBinding(learned_hotkey)) {
+            const std::string previous_hotkey = config.Store().GetString("hotkey_ptt");
+            config.Store().SetString("hotkey_ptt", learned_hotkey);
+            if (!config.Save()) {
+                config.Store().SetString("hotkey_ptt", previous_hotkey);
+                lwf::Log::Error("learn mode: could not persist captured hotkey; previous "
+                                "binding remains active");
+                notifier.NotifyError(ErrorCode::ConfigWrite, "captured hotkey was not saved");
+            } else {
+                hotkey->UpdateBindings(
+                    lwf::linuxplatform::LoadBindingsLinux(config.Store()));
+                lwf::Log::Info("learn mode: saved push-to-talk binding " + learned_hotkey);
+                notifier.Notify("Hotkey saved", "Push-to-talk: " + learned_hotkey, 4000,
+                                LinuxNotifier::Urgency::Normal);
             }
         }
 
@@ -2072,14 +2111,14 @@ int main(int argc, char** argv) {
                 if (i + 1 >= argc) {
                     // R16-4: a valueless --trigger used to fall through to
                     // the unknown-flag message; name the real problem.
-                    std::cerr << "usage: local-wisper-flow --trigger toggle|cancel|paste-last|retry"
+                    std::cerr << "usage: local-wisper-flow --trigger toggle|cancel|paste-last|retry|learn-hotkey"
                               << std::endl;
                     return 2;
                 }
                 const auto command = lwf::cli::trigger::ParseCommand(argv[i + 1]);
                 ++i;
                 if (!command.has_value()) {
-                    std::cerr << "usage: local-wisper-flow --trigger toggle|cancel|paste-last|retry"
+                    std::cerr << "usage: local-wisper-flow --trigger toggle|cancel|paste-last|retry|learn-hotkey"
                               << std::endl;
                     return 2;
                 }
@@ -2094,9 +2133,9 @@ int main(int argc, char** argv) {
                     << "  --daemon     background service: hotkey -> dictate -> inject\n"
                     << "  --smoke      print the build banner and exit 0\n"
                     << "  --version    print the version\n"
-                    << "  --trigger toggle|cancel|paste-last|retry\n"
-                    << "               send a command to the running daemon (FR-05 fallback\n"
-                    << "               - retry recovers the last failed dictation, #53)\n"
+                    << "  --trigger toggle|cancel|paste-last|retry|learn-hotkey\n"
+                    << "               send a command to the running daemon (learn-hotkey\n"
+                    << "               captures the next chord; Escape cancels, 10 s timeout)\n"
                     << "  setup        guided first run (session, key, model, mic, autostart)\n"
                     << "  calibrate    one-click VAD + noise-floor calibration (writes\n"
                     << "               vad_threshold, applies live via SIGHUP)\n"
