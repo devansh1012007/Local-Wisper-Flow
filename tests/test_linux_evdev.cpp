@@ -588,9 +588,10 @@ TEST_CASE("evdev replug cycles do not consume a lifetime open budget") {
     CHECK(kEvdevMaxActiveDeviceOpens == kEvdevMaxDevices);
 }
 
-// The scanner harness shares the production active-open selection policy;
-// pipes stand in for /dev/input descriptors so unplug/drop/replug can be
-// exercised on CI without access to a real input device.
+// The scanner harness shares the production active-open selection policy
+// and the production reclaim rule; pipes stand in for /dev/input
+// descriptors so unplug/drop/replug can be exercised on CI without access to
+// a real input device.
 struct ActiveScanHarness {
     std::size_t active_opens = 0;
     std::size_t max_active_opens = 0;
@@ -643,12 +644,15 @@ struct ActiveScanHarness {
         write_end_for_path.erase(write_end);
     }
 
+    // Mirrors LinuxHotkeyEvdev::RunLoop after the issue #67 merge: the
+    // worker returns slots by the StepResult::closed_dead count through
+    // EvdevReplenishCumulativeOpens, while the per-device key release walks
+    // dropped_devices - so the count and the list must agree on every step,
+    // and a step can never return more slots than are outstanding.
     void Reclaim(const EvdevDevicePoller::StepResult& step) {
-        for (const auto& dropped : step.dropped_devices) {
-            (void)dropped;
-            REQUIRE(active_opens > 0);
-            --active_opens;
-        }
+        REQUIRE(step.closed_dead == step.dropped_devices.size());
+        REQUIRE(active_opens >= step.closed_dead);
+        active_opens = EvdevReplenishCumulativeOpens(active_opens, step.closed_dead);
     }
 
     void CloseWriteEnds() {
