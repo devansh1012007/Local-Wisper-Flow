@@ -238,6 +238,7 @@ if(CMAKE_SYSTEM_NAME STREQUAL "Linux")
         src/os/LinuxProcess.cpp
         src/os/LinuxNotifier.cpp
         src/os/LinuxPlatform.cpp
+        src/os/LinuxSelectionCapture.cpp
         # Issue #141: the SIGHUP reload-scope log line, derived from the
         # schema's hot_apply flags (Xlib-free; tested in the Linux test block).
         src/os/LinuxReloadScope.cpp
@@ -384,6 +385,7 @@ add_executable(lwf_tests
     tests/test_openrouter.cpp
     tests/test_crash.cpp
     tests/test_engine.cpp
+    tests/test_speech_runtime_readiness.cpp
     # Issue #53: engine-level pins for the last-recording holder and the
     # Retry event (holder lifecycle, bounded clip, current-provider re-route
     # through a real SttRouter with fakes).
@@ -548,6 +550,8 @@ if(CMAKE_SYSTEM_NAME STREQUAL "Linux")
         src/ui/tui/SettingsMenuModel.cpp
         tests/test_linux_platform.cpp
         tests/test_linux_keysym.cpp
+        src/os/LinuxSelectionCapture.cpp
+        tests/test_linux_selection_capture.cpp
         tests/test_linux_hotkey_bindings.cpp
         tests/test_linux_process.cpp
         tests/test_linux_evdev.cpp
