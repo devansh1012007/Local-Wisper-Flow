@@ -104,7 +104,9 @@ TEST_CASE("VAD doctor row reports a missing model when the provider is compiled"
     const auto* vad = Find(rows, "silence gating (VAD)");
     REQUIRE(vad != nullptr);
     CHECK_FALSE(vad->ok);
-    CHECK(vad->detail.find("model is missing") != std::string::npos);
+    // The detail names the exact file (more actionable than "model is
+    // missing"): "Silero VAD provider built, but silero_vad.onnx is missing".
+    CHECK(vad->detail.find("silero_vad.onnx is missing") != std::string::npos);
 }
 
 TEST_CASE("light build fails the required engine row with E-01") {
