@@ -178,6 +178,12 @@ public:
     // loss safety net (FR-10). Appends are gated by the store itself.
     void OnDictationResult(const HistoryEntry& entry) override { history_.Append(entry); }
 
+    // Completion is signaled only after InjectText succeeds. The UI loop
+    // consumes this atomic signal instead of polling the transient EMITTING
+    // state (which can begin and end between two 50 ms loop iterations).
+    void OnDictationInjected() override { delivered_.store(true); }
+    bool TakeDeliveredSignal() { return delivered_.exchange(false); }
+
     // Issue #52 (live partial transcript): the overlay's live line - the
     // committed streaming text, or empty to clear (cancel / session end).
     // Deliberately NOT logged: the partial is transcript payload and the
@@ -190,6 +196,7 @@ private:
     PartialTranscriptBox& partial_;
     WindowsTray& tray_;
     HistoryStore& history_;
+    std::atomic<bool> delivered_{false};
 };
 
 class PassthroughLlm final : public ILlmProvider {
@@ -623,7 +630,6 @@ int main() {
         }
 
         std::atomic<bool> quit{false};
-        State previous_state = State::IDLE;
         auto done_flash_until = std::chrono::steady_clock::time_point{};
         const auto done_flash_duration = std::chrono::milliseconds(600);
         while (!quit.load()) {
@@ -793,7 +799,7 @@ int main() {
             std::string attention_message;
             if (attention.Take(attention_message)) {
                 overlay.SetState(OverlayModel::PillState::Attention, attention_message);
-            } else if (state == State::IDLE && previous_state == State::EMITTING) {
+            } else if (bridge.TakeDeliveredSignal()) {
                 done_flash_until = std::chrono::steady_clock::now() + done_flash_duration;
                 overlay.SetState(OverlayModel::PillState::Done, {});
             } else if (state != State::IDLE ||
@@ -816,7 +822,6 @@ int main() {
                 }
                 overlay.SetState(mini_state, {});
             }
-            previous_state = state;
 
             // Issue #52 (live partial transcript): drain the latest committed
             // streaming text (or its clear) into the badge's partial line,
