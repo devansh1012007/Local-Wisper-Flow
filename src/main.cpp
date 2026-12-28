@@ -1726,10 +1726,23 @@ int RunDaemon() {
     // daemon through this line.
     trigger_server.SetStatusProvider([&]() -> std::string {
         using namespace lwf::cli::trigger::status;
-        std::string_view engine_token = kEngineUnavailable;
-#ifdef LWF_BUILD_FULL
-        engine_token = model_load_failed ? kEngineModelLoadFailed : kEngineReady;
-#endif
+        // The startup classifier (PR #173) is the one verdict on "can this
+        // daemon transcribe": a light build, a full build none of whose
+        // providers initialized, or a live provider. No build ifdef - the
+        // same exhaustive switch compiles in every build shape, and a fourth
+        // readiness state fails it until it gets a vocabulary token.
+        std::string_view engine_token;
+        switch (speech_readiness) {
+            case SpeechRuntimeReadiness::BuildUnavailable:
+                engine_token = kEngineUnavailable;
+                break;
+            case SpeechRuntimeReadiness::ProviderUnavailable:
+                engine_token = kEngineModelLoadFailed;
+                break;
+            case SpeechRuntimeReadiness::Ready:
+                engine_token = kEngineReady;
+                break;
+        }
         std::string_view vad_token = kVadUnavailable;
 #ifdef LWF_HAVE_VAD
         vad_token = vad_provider ? kVadActive : kVadOff;
