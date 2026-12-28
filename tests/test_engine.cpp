@@ -300,6 +300,78 @@ TEST_CASE("release keeps capturing through the hangover window and transcribes t
     CHECK(h.fsm.GetCurrentState() == State::IDLE);
 }
 
+TEST_CASE("no-VAD double tap during release hangover converts the session to hands-free") {
+    Harness h;
+    h.settings.release_hangover_ms = 200;
+    auto engine = std::make_unique<DictationEngine>(
+        h.capture, nullptr, h.stt, h.pipeline, h.injector, h.fsm, h.clock, h.sink, h.settings);
+
+    engine->PostEvent(EngineEventType::PttPress);
+    engine->ProcessOne(0);
+    h.Speak();  // null-VAD path enters CAPTURING as soon as audio is drained
+    engine->PostEvent(EngineEventType::PttRelease);
+    engine->ProcessOne(0);
+    REQUIRE(h.fsm.GetCurrentState() == State::CAPTURING);
+    REQUIRE(h.capture.capturing.load());
+    CHECK_FALSE(engine->HandsFree());
+    CHECK(h.stt.transcribe_count == 0);
+
+    h.clock.Advance(100);  // the second tap lands inside the 200 ms tail
+    engine->PostEvent(EngineEventType::Toggle);
+    engine->ProcessOne(0);
+
+    CHECK(h.fsm.GetCurrentState() == State::CAPTURING);
+    CHECK(h.capture.capturing.load());
+    CHECK(engine->HandsFree());
+    CHECK(h.stt.transcribe_count == 0);
+
+    // Passing the first release's old deadline must not end the converted
+    // hands-free session. A second Toggle remains the explicit stop action.
+    h.clock.Advance(150);
+    engine->ProcessOne(0);
+    CHECK(h.capture.capturing.load());
+    CHECK(engine->HandsFree());
+
+    engine->PostEvent(EngineEventType::Toggle);
+    engine->ProcessOne(0);
+    CHECK(h.fsm.GetCurrentState() == State::IDLE);
+    CHECK_FALSE(engine->HandsFree());
+    CHECK(h.stt.transcribe_count == 1);
+    REQUIRE(h.injector.injected.size() == 1);
+}
+
+TEST_CASE("PTT re-press during release hangover resumes the same capture") {
+    Harness h;
+    h.settings.release_hangover_ms = 200;
+    auto engine = std::make_unique<DictationEngine>(
+        h.capture, nullptr, h.stt, h.pipeline, h.injector, h.fsm, h.clock, h.sink, h.settings);
+
+    engine->PostEvent(EngineEventType::PttPress);
+    engine->ProcessOne(0);
+    h.Speak();
+    engine->PostEvent(EngineEventType::PttRelease);
+    engine->ProcessOne(0);
+    REQUIRE(h.capture.capturing.load());
+
+    h.clock.Advance(100);
+    engine->PostEvent(EngineEventType::PttPress);
+    engine->ProcessOne(0);
+    CHECK(h.capture.capturing.load());
+    CHECK(h.fsm.GetCurrentState() == State::CAPTURING);
+    CHECK(h.stt.transcribe_count == 0);
+
+    h.Speak(1);
+    engine->PostEvent(EngineEventType::PttRelease);
+    engine->ProcessOne(0);
+    CHECK(h.capture.capturing.load());
+
+    h.clock.Advance(201);
+    engine->ProcessOne(0);
+    CHECK(h.fsm.GetCurrentState() == State::IDLE);
+    CHECK(h.stt.transcribe_count == 1);
+    REQUIRE(h.injector.injected.size() == 1);
+}
+
 TEST_CASE("release with a zero hangover stops the capture immediately") {
     Harness h;
     h.settings.release_hangover_ms = 0;
