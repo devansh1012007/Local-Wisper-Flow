@@ -767,6 +767,14 @@ int main() {
                             config.Store().GetInt("noise_suppression_strength");
                         new_settings.agc_enabled = config.Store().GetBool("agc_enabled");
                         engine.SetSettings(new_settings);
+                        // Issue #141: history_enabled is a privacy switch -
+                        // apply it live like the engine keys above, so turning
+                        // history off stops further writes without a restart.
+                        // HistoryStore::Append gates on this flag under the
+                        // store's mutex (the engine worker appends from its
+                        // own thread), the same call the Linux SIGHUP reload
+                        // makes.
+                        history.SetEnabled(config.Store().GetBool("history_enabled"));
                         // Issue #49: the GUI's VAD sensitivity slider writes
                         // vad_threshold; push it into the running engine the
                         // same live way the Linux daemon's SIGHUP reload does,
