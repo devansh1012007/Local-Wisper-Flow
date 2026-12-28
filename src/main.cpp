@@ -985,6 +985,7 @@ int main() {
 #endif
 #include "os/CrashHandler.h"
 #include "os/DataDir.h"
+#include "os/LinuxDaemonUpgrade.h"
 #include "os/LinuxNotifier.h"
 #include "os/LinuxSelectionCapture.h"
 #include "os/LinuxPlatform.h"
@@ -1888,6 +1889,9 @@ int RunDaemon() {
                     lwf::linuxplatform::FormatReloadScope(reloaded_keys, config.Store());
                 lwf::Log::Info(scope.InfoLine());
                 lwf::Log::Debug(scope.DebugLine());
+            }
+            if (lwf::linuxplatform::ExecutableReplacedOnDisk()) {
+                lwf::Log::Warning(lwf::linuxplatform::UpgradeRestartNotice());
             }
         }
 
