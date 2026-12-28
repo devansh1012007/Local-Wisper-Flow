@@ -400,30 +400,80 @@ TEST_CASE("grab plan holds the cancel key only while armed (D-6)") {
     }
 }
 
-TEST_CASE("grab plan keeps chords under every lock combination") {
+TEST_CASE("modifier-only chords grab both left and right physical modifiers") {
     std::vector<Binding> bindings;
     const auto ptt = HotkeyBinding::Parse("Ctrl+Win", BindingRole::PushToTalk);
     REQUIRE(ptt.has_value());
     bindings.push_back(*ptt);
     const std::vector<X11KeyGrab> grabs = PlanX11Grabs(bindings, false, IdentityKeycode);
-    // Ctrl+Win is modifiers-only: each participant is grabbed under the
-    // other's mask, each under all four lock combinations.
-    REQUIRE(grabs.size() == 8);
+
+    // Two physical Ctrl keycodes and two physical Super keycodes, each under
+    // all four lock combinations, so either hand can complete the chord.
+    REQUIRE(grabs.size() == 16);
     std::set<unsigned int> win_masks;
     std::set<unsigned int> ctrl_masks;
     for (const X11KeyGrab& grab : grabs) {
-        if (grab.keycode == IdentityKeycode(lwf::linuxkeys::XK_Super_L)) {
+        if (grab.keycode == IdentityKeycode(lwf::linuxkeys::XK_Super_L) ||
+            grab.keycode == IdentityKeycode(lwf::linuxkeys::XK_Super_R)) {
             win_masks.insert(grab.modifiers & ~kX11LockMask & ~kX11Mod2Mask);
         }
-        if (grab.keycode == IdentityKeycode(lwf::linuxkeys::XK_Control_L)) {
+        if (grab.keycode == IdentityKeycode(lwf::linuxkeys::XK_Control_L) ||
+            grab.keycode == IdentityKeycode(lwf::linuxkeys::XK_Control_R)) {
             ctrl_masks.insert(grab.modifiers & ~kX11LockMask & ~kX11Mod2Mask);
         }
     }
-    // Base masks survive the lock bits: Win under Control, Ctrl under Mod4.
     REQUIRE(win_masks.size() == 1);
     REQUIRE(ctrl_masks.size() == 1);
     CHECK(*win_masks.begin() == kX11ControlMask);
     CHECK(*ctrl_masks.begin() == kX11Mod4Mask);
+
+    // Both sides of every modifier are represented, not just left-side defaults.
+    for (const std::uint32_t keysym : {
+             lwf::linuxkeys::XK_Control_L, lwf::linuxkeys::XK_Control_R,
+             lwf::linuxkeys::XK_Super_L, lwf::linuxkeys::XK_Super_R}) {
+        CHECK(std::count_if(grabs.begin(), grabs.end(), [keysym](const X11KeyGrab& grab) {
+                  return grab.keycode == IdentityKeycode(keysym);
+              }) == 4);
+    }
+}
+
+TEST_CASE("generic Shift and Alt modifier-only chords include both physical sides") {
+    const auto binding =
+        HotkeyBinding::Parse("Shift+Alt", BindingRole::PushToTalk);
+    REQUIRE(binding.has_value());
+    const std::vector<X11KeyGrab> grabs =
+        PlanX11Grabs({*binding}, false, IdentityKeycode);
+    REQUIRE(grabs.size() == 16);
+
+    for (const std::uint32_t keysym : {
+             lwf::linuxkeys::XK_Shift_L, lwf::linuxkeys::XK_Shift_R}) {
+        CHECK(std::count_if(grabs.begin(), grabs.end(), [keysym](const X11KeyGrab& grab) {
+                  return grab.keycode == IdentityKeycode(keysym) &&
+                         (grab.modifiers & ~(kX11LockMask | kX11Mod2Mask)) == kX11Mod1Mask;
+              }) == 4);
+    }
+    for (const std::uint32_t keysym : {
+             lwf::linuxkeys::XK_Alt_L, lwf::linuxkeys::XK_Alt_R}) {
+        CHECK(std::count_if(grabs.begin(), grabs.end(), [keysym](const X11KeyGrab& grab) {
+                  return grab.keycode == IdentityKeycode(keysym) &&
+                         (grab.modifiers & ~(kX11LockMask | kX11Mod2Mask)) == kX11ShiftMask;
+              }) == 4);
+    }
+}
+
+TEST_CASE("right Alt binding grabs both RightAlt and AltGr keysyms") {
+    const auto right_alt =
+        HotkeyBinding::Parse("RightAlt", BindingRole::PushToTalk);
+    REQUIRE(right_alt.has_value());
+    const std::vector<X11KeyGrab> grabs =
+        PlanX11Grabs({*right_alt}, false, IdentityKeycode);
+    REQUIRE(grabs.size() == 8);  // RightAlt + ISO_Level3_Shift, x four lock masks
+    CHECK(std::count_if(grabs.begin(), grabs.end(), [](const X11KeyGrab& grab) {
+              return grab.keycode == IdentityKeycode(lwf::linuxkeys::XK_Alt_R);
+          }) == 4);
+    CHECK(std::count_if(grabs.begin(), grabs.end(), [](const X11KeyGrab& grab) {
+              return grab.keycode == IdentityKeycode(lwf::linuxkeys::XK_ISO_Level3_Shift);
+          }) == 4);
 }
 
 // UP-N2 (learn-mode lockup): learn mode XGrabKeyboards the WHOLE keyboard
