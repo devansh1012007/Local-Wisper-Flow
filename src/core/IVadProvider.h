@@ -18,8 +18,8 @@ inline constexpr float kVadAmplitudeFloor = 0.002f;
 // window. A release fallback additionally requires sustained qualifying
 // windows for kQuietSpeechMinimumDurationMs; this prevents isolated clicks
 // or low-level room noise from triggering transcription.
-inline constexpr float kQuietSpeechRmsFloor = 0.008f;
-inline constexpr int kQuietSpeechMinimumDurationMs = 160;
+inline constexpr float kQuietSpeechRmsFloor = 0.012f;
+inline constexpr int kQuietSpeechMinimumDurationMs = 200;
 
 inline bool HasCalibratedQuietSpeechEnergy(const std::vector<float>& samples) {
     if (samples.empty()) {
