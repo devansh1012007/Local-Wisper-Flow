@@ -44,4 +44,8 @@ ToneSpec ErrorTone() {
     return {220.0, 150, 1.0};
 }
 
+ToneSpec BusyTone() {
+    return {330.0, 90, 1.0};
+}
+
 }
