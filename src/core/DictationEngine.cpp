@@ -128,6 +128,10 @@ void DictationEngine::Start() {
 void DictationEngine::Stop() {
     running_.store(false);
     queue_.Close();
+    // Abort an in-flight transcription so shutdown is not held up by it (#103).
+    if (worker_.joinable()) {
+        RequestCancel();
+    }
     // N-5: join on joinable, not on "was running" - a Quit event leaves a
     // finished worker behind (the worker cannot join itself) with running_
     // already false, and destroying a joinable thread object would call

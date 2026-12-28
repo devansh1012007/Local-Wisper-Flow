@@ -12,8 +12,8 @@
 #include <sstream>
 #include <chrono>
 #include <stdexcept>
-#include <string>
 #include <thread>
+#include <string>
 #include <vector>
 
 namespace {
@@ -1448,6 +1448,8 @@ TEST_CASE("a failed microphone start does not leave hands-free set") {
     h.vad.SetSpeech(true);
     h.clock.Advance(400);
     capture.Append(std::vector<float>(lwf_test::kChunkSamples, 0.3f));
+    engine.ProcessOne(0);  // drain the speech before the VAD turns silent
+    REQUIRE(h.fsm.GetCurrentState() == State::CAPTURING);
     h.vad.SetSpeech(false);
     h.clock.Advance(1000);
     engine.ProcessOne(0);
@@ -1458,14 +1460,23 @@ TEST_CASE("a failed microphone start does not leave hands-free set") {
 TEST_CASE("stopping the engine cancels an in-flight transcription") {
     Harness h;
     CancellableStt stt;
+    // The fake clock never advances past a release tail on its own.
+    h.settings.release_hangover_ms = 0;
     DictationEngine engine(h.capture, &h.vad, stt, h.pipeline, h.injector, h.fsm, h.clock, h.sink,
                            h.settings);
     engine.Start();
     engine.PostEvent(EngineEventType::PttPress);
-    for (int i = 0; i < 2000 && !h.capture.capturing.load(); ++i) {
+    // Wait for both: the session state and the opened device.
+    for (int i = 0; i < 2000 && (h.fsm.GetCurrentState() != State::ARMED ||
+                                 !h.capture.capturing.load());
+         ++i) {
         std::this_thread::sleep_for(std::chrono::milliseconds(1));
     }
     h.Speak();
+    // Let the worker drain the speech before the release reaches it.
+    for (int i = 0; i < 2000 && h.fsm.GetCurrentState() != State::CAPTURING; ++i) {
+        std::this_thread::sleep_for(std::chrono::milliseconds(1));
+    }
     engine.PostEvent(EngineEventType::PttRelease);
     for (int i = 0; i < 2000 && !stt.entered.load(); ++i) {
         std::this_thread::sleep_for(std::chrono::milliseconds(1));

@@ -38,8 +38,8 @@ LISTEN_PORT = 50051
 ALLOW_MOCK = os.environ.get("LWF_ALLOW_MOCK", "") == "1"
 
 # Attempt to import faster-whisper once; with LWF_ALLOW_MOCK unset the server
-# still starts (ProcessText works) but Transcribe fails loudly until the
-# model loads. The mock below only ever runs with explicit opt-in.
+# still starts, but Transcribe fails loudly until the model loads and
+# ProcessText returns UNIMPLEMENTED. The mock below only ever runs with explicit opt-in.
 try:
     from faster_whisper import WhisperModel  # noqa: N813
 
