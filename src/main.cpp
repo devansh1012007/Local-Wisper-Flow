@@ -767,13 +767,17 @@ int main() {
                             config.Store().GetInt("noise_suppression_strength");
                         new_settings.agc_enabled = config.Store().GetBool("agc_enabled");
                         engine.SetSettings(new_settings);
-                        // Issue #141: history_enabled is a privacy switch -
-                        // apply it live like the engine keys above, so turning
-                        // history off stops further writes without a restart.
-                        // HistoryStore::Append gates on this flag under the
-                        // store's mutex (the engine worker appends from its
-                        // own thread), the same call the Linux SIGHUP reload
-                        // makes.
+                        // Issue #141: history_enabled is a privacy switch, so
+                        // the ApplySettings path pushes it into the store the
+                        // same way the Linux SIGHUP reload does. Today that
+                        // re-applies the startup value: no Windows control
+                        // writes history_enabled yet (MainWindow never calls
+                        // Store().Set* for it) and this platform never reloads
+                        // the config from disk. The call keeps the path
+                        // correct for when a control is added. It is safe from
+                        // the UI thread: HistoryStore::Append checks enabled_
+                        // under the same mutex SetEnabled takes, and the
+                        // engine worker appends from its own thread.
                         history.SetEnabled(config.Store().GetBool("history_enabled"));
                         // Issue #49: the GUI's VAD sensitivity slider writes
                         // vad_threshold; push it into the running engine the
