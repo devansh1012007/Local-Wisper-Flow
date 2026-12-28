@@ -152,11 +152,13 @@ bool WriteLearnStatus(const std::string& path, const LearnStatus& status) {
         return false;
     }
     const std::string content = *line + "\n";
-    // SECURITY: the tmp is created 0600 (O_CREAT honors only the mode bits
-    // the umask leaves, and 0600 has none to clear) and the rename carries
-    // that inode to the final path, so no reader ever sees a wider mode.
-    // UniqueTmpPath keeps two writers (daemon + a second daemon during an
-    // upgrade) from interleaving through one tmp file (R02-4).
+    // SECURITY: the tmp is created 0600 - a umask can only clear bits, and
+    // the common masks (002, 022, 077) clear none of the owner bits - and
+    // the rename carries that inode to the final path, so no reader ever
+    // sees a wider mode (not even between the write and a chmod, which
+    // this path does not need). UniqueTmpPath keeps two writers (daemon + a
+    // second daemon during an upgrade) from interleaving through one tmp
+    // file (R02-4).
     const std::string tmp_path = lwf::UniqueTmpPath(path);
     const int fd = ::open(tmp_path.c_str(), O_WRONLY | O_CREAT | O_EXCL | O_CLOEXEC, 0600);
     if (fd < 0) {
