@@ -149,16 +149,15 @@ TEST_CASE("silence-only recording is discarded") {
 }
 
 TEST_CASE("armed release with quiet audio transcribes despite vad never firing") {
-    // #32: a quiet voice or weak mic that never crosses the VAD threshold used
-    // to lose the whole recording as "no speech detected" - quiet_speech_boost
-    // runs only after this gate, so it could never help. Audio above the
-    // shared amplitude floor plus a real hold must transcribe anyway.
+    // #32/#140: a quiet voice or weak mic that never crosses VAD may still
+    // be rescued, but only with calibrated RMS energy sustained for 160 ms.
+    // Quiet-speech boost runs after this gate, so it cannot rescue silence.
     Harness h;
     auto engine = MakeEngine(h);
 
     engine->PostEvent(EngineEventType::PttPress);
     engine->ProcessOne(0);
-    h.Quiet();  // 320 ms hold, energy above the floor, vad says silence
+    h.Quiet(6, kQuietSpeechRmsFloor * 1.25f);  // six qualifying windows at 16 kHz
     engine->PostEvent(EngineEventType::PttRelease);
     engine->ProcessOne(0);
 
@@ -169,9 +168,50 @@ TEST_CASE("armed release with quiet audio transcribes despite vad never firing")
     CHECK(HasStatus(h.sink.statuses, "no vad speech; transcribing audio anyway"));
 }
 
+TEST_CASE("VAD-negative room noise below the calibrated RMS floor is not transcribed") {
+    Harness h;
+    auto engine = MakeEngine(h);
+
+    engine->PostEvent(EngineEventType::PttPress);
+    engine->ProcessOne(0);
+    // Sustained low-level room tone exceeds the historical 0.002 peak floor,
+    // but not the calibrated RMS threshold.
+    h.Quiet(12, kQuietSpeechRmsFloor * 0.75f);
+    engine->PostEvent(EngineEventType::PttRelease);
+    engine->ProcessOne(0);
+
+    CHECK(h.injector.injected.empty());
+    CHECK(h.stt.transcribe_count == 0);
+    CHECK(h.fsm.GetCurrentState() == State::IDLE);
+    CHECK(HasStatus(h.sink.statuses, "no speech detected"));
+}
+
+TEST_CASE("one loud transient cannot satisfy the sustained quiet-speech fallback") {
+    Harness h;
+    auto engine = MakeEngine(h);
+
+    engine->PostEvent(EngineEventType::PttPress);
+    engine->ProcessOne(0);
+    const std::vector<float> click(kChunkSamples, 0.20f);
+    const std::vector<float> silence(kChunkSamples, 0.0f);
+    h.clock.Advance(80);
+    h.capture.Append(click);
+    for (int i = 0; i < 8; ++i) {
+        h.clock.Advance(80);
+        h.capture.Append(silence);
+    }
+    engine->PostEvent(EngineEventType::PttRelease);
+    engine->ProcessOne(0);
+
+    CHECK(h.injector.injected.empty());
+    CHECK(h.stt.transcribe_count == 0);
+    CHECK(h.fsm.GetCurrentState() == State::IDLE);
+    CHECK(HasStatus(h.sink.statuses, "no speech detected"));
+}
+
 TEST_CASE("armed release with below-floor audio still discards as no speech") {
-    // #32: the fallback only rescues audio that carried real energy - a buffer
-    // below the amplitude floor is silence and keeps the existing discard.
+    // #32/#140: a buffer that never reaches the calibrated RMS floor is
+    // silence for the rescue path and keeps the existing discard.
     Harness h;
     auto engine = MakeEngine(h);
 
