@@ -74,6 +74,16 @@ long ClockTicksPerSecond() {
 // injectable fd set and scanner, and these cases drive it with real pipes:
 // closing the write end must drop the read end from the set (closed, not
 // re-polled) and must not busy-loop.
+TEST_CASE("evdev SYN_DROPPED discards until SYN_REPORT then releases tracked keys") {
+    using Action = EvdevSyncAction;
+    CHECK(EvdevSyncActionForEvent(false, false, kEvdevSynDroppedCode) == Action::Process);
+    CHECK(EvdevSyncActionForEvent(false, true, kEvdevSynDroppedCode) == Action::BeginDrop);
+    CHECK(EvdevSyncActionForEvent(true, false, 0x01) == Action::Discard);
+    CHECK(EvdevSyncActionForEvent(true, true, 0x01) == Action::Discard);
+    CHECK(EvdevSyncActionForEvent(true, true, kEvdevSynReportCode) == Action::EndDrop);
+    CHECK(EvdevSyncActionForEvent(false, true, kEvdevSynReportCode) == Action::Process);
+}
+
 TEST_CASE("evdev poll step drops a hung-up fd and does not spin") {
     int pipefds[2];
     REQUIRE(::pipe(pipefds) == 0);
@@ -91,6 +101,9 @@ TEST_CASE("evdev poll step drops a hung-up fd and does not spin") {
     // The first step must notice POLLHUP, close the fd and drop it.
     const EvdevDevicePoller::StepResult first = poller.StepOnce();
     CHECK(first.dropped_dead);
+    REQUIRE(first.dropped_devices.size() == 1);
+    CHECK(first.dropped_devices[0].fd == pipefds[0]);
+    CHECK(first.dropped_devices[0].path.empty());
     CHECK(first.empty);
 
     // Sample the loop for 2s of wall time. A healthy loop sleeps ~100 ms
@@ -133,6 +146,8 @@ TEST_CASE("evdev poll step drops an invalid fd") {
                              });
     const EvdevDevicePoller::StepResult result = poller.StepOnce();
     CHECK(result.dropped_dead);
+    REQUIRE(result.dropped_devices.size() == 1);
+    CHECK(result.dropped_devices[0].fd == read_end);
     CHECK(result.empty);
 }
 
