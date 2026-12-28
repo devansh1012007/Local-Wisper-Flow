@@ -50,6 +50,7 @@ public:
     LinuxTextInjector& operator=(const LinuxTextInjector&) = delete;
 
     void InjectText(const std::string& text) override;
+    InjectionOutcome LastOutcome() const override { return last_outcome_.load(); }
 
     void SetInjectDelayMs(int delay_ms) { inject_delay_ms_ = delay_ms; }
     void SetNotifier(LinuxNotifier* notifier) { notifier_ = notifier; }
@@ -80,6 +81,14 @@ public:
     // First available clipboard helper for the session, or nullptr-name.
     static std::string ChooseClipboardTool(Session session);
 
+    // XKB core modifier bits which can turn ordinary text into shortcuts.
+    // Shift is included because a still-held Shift also changes typed text;
+    // LockMask/Mod2 (Caps/Num lock) are intentionally excluded.
+    static constexpr std::uint32_t kTypingUnsafeModifierMask =
+        (1u << 0) | (1u << 2) | (1u << 3) | (1u << 5) | (1u << 6) | (1u << 7);
+    static constexpr int kModifierReleaseTimeoutMs = 500;
+    static bool HasUnsafeModifiersDown(std::uint32_t depressed_mods);
+
 private:
     bool InjectViaTyping(const std::string& text);
     void InjectViaClipboard(const std::string& text);
@@ -97,6 +106,7 @@ private:
     // while the engine thread's Inject path reads it - atomic so the
     // reload never tears the read.
     std::atomic<int> inject_delay_ms_{0};
+    std::atomic<InjectionOutcome> last_outcome_{InjectionOutcome::Delivered};
     bool restore_async_ = true;
     bool focus_unknown_logged_ = false;
 };
