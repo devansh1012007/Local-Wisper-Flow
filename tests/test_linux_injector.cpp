@@ -224,15 +224,19 @@ TEST_CASE("inject throws on headless and falls back to clipboard on wayland") {
     {
         EnvOverride mode("LWF_INJECT_MODE", "wayland");
         FakePath path;
-        path.Plant("wl-copy");  // chosen tool; the fake runner intercepts exec
+        path.Plant("wl-copy");   // chosen tool; the fake runner intercepts exec
+        path.Plant("wl-paste");  // the format inspection runs before any copy
         injector.InjectText("hello wayland");
-        // wl-paste is not on PATH, so the readback is skipped: exactly one
-        // copy call carrying the payload through stdin, never through argv.
-        REQUIRE(calls.size() == 1);
-        CHECK(calls[0].stdin_data == "hello wayland");
-        CHECK(calls[0].command.executable == "wl-copy");
+        // The inspection reports an empty target list (no previous text to
+        // save), so exactly one copy follows it - carrying the payload
+        // through stdin, never through argv.
+        REQUIRE(calls.size() == 2);
+        CHECK(calls[0].command.executable == "wl-paste");
+        CHECK(calls[0].stdin_data.empty());
+        CHECK(calls[1].stdin_data == "hello wayland");
+        CHECK(calls[1].command.executable == "wl-copy");
         bool payload_in_argv = false;
-        for (const std::string& arg : calls[0].command.args) {
+        for (const std::string& arg : calls[1].command.args) {
             if (arg == "hello wayland") {
                 payload_in_argv = true;
             }
@@ -665,6 +669,7 @@ TEST_CASE("focus guard refuses other-user windows but cannot identify same-user 
     EnvOverride mode("LWF_INJECT_MODE", "wayland");
     FakePath path;
     path.Plant("wl-copy");
+    path.Plant("wl-paste");  // the format inspection runs before any copy
 
     // Root-owned focused window: refuse before any subprocess runs.
     injector.SetFocusedWindowProbe([] { return FocusedWindowOwner::OtherUser; });
@@ -677,12 +682,13 @@ TEST_CASE("focus guard refuses other-user windows but cannot identify same-user 
     CHECK(refused);
     CHECK(runner_calls == 0);
 
-    // Same-user focused window: the clipboard path proceeds. This also
-    // models a terminal window displaying sudo's password prompt; the
-    // current UID probe cannot distinguish that state from ordinary use.
+    // Same-user focused window: the clipboard path proceeds (format
+    // inspection + copy). This also models a terminal window displaying
+    // sudo's password prompt; the current UID probe cannot distinguish that
+    // state from ordinary use.
     injector.SetFocusedWindowProbe([] { return FocusedWindowOwner::SameUser; });
     injector.InjectText("dictated");
-    CHECK(runner_calls == 1);
+    CHECK(runner_calls == 2);
 
     // Default (never-set) probe: best-effort proceed. The test build has no
     // X11, so the real resolver answers Unknown.
@@ -696,7 +702,7 @@ TEST_CASE("focus guard refuses other-user windows but cannot identify same-user 
         return result;
     });
     fresh.InjectText("dictated");
-    CHECK(fresh_calls == 1);
+    CHECK(fresh_calls == 2);
 }
 
 TEST_CASE("proc status uid parsing takes the real uid (P1-3)") {
