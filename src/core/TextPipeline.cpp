@@ -13,11 +13,28 @@ void TextPipeline::SetSpokenCommands(SpokenCommandProcessor* processor) {
 }
 
 void TextPipeline::SetDictionary(PersonalDictionary* dictionary) {
-    dictionary_ = dictionary;
+    if (dictionary == nullptr) {
+        SetDictionary(std::shared_ptr<PersonalDictionary>{});
+        return;
+    }
+    SetDictionary(std::shared_ptr<PersonalDictionary>(
+        dictionary, [](PersonalDictionary*) {}));
+}
+
+void TextPipeline::SetDictionary(std::shared_ptr<PersonalDictionary> dictionary) {
+    std::atomic_store(&dictionary_, std::move(dictionary));
 }
 
 void TextPipeline::SetSnippets(SnippetStore* snippets) {
-    snippets_ = snippets;
+    if (snippets == nullptr) {
+        SetSnippets(std::shared_ptr<SnippetStore>{});
+        return;
+    }
+    SetSnippets(std::shared_ptr<SnippetStore>(snippets, [](SnippetStore*) {}));
+}
+
+void TextPipeline::SetSnippets(std::shared_ptr<SnippetStore> snippets) {
+    std::atomic_store(&snippets_, std::move(snippets));
 }
 
 std::string TextPipeline::NormalizeWhitespace(const std::string& text) {
@@ -78,6 +95,13 @@ std::string TextPipeline::Process(const std::string& raw) {
 }
 
 std::string TextPipeline::Process(const std::string& raw, bool dictionary_fuzzy) {
+    // Acquire one stable snapshot per utterance. SIGHUP reload swaps the
+    // shared_ptr atomically; an in-flight dictation may finish on the previous
+    // dictionary/snippet set, but it can never race a mutation of that set.
+    const std::shared_ptr<PersonalDictionary> dictionary =
+        std::atomic_load(&dictionary_);
+    const std::shared_ptr<SnippetStore> snippets =
+        std::atomic_load(&snippets_);
     const std::string normalized = NormalizeWhitespace(raw);
 
     std::string sentineled = normalized;
@@ -99,16 +123,16 @@ std::string TextPipeline::Process(const std::string& raw, bool dictionary_fuzzy)
         cleaned = spoken_->ExpandSentinels(cleaned);
     }
 
-    if (dictionary_ != nullptr && dictionary_->Loaded()) {
+    if (dictionary != nullptr && dictionary->Loaded()) {
         // W02-2/W03-3: the dictionary_fuzzy setting finally reaches Enforce
         // instead of the hardcoded true (the schema row existed but had no
         // consumer). Off = exact replacements/words only, no edit-distance
         // rewrites of distance-1 words.
-        cleaned = dictionary_->Enforce(cleaned, dictionary_fuzzy);
+        cleaned = dictionary->Enforce(cleaned, dictionary_fuzzy);
     }
 
-    if (snippets_ != nullptr && snippets_->Loaded()) {
-        cleaned = snippets_->Expand(cleaned);
+    if (snippets != nullptr && snippets->Loaded()) {
+        cleaned = snippets->Expand(cleaned);
     }
 
     return NormalizeLines(cleaned);

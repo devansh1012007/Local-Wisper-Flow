@@ -12,11 +12,13 @@ namespace lwf::linuxplatform {
 std::vector<Binding> LoadBindingsLinux(const SettingsStore& settings) {
     std::vector<Binding> bindings = LoadBindings(settings);
 
-    // hotkey_ptt is the explicit cross-platform binding. When it is unset,
-    // LoadBindings falls back to the legacy Windows hotkey_code (Right Alt by
-    // default). A configured Linux keysym must replace that fallback, not be
-    // appended as a second PTT trigger.
-    const bool has_explicit_ptt = !settings.GetString("hotkey_ptt").empty();
+    // An explicit hotkey_ptt chord wins outright: the packaged config ships
+    // Right Alt as a keysym, which must not stay bound beside it (#57).
+    if (!settings.GetString("hotkey_ptt").empty()) {
+        return bindings;
+    }
+    // Otherwise LoadBindings fell back to the Windows hotkey_code (Right Alt),
+    // and a configured keysym replaces that fallback.
     const int keysym = settings.GetInt("hotkey_keysym");
     if (keysym <= 0) {
         return bindings;
@@ -30,27 +32,17 @@ std::vector<Binding> LoadBindingsLinux(const SettingsStore& settings) {
         return bindings;
     }
 
-    if (!has_explicit_ptt) {
-        bindings.erase(
-            std::remove_if(bindings.begin(), bindings.end(),
-                           [](const Binding& binding) {
-                               return binding.role == BindingRole::PushToTalk;
-                           }),
-            bindings.end());
-    }
-
-    const bool already_present = std::any_of(
-        bindings.begin(), bindings.end(), [vk](const Binding& binding) {
-            return binding.role == BindingRole::PushToTalk &&
-                   binding.keys.size() == 1 && binding.keys.front() == vk;
-        });
-    if (!already_present) {
-        Binding binding;
-        binding.role = BindingRole::PushToTalk;
-        binding.keys.push_back(vk);
-        binding.label = linuxkeys::KeysymDisplayName(value);
-        bindings.push_back(std::move(binding));
-    }
+    bindings.erase(
+        std::remove_if(bindings.begin(), bindings.end(),
+                       [](const Binding& binding) {
+                           return binding.role == BindingRole::PushToTalk;
+                       }),
+        bindings.end());
+    Binding binding;
+    binding.role = BindingRole::PushToTalk;
+    binding.keys.push_back(vk);
+    binding.label = linuxkeys::KeysymDisplayName(value);
+    bindings.push_back(std::move(binding));
     return bindings;
 }
 

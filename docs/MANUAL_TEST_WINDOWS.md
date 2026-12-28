@@ -24,6 +24,7 @@ until a PASS box is filled. Add one section per task id with exact steps.
 | E | E2 resilience | mic unplug mid-dictation, no mic at startup, missing models, corrupt config, disk full |
 | E | E3 crash handling | crash file, one-time notice, About version |
 | F | F4 installer | per-user install, tasks, uninstall data choice |
+| W | W1-W6 wired studio pages | History, Insights, Dictionary, Snippets, Transforms, Profiles (KINK-10 wiring) |
 | S | S4-S8 cloud STT | consent UI, gating, fallback, secrets, cancellation, three providers |
 
 Portable logic (FSM tables, tracker, pipeline, stores, streaming fallback,
@@ -360,3 +361,69 @@ hardware. All of R replaces the old dashboard/settings/wizard windows.
 2. Cancel one dictation with the cancel hotkey: badge returns to Ready, no
    attention dot.
 3. Second instance: launching the exe again just opens the full window.
+
+## W1-W6: wired studio pages (KINK-10 wiring, 2026-12-28)
+
+The six ported pages are wired into the Full window (rail: Home, History,
+Insights, Dictionary, Snippets, Transforms, Profiles, Speech, Cloud, Cleanup,
+Privacy, About). This is the first Windows surface where their runtime
+behavior - not just their compile - is verified. Expected pre-state: a build
+with `-DLWF_GUI=ON`, one dictated utterance recorded, a personal word added
+via the Dictionary page, and models.json catalog next to the exe.
+
+### W1: History page
+1. Tray menu > History (was the logs-folder stand-in before the wiring) - the
+   Full window opens ON the History page.
+2. Search filters entries; the export writes `history-<timestamp>.jsonl` and
+   the "Retention: Settings > Privacy" link navigates to the Privacy page.
+
+```
+[ ] PASS   [ ] FAIL   notes:
+```
+
+### W2: Insights page
+1. Open Insights after at least one dictation - averages, wpm and the usage
+   calendar render from stats.json (empty-honest if nothing recorded yet:
+   the Windows engine bridge does not record stats at HEAD).
+2. Confirm the honest-empty state does not claim zeros as activity.
+
+```
+[ ] PASS   [ ] FAIL   notes:
+```
+
+### W3: Dictionary page
+1. Add a word with a replacement - it persists in dictionary.json.
+2. Edit it; delete it (undo toast within its window); star it; switch tabs
+   All/Personal and sorts Name/Newest/Most used.
+3. After an add/edit/delete, the next utterance's prompt prefix refreshes
+   (ApplySettings path) - dictate and confirm the replacement applies.
+
+```
+[ ] PASS   [ ] FAIL   notes:
+```
+
+### W4: Snippets page
+1. Browse, search and read the managed-file warnings; the read-only page
+   states that editing happens in snippets.json.
+
+```
+[ ] PASS   [ ] FAIL   notes:
+```
+
+### W5: Transforms page
+1. With an LLM model configured, run a transform on typed text - the
+   before/after diff shows the local result.
+2. Without an LLM model, the run passes through and the diff shows the text
+   unchanged (the honest passthrough state).
+
+```
+[ ] PASS   [ ] FAIL   notes:
+```
+
+### W6: Profiles page
+1. Read-only profile inspector lists the built-in profiles; the honest note
+   points at app_profiles.json as the file to edit.
+
+```
+[ ] PASS   [ ] FAIL   notes:
+```

@@ -58,4 +58,7 @@ TEST_CASE("presets match the spec") {
     const ToneGenerator::ToneSpec error = ToneGenerator::ErrorTone();
     CHECK(error.frequency_hz == doctest::Approx(220.0));
     CHECK(error.duration_ms == 150);
+    const ToneGenerator::ToneSpec busy = ToneGenerator::BusyTone();
+    CHECK(busy.frequency_hz == doctest::Approx(330.0));
+    CHECK(busy.duration_ms == 90);
 }
