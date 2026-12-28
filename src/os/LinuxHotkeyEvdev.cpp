@@ -472,17 +472,12 @@ void LinuxHotkeyEvdev::Start() {
         std::lock_guard<std::mutex> lock(impl_->state_mutex);
         impl_->tracker.SetBindings(impl_->bindings);
     }
-    // N-1: the cumulative device-open bound applies per listening session -
-    // reset here so a Stop/Start cycle (an explicit user action) starts with
-    // a fresh budget. Without the reset, a session that had exhausted the
-    // bound could never start again: the initial open pass would select
-    // nothing and Start would throw. The pathological case the bound targets
-    // (one daemon process rescanning forever) never restarts, so the
-    // per-session bound still caps it.
-    impl_->cumulative_device_opens = 0;
+    // The cap measures live fds only. Stop/Start resets the count, while
+    // ordinary unplug is reclaimed by RunLoop when the poller closes that fd.
+    impl_->active_device_opens = 0;
     std::vector<EvdevDevicePoller::Device> devices = OpenEventDevices(
-        std::set<std::string>{}, impl_->cumulative_device_opens,
-        kEvdevMaxCumulativeDeviceOpens);
+        std::set<std::string>{}, impl_->active_device_opens,
+        kEvdevMaxActiveDeviceOpens);
     if (devices.empty()) {
         throw std::runtime_error(
             "no readable /dev/input/event* devices (Wayland hotkey needs the "
@@ -555,37 +550,93 @@ void LinuxHotkeyEvdev::SetTrackerOptions(const HotkeyTracker::Options& options) 
 }
 
 void LinuxHotkeyEvdev::RunLoop(std::vector<EvdevDevicePoller::Device> devices) {
-    // The poller owns the devices for the lifetime of the loop: it closes
-    // dead ones (P0-6), closes the survivors when the loop exits (Stop
-    // joins this thread first, so nothing else touches the set), and scans
-    // for hot-added keyboards on the default periodic interval (R10-3).
-    // N-1 (review 2026-12-21): the scanner closure threads the session's
-    // cumulative open counter (Impl member; see the thread-safety note
-    // there) and the bound into every rescan - OpenEventDevices applies the
-    // bound through the same pure selection that enforces the per-scan cap.
+    // The poller owns the fds and identifies any that die. Per-device key
+    // ownership lets us synthesize key-up events for only the lost keyboard,
+    // so a missing release cannot leave the tracker stuck in CAPTURING.
     EvdevDevicePoller poller(
         std::move(devices),
         [this](const std::set<std::string>& open_paths) {
-            return OpenEventDevices(open_paths, impl_->cumulative_device_opens,
-                                    kEvdevMaxCumulativeDeviceOpens);
+            return OpenEventDevices(open_paths, impl_->active_device_opens,
+                                    kEvdevMaxActiveDeviceOpens);
         });
+
+    const auto release_device_keys = [this](int fd) {
+        std::vector<EngineEvent> generated;
+        const auto found = impl_->pressed_by_device.find(fd);
+        if (found != impl_->pressed_by_device.end()) {
+            std::lock_guard<std::mutex> lock(impl_->state_mutex);
+            for (const std::uint32_t vk : found->second) {
+                bool held_elsewhere = false;
+                for (const auto& device : impl_->pressed_by_device) {
+                    if (device.first != fd && device.second.count(vk) != 0) {
+                        held_elsewhere = true;
+                        break;
+                    }
+                }
+                if (held_elsewhere) {
+                    continue;
+                }
+                impl_->pressed.erase(vk);
+                RawKeyEvent release;
+                release.vk = vk;
+                release.is_down = false;
+                release.injected = false;
+                release.timestamp_ms = NowMs();
+                TrackerResult result = impl_->tracker.Feed(release);
+                generated.insert(generated.end(), result.events.begin(), result.events.end());
+            }
+            impl_->pressed_by_device.erase(found);
+        }
+        impl_->sync_dropped_devices.erase(fd);
+        PushEvents(generated);
+    };
 
     while (!impl_->stop.load()) {
         const EvdevDevicePoller::StepResult step = poller.StepOnce();
+        for (const EvdevDevicePoller::Device& dropped : step.dropped_devices) {
+            if (impl_->active_device_opens > 0) {
+                --impl_->active_device_opens;
+            }
+            // Closing an evdev node loses any key-up not yet read. Convert
+            // every key still attributed to this fd into a release.
+            release_device_keys(dropped.fd);
+        }
+
         for (const int fd : step.readable) {
-            // Drain the device; sync events flush the batch.
+            // Drain the device; sync events flush the batch. After
+            // SYN_DROPPED, discard everything through SYN_REPORT and release
+            // the keys this fd had previously reported down.
             for (;;) {
                 InputEvent event{};
                 const ssize_t got = ::read(fd, &event, sizeof(event));
                 if (got != static_cast<ssize_t>(sizeof(event))) {
                     break;  // EAGAIN (drained), EINTR or device gone
                 }
-                if (event.type != kEvKey) {
+
+                if (event.type == kEvSyn) {
+                    if (event.code == kSynDropped) {
+                        impl_->sync_dropped_devices.insert(fd);
+                        lwf::Log::Warning("evdev hotkey: SYN_DROPPED on fd " +
+                                          std::to_string(fd) +
+                                          "; discarding events until SYN_REPORT");
+                        continue;
+                    }
+                    if (impl_->sync_dropped_devices.count(fd) != 0) {
+                        if (event.code == kSynReport) {
+                            release_device_keys(fd);
+                        }
+                        continue;
+                    }
+                    continue;
+                }
+                if (impl_->sync_dropped_devices.count(fd) != 0 ||
+                    event.type != kEvKey) {
                     continue;
                 }
                 if (event.value != 0 && event.value != 1) {
                     continue;  // 2 = autorepeat
                 }
+
                 const std::uint32_t keysym = lwf::linuxkeys::EvdevCodeToKeysym(event.code);
                 const std::uint32_t vk = lwf::linuxkeys::KeysymToCoreVk(keysym);
                 if (vk == 0) {
@@ -599,18 +650,43 @@ void LinuxHotkeyEvdev::RunLoop(std::vector<EvdevDevicePoller::Device> devices) {
                 raw.timestamp_ms = NowMs();
 
                 TrackerResult result;
+                bool feed_tracker = false;
                 {
                     std::lock_guard<std::mutex> lock(impl_->state_mutex);
+                    std::set<std::uint32_t>& device_keys = impl_->pressed_by_device[fd];
                     if (raw.is_down) {
-                        impl_->pressed.insert(vk);
+                        if (device_keys.insert(vk).second) {
+                            feed_tracker = impl_->pressed.insert(vk).second;
+                        }
                     } else {
-                        impl_->pressed.erase(vk);
+                        const bool owned_by_device = device_keys.erase(vk) != 0;
+                        if (device_keys.empty()) {
+                            impl_->pressed_by_device.erase(fd);
+                        }
+                        if (owned_by_device) {
+                            bool held_elsewhere = false;
+                            for (const auto& device : impl_->pressed_by_device) {
+                                if (device.second.count(vk) != 0) {
+                                    held_elsewhere = true;
+                                    break;
+                                }
+                            }
+                            if (!held_elsewhere) {
+                                impl_->pressed.erase(vk);
+                                feed_tracker = true;
+                            }
+                        }
                     }
-                    result = impl_->tracker.Feed(raw);
+                    if (feed_tracker) {
+                        result = impl_->tracker.Feed(raw);
+                    }
                 }
-                PushEvents(result.events);
+                if (feed_tracker) {
+                    PushEvents(result.events);
+                }
             }
         }
+
         if (step.readable.empty()) {
             std::vector<EngineEvent> ticked;
             {
@@ -619,6 +695,7 @@ void LinuxHotkeyEvdev::RunLoop(std::vector<EvdevDevicePoller::Device> devices) {
             }
             PushEvents(ticked);
         }
+        impl_->devices_open.store(!poller.IsEmpty());
     }
 }
 
