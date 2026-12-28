@@ -1,0 +1,11 @@
+issue #75 - misleading 'no speech engine in this build' on model load failure
+date: 2026-12-28T14:22:36Z
+
+fix: RunDaemon readiness separates model_load_failed (FULL build, model failed) from !engine_available (light build):
+  - FULL + model failed: log 'daemon degraded: the speech model failed to load (see the model error above); dictation unavailable - run local-wisper-flow model list and doctor'; the load-time handler already notified ModelLoadFailed/ModelMissing with the reason - no second E-01 notification
+  - light build: the E-01 message is factually correct and unchanged
+  - FULL + model OK: ready path unchanged
+
+light-gates ALL GREEN (daemon smoke still matches 'daemon (ready|degraded)')
+le-tsan GREEN 0 reports
+message catalog E-01 row untouched (test_message_catalog pins stay green - the catalog stays correct for the light-build case)
