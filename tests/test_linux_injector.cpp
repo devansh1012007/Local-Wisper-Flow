@@ -253,6 +253,8 @@ struct ClipboardHarness {
     std::vector<std::string> copy_stdins;  // stdin payload of every copy call
     std::string content = "user's old text";
     std::string targets = "TARGETS\\nTIMESTAMP\\nMULTIPLE\\nUTF8_STRING\\ntext/plain;charset=utf-8";
+    bool empty_clipboard = false;
+    std::string empty_diagnostic = "No selection";
     std::string user_copy_during_window;  // non-empty: user copies after us
 
     bool saw_copy_of(const std::string& payload) {
@@ -274,7 +276,12 @@ struct ClipboardHarness {
                 is_readback |= arg == "-o" || arg == "--output" || arg == "--no-newline";
             }
             if (is_target_list) {
-                result.output = targets;
+                if (empty_clipboard) {
+                    result.exit_code = 1;
+                    result.output = empty_diagnostic;
+                } else {
+                    result.output = targets;
+                }
             } else if (is_readback) {
                 result.output = content;
             } else {
@@ -326,6 +333,58 @@ private:
 };
 
 }  // namespace
+
+TEST_CASE("empty X11 and Wayland clipboards still accept a dictation") {
+    {
+        ClipboardHarness clip;
+        clip.empty_clipboard = true;
+        clip.empty_diagnostic = "Error: target TARGETS not available";
+        LinuxTextInjector injector;
+        injector.SetRunner(clip.runner());
+
+        EnvOverride mode("LWF_INJECT_MODE", "x11");
+        FakePath path;
+        path.Plant("xclip");
+
+        injector.InjectText("dictated text");
+        CHECK(clip.saw_copy_of("dictated text"));
+    }
+    {
+        ClipboardHarness clip;
+        clip.empty_clipboard = true;
+        clip.empty_diagnostic = "Nothing is copied";
+        LinuxTextInjector injector;
+        injector.SetRunner(clip.runner());
+
+        EnvOverride mode("LWF_INJECT_MODE", "wayland");
+        FakePath path;
+        path.Plant("wl-copy");
+        path.Plant("wl-paste");
+
+        injector.InjectText("dictated text");
+        CHECK(clip.saw_copy_of("dictated text"));
+    }
+}
+
+TEST_CASE("xsel-only systems fail closed when clipboard formats cannot be inspected") {
+    ClipboardHarness clip;
+    LinuxTextInjector injector;
+    injector.SetRunner(clip.runner());
+
+    EnvOverride mode("LWF_INJECT_MODE", "x11");
+    FakePath path;
+    path.Plant("xsel");
+
+    bool threw = false;
+    try {
+        injector.InjectText("dictated text");
+    } catch (const InjectionException& error) {
+        threw = true;
+        CHECK(error.Code() == ErrorCode::ClipboardBusy);
+    }
+    CHECK(threw);
+    CHECK(clip.copy_stdins.empty());
+}
 
 TEST_CASE("clipboard target classification permits plain text and rejects rich content") {
     const std::string plain =
