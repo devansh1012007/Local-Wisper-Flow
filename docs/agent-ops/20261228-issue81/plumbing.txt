@@ -35,7 +35,7 @@ tests (tests/test_trigger_socket.cpp, +3 cases; tests/test_tui_model.cpp, +11 ca
 
 gates (scripts/lwf-local-gates.sh <worktree> /tmp/build-81b all):
   - configure + build (-j2, Release, X11 + curses + curl found): exit 0; G1 0 compiler warnings (grep -c 'warning:' on the build log = 0)
-  - G2 ctest: 100% tests passed, 1/1 (lwf-tests); doctest 
+  - G2 ctest: 100% tests passed, 1/1 (lwf-tests); doctest 967 cases / 48,813 assertions, 0 failed (run from the ctest working directory; a bare run from the build dir fails only test_history_page.cpp:69, a GUI palette case that reads a source file relative to cwd - unrelated to this change)
   - G4 scripts/check_hygiene.sh: hygiene: OK
   - scripts/check_no_network.sh: no-network: OK
 
