@@ -57,7 +57,10 @@ struct LinuxSelectionOwner {
 
     // Snapshot of the requests counted as the paste since Own() returned.
     struct RequestStats {
-        int served = 0;  // SelectionRequests counted as the paste
+        // Replies that carried the dictation's text (not the TIMESTAMP and
+        // TARGETS bookkeeping) from windows other than those served during
+        // the watcher grace window (x11sel::PasteRequestTracker).
+        int served = 0;
         // Time of the most recent counted request; epoch when served == 0.
         // Consistent with <served>: read under one lock.
         std::chrono::steady_clock::time_point last;

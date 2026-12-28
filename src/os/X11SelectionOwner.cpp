@@ -158,6 +158,10 @@ struct X11SelectionOwner::Impl {
         const unsigned char* data = nullptr;
         int count = 0;
         std::string encoded;  // keeps the bytes alive through XChangeProperty
+        // Set when the reply carries the dictation's text (a data target),
+        // as opposed to the ICCCM bookkeeping above: only that counts as
+        // the paste (PasteRequestTracker).
+        bool served_text = false;
         // ICCCM 2.2: a request stamped before this ownership began was meant
         // for the previous owner; it is refused like an unsupported target.
         const bool in_period = lwf::x11sel::RequestTimeWithinOwnership(
@@ -176,6 +180,7 @@ struct X11SelectionOwner::Impl {
             } else {
                 const std::string name = AtomName(request.target);
                 if (lwf::x11sel::ShouldServeTarget(name, lwf::x11sel::OfferedTargets())) {
+                    served_text = true;
                     encoded = lwf::x11sel::EncodeSelectionText(name, text);
                     // ICCCM 2.6.2: TEXT is polymorphic and never the type of
                     // the property; the Latin-1 targets answer as STRING.
@@ -215,8 +220,9 @@ struct X11SelectionOwner::Impl {
             const int elapsed_ms = static_cast<int>((now_ns - owned_at_ns) / 1000000);
             const std::lock_guard<std::mutex> lock(stats_mutex);
             // Pure decision (PasteRequestTracker): the windows served during
-            // the grace window never count as the paste.
-            paste_tracker.Counts(request.requestor, elapsed_ms, !counting.load());
+            // the grace window never count as the paste, and neither does a
+            // bookkeeping reply (TIMESTAMP, TARGETS) - only the text does.
+            paste_tracker.Counts(request.requestor, elapsed_ms, !counting.load(), served_text);
         }
         XSendEvent(display, request.requestor, False, NoEventMask,
                    reinterpret_cast<XEvent*>(&reply));

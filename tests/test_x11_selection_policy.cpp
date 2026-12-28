@@ -281,41 +281,83 @@ TEST_CASE("x11 paste tracker does not count the requests served during the grace
     CHECK(tracker.last_counted_ms() == -1);
     // The manager sniffs the new owner within milliseconds: TARGETS, then
     // the text. Both are served but neither is the paste.
-    CHECK_FALSE(tracker.Counts(kManager, 3, true));
-    CHECK_FALSE(tracker.Counts(kManager, 7, true));
+    CHECK_FALSE(tracker.Counts(kManager, 3, true, false));
+    CHECK_FALSE(tracker.Counts(kManager, 7, true, true));
     CHECK(tracker.counted() == 0);
     CHECK(tracker.last_counted_ms() == -1);
-    // The application pastes once the grace window is over: TARGETS and the
-    // text both count, and the tracker stamps the most recent one.
-    CHECK(tracker.Counts(kApp, 45, false));
-    CHECK(tracker.Counts(kApp, 52, false));
-    CHECK(tracker.counted() == 2);
+    // The application pastes once the grace window is over: its TARGETS
+    // reply is bookkeeping and does not count (see the bookkeeping test
+    // below); the text does, and the tracker stamps the most recent one.
+    CHECK_FALSE(tracker.Counts(kApp, 45, false, false));
+    CHECK(tracker.Counts(kApp, 52, false, true));
+    CHECK(tracker.counted() == 1);
     CHECK(tracker.last_counted_ms() == 52);
-    CHECK(tracker.Counts(kApp, 61, false));
-    CHECK(tracker.counted() == 3);
+    CHECK(tracker.Counts(kApp, 61, false, true));
+    CHECK(tracker.counted() == 2);
     CHECK(tracker.last_counted_ms() == 61);
+}
+
+TEST_CASE("x11 paste tracker counts only the reply that carried the text") {
+    // A paste is TARGETS, then the text. The TARGETS reply is served but
+    // says nothing about when the text will be requested: a busy application
+    // can stall between the two for longer than the settle window, and a
+    // restore timed from the TARGETS reply would hand it the previous
+    // clipboard - the failure of issue #63 again. So the stall is treated
+    // like a requestor that never asked: the dictation stays until the
+    // configured delay, or until the text is requested.
+    lwf::x11sel::PasteRequestTracker tracker;
+    CHECK_FALSE(tracker.Counts(kApp, 40, false, false));  // TARGETS
+    CHECK_FALSE(tracker.Counts(kApp, 41, false, false));  // TIMESTAMP
+    CHECK(tracker.counted() == 0);
+    CHECK(tracker.last_counted_ms() == -1);
+    // Nothing counted, well past the floor and quiet: still no restore
+    // before the delay.
+    CHECK(lwf::x11sel::DecideRestore(true, tracker.counted(), 300, 1500, false, -1) ==
+          RestoreDecision::Wait);
+    CHECK(lwf::x11sel::DecideRestore(true, tracker.counted(), 1499, 1500, false, -1) ==
+          RestoreDecision::Wait);
+    CHECK(lwf::x11sel::DecideRestore(true, tracker.counted(), 1500, 1500, false, -1) ==
+          RestoreDecision::Restore);
+    // The text request, however late, is the paste...
+    CHECK(tracker.Counts(kApp, 600, false, true));  // UTF8_STRING
+    CHECK(tracker.counted() == 1);
+    CHECK(tracker.last_counted_ms() == 600);
+    CHECK(lwf::x11sel::DecideRestore(true, tracker.counted(), 650, 1500, false, 50) ==
+          RestoreDecision::Restore);
+    // ... a second text target (STRING after a refused UTF8_STRING) counts
+    // as well and reopens the settle window...
+    CHECK(tracker.Counts(kApp, 640, false, true));
+    CHECK(tracker.counted() == 2);
+    CHECK(tracker.last_counted_ms() == 640);
+    // ... while a bookkeeping reply between two text requests does not
+    // move the stamp: the quiet time stays measured from the text.
+    CHECK_FALSE(tracker.Counts(kApp, 650, false, false));
+    CHECK(tracker.counted() == 2);
+    CHECK(tracker.last_counted_ms() == 640);
 }
 
 TEST_CASE("x11 paste tracker keeps excluding a window that asked during the grace window") {
     // The grace window is only 60 ms; a clipboard manager that reads the
     // text slowly asks again after it. That is still not the paste: every
     // window served during the grace window is excluded for the lifetime of
-    // this ownership, whatever it asks for and whenever it asks.
+    // this ownership, whatever it asks for and whenever it asks - and a
+    // watcher asks for TARGETS first, so its bookkeeping request is what
+    // gets it excluded.
     lwf::x11sel::PasteRequestTracker tracker;
-    CHECK_FALSE(tracker.Counts(kManager, 5, true));
-    CHECK_FALSE(tracker.Counts(kManager, 61, false));
-    CHECK_FALSE(tracker.Counts(kManager, 400, false));
-    CHECK_FALSE(tracker.Counts(kManager, 1500, false));
+    CHECK_FALSE(tracker.Counts(kManager, 5, true, false));
+    CHECK_FALSE(tracker.Counts(kManager, 61, false, true));
+    CHECK_FALSE(tracker.Counts(kManager, 400, false, true));
+    CHECK_FALSE(tracker.Counts(kManager, 1500, false, true));
     CHECK(tracker.counted() == 0);
     CHECK(tracker.last_counted_ms() == -1);
     // The pasting application is a different window and does count.
-    CHECK(tracker.Counts(kApp, 120, false));
+    CHECK(tracker.Counts(kApp, 120, false, true));
     CHECK(tracker.counted() == 1);
     CHECK(tracker.last_counted_ms() == 120);
     // A second watcher that only shows up after the grace window is unknown
     // to the tracker and counts - the minimum elapsed time in DecideRestore
     // is what keeps that restore from being too early.
-    CHECK(tracker.Counts(kSecondWatcher, 110, false));
+    CHECK(tracker.Counts(kSecondWatcher, 110, false, true));
     CHECK(tracker.counted() == 2);
     CHECK(tracker.last_counted_ms() == 110);
 }
@@ -324,12 +366,12 @@ TEST_CASE("x11 paste tracker forgets the grace windows of an earlier ownership")
     // Window ids are per ownership: a new dictation starts with a clean
     // tracker, so a window that watched the previous owner is judged afresh.
     lwf::x11sel::PasteRequestTracker tracker;
-    CHECK_FALSE(tracker.Counts(kManager, 2, true));
-    CHECK(tracker.Counts(kApp, 90, false));
+    CHECK_FALSE(tracker.Counts(kManager, 2, true, false));
+    CHECK(tracker.Counts(kApp, 90, false, true));
     tracker.Reset();
     CHECK(tracker.counted() == 0);
     CHECK(tracker.last_counted_ms() == -1);
-    CHECK(tracker.Counts(kManager, 90, false));
+    CHECK(tracker.Counts(kManager, 90, false, true));
     CHECK(tracker.counted() == 1);
     CHECK(tracker.last_counted_ms() == 90);
 }
@@ -340,12 +382,12 @@ TEST_CASE("x11 paste tracker bounds the windows it remembers") {
     // excluded later; the restore then follows the ordinary request rules.
     lwf::x11sel::PasteRequestTracker tracker;
     for (std::uint64_t i = 0; i < lwf::x11sel::kMaxWatchedRequestors; ++i) {
-        CHECK_FALSE(tracker.Counts(0x100u + i, 1, true));
+        CHECK_FALSE(tracker.Counts(0x100u + i, 1, true, true));
     }
     const std::uint64_t beyond = 0x100u + lwf::x11sel::kMaxWatchedRequestors;
-    CHECK_FALSE(tracker.Counts(beyond, 2, true));
-    CHECK_FALSE(tracker.Counts(0x100u, 100, false));  // remembered: excluded
-    CHECK(tracker.Counts(beyond, 100, false));        // past the bound: counted
+    CHECK_FALSE(tracker.Counts(beyond, 2, true, true));
+    CHECK_FALSE(tracker.Counts(0x100u, 100, false, true));  // remembered: excluded
+    CHECK(tracker.Counts(beyond, 100, false, true));        // past the bound: counted
     CHECK(tracker.counted() == 1);
     CHECK(lwf::x11sel::kMaxWatchedRequestors >= 8);
 }

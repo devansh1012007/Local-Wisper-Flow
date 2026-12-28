@@ -148,11 +148,15 @@ inline std::size_t ServeCapBytes(long max_request_bytes) {
     return room < kMaxServedBytes ? room : kMaxServedBytes;
 }
 
-// Quiet time required after the most recent served request before the
+// Quiet time required after the most recent counted request before the
 // previous clipboard is restored. A paste is not one request: the requestor
-// asks for TARGETS, reads the reply, then asks for the text, and a busy
-// application can stall between the two. Restoring inside that gap is
-// exactly the failure this change fixes, so the restore waits for quiet.
+// asks for the text, reads the reply, and may ask for another text target
+// (STRING after a refused UTF8_STRING), and a busy application can stall
+// between two of them. Restoring inside that gap is exactly the failure
+// this change fixes, so the restore waits for quiet. Only a reply that
+// carried the text starts the window (PasteRequestTracker): the bookkeeping
+// replies that precede it (TARGETS, TIMESTAMP) say nothing about when the
+// text will be requested.
 constexpr int kSettleMs = 50;
 
 // Time the owner keeps serving after taking the selection before the paste
@@ -177,6 +181,14 @@ constexpr std::size_t kMaxWatchedRequestors = 64;
 // application being pasted into asks from a different one, and only once the
 // paste keystroke has gone out (after the window). So every window served
 // during the grace window is excluded for the lifetime of this ownership.
+// And only a reply that carried the text counts: the requestor holds the
+// text once it is served, whatever happens to the selection afterwards,
+// while a bookkeeping reply (TARGETS, TIMESTAMP) only says the requestor is
+// preparing to ask. Measured from a TARGETS reply, kSettleMs would be the
+// only guard against a stall before the text request - the failure of
+// issue #63 again for a slow application - so such a requestor is treated
+// like one that never asked and keeps the dictation until the configured
+// delay.
 class PasteRequestTracker {
 public:
     // Forgets everything; called when the selection is taken.
@@ -190,14 +202,19 @@ public:
     //   requestor   the window that asked (an X11 resource id, opaque here)
     //   elapsed_ms  time since the selection was taken
     //   in_grace    the request arrived inside the watcher grace window
-    bool Counts(std::uint64_t requestor, int elapsed_ms, bool in_grace) {
+    //   is_data     the reply carried the dictation's text (UTF8_STRING,
+    //               STRING, TEXT, text/plain*); false for the ICCCM
+    //               bookkeeping replies TIMESTAMP and TARGETS
+    // The grace-window exclusion applies to every request of a window,
+    // bookkeeping included: a watcher asks for TARGETS first.
+    bool Counts(std::uint64_t requestor, int elapsed_ms, bool in_grace, bool is_data) {
         if (in_grace) {
             if (watched_.size() < kMaxWatchedRequestors && !IsWatched(requestor)) {
                 watched_.push_back(requestor);
             }
             return false;
         }
-        if (IsWatched(requestor)) {
+        if (IsWatched(requestor) || !is_data) {
             return false;
         }
         ++counted_;
