@@ -1,0 +1,9 @@
+issue #105 - Escape cannot cancel a hands-free session before speech is detected
+date: 2026-12-28T14:38:53Z
+
+fix: both SetCancelArmed call sites in src/main.cpp now arm in ARMED as well (ARMED || CAPTURING || TRANSCRIBING)
+the FSM transition table already carried {ARMED, CANCEL -> IDLE} (src/core/DictationFSM.cpp kTransitionTable) - only the arming gate hid it
+
+tracker-level cancel semantics already pinned by tests/test_hotkey.cpp 'escape is swallowed only while cancel is armed'
+
+light-gates ALL GREEN; le-tsan GREEN 0 reports

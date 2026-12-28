@@ -824,7 +824,12 @@ int main() {
             }
 
             const State state = fsm.GetCurrentState();
-            hotkey.SetCancelArmed(state == State::CAPTURING || state == State::TRANSCRIBING);
+            // Issue #105 (2026-12-28): ARMED joins the armed set - a
+            // hands-free session that has not yet heard speech must be
+            // cancellable with Escape too (the FSM has always had the
+            // ARMED + CANCEL -> IDLE transition; only this gate hid it).
+            hotkey.SetCancelArmed(state == State::ARMED || state == State::CAPTURING ||
+                                  state == State::TRANSCRIBING);
 
             StatusSnapshotValue status;
             status.state = static_cast<int>(state);
@@ -1597,11 +1602,24 @@ int RunDaemon() {
     // available; otherwise it reports the first missing piece and never
     // claims readiness. The old unconditional "daemon ready" made a light
     // build look healthy while it could never transcribe.
+    // Issue #75 (2026-12-28): build capability and model load state are
+    // separate facts. On a FULL build whose model failed to load, the
+    // load-time handler above already notified the specific cause
+    // (ModelLoadFailed / ModelMissing, with the reason) - reporting E-01
+    // "no speech engine in this build" ON TOP of that both double-notifies
+    // and misleads (it tells a full-build user to install the full package
+    // they are already running).
     bool engine_available = false;
+    bool model_load_failed = false;
 #ifdef LWF_BUILD_FULL
     engine_available = local_stt != nullptr;
+    model_load_failed = !engine_available;
 #endif
-    if (!engine_available) {
+    if (model_load_failed) {
+        lwf::Log::Error("daemon degraded: the speech model failed to load (see the "
+                        "model error above); dictation unavailable - run "
+                        "local-wisper-flow model list and doctor");
+    } else if (!engine_available) {
         notifier.NotifyError(ErrorCode::EngineUnavailable, "");
         lwf::Log::Error("daemon degraded: no speech engine in this build (E-01); "
                         "dictation unavailable - install the full package or rebuild "
@@ -1673,7 +1691,16 @@ int RunDaemon() {
             // ungated - and a pause landing mid-session cancels the capture
             // in the engine like the cancel hotkey instead of leaving the mic
             // running until max_recording_ms.
-            engine.SetDictationEnabled(config.Store().GetBool("dictation_enabled"));
+            // Privacy switches apply live: disabling history stops subsequent
+            // writes, and disabling pre-roll stops the rolling capture between
+            // sessions and drops the retained in-memory ring. Keep the local
+            // startup snapshot in sync before using SetSettings so a reload
+            // cannot overwrite the dictation pause state with a stale value.
+            history.SetEnabled(config.Store().GetBool("history_enabled"));
+            settings.dictation_enabled = config.Store().GetBool("dictation_enabled");
+            settings.preroll_enabled = config.Store().GetBool("preroll_enabled");
+            settings.preroll_ms = config.Store().GetInt("preroll_ms");
+            engine.SetSettings(settings);
 #ifdef LWF_BUILD_FULL
             // #48 (mic picker): a CHANGED mic_device applies without a
             // restart on the live-capture path - pushed into the engine,
@@ -1851,7 +1878,10 @@ int RunDaemon() {
 
         const State state = fsm.GetCurrentState();
         if (hotkey != nullptr) {
-            hotkey->SetCancelArmed(state == State::CAPTURING || state == State::TRANSCRIBING);
+            // Issue #105: same fix on the live-daemon path - ARMED is
+            // armed (see the FSM note above).
+            hotkey->SetCancelArmed(state == State::ARMED || state == State::CAPTURING ||
+                                   state == State::TRANSCRIBING);
         }
         if (state == State::CAPTURING && previous_state != State::CAPTURING) {
             // Start cue: at most one per 2 s (P1-13, spec 3.6).
