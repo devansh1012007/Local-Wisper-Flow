@@ -252,6 +252,7 @@ struct ClipboardHarness {
     std::mutex mutex;
     std::vector<std::string> copy_stdins;  // stdin payload of every copy call
     std::string content = "user's old text";
+    std::string targets = "TARGETS\\nTIMESTAMP\\nMULTIPLE\\nUTF8_STRING\\ntext/plain;charset=utf-8";
     std::string user_copy_during_window;  // non-empty: user copies after us
 
     bool saw_copy_of(const std::string& payload) {
@@ -266,11 +267,15 @@ struct ClipboardHarness {
             RunResult result;
             result.launched = true;
             result.exit_code = 0;
+            bool is_target_list = false;
             bool is_readback = false;
             for (const std::string& arg : command.args) {
+                is_target_list |= arg == "--list-types" || arg == "TARGETS";
                 is_readback |= arg == "-o" || arg == "--output" || arg == "--no-newline";
             }
-            if (is_readback) {
+            if (is_target_list) {
+                result.output = targets;
+            } else if (is_readback) {
                 result.output = content;
             } else {
                 copy_stdins.push_back(stdin_data);
@@ -321,6 +326,42 @@ private:
 };
 
 }  // namespace
+
+TEST_CASE("clipboard target classification permits plain text and rejects rich content") {
+    const std::string plain =
+        "TARGETS\\nTIMESTAMP\\nMULTIPLE\\nUTF8_STRING\\ntext/plain;charset=utf-8";
+    CHECK_FALSE(LinuxTextInjector::HasNonTextClipboardTargets(plain));
+    CHECK(LinuxTextInjector::HasPlainTextClipboardTarget(plain));
+    CHECK_FALSE(LinuxTextInjector::HasNonTextClipboardTargets(""));
+
+    CHECK(LinuxTextInjector::HasNonTextClipboardTargets(
+        "TARGETS\\nTIMESTAMP\\nimage/png\\nUTF8_STRING"));
+    CHECK(LinuxTextInjector::HasNonTextClipboardTargets("text/html"));
+    CHECK(LinuxTextInjector::HasNonTextClipboardTargets("text/uri-list"));
+}
+
+TEST_CASE("non-text clipboard is preserved by refusing the dictation copy") {
+    ClipboardHarness clip;
+    clip.targets = "TARGETS\\nTIMESTAMP\\nimage/png\\n";
+
+    LinuxTextInjector injector;
+    injector.SetRunner(clip.runner());
+
+    EnvOverride mode("LWF_INJECT_MODE", "x11");
+    FakePath path;
+    path.Plant("xclip");
+
+    bool threw = false;
+    try {
+        injector.InjectText("dictated text");
+    } catch (const InjectionException& error) {
+        threw = true;
+        CHECK(error.Code() == ErrorCode::ClipboardBusy);
+    }
+    CHECK(threw);
+    CHECK(clip.copy_stdins.empty());
+    CHECK(clip.content == "user's old text");
+}
 
 TEST_CASE("clipboard restore leaves a fresh user copy alone (P1-6)") {
     // FR-11: "when the daemon restores a previous clipboard, it does so only
