@@ -353,12 +353,11 @@ void DictationEngine::ProcessAudioChunk(const float* samples, std::size_t frame_
     // below stays valid on the processed stream: with the DSP off this
     // function's behavior is bit-identical to the pre-#50 engine.
     //
-    // Both the level meter and the #32 null-VAD energy heuristic
-    // deliberately observe the PROCESSED stream: with the AGC on, quiet
-    // speech that deserves the rescue path shows energy; with suppression
-    // on, the noise floor no longer trips the amplitude heuristic. The
-    // onboarding mic preview (MicPreview) keeps observing the raw device
-    // level - it owns its own capture and never passes through here.
+    // Both the level meter and the #140 calibrated quiet-speech RMS evidence
+    // deliberately observe the PROCESSED stream: with AGC on, low-level voice
+    // may rise above the rescue floor; with suppression on, background noise
+    // is reduced before the consecutive-window gate. The onboarding mic
+    // preview keeps observing raw device level through its own capture.
     //
     // #31 interplay (resolved at merge, per the recorded plan): the DSP stage
     // re-homed with the chunk to this worker drain point - it is a
@@ -395,11 +394,10 @@ void DictationEngine::ProcessAudioChunk(const float* samples, std::size_t frame_
         FeedPreRoll(feed, feed_count);
         return;
     }
-    // #140: the quiet-speech rescue is decided from sustained, calibrated
+    // #140: quiet-speech evidence is decided from sustained, calibrated
     // VAD-negative sample windows in ScoreVadWindows(), not from one chunk's
     // peak. This remains gated on an open session so between-session pre-roll
     // noise cannot contribute.
-    
     const State state = CurrentState(fsm_);
     if (state != State::ARMED && state != State::CAPTURING) {
         return;
@@ -1501,7 +1499,7 @@ void DictationEngine::HandleRelease(const EngineEvent& event) {
         // #32/#140: a quiet voice or weak mic that never crosses VAD may
         // still be rescued, but ONLY after ScoreVadWindows has observed
         // consecutive VAD-negative windows above the calibrated RMS floor
-        // for at least kQuietSpeechMinimumDurationMs. A single noise peak,
+        // for at least kQuietSpeechMinimumDurationMs (200 ms). A single noise peak,
         // click or low-level room tone cannot set this evidence flag.
         // The VAD_SPEECH trigger moves ARMED to CAPTURING so the ordinary
         // min_tap_samples, min_hold_ms, cleanup and injection gates still
@@ -1529,8 +1527,8 @@ void DictationEngine::BeginCapture(std::int64_t now_ms) {
     vad_window_count_.store(0, std::memory_order_relaxed);
     speech_window_count_.store(0, std::memory_order_relaxed);
     speech_started_.store(false);
-    // #32: per-session energy marker - a stale true would rescue the next
-    // silent hold as "transcribing audio anyway".
+    // #32/#140: per-session calibrated energy marker - a stale true would
+    // rescue the next silent hold as "transcribing audio anyway".
     audio_energy_.store(false, std::memory_order_relaxed);
     quiet_energy_samples_ = 0;
     cancel_requested_.store(false);
