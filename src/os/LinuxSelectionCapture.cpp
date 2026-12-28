@@ -38,11 +38,12 @@ std::vector<Candidate> Candidates(lwf::linuxplatform::Session session) {
 
 }  // namespace
 
-LinuxSelectionCapture::LinuxSelectionCapture(lwf::process::Runner runner)
-    : runner_(std::move(runner)) {}
+LinuxSelectionCapture::LinuxSelectionCapture(lwf::linuxplatform::Session session,
+                                             lwf::process::Runner runner)
+    : session_(session), runner_(std::move(runner)) {}
 
 std::optional<std::string> LinuxSelectionCapture::CaptureSelection() {
-    const auto candidates = Candidates(lwf::linuxplatform::DetectSession());
+    const auto candidates = Candidates(session_);
     for (const Candidate& candidate : candidates) {
         lwf::process::Command command;
         command.executable = candidate.executable;
