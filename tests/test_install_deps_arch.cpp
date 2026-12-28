@@ -63,9 +63,12 @@ public:
         std::filesystem::remove_all(base_, ec);
         std::filesystem::create_directories(base_);
         // The fake answers `uname -m` (the only form the script uses) with
-        // the architecture under test; `:?` keeps an unset value from
-        // silently simulating an empty machine name.
-        WriteFile((base_ / "uname").string(), "#!/bin/sh\necho \"${LWF_TEST_UNAME_M:?}\"\n");
+        // the architecture under test and refuses any other flag (exit 2),
+        // so a regression to `uname -p` / `-i` fails these cases instead of
+        // silently passing; `:?` keeps an unset value from silently
+        // simulating an empty machine name.
+        WriteFile((base_ / "uname").string(),
+                  "#!/bin/sh\n[ \"${1:-}\" = \"-m\" ] || exit 2\necho \"${LWF_TEST_UNAME_M:?}\"\n");
         REQUIRE(::chmod((base_ / "uname").c_str(), 0755) == 0);
     }
     ~Harness() {
