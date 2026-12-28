@@ -114,6 +114,23 @@ TEST_CASE("out of range values are clamped and reported") {
     CHECK(std::find(clamped.begin(), clamped.end(), "min_hold_ms") != clamped.end());
 }
 
+TEST_CASE("clipboard restore delay has a safe default and clamps its range") {
+    const std::string dir = TempDir("clipboard-restore-delay");
+    const std::string cfg = (std::filesystem::path(dir) / "config.json").string();
+    {
+        SettingsStore store(cfg);
+        CHECK(store.GetInt("clipboard_restore_delay_ms") == 1500);
+        store.SetInt("clipboard_restore_delay_ms", 20000);
+        store.Save();
+    }
+    {
+        SettingsStore store(cfg);
+        CHECK(store.GetInt("clipboard_restore_delay_ms") == 10000);
+        CHECK(store.ClampedOnLastLoad().empty());
+    }
+    std::filesystem::remove_all(dir);
+}
+
 TEST_CASE("corrupt config is renamed to .bad and defaults load") {
     const std::string dir = TempDir("corrupt");
     const std::string cfg = (std::filesystem::path(dir) / "config.json").string();
