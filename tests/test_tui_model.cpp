@@ -160,7 +160,8 @@ TEST_CASE("per-key group membership is pinned (W09-1)") {
         {"command_timeout_ms", "Cleanup & commands"},
         {"history_enabled", "History & privacy"},
         {"debug_log_transcripts", "History & privacy"},
-        {"daemon_toasts", "Linux daemon"},
+        {"daemon_toasts", "Linux daemon"},          // first key of the spec row
+        {"tray_enabled", "Linux daemon"},           // last key of the row (issue #84 tray)
     };
     for (const auto& [key, group] : expected) {
         INFO("key=", key);
