@@ -205,6 +205,8 @@ TEST_CASE("trigger command parsing") {
     CHECK(lwf::cli::trigger::ParseCommand("paste-last") == Command::PasteLast);
     // Issue #53: the retry command recovers the last failed dictation.
     CHECK(lwf::cli::trigger::ParseCommand("retry") == Command::Retry);
+    CHECK(lwf::cli::trigger::ParseCommand("learn-hotkey") == Command::LearnHotkey);
+    CHECK(lwf::cli::trigger::ParseCommand("learn-hotkey\\n") == Command::LearnHotkey);
     CHECK(lwf::cli::trigger::ParseCommand("retry\n") == Command::Retry);
     CHECK(lwf::cli::trigger::ParseCommand(" retry\r\n") == Command::Retry);
     CHECK(lwf::cli::trigger::ParseCommand("toggle\n") == Command::Toggle);
@@ -219,6 +221,8 @@ TEST_CASE("trigger command parsing") {
     CHECK(std::string(lwf::cli::trigger::CommandName(Command::Toggle)) == "toggle");
     CHECK(std::string(lwf::cli::trigger::CommandName(Command::PasteLast)) == "paste-last");
     CHECK(std::string(lwf::cli::trigger::CommandName(Command::Retry)) == "retry");
+    CHECK(std::string(lwf::cli::trigger::CommandName(Command::LearnHotkey)) ==
+          "learn-hotkey");
 }
 
 TEST_CASE("the socket lives in the runtime dir, never /tmp") {
