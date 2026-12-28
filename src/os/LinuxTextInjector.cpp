@@ -705,18 +705,18 @@ bool LinuxTextInjector::RestoreAfterPasteObserved(
     const std::shared_ptr<LinuxSelectionOwner>& owner, const std::string& saved) {
     // Issue #63: with the selection owned in-process the paste is
     // observable, so the restore follows it: as soon as the application has
-    // requested the text and then been quiet for the settle window, at the
-    // latest after the configured delay, and never over a copy made
-    // elsewhere (the owner loses the selection to the copy; FR-11). The
-    // owner's view of the clipboard replaces the readback-and-compare of
-    // the timed path. The loop is bounded by the policy itself: at
-    // elapsed_ms >= delay_ms it no longer answers Wait.
-    const std::chrono::steady_clock::time_point paste_time =
-        std::chrono::steady_clock::now();
+    // requested the text, at the earliest after the policy's minimum elapsed
+    // time, and then been quiet for the settle window; at the latest after
+    // the configured delay; and never over a copy made elsewhere (the owner
+    // loses the selection to the copy; FR-11). The owner's view of the
+    // clipboard replaces the readback-and-compare of the timed path. The
+    // loop is bounded by the policy itself: at elapsed_ms >= delay_ms it no
+    // longer answers Wait. Time comes from restore_clock_ (a seam).
+    const std::chrono::steady_clock::time_point paste_time = restore_clock_.now();
     const int delay_ms = restore_delay_ms_.load();
     lwf::x11sel::RestoreDecision decision = lwf::x11sel::RestoreDecision::Wait;
     while (decision == lwf::x11sel::RestoreDecision::Wait) {
-        const std::chrono::steady_clock::time_point now = std::chrono::steady_clock::now();
+        const std::chrono::steady_clock::time_point now = restore_clock_.now();
         const LinuxSelectionOwner::RequestStats stats = owner->RequestsServed();
         const int elapsed_ms = static_cast<int>(
             std::chrono::duration_cast<std::chrono::milliseconds>(now - paste_time).count());
@@ -731,7 +731,7 @@ bool LinuxTextInjector::RestoreAfterPasteObserved(
         if (decision != lwf::x11sel::RestoreDecision::Wait) {
             break;
         }
-        std::this_thread::sleep_for(std::chrono::milliseconds(kRestorePollMs));
+        restore_clock_.sleep_for(std::chrono::milliseconds(kRestorePollMs));
     }
 
     if (decision == lwf::x11sel::RestoreDecision::GiveUp) {
@@ -764,7 +764,7 @@ bool LinuxTextInjector::RestoreAfterPasteObserved(
     // releasing it earlier would leave the clipboard unowned in between.
     for (int waited_ms = 0; waited_ms < kTakeoverWaitMs && owner->OwnershipHeld();
          waited_ms += kRestorePollMs) {
-        std::this_thread::sleep_for(std::chrono::milliseconds(kRestorePollMs));
+        restore_clock_.sleep_for(std::chrono::milliseconds(kRestorePollMs));
     }
     if (owner->OwnershipHeld()) {
         lwf::Log::Warning("x11 clipboard owner: the restore copy did not take over the "

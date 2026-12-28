@@ -78,15 +78,17 @@ struct X11SelectionOwner::Impl {
     std::string text;  // written by Own() before the event thread starts
 
     std::atomic<bool> stop{false};
-    // Requests are counted only once the paste is observable: the flag is
-    // raised after the watcher grace window (see Own()).
+    // Requests served while the flag is down arrive inside the watcher grace
+    // window (see Own()) and are never the paste.
     std::atomic<bool> counting{false};
     std::atomic<bool> held{false};
     std::atomic<bool> lost{false};
-    // Guard (served, last_request_ns) as one consistent snapshot.
+    // Guard the tracker as one consistent snapshot with owned_at_ns.
     std::mutex stats_mutex;
-    int served = 0;
-    std::int64_t last_request_ns = 0;
+    // When the selection was taken (steady clock, ns): the origin of the
+    // elapsed time handed to the tracker and of the stamps it hands back.
+    std::int64_t owned_at_ns = 0;
+    lwf::x11sel::PasteRequestTracker paste_tracker;
 
     Impl() = default;
     ~Impl() { Release(); }
@@ -189,12 +191,13 @@ struct X11SelectionOwner::Impl {
         XSendEvent(display, request.requestor, False, NoEventMask,
                    reinterpret_cast<XEvent*>(&reply));
         XFlush(display);
-        if (reply.property != None && counting.load()) {
+        if (reply.property != None) {
+            const std::int64_t now_ns = SteadyToNs(std::chrono::steady_clock::now());
+            const int elapsed_ms = static_cast<int>((now_ns - owned_at_ns) / 1000000);
             const std::lock_guard<std::mutex> lock(stats_mutex);
-            // Timestamp first: a reader that sees served >= 1 always finds a
-            // valid timestamp.
-            last_request_ns = SteadyToNs(std::chrono::steady_clock::now());
-            ++served;
+            // Pure decision (PasteRequestTracker): the windows served during
+            // the grace window never count as the paste.
+            paste_tracker.Counts(request.requestor, elapsed_ms, !counting.load());
         }
     }
 
@@ -254,8 +257,13 @@ void X11SelectionOwner::Release() {
 LinuxSelectionOwner::RequestStats X11SelectionOwner::RequestsServed() const {
     const std::lock_guard<std::mutex> lock(impl_->stats_mutex);
     RequestStats stats;
-    stats.served = impl_->served;
-    stats.last = SteadyFromNs(impl_->last_request_ns);
+    stats.served = impl_->paste_tracker.counted();
+    // The tracker stamps a counted request with its elapsed time; the stamp
+    // is put back on the steady clock for the injector.
+    const int last_ms = impl_->paste_tracker.last_counted_ms();
+    if (last_ms >= 0) {
+        stats.last = SteadyFromNs(impl_->owned_at_ns + static_cast<std::int64_t>(last_ms) * 1000000);
+    }
     return stats;
 }
 
@@ -339,17 +347,21 @@ bool X11SelectionOwner::Own(const std::string& text) {
 
     impl_->text = text;
     impl_->owned_since = stamp;
-    impl_->served = 0;
-    impl_->last_request_ns = 0;
     impl_->held.store(true);
     impl_->lost.store(false);
     impl_->stop.store(false);
     impl_->counting.store(false);
+    {
+        const std::lock_guard<std::mutex> lock(impl_->stats_mutex);
+        impl_->owned_at_ns = SteadyToNs(std::chrono::steady_clock::now());
+        impl_->paste_tracker.Reset();
+    }
     impl_->event_thread = std::thread([this] { impl_->EventLoop(); });
 
     // Watcher grace (kWatcherGraceMs): selection watchers inspect every new
     // owner within milliseconds; those requests are served here but are not
-    // the paste, so counting starts only afterwards.
+    // the paste (PasteRequestTracker keeps their windows out of the count),
+    // and the paste keystroke only goes out once this wait is over.
     std::this_thread::sleep_for(std::chrono::milliseconds(lwf::x11sel::kWatcherGraceMs));
     impl_->counting.store(true);
     return true;

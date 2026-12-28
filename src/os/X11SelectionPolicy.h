@@ -11,6 +11,7 @@
 // Everything here is pure so lwf_tests (built without X11) can pin it; the
 // owner is the thin Xlib glue around these decisions.
 
+#include <algorithm>
 #include <cstddef>
 #include <cstdint>
 #include <string>
@@ -159,9 +160,76 @@ constexpr int kSettleMs = 50;
 // keystroke may go out. Clipboard managers (and other selection watchers)
 // inspect every new selection owner within milliseconds; those requests are
 // not the paste and must not count as one, or a slow application would be
-// cut off 50 ms after the manager sniffed. The request counter starts when
-// this window ends.
+// cut off 50 ms after the manager sniffed. Requests served inside this
+// window are never counted, and neither is anything their windows ask
+// later (PasteRequestTracker).
 constexpr int kWatcherGraceMs = 60;
+
+// Requests remembered from one grace window are bounded, so a client that
+// sniffs through a fresh window every time cannot grow the owner's memory
+// without limit. Windows past the bound are not excluded afterwards.
+constexpr std::size_t kMaxWatchedRequestors = 64;
+
+// Which served SelectionRequests count as the paste (issue #63). The grace
+// window alone cannot tell a clipboard manager from the pasting application:
+// a manager that reads the text slowly asks again after kWatcherGraceMs,
+// and would then count as a paste. But a manager inspects the new owner from
+// its own window the moment it appears - inside the grace window - while the
+// application being pasted into asks from a different one, and only once the
+// paste keystroke has gone out (after the window). So every window served
+// during the grace window is excluded for the lifetime of this ownership.
+class PasteRequestTracker {
+public:
+    // Forgets everything; called when the selection is taken.
+    void Reset() {
+        watched_.clear();
+        counted_ = 0;
+        last_counted_ms_ = -1;
+    }
+
+    // Records one served request; true when it counts as the paste.
+    //   requestor   the window that asked (an X11 resource id, opaque here)
+    //   elapsed_ms  time since the selection was taken
+    //   in_grace    the request arrived inside the watcher grace window
+    bool Counts(std::uint64_t requestor, int elapsed_ms, bool in_grace) {
+        if (in_grace) {
+            if (watched_.size() < kMaxWatchedRequestors && !IsWatched(requestor)) {
+                watched_.push_back(requestor);
+            }
+            return false;
+        }
+        if (IsWatched(requestor)) {
+            return false;
+        }
+        ++counted_;
+        last_counted_ms_ = elapsed_ms;
+        return true;
+    }
+
+    int counted() const { return counted_; }
+    // Elapsed time of the most recent counted request; -1 when none counts.
+    int last_counted_ms() const { return last_counted_ms_; }
+
+private:
+    bool IsWatched(std::uint64_t requestor) const {
+        return std::find(watched_.begin(), watched_.end(), requestor) != watched_.end();
+    }
+
+    std::vector<std::uint64_t> watched_;
+    int counted_ = 0;
+    int last_counted_ms_ = -1;
+};
+
+// Earliest point after the paste keystroke at which a served request may
+// trigger the restore. The grace window is short (kWatcherGraceMs), so a
+// selection watcher that inspects the new owner later than that counts as a
+// paste; without a floor the restore would then follow about kSettleMs after
+// it - roughly 110 ms after the selection was taken, far earlier than the
+// timer this owner replaces (clipboard_restore_delay_ms, 1500 ms by
+// default), which is the failure of issue #63 again. The floor keeps the
+// request-triggered restore well after anything that only reacts to the new
+// owner; the configured delay remains the upper bound, also below the floor.
+constexpr int kMinElapsedBeforePasteRestoreMs = 300;
 
 // What the restore thread does with the previous clipboard text.
 enum class RestoreDecision {
@@ -173,22 +241,24 @@ enum class RestoreDecision {
 // Restore decision for the in-process X11 clipboard path.
 //
 //   ownership_held        the owner still owns the CLIPBOARD selection
-//   requests_served       SelectionRequests served since the paste keystroke
-//                         went out (watcher requests during the grace window
-//                         are not counted)
+//   requests_served       SelectionRequests counted as the paste since the
+//                         selection was taken (PasteRequestTracker: requests
+//                         from the windows served during the grace window
+//                         never count)
 //   elapsed_ms            milliseconds since the paste keystroke
 //   delay_ms              clipboard_restore_delay_ms (the configured upper
 //                         bound on how long the dictation may stay)
 //   user_copied_since     another client took the selection from the owner
-//   ms_since_last_request quiet time since the most recent served request,
-//                         -1 when none was served
+//   ms_since_last_request quiet time since the most recent counted request,
+//                         -1 when none was counted
 //
 // Policy: a copy made elsewhere always wins (FR-11); the dictation never
 // stays on the clipboard past the configured delay; before that bound the
-// previous text goes back as soon as a request was served and the requestor
-// has then been quiet for kSettleMs; with no request at all the restore
-// happens at the delay, exactly like the timer it replaces (the application
-// may have pasted through another clipboard, or the user never pasted).
+// previous text goes back once a request was counted, at the earliest after
+// kMinElapsedBeforePasteRestoreMs, and the requestor has then been quiet for
+// kSettleMs; with no request at all the restore happens at the delay, exactly
+// like the timer it replaces (the application may have pasted through
+// another clipboard, or the user never pasted).
 inline RestoreDecision DecideRestore(bool ownership_held, int requests_served, int elapsed_ms,
                                      int delay_ms, bool user_copied_since,
                                      int ms_since_last_request) {
@@ -208,6 +278,11 @@ inline RestoreDecision DecideRestore(bool ownership_held, int requests_served, i
     }
     // Nothing has asked for the text yet: keep it available.
     if (requests_served <= 0) {
+        return RestoreDecision::Wait;
+    }
+    // Floor (see kMinElapsedBeforePasteRestoreMs): a request-triggered
+    // restore is never earlier than this, however quiet the requestor is.
+    if (elapsed_ms < kMinElapsedBeforePasteRestoreMs) {
         return RestoreDecision::Wait;
     }
     // Served: restore once the requestor has been quiet for the settle

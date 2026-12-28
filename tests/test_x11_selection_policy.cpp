@@ -173,23 +173,56 @@ TEST_CASE("x11 clipboard restore waits for the configured delay when nothing req
 }
 
 TEST_CASE("x11 clipboard restore follows the observed paste request well before the delay") {
-    // A request was served 120 ms into a 1500 ms window: no restore while
-    // the requestor is still inside the settle window (it may be between its
+    // A request was served 120 ms into a 1500 ms window. No restore while the
+    // requestor is still inside the settle window (it may be between its
     // TARGETS and its text request)...
     CHECK(lwf::x11sel::DecideRestore(true, 1, 120, 1500, false, 0) == RestoreDecision::Wait);
     CHECK(lwf::x11sel::DecideRestore(true, 1, 160, 1500, false, 49) == RestoreDecision::Wait);
-    // ... then the restore goes ahead once it has been quiet for kSettleMs,
-    // long before the configured delay would have fired.
-    CHECK(lwf::x11sel::DecideRestore(true, 1, 170, 1500, false, 50) == RestoreDecision::Restore);
+    // ... nor before the minimum elapsed time (see the floor test below) ...
+    CHECK(lwf::x11sel::DecideRestore(true, 1, 170, 1500, false, 50) == RestoreDecision::Wait);
+    CHECK(lwf::x11sel::DecideRestore(true, 1, 299, 1500, false, 200) == RestoreDecision::Wait);
+    // ... then the restore goes ahead once the requestor has been quiet for
+    // kSettleMs and the floor has passed, long before the configured delay.
+    CHECK(lwf::x11sel::DecideRestore(true, 1, 300, 1500, false, 200) == RestoreDecision::Restore);
     CHECK(lwf::x11sel::DecideRestore(true, 1, 400, 1500, false, 300) == RestoreDecision::Restore);
     // Several requests (TARGETS, then the text) behave like one: the quiet
     // time is measured from the most recent one.
-    CHECK(lwf::x11sel::DecideRestore(true, 2, 200, 1500, false, 10) == RestoreDecision::Wait);
-    CHECK(lwf::x11sel::DecideRestore(true, 2, 260, 1500, false, 60) == RestoreDecision::Restore);
+    CHECK(lwf::x11sel::DecideRestore(true, 2, 350, 1500, false, 10) == RestoreDecision::Wait);
+    CHECK(lwf::x11sel::DecideRestore(true, 2, 400, 1500, false, 60) == RestoreDecision::Restore);
     // A request served late in the window still restores only after the
     // settle window - a slow application must not be cut off between its
     // two requests just because the delay is about to expire.
     CHECK(lwf::x11sel::DecideRestore(true, 1, 1490, 1500, false, 5) == RestoreDecision::Wait);
+}
+
+TEST_CASE("x11 clipboard restore never follows a request before the minimum elapsed time") {
+    // A selection watcher that sniffs the new owner after the grace window is
+    // indistinguishable from the pasting application. Before this floor a
+    // request-triggered restore could fire about 100 ms after the selection
+    // was taken - earlier than the configured delay it replaced, which is
+    // the failure of issue #63 all over again for those users.
+    const int floor_ms = lwf::x11sel::kMinElapsedBeforePasteRestoreMs;
+    REQUIRE(floor_ms >= 300);
+    // Quiet and served, but too early: keep waiting...
+    CHECK(lwf::x11sel::DecideRestore(true, 1, 0, 1500, false, 0) == RestoreDecision::Wait);
+    CHECK(lwf::x11sel::DecideRestore(true, 1, floor_ms - 1, 1500, false, 1000) ==
+          RestoreDecision::Wait);
+    CHECK(lwf::x11sel::DecideRestore(true, 3, floor_ms - 1, 1500, false, 1000) ==
+          RestoreDecision::Wait);
+    // ... and restore exactly at the floor, once quiet.
+    CHECK(lwf::x11sel::DecideRestore(true, 1, floor_ms, 1500, false, 1000) ==
+          RestoreDecision::Restore);
+    // The floor delays only the request-triggered restore. The configured
+    // delay stays the upper bound even below the floor: with a 250 ms delay
+    // the dictation does not stay longer than the user configured.
+    CHECK(lwf::x11sel::DecideRestore(true, 0, 249, 250, false, -1) == RestoreDecision::Wait);
+    CHECK(lwf::x11sel::DecideRestore(true, 0, 250, 250, false, -1) == RestoreDecision::Restore);
+    CHECK(lwf::x11sel::DecideRestore(true, 1, 249, 250, false, 200) == RestoreDecision::Wait);
+    CHECK(lwf::x11sel::DecideRestore(true, 1, 250, 250, false, 200) == RestoreDecision::Restore);
+    CHECK(lwf::x11sel::DecideRestore(true, 1, 250, 10000, false, 200) == RestoreDecision::Wait);
+    // The floor applies to a served request even when the requestor is
+    // still busy: the quiet window alone never restores before the floor.
+    CHECK(lwf::x11sel::DecideRestore(true, 1, 100, 1500, false, 1) == RestoreDecision::Wait);
 }
 
 TEST_CASE("x11 clipboard restore keeps a copy made elsewhere instead of restoring") {
@@ -212,6 +245,93 @@ TEST_CASE("x11 clipboard restore never keeps the dictation past the configured d
     // the clipboard longer than the user configured.
     CHECK(lwf::x11sel::DecideRestore(true, 5, 1499, 1500, false, 3) == RestoreDecision::Wait);
     CHECK(lwf::x11sel::DecideRestore(true, 5, 1500, 1500, false, 3) == RestoreDecision::Restore);
+}
+
+// --- Issue #63 review: which served requests count as the paste ------------
+
+namespace {
+
+// Windows of the simulated clients: a clipboard manager, the application
+// being pasted into, and a second selection watcher.
+constexpr std::uint64_t kManager = 0x400001u;
+constexpr std::uint64_t kApp = 0x52000au;
+constexpr std::uint64_t kSecondWatcher = 0x600003u;
+
+}  // namespace
+
+TEST_CASE("x11 paste tracker does not count the requests served during the grace window") {
+    lwf::x11sel::PasteRequestTracker tracker;
+    CHECK(tracker.counted() == 0);
+    CHECK(tracker.last_counted_ms() == -1);
+    // The manager sniffs the new owner within milliseconds: TARGETS, then
+    // the text. Both are served but neither is the paste.
+    CHECK_FALSE(tracker.Counts(kManager, 3, true));
+    CHECK_FALSE(tracker.Counts(kManager, 7, true));
+    CHECK(tracker.counted() == 0);
+    CHECK(tracker.last_counted_ms() == -1);
+    // The application pastes once the grace window is over: TARGETS and the
+    // text both count, and the tracker stamps the most recent one.
+    CHECK(tracker.Counts(kApp, 45, false));
+    CHECK(tracker.Counts(kApp, 52, false));
+    CHECK(tracker.counted() == 2);
+    CHECK(tracker.last_counted_ms() == 52);
+    CHECK(tracker.Counts(kApp, 61, false));
+    CHECK(tracker.counted() == 3);
+    CHECK(tracker.last_counted_ms() == 61);
+}
+
+TEST_CASE("x11 paste tracker keeps excluding a window that asked during the grace window") {
+    // The grace window is only 60 ms; a clipboard manager that reads the
+    // text slowly asks again after it. That is still not the paste: every
+    // window served during the grace window is excluded for the lifetime of
+    // this ownership, whatever it asks for and whenever it asks.
+    lwf::x11sel::PasteRequestTracker tracker;
+    CHECK_FALSE(tracker.Counts(kManager, 5, true));
+    CHECK_FALSE(tracker.Counts(kManager, 61, false));
+    CHECK_FALSE(tracker.Counts(kManager, 400, false));
+    CHECK_FALSE(tracker.Counts(kManager, 1500, false));
+    CHECK(tracker.counted() == 0);
+    CHECK(tracker.last_counted_ms() == -1);
+    // The pasting application is a different window and does count.
+    CHECK(tracker.Counts(kApp, 120, false));
+    CHECK(tracker.counted() == 1);
+    CHECK(tracker.last_counted_ms() == 120);
+    // A second watcher that only shows up after the grace window is unknown
+    // to the tracker and counts - the minimum elapsed time in DecideRestore
+    // is what keeps that restore from being too early.
+    CHECK(tracker.Counts(kSecondWatcher, 110, false));
+    CHECK(tracker.counted() == 2);
+    CHECK(tracker.last_counted_ms() == 110);
+}
+
+TEST_CASE("x11 paste tracker forgets the grace windows of an earlier ownership") {
+    // Window ids are per ownership: a new dictation starts with a clean
+    // tracker, so a window that watched the previous owner is judged afresh.
+    lwf::x11sel::PasteRequestTracker tracker;
+    CHECK_FALSE(tracker.Counts(kManager, 2, true));
+    CHECK(tracker.Counts(kApp, 90, false));
+    tracker.Reset();
+    CHECK(tracker.counted() == 0);
+    CHECK(tracker.last_counted_ms() == -1);
+    CHECK(tracker.Counts(kManager, 90, false));
+    CHECK(tracker.counted() == 1);
+    CHECK(tracker.last_counted_ms() == 90);
+}
+
+TEST_CASE("x11 paste tracker bounds the windows it remembers") {
+    // A client that sniffs through a fresh window every time must not grow
+    // the owner's memory without limit. Windows past the bound are not
+    // excluded later; the restore then follows the ordinary request rules.
+    lwf::x11sel::PasteRequestTracker tracker;
+    for (std::uint64_t i = 0; i < lwf::x11sel::kMaxWatchedRequestors; ++i) {
+        CHECK_FALSE(tracker.Counts(0x100u + i, 1, true));
+    }
+    const std::uint64_t beyond = 0x100u + lwf::x11sel::kMaxWatchedRequestors;
+    CHECK_FALSE(tracker.Counts(beyond, 2, true));
+    CHECK_FALSE(tracker.Counts(0x100u, 100, false));  // remembered: excluded
+    CHECK(tracker.Counts(beyond, 100, false));        // past the bound: counted
+    CHECK(tracker.counted() == 1);
+    CHECK(lwf::x11sel::kMaxWatchedRequestors >= 8);
 }
 
 TEST_CASE("x11 selection owner bounds the text it serves in-process") {

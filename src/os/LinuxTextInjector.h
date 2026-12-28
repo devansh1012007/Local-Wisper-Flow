@@ -55,9 +55,9 @@ class LinuxNotifier;
 struct LinuxSelectionOwner {
     virtual ~LinuxSelectionOwner() = default;
 
-    // Snapshot of the requests counted since the paste became observable.
+    // Snapshot of the requests counted as the paste since Own() returned.
     struct RequestStats {
-        int served = 0;  // SelectionRequests served since Own() returned
+        int served = 0;  // SelectionRequests counted as the paste
         // Time of the most recent counted request; epoch when served == 0.
         // Consistent with <served>: read under one lock.
         std::chrono::steady_clock::time_point last;
@@ -65,10 +65,11 @@ struct LinuxSelectionOwner {
 
     // Takes the CLIPBOARD selection and starts serving <text>. Blocks for the
     // watcher grace window (x11sel::kWatcherGraceMs): requests from selection
-    // watchers inspecting the new owner are served during it but not
-    // counted, so the counter starts with the paste. Returns false when the
-    // selection cannot be owned in-process (no display, X error, text above
-    // x11sel::kMaxServedBytes) - the caller then falls back to xclip.
+    // watchers inspecting the new owner are served during it, and neither
+    // they nor anything their windows ask later count as the paste
+    // (x11sel::PasteRequestTracker). Returns false when the selection cannot
+    // be owned in-process (no display, X error, text above the serve cap,
+    // x11sel::kMaxServedBytes at most) - the caller then falls back to xclip.
     virtual bool Own(const std::string& text) = 0;
 
     // Stops serving and releases the X resources; idempotent. If the owner
@@ -116,6 +117,22 @@ public:
     // thread, no settling delay) so its readback/compare is deterministic
     // in unit tests. Production keeps the default (async) path.
     void SetRestoreAsync(bool async) { restore_async_ = async; }
+
+    // Test seam for the paste-observed restore (issue #63): the loop reads
+    // the time and sleeps between its polls through this pair. Production
+    // keeps the default (the steady clock and real sleeps); tests install a
+    // fake whose every sleep advances the time by exactly its length, so a
+    // delay of seconds costs no wall time and the restore moment is pinned
+    // to the millisecond.
+    struct RestoreClock {
+        std::function<std::chrono::steady_clock::time_point()> now = [] {
+            return std::chrono::steady_clock::now();
+        };
+        std::function<void(std::chrono::milliseconds)> sleep_for = [](std::chrono::milliseconds d) {
+            std::this_thread::sleep_for(d);
+        };
+    };
+    void SetRestoreClock(RestoreClock clock) { restore_clock_ = std::move(clock); }
 
     // Test seam for the in-process X11 clipboard path (issue #63): replaces
     // the factory that creates the CLIPBOARD selection owner. The default
@@ -176,6 +193,7 @@ private:
     std::function<FocusedWindowOwner()> focus_probe_;
     std::thread restore_thread_;
     SelectionOwnerFactory selection_owner_factory_;
+    RestoreClock restore_clock_;
     // Owner of the current (or, after a restore, last) in-process placement.
     // Replaced on every injection; a still-serving owner keeps the
     // dictation available when there was no previous text to restore.

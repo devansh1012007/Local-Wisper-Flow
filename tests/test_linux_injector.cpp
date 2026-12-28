@@ -5,6 +5,7 @@
 #include "os/ActiveWindow.h"
 #include "os/LinuxNotifier.h"
 #include "os/LinuxTextInjector.h"
+#include "os/X11SelectionPolicy.h"
 
 #include <algorithm>
 #include <chrono>
@@ -592,6 +593,46 @@ TEST_CASE("synchronous wayland restore is skipped with a notice (P1-6)") {
 
 namespace {
 
+// Deterministic time for the paste-observed restore (the RestoreClock
+// seam): every sleep advances the clock by exactly its length and fires the
+// events scripted for the moments it passes. Single-threaded by
+// construction - the tests run the restore inline (SetRestoreAsync(false)).
+class FakeClock {
+public:
+    using Time = std::chrono::steady_clock::time_point;
+
+    LinuxTextInjector::RestoreClock Seam() {
+        return {[this] { return start_ + offset_; },
+                [this](std::chrono::milliseconds duration) {
+                    offset_ += duration;
+                    for (Event& event : events_) {
+                        if (!event.fired && event.at_ms <= offset_.count()) {
+                            event.fired = true;
+                            event.action();
+                        }
+                    }
+                }};
+    }
+
+    // Runs <action> when the clock passes <elapsed_ms> since the seam was
+    // first read (the paste).
+    void At(int elapsed_ms, std::function<void()> action) {
+        events_.push_back(Event{elapsed_ms, false, std::move(action)});
+    }
+
+    int elapsed_ms() const { return static_cast<int>(offset_.count()); }
+
+private:
+    struct Event {
+        int at_ms;
+        bool fired;
+        std::function<void()> action;
+    };
+    const Time start_ = std::chrono::steady_clock::now();
+    std::chrono::milliseconds offset_{0};
+    std::vector<Event> events_;
+};
+
 class FakeSelectionOwner : public LinuxSelectionOwner {
 public:
     bool own_result = true;      // Own() fails when false
@@ -599,6 +640,9 @@ public:
     bool copy_elsewhere_on_own = false;  // the selection is lost right after Own()
     bool released = false;
     std::string owned_text;
+    // Time source for the stamps; tests install the FakeClock's so the
+    // request and the restore loop share one timeline.
+    std::function<std::chrono::steady_clock::time_point()> now;
 
     bool Own(const std::string& text) override {
         owned_text = text;
@@ -641,7 +685,7 @@ public:
 
     void SimulatePasteRequest() {
         const std::lock_guard<std::mutex> lock(mutex_);
-        stats_.last = std::chrono::steady_clock::now();
+        stats_.last = now ? now() : std::chrono::steady_clock::now();
         ++stats_.served;
     }
 
@@ -677,11 +721,14 @@ lwf::process::Runner HarnessWithTakeover(ClipboardHarness& clip,
 
 TEST_CASE("in-process clipboard restore follows the paste request instead of the delay (issue #63)") {
     ClipboardHarness clip;
+    FakeClock clock;
     const std::shared_ptr<FakeSelectionOwner> owner = std::make_shared<FakeSelectionOwner>();
+    owner->now = clock.Seam().now;
     LinuxTextInjector injector;
     injector.SetRunner(HarnessWithTakeover(clip, owner));
     injector.SetSelectionOwnerFactory([owner] { return owner; });
     injector.SetRestoreAsync(false);
+    injector.SetRestoreClock(clock.Seam());
     // A timer-based restore would take the full 10 s; the request is what
     // triggers the restore here.
     injector.SetClipboardRestoreDelayMs(10000);
@@ -690,53 +737,51 @@ TEST_CASE("in-process clipboard restore follows the paste request instead of the
     FakePath path;
     path.Plant("xclip");
 
-    // The application asks for the selection 20 ms after the paste went
-    // out (the test build has no XTest, so no keystroke is synthesised).
-    std::thread paste([&owner] {
-        std::this_thread::sleep_for(std::chrono::milliseconds(20));
-        owner->SimulatePasteRequest();
-    });
-    const std::chrono::steady_clock::time_point start = std::chrono::steady_clock::now();
+    // The application asks for the selection 20 ms after the paste went out
+    // (the test build has no XTest, so no keystroke is synthesised).
+    clock.At(20, [owner] { owner->SimulatePasteRequest(); });
     injector.InjectText("dictated text");
-    paste.join();
-    const auto elapsed = std::chrono::duration_cast<std::chrono::milliseconds>(
-                             std::chrono::steady_clock::now() - start)
-                             .count();
 
     // The dictation was placed in-process, not through the tool...
     CHECK(owner->owned_text == "dictated text");
     CHECK_FALSE(clip.saw_copy_of("dictated text"));
-    // ... and the previous text went back shortly after the request, long
-    // before the configured delay would have fired.
+    // ... and the previous text went back long before the configured delay
+    // would have fired - but not right behind the request: the policy's
+    // minimum elapsed time pins the moment exactly. (An ignored request runs
+    // the clock to the 10 s delay instead.)
     CHECK(clip.saw_copy_of("user's old text"));
-    CHECK(elapsed < 5000);
+    CHECK(clock.elapsed_ms() == lwf::x11sel::kMinElapsedBeforePasteRestoreMs);
+    CHECK(clock.elapsed_ms() < 10000);
     CHECK(owner->released);
 }
 
 TEST_CASE("in-process clipboard restore waits for the configured delay when nothing requested the selection (issue #63)") {
     ClipboardHarness clip;
+    FakeClock clock;
     const std::shared_ptr<FakeSelectionOwner> owner = std::make_shared<FakeSelectionOwner>();
+    owner->now = clock.Seam().now;
     LinuxTextInjector injector;
     injector.SetRunner(HarnessWithTakeover(clip, owner));
     injector.SetSelectionOwnerFactory([owner] { return owner; });
+    injector.SetRestoreAsync(false);
+    injector.SetRestoreClock(clock.Seam());
     injector.SetClipboardRestoreDelayMs(1000);
 
     EnvOverride mode("LWF_INJECT_MODE", "x11");
     FakePath path;
     path.Plant("xclip");
 
-    const std::chrono::steady_clock::time_point start = std::chrono::steady_clock::now();
-    injector.InjectText("dictated text");  // async restore thread; no request ever comes
-    CHECK(injector.OwnsClipboardInProcess());
-    std::this_thread::sleep_for(std::chrono::milliseconds(300));
-    CHECK_FALSE(clip.saw_copy_of("user's old text"));  // not before the delay
-    CHECK(clip.wait_for_copy("user's old text", 1500));
-    const auto elapsed = std::chrono::duration_cast<std::chrono::milliseconds>(
-                             std::chrono::steady_clock::now() - start)
-                             .count();
-    CHECK(elapsed >= 1000);
+    // No request ever comes. Nothing is restored while the delay is still
+    // running, up to its very last moment...
+    clock.At(999, [&] { CHECK_FALSE(clip.saw_copy_of("user's old text")); });
+    injector.InjectText("dictated text");
+    // ... and the restore happens exactly at the delay, the moment the timer
+    // it replaces fired (the application may have pasted through another
+    // clipboard, or the user never pasted).
+    CHECK(clock.elapsed_ms() == 1000);
+    CHECK(clip.saw_copy_of("user's old text"));
+    CHECK(owner->released);
 }
-
 TEST_CASE("in-process clipboard restore keeps a copy made elsewhere (issue #63)") {
     ClipboardHarness clip;
     const std::shared_ptr<FakeSelectionOwner> owner = std::make_shared<FakeSelectionOwner>();
