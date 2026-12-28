@@ -7,8 +7,10 @@
 // advisory rows (toasts, clipboard tool, evdev) can be red without failing
 // doctor, because dictation still works without them.
 
+#include "cli/DaemonStatus.h"
 #include "os/LinuxPlatform.h"
 
+#include <optional>
 #include <string>
 #include <vector>
 
@@ -90,6 +92,21 @@ struct DoctorInputs {
     // not determinable. Lets the doctor rows report drift: a unit that is
     // present but disabled, or enabled while the daemon is dead.
     std::string autostart_state;
+    // Issue #88 (part 1): the live daemon probe over the trigger socket.
+    // `status` is set only when the running daemon answered with a line
+    // ParseDaemonStatus accepts (outcome Answered). Otherwise `outcome`
+    // says what the probe found, so the "daemon (live)" row can tell "no
+    // daemon" (Unreachable - nothing accepted the connection) from "a daemon
+    // that cannot report" (NoStatus - too old, stalled, or an unreadable
+    // line; `error` carries the reply verbatim). NotRun: this surface did
+    // not probe (the report), which must never read as "not running".
+    enum class DaemonProbe { NotRun, Unreachable, NoStatus, Answered };
+    struct DaemonProbeResult {
+        DaemonProbe outcome = DaemonProbe::NotRun;
+        std::string error;  // NoStatus: the daemon's reply or the client's reason
+        std::optional<lwf::cli::trigger::DaemonStatus> status;
+    };
+    DaemonProbeResult daemon_probe;
 };
 
 // The diagnosis (pure). Order is the printed order.

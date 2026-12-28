@@ -8,6 +8,7 @@
 // exercises).
 
 #include "cli/Doctor.h"
+#include "cli/TriggerSocket.h"
 
 #include <doctest/doctest.h>
 
@@ -74,10 +75,10 @@ TEST_CASE("a configured desktop passes every required check") {
                              "hotkey backend", "evdev input group", "microphone",
                              "silence gating (VAD)", "clipboard tool", "notifications",
                              "data dir permissions", "config", "systemd user manager",
-                             "daemon", "terminal (TERM)"}) {
+                             "daemon", "terminal (TERM)", "daemon (live)"}) {
         CHECK(Find(rows, name) != nullptr);
     }
-    CHECK(rows.size() == 16);  // 14 original rows + microphone selection + test device
+    CHECK(rows.size() == 17);  // 14 original rows + microphone selection + test device + daemon (live) (#88)
 }
 
 TEST_CASE("light build fails the required engine row with E-01") {
@@ -396,5 +397,211 @@ TEST_CASE("#55: consent and env key degrades name the exact reason") {
         CHECK(cloud->detail == "GNANI_API_KEY not set - routing local");
         CHECK(cloud->fix.find("GNANI_API_KEY") != std::string::npos);
         CHECK(lwf::cli::AllRequiredPass(rows));
+    }
+}
+
+// ---- Issue #88 (part 1): the "daemon (live)" row -------------------------
+namespace {
+
+using lwf::cli::trigger::DaemonStatus;
+using StatusOutcome = lwf::cli::DoctorInputs::DaemonProbe;
+
+// A daemon that answered the probe with the given live status.
+lwf::cli::DoctorInputs LiveDaemon(const DaemonStatus& status, int pid = 4242) {
+    lwf::cli::DoctorInputs in = BaseInputs();
+    in.daemon_pid = pid;
+    in.daemon_probe.outcome = lwf::cli::DoctorInputs::DaemonProbe::Answered;
+    in.daemon_probe.status = status;
+    return in;
+}
+
+DaemonStatus HealthyX11() {
+    using namespace lwf::cli::trigger::status;
+    return {kEngineReady, kVadActive, kHotkeyX11, kInjectionXtest, kStateIdle, kDictationEnabled};
+}
+
+}  // namespace
+
+TEST_CASE("#88: a healthy live daemon is a required row that passes") {
+    const auto rows = lwf::cli::Diagnose(LiveDaemon(HealthyX11()));
+    const auto* live = Find(rows, "daemon (live)");
+    REQUIRE(live != nullptr);
+    CHECK(live->required);
+    CHECK(live->ok);
+    CHECK_FALSE(live->informational);
+    CHECK(live->fix.empty());
+    CHECK(lwf::cli::AllRequiredPass(rows));
+    CHECK(live->detail.find("pid 4242 reports a backend that can dictate") == 0);
+    // one human-readable line per reported field
+    for (const char* field : {"engine: ready", "vad: active", "hotkey: x11", "injection: xtest",
+                              "state: idle", "dictation: enabled"}) {
+        CHECK(live->detail.find(field) != std::string::npos);
+    }
+    // the row renders as one [ok] line followed by its field lines
+    const auto lines = lwf::cli::FormatChecks(rows);
+    const auto it = std::find_if(lines.begin(), lines.end(), [](const std::string& l) {
+        return l.find("daemon (live)") != std::string::npos;
+    });
+    REQUIRE(it != lines.end());
+    CHECK(it->find(" [ok]   ") == 0);
+    CHECK(it->find("(optional)") == std::string::npos);
+}
+
+TEST_CASE("#88: a daemon whose model failed to load fails doctor") {
+    DaemonStatus status = HealthyX11();
+    status.engine = lwf::cli::trigger::status::kEngineModelLoadFailed;
+    const auto rows = lwf::cli::Diagnose(LiveDaemon(status));
+    const auto* live = Find(rows, "daemon (live)");
+    REQUIRE(live != nullptr);
+    CHECK(live->required);
+    CHECK_FALSE(live->ok);
+    CHECK(live->detail.find("model_load_failed") != std::string::npos);
+    CHECK(live->fix.find("restart the daemon") != std::string::npos);
+    CHECK_FALSE(lwf::cli::AllRequiredPass(rows));
+}
+
+TEST_CASE("#88: an engineless daemon fails only a full install") {
+    DaemonStatus status = HealthyX11();
+    status.engine = lwf::cli::trigger::status::kEngineUnavailable;
+    // Full install: the running daemon is the wrong binary.
+    lwf::cli::DoctorInputs full = LiveDaemon(status);
+    const auto full_rows = lwf::cli::Diagnose(full);
+    const auto* live = Find(full_rows, "daemon (live)");
+    REQUIRE(live != nullptr);
+    CHECK(live->required);
+    CHECK_FALSE(live->ok);
+    CHECK(live->fix.find("restart the daemon") != std::string::npos);
+    // Core build: the E-01 row owns that failure; the live row stays green.
+    lwf::cli::DoctorInputs core = LiveDaemon(status);
+    core.build_has_engine = false;
+    const auto core_rows = lwf::cli::Diagnose(core);
+    const auto* core_live = Find(core_rows, "daemon (live)");
+    REQUIRE(core_live != nullptr);
+    CHECK(core_live->ok);
+    CHECK(core_live->detail.find("engine: unavailable") != std::string::npos);
+}
+
+TEST_CASE("#88: no working hotkey fails on X11 and is advisory elsewhere") {
+    using lwf::linuxplatform::Session;
+    for (const auto dead : {lwf::cli::trigger::status::kHotkeyNone,
+                            lwf::cli::trigger::status::kHotkeyX11Ungrabbed}) {
+        DaemonStatus status = HealthyX11();
+        status.hotkey = dead;
+        lwf::cli::DoctorInputs x11 = LiveDaemon(status);
+        x11.session = Session::X11;
+        const auto x11_rows = lwf::cli::Diagnose(x11);
+        const auto* live = Find(x11_rows, "daemon (live)");
+        REQUIRE(live != nullptr);
+        CHECK_FALSE(live->ok);
+        CHECK(live->required);
+        CHECK(live->fix.find("graphical session") != std::string::npos);
+
+        // Wayland and headless: --trigger toggle keeps dictation reachable.
+        for (const Session session : {Session::Wayland, Session::Headless}) {
+            lwf::cli::DoctorInputs other = LiveDaemon(status);
+            other.session = session;
+            const auto other_rows = lwf::cli::Diagnose(other);
+            const auto* advisory = Find(other_rows, "daemon (live)");
+            REQUIRE(advisory != nullptr);
+            CHECK(advisory->ok);
+            CHECK(advisory->detail.find(std::string(dead)) != std::string::npos);
+        }
+    }
+    // The mirror of the hotkey policy: on X11 an evdev listener still dicts.
+    DaemonStatus evdev = HealthyX11();
+    evdev.hotkey = lwf::cli::trigger::status::kHotkeyEvdev;
+    evdev.injection = lwf::cli::trigger::status::kInjectionWaylandManual;
+    CHECK(Find(lwf::cli::Diagnose(LiveDaemon(evdev)), "daemon (live)")->ok);
+}
+
+TEST_CASE("#88: a paused daemon is reported loudly but does not fail doctor") {
+    DaemonStatus status = HealthyX11();
+    status.dictation = lwf::cli::trigger::status::kDictationPaused;
+    const auto rows = lwf::cli::Diagnose(LiveDaemon(status));
+    const auto* live = Find(rows, "daemon (live)");
+    REQUIRE(live != nullptr);
+    CHECK(live->ok);
+    CHECK(live->required);
+    CHECK(lwf::cli::AllRequiredPass(rows));
+    CHECK(live->detail.find("dictation is PAUSED (advisory)") != std::string::npos);
+    CHECK(live->detail.find("dictation: paused - the hotkey and --trigger toggle are ignored") !=
+          std::string::npos);
+}
+
+TEST_CASE("#88: without an answer the live row is informational, never red") {
+    using lwf::cli::DoctorInputs;
+    // Nothing listens, no lock-file pid: not running, with the start command.
+    {
+        DoctorInputs in = BaseInputs();
+        in.daemon_pid = 0;
+        in.daemon_probe.outcome = DoctorInputs::DaemonProbe::Unreachable;
+        in.daemon_probe.error = "daemon not reachable (/run/user/1000/localwisperflow.sock)";
+        const auto rows = lwf::cli::Diagnose(in);
+        const auto* live = Find(rows, "daemon (live)");
+        REQUIRE(live != nullptr);
+        CHECK(live->informational);
+        CHECK(live->ok);
+        CHECK_FALSE(live->required);
+        CHECK(live->detail.find("not running") == 0);
+        CHECK(live->detail.find("--daemon") != std::string::npos);
+        CHECK(lwf::cli::AllRequiredPass(rows));
+    }
+    // A pid but no socket: the daemon runs somewhere this session cannot reach.
+    {
+        DoctorInputs in = BaseInputs();
+        in.daemon_pid = 7;
+        in.daemon_probe.outcome = DoctorInputs::DaemonProbe::Unreachable;
+        const auto rows = lwf::cli::Diagnose(in);
+        const auto* live = Find(rows, "daemon (live)");
+        REQUIRE(live != nullptr);
+        CHECK(live->informational);
+        CHECK(live->detail.find("running (pid 7) but its trigger socket is not reachable") == 0);
+    }
+    // A daemon too old for the command.
+    {
+        DoctorInputs in = BaseInputs();
+        in.daemon_pid = 7;
+        in.daemon_probe.outcome = DoctorInputs::DaemonProbe::NoStatus;
+        in.daemon_probe.error = lwf::cli::trigger::kErrUnknownCommand;
+        const auto rows = lwf::cli::Diagnose(in);
+        const auto* live = Find(rows, "daemon (live)");
+        REQUIRE(live != nullptr);
+        CHECK(live->informational);
+        CHECK(live->detail.find("too old to report status") != std::string::npos);
+        CHECK(live->detail.find("restart") != std::string::npos);
+    }
+    // A stalled daemon (client deadline) and an unreadable line.
+    {
+        DoctorInputs in = BaseInputs();
+        in.daemon_pid = 7;
+        in.daemon_probe.outcome = DoctorInputs::DaemonProbe::NoStatus;
+        in.daemon_probe.error = "no reply from the daemon";
+        const auto rows = lwf::cli::Diagnose(in);
+        const auto* live = Find(rows, "daemon (live)");
+        REQUIRE(live != nullptr);
+        CHECK(live->informational);
+        CHECK(live->detail.find("running (pid 7) but sent no usable status: no reply") !=
+              std::string::npos);
+    }
+    // The report gathers inputs without probing: it must say so, not
+    // "not running".
+    {
+        const auto rows = lwf::cli::Diagnose(BaseInputs());
+        const auto* live = Find(rows, "daemon (live)");
+        REQUIRE(live != nullptr);
+        CHECK(live->informational);
+        CHECK(live->detail.find("not probed on this surface") == 0);
+    }
+    // An inconsistent input (Answered without a status) is treated as an
+    // unanswered probe rather than crashing or passing vacuously.
+    {
+        DoctorInputs in = BaseInputs();
+        in.daemon_pid = 7;
+        in.daemon_probe.outcome = DoctorInputs::DaemonProbe::Answered;
+        const auto rows = lwf::cli::Diagnose(in);
+        const auto* live = Find(rows, "daemon (live)");
+        REQUIRE(live != nullptr);
+        CHECK(live->informational);
+        CHECK_FALSE(live->required);
     }
 }

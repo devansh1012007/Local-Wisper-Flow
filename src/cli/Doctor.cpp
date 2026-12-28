@@ -1,4 +1,5 @@
 #include "cli/Doctor.h"
+#include "cli/TriggerSocket.h"
 
 #include "core/ConsentGate.h"
 #include "core/MessageCatalog.h"
@@ -24,6 +25,22 @@ std::string HumanSize(std::uint64_t bytes) {
                       static_cast<unsigned long long>(bytes / 1024));
     }
     return buffer;
+}
+
+}
+
+namespace {
+
+// Issue #88: "a; b" for the daemon (live) headline's list of problems.
+std::string JoinProblems(const std::vector<std::string>& problems) {
+    std::string out;
+    for (const std::string& problem : problems) {
+        if (!out.empty()) {
+            out += "; ";
+        }
+        out += problem;
+    }
+    return out;
 }
 
 }  // namespace
@@ -454,6 +471,149 @@ std::vector<CheckResult> Diagnose(const DoctorInputs& in) {
             row.fix = "set TERM=xterm-256color (or run from a real terminal)";
         } else {
             row.detail = "TERM=" + in.term + " (usable by the settings TUI)";
+        }
+        add(row);
+    }
+
+    // Daemon (live) - Issue #88 part 1: what the RUNNING daemon says its
+    // engine, VAD, hotkey and injection are doing (trigger socket `status`),
+    // which no file check can prove. A daemon that answered is a required
+    // row: it fails only on a backend that cannot dictate (model load
+    // failed, no engine in a full install, no working hotkey on X11); a
+    // paused dictation is an advisory line, not a failure. Without an
+    // answer the row is a state report ([info]) - "not running", "too old
+    // to report", "stalled" - and never gates the exit code.
+    {
+        using namespace lwf::cli::trigger::status;
+        const auto& probe = in.daemon_probe;
+        CheckResult row;
+        row.name = "daemon (live)";
+        if (probe.outcome == DoctorInputs::DaemonProbe::Answered && probe.status.has_value()) {
+            const auto& s = *probe.status;
+            row.required = true;
+            row.ok = true;
+            std::vector<std::string> problems;
+            const auto fail = [&](const std::string& what, const std::string& fix) {
+                if (row.ok) {
+                    row.fix = fix;  // the first problem owns the fix line
+                }
+                row.ok = false;
+                problems.push_back(what);
+            };
+            // Engine: the daemon's own verdict. "unavailable" only fails a
+            // full install - in a core build the E-01 row already owns that.
+            std::string engine_line;
+            if (s.engine == kEngineReady) {
+                engine_line = "engine: ready (the speech model is loaded)";
+            } else if (s.engine == kEngineModelLoadFailed) {
+                engine_line = "engine: model_load_failed (the daemon could not load its speech "
+                              "model)";
+                fail("the speech model failed to load in the daemon",
+                     "fix the speech model row above, then restart the daemon (systemctl --user "
+                     "restart localwisperflow.service, or relaunch local-wisper-flow --daemon)");
+            } else {
+                engine_line = "engine: unavailable (the running daemon has no speech engine)";
+                if (in.build_has_engine) {
+                    fail("the running daemon is a core build while this is a full install",
+                         "restart the daemon from this install (systemctl --user restart "
+                         "localwisperflow.service, or relaunch local-wisper-flow --daemon)");
+                }
+            }
+            // VAD: a state, never a failure (dictation works without it).
+            std::string vad_line;
+            if (s.vad == kVadActive) {
+                vad_line = "vad: active (Silero VAD gates silence)";
+            } else if (s.vad == kVadOff) {
+                vad_line = "vad: off (the daemon runs without silence gating - its VAD model "
+                           "did not load)";
+            } else {
+                vad_line = "vad: unavailable (the running daemon was built without VAD)";
+            }
+            // Hotkey: mirrors the hotkey backend row's policy - required on
+            // X11, advisory elsewhere (--trigger toggle keeps dictation
+            // reachable on Wayland).
+            std::string hotkey_line;
+            bool hotkey_dead = false;
+            if (s.hotkey == kHotkeyX11) {
+                hotkey_line = "hotkey: x11 (X11 key grabs are installed)";
+            } else if (s.hotkey == kHotkeyX11Ungrabbed) {
+                hotkey_line = "hotkey: x11-ungrabbed (the X11 listener runs but holds no key "
+                              "grab - every binding failed to grab, or none is configured)";
+                hotkey_dead = true;
+            } else if (s.hotkey == kHotkeyEvdev) {
+                hotkey_line = "hotkey: evdev (the evdev listener is running)";
+            } else {
+                hotkey_line = "hotkey: none (no hotkey backend is running in the daemon)";
+                hotkey_dead = true;
+            }
+            if (hotkey_dead && in.session == lwf::linuxplatform::Session::X11) {
+                fail("no working hotkey in the daemon on an X11 session",
+                     "restart the daemon from the graphical session (systemctl --user restart "
+                     "localwisperflow.service, or relaunch local-wisper-flow --daemon) and check "
+                     "a hotkey binding is configured");
+            }
+            // Injection: the path the daemon's injector takes; the clipboard
+            // tool row owns whether that path has its helper.
+            std::string injection_line;
+            if (s.injection == kInjectionXtest) {
+                injection_line = "injection: xtest (XTest types into the focused window)";
+            } else if (s.injection == kInjectionClipboard) {
+                injection_line = "injection: clipboard (text is placed on the clipboard - paste "
+                                 "with Ctrl+V)";
+            } else if (s.injection == kInjectionWaylandManual) {
+                injection_line = "injection: wayland-manual (text is placed on the clipboard "
+                                 "and a toast asks you to paste)";
+            } else {
+                injection_line = "injection: none (no display server - text cannot be placed)";
+            }
+            // Paused is the user's own switch: reported loudly, never red.
+            const bool paused = s.dictation == kDictationPaused;
+            std::string headline = "pid " + std::to_string(in.daemon_pid) + " reports ";
+            if (in.daemon_pid == 0) {
+                headline = "the daemon reports ";
+            }
+            headline += problems.empty() ? "a backend that can dictate" : JoinProblems(problems);
+            if (paused) {
+                headline += "; dictation is PAUSED (advisory)";
+            }
+            row.detail = headline +
+                         "\n        " + engine_line +
+                         "\n        " + vad_line +
+                         "\n        " + hotkey_line +
+                         "\n        " + injection_line +
+                         "\n        state: " + std::string(s.state) +
+                         "\n        dictation: " + (paused
+                             ? "paused - the hotkey and --trigger toggle are ignored until you "
+                               "resume it (settings TUI)"
+                             : "enabled");
+        } else {
+            row.informational = true;
+            row.ok = true;
+            if (probe.outcome == DoctorInputs::DaemonProbe::NotRun) {
+                row.detail = "not probed on this surface (run: local-wisper-flow doctor)";
+            } else if (probe.outcome == DoctorInputs::DaemonProbe::Unreachable) {
+                if (in.daemon_pid > 0) {
+                    row.detail = "running (pid " + std::to_string(in.daemon_pid) +
+                                 ") but its trigger socket is not reachable from this session (a "
+                                 "different $XDG_RUNTIME_DIR?)";
+                } else {
+                    row.detail = "not running - nothing answers the trigger socket (start: "
+                                 "local-wisper-flow --daemon)";
+                }
+            } else if (probe.error == lwf::cli::trigger::kErrUnknownCommand) {
+                // Answered is impossible here (handled above); NoStatus with
+                // this reply is the daemon-too-old case by construction.
+                row.detail = "running but too old to report status - restart it so the new daemon "
+                             "takes over (systemctl --user restart localwisperflow.service, or "
+                             "relaunch local-wisper-flow --daemon)";
+            } else {
+                row.detail = (in.daemon_pid > 0
+                                  ? "running (pid " + std::to_string(in.daemon_pid) + ") but sent "
+                                  : "a daemon is listening (its lock file does not identify it) "
+                                    "but sent ") +
+                             "no usable status: " + probe.error +
+                             " (a stalled daemon needs a restart)";
+            }
         }
         add(row);
     }

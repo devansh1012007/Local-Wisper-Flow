@@ -278,6 +278,19 @@ int DoctorMain() {
     in.toasts_available = in.caps.toasts;
     in.systemd_user = autostart::SystemdUserReachable();
     in.daemon_pid = lwf::linuxplatform::ReadDaemonPid();
+    // Issue #88 (part 1): ask the running daemon what its backend is doing
+    // (trigger socket `status`). The daemon polls every 50 ms, so the
+    // deadline only bounds a stalled daemon - which the row then reports.
+    {
+        const lwf::cli::trigger::ClientResult probe =
+            lwf::cli::trigger::Send(lwf::cli::trigger::Command::Status, 1500);
+        in.daemon_probe.error = probe.response;
+        in.daemon_probe.status = lwf::cli::trigger::ParseDaemonStatus(probe.response);
+        in.daemon_probe.outcome = in.daemon_probe.status.has_value()
+                                      ? DoctorInputs::DaemonProbe::Answered
+                                      : (probe.connected ? DoctorInputs::DaemonProbe::NoStatus
+                                                         : DoctorInputs::DaemonProbe::Unreachable);
+    }
     in.sound_cards_present = SoundCardsPresent();
     // U10 (2026-12-21 review, cheap rows): the TERM the settings TUI would
     // inherit, and the autostart enabled-state drift probe.
