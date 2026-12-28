@@ -186,6 +186,9 @@ public:
                            "type='signal',interface='org.freedesktop.DBus.Properties',"
                            "path='/StatusNotifierItem'",
                            &error);
+        if (dbus_error_is_set(&error)) {
+            match_error_ = error.message != nullptr ? error.message : "add_match failed";
+        }
         dbus_error_free(&error);
     }
     ~PropertiesChangedWaiter() {
@@ -197,7 +200,11 @@ public:
     PropertiesChangedWaiter(const PropertiesChangedWaiter&) = delete;
     PropertiesChangedWaiter& operator=(const PropertiesChangedWaiter&) = delete;
 
-    bool Connected() const { return connection_ != nullptr; }
+    // True once the connection is on the bus and subscribed.
+    bool Connected() const {
+        return connection_ != nullptr && match_error_.empty();
+    }
+    const std::string& MatchError() const { return match_error_; }
 
     // True when a PropertiesChanged carrying `name` = `value` arrived within
     // timeout_ms.
@@ -225,32 +232,48 @@ private:
         if (!dbus_message_is_signal(message, "org.freedesktop.DBus.Properties", "PropertiesChanged")) {
             return false;
         }
+        // The body is (s interface, a{sv} changed, as invalidated). Every
+        // basic read goes through a const char* after a type check: libdbus
+        // writes a pointer, so handing it a std::string corrupts the heap.
         DBusMessageIter args;
-        if (!dbus_message_iter_init(message, &args)) {
+        if (!dbus_message_iter_init(message, &args) ||
+            dbus_message_iter_get_arg_type(&args) != DBUS_TYPE_STRING) {
             return false;
         }
-        std::string interface;
+        const char* interface = nullptr;
         dbus_message_iter_get_basic(&args, &interface);
-        if (interface != "org.kde.StatusNotifierItem") {
+        if (interface == nullptr || std::string(interface) != "org.kde.StatusNotifierItem") {
             return false;
         }
-        dbus_message_iter_next(&args);
-        if (dbus_message_iter_get_arg_type(&args) != DBUS_TYPE_ARRAY) {
+        if (!dbus_message_iter_next(&args) ||
+            dbus_message_iter_get_arg_type(&args) != DBUS_TYPE_ARRAY) {
             return false;
         }
         DBusMessageIter dict;
         dbus_message_iter_recurse(&args, &dict);
-        while (dbus_message_iter_get_arg_type(&dict) != DBUS_TYPE_INVALID) {
+        while (dbus_message_iter_get_arg_type(&dict) == DBUS_TYPE_DICT_ENTRY) {
             DBusMessageIter entry;
             dbus_message_iter_recurse(&dict, &entry);
+            if (dbus_message_iter_get_arg_type(&entry) != DBUS_TYPE_STRING) {
+                return false;
+            }
             const char* key = nullptr;
             dbus_message_iter_get_basic(&entry, &key);
-            dbus_message_iter_next(&entry);
-            DBusMessageIter variant;
-            dbus_message_iter_recurse(&entry, &variant);
-            if (key != nullptr && name == key && dbus_message_iter_get_arg_type(&variant) == DBUS_TYPE_STRING) {
+            if (!dbus_message_iter_next(&entry)) {
+                return false;  // a dict entry with no value: not ours
+            }
+            // Recursing into a variant lands on its contained value directly
+            // (observed: the sub-iterator reports the contained type); a
+            // second recurse would run on a basic value and crash libdbus.
+            DBusMessageIter contained;
+            if (dbus_message_iter_get_arg_type(&entry) != DBUS_TYPE_VARIANT) {
+                return false;  // recurse on a basic value crashes libdbus
+            }
+            dbus_message_iter_recurse(&entry, &contained);
+            if (key != nullptr && name == key &&
+                dbus_message_iter_get_arg_type(&contained) == DBUS_TYPE_STRING) {
                 const char* text = nullptr;
-                dbus_message_iter_get_basic(&variant, &text);
+                dbus_message_iter_get_basic(&contained, &text);
                 return text != nullptr && value == text;
             }
             dbus_message_iter_next(&dict);
@@ -259,7 +282,14 @@ private:
     }
 
     DBusConnection* connection_ = nullptr;
+    std::string match_error_;
 };
+
+// The assertion output of a failed call: the error the peer (or the wrapper)
+// returned.
+std::string Describe(const lwf::dbus::DbusCallResult& result) {
+    return result.ok ? std::string("ok") : result.error_name + ": " + result.error_message;
+}
 
 std::string GetStringProperty(lwf::dbus::SessionBus& client, const std::string& name,
                               const std::string& interface, const std::string& path,
@@ -290,6 +320,7 @@ TEST_CASE("tray live: a second connection reads the item, fires the pause action
         return;
     }
     PropertiesChangedWaiter waiter(address);
+    INFO(waiter.MatchError());
     REQUIRE(waiter.Connected());
 
     lwf::tray::TrayStateTracker tracker(nullptr, true);
@@ -298,7 +329,7 @@ TEST_CASE("tray live: a second connection reads the item, fires the pause action
     lwf::tray::LinuxTray tray;
     lwf::tray::TrayActions actions;
     actions.toggle_pause = [&toggled] { toggled.store(true); };
-    actions.open_settings = [&settings] { settings.store(false); };
+    actions.open_settings = [&settings] { settings.store(true); };
     // No watcher exists on this bus: attach without the host check.
     REQUIRE(tray.Attach(tracker, std::move(actions)));
     CHECK(tray.Attached());
@@ -315,10 +346,13 @@ TEST_CASE("tray live: a second connection reads the item, fires the pause action
     CHECK(GetStringProperty(client, "Id", "org.kde.StatusNotifierItem", "/StatusNotifierItem",
                             destination) == "local-wisper-flow");
 
-    // The menu layout: three rows under the root, revision 1.
+    // The menu layout: the specification's u(ia{sv}av) body (the reader
+    // reports each argument's own signature, so the node is pinned from the
+    // struct on), three rows under the root, revision 1.
     std::uint32_t revision = 0;
     std::int32_t root_id = 0;
     int rows = 0;
+    std::string layout_signature;
     const auto layout = client.CallMethod(
         destination, "/MenuBar", "com.canonical.dbusmenu", "GetLayout", 2000,
         [](lwf::dbus::DbusArgWriter& args) {
@@ -326,8 +360,9 @@ TEST_CASE("tray live: a second connection reads the item, fires the pause action
             args.WriteInt32(-1);
             args.WriteStringArray({});
         },
-        [&revision, &root_id, &rows](lwf::dbus::DbusArgReader& reply) {
+        [&revision, &root_id, &rows, &layout_signature](lwf::dbus::DbusArgReader& reply) {
             reply.ReadUInt32(revision);
+            layout_signature = reply.Signature();  // the layout struct: (ia{sv}av)
             reply.ReadStruct([&root_id, &rows](lwf::dbus::DbusArgReader& layout) {
                 layout.ReadInt32(root_id);
                 // (ia{sv}av): properties, then the children variants.
@@ -345,7 +380,9 @@ TEST_CASE("tray live: a second connection reads the item, fires the pause action
                 });
             });
         });
+    INFO(Describe(layout));
     REQUIRE(layout.ok);
+    CHECK(layout_signature == "(ia{sv}av)");
     CHECK(root_id == 0);
     CHECK(rows == 3);
     CHECK(revision == 1);
@@ -359,6 +396,7 @@ TEST_CASE("tray live: a second connection reads the item, fires the pause action
             args.WriteVariant("s", [](lwf::dbus::DbusArgWriter& v) { v.WriteString(""); });
             args.WriteUInt32(0);
         });
+    INFO(Describe(event));
     REQUIRE(event.ok);
     CHECK(toggled.load());
     CHECK_FALSE(settings.load());
@@ -374,6 +412,7 @@ TEST_CASE("tray live: a second connection reads the item, fires the pause action
             args.WriteVariant("s", [](lwf::dbus::DbusArgWriter& v) { v.WriteString(""); });
             args.WriteUInt32(0);
         });
+    INFO(Describe(status_row));
     REQUIRE(status_row.ok);
     CHECK_FALSE(toggled.load());
     CHECK_FALSE(settings.load());
@@ -385,6 +424,7 @@ TEST_CASE("tray live: a second connection reads the item, fires the pause action
                                                  args.WriteInt32(0);
                                                  args.WriteInt32(0);
                                              });
+    INFO(Describe(secondary));
     REQUIRE(secondary.ok);
     CHECK(toggled.load());
     const auto activate = client.CallMethod(destination, "/StatusNotifierItem",
@@ -393,12 +433,14 @@ TEST_CASE("tray live: a second connection reads the item, fires the pause action
                                                 args.WriteInt32(0);
                                                 args.WriteInt32(0);
                                             });
+    INFO(Describe(activate));
     REQUIRE(activate.ok);
     CHECK(settings.load());
 
     // A state change on the tracker reaches the bus as PropertiesChanged for
     // Status within 1 s, and the menu layout gets a new revision.
     tracker.OnFsmState(State::CAPTURING);
+    INFO(waiter.MatchError());
     CHECK(waiter.WaitFor("Status", "Active", 1000));
     const auto after = client.CallMethod(
         destination, "/MenuBar", "com.canonical.dbusmenu", "GetLayout", 2000,
@@ -408,6 +450,7 @@ TEST_CASE("tray live: a second connection reads the item, fires the pause action
             args.WriteStringArray({});
         },
         [&revision](lwf::dbus::DbusArgReader& reply) { reply.ReadUInt32(revision); });
+    INFO(Describe(after));
     REQUIRE(after.ok);
     CHECK(revision == 2);
 

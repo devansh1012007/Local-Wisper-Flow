@@ -304,8 +304,13 @@ bool LinuxTray::FinishAttach(TrayStateTracker& tracker, TrayActions&& actions) {
         std::function<void()> callback;
         {
             std::lock_guard<std::mutex> lock(mutex_);
-            callback = action == TrayAction::TogglePause ? actions_.toggle_pause
-                                                         : actions_.open_settings;
+            // INVARIANT: NoOp (the status row, any other event id) runs
+            // nothing; it must not fall through to an action.
+            if (action == TrayAction::TogglePause) {
+                callback = actions_.toggle_pause;
+            } else if (action == TrayAction::OpenSettings) {
+                callback = actions_.open_settings;
+            }
         }
         if (callback) {
             callback();
@@ -428,10 +433,10 @@ bool LinuxTray::FinishAttach(TrayStateTracker& tracker, TrayActions&& actions) {
             return DbusMethodResult::Error("org.freedesktop.DBus.Error.InvalidArgs",
                                            "no menu item with id " + std::to_string(parent_id));
         }
+        // The reply is (revision u, layout (ia{sv}av)): WriteLayoutNode opens
+        // that one struct itself.
         reply.WriteUInt32(revision);
-        reply.WriteStruct([&](DbusArgWriter& layout) {
-            WriteLayoutNode(layout, *node, recursion_depth, wanted);
-        });
+        WriteLayoutNode(reply, *node, recursion_depth, wanted);
         return DbusMethodResult::Ok();
     });
     menu.methods.emplace("GetGroupProperties", [this](DbusArgReader& args, DbusArgWriter& reply) {
