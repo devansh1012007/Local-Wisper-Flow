@@ -1,0 +1,10 @@
+issue #77 - .deb omits NOTICE.md third-party attributions
+date: 2026-12-28T14:12:25Z
+
+fix: NOTICE.md added to the share/doc install() FILES list
+
+local evidence (light tree, cpack -G DEB, dpkg-deb -c):
+  -rw-r--r-- ./usr/share/doc/local-wisper-flow/NOTICE.md (3594 bytes)
+  (LICENSE/PRIVACY/README/SECURITY/UBUNTU_DEPS/UBUNTU_TEST_MATRIX unchanged)
+
+light-gates: ALL GREEN; le-tsan: GREEN 0 reports
