@@ -6,6 +6,44 @@ opt-in cloud STT path behind a consent gate. Reconstructed rule sheet: the
 original was lost with the dev-environment reset; the paragraphs below are
 recovered verbatim from the S9 documentation patch where noted.
 
+## Two platforms, one core (read before changing anything)
+
+One repository, one `main`, no per-OS branches or forks of `src/core`.
+
+**Status.** Ubuntu 24.04 is the production target. The Windows version worked
+before the GUI switch. The new web GUI (`gui/`) is **untested on Windows**, and
+no C++ WebView2 host for it exists in `src/` yet. The Dear ImGui tree
+(`src/ui/`) is frozen. CI compiling or passing tests is not proof that the
+Windows app runs. Never write "works on Windows" without a recorded manual run
+(docs/MANUAL_TEST_WINDOWS.md).
+
+**Core is the union.** `src/core` may hold more than any one OS uses: it serves
+the union of what Windows and Ubuntu need.
+- Do not remove, rename or change the signature of a core API because one OS
+  does not use it. Search both OS layers and the tests first.
+- A platform may leave a core feature unused. That is not dead code.
+- Union does not mean speculative: add to core only what a platform needs now.
+
+**Core is change-averse.** Default to solving the task in the OS layer
+(`src/os/`, the platform UI, the platform entry code). Change `src/core` only if:
+1. the behavior is wrong on both platforms because of core; or
+2. the task cannot be done outside core through an existing interface; or
+3. the only alternative is copying the same logic into both OS layers.
+
+"Cleaner", "simpler" and "while I am here" are not reasons.
+
+When a core change is needed:
+- State in the PR and docs/PROGRESS.md which condition (1-3) applies.
+- Prefer additive changes (new method, new optional field with a default) over
+  changing existing behavior.
+- Write the test first. Keep OS headers and `_WIN32` / `__linux__` branches out
+  of new core code; put the difference behind an interface.
+- All Linux and Windows CI jobs must pass before merge.
+- If it changes behavior on the other OS, say so explicitly.
+
+**OS tasks stay in their lane.** A Ubuntu task does not edit Windows files, and
+the reverse, unless a needed core change forces it.
+
 ## Build and gates
 
 ```sh
