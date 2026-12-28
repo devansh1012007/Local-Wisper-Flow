@@ -9,8 +9,8 @@
 enum class FocusedWindowOwner {
     Unknown,    // headless, built without X11, or the window has no _NET_WM_PID
     SameUser,   // focused window is owned by our uid: safe to inject
-    OtherUser,  // focused window is owned by a different uid (e.g. a root
-                // sudo prompt): dictated text must not land there
+    OtherUser,  // focused window is owned by a different uid (e.g. a root-owned app);
+                // does not identify sudo prompts inside same-user terminals
 };
 
 // Resolves the ownership of the currently focused window: _NET_ACTIVE_WINDOW
