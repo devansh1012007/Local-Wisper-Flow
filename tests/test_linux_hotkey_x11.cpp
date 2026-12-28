@@ -1336,3 +1336,9 @@ TEST_CASE("a generic Alt binding never fires through the x11 event path") {
     const auto emitted = FeedObservedXEvents(tracker, synthesis, delivered, 6'000'000);
     CHECK(emitted.empty());
 }
+
+TEST_CASE("any-grab-installed is true only for a plan with a resolvable keycode (#81)") {
+    CHECK_FALSE(LinuxHotkeyListener::AnyGrabInstalled(std::vector<X11KeyGrab>{}));
+    CHECK_FALSE(LinuxHotkeyListener::AnyGrabInstalled(std::vector<X11KeyGrab>{{0, 0}}));
+    CHECK(LinuxHotkeyListener::AnyGrabInstalled(std::vector<X11KeyGrab>{{0, 0}, {37, 4}}));
+}

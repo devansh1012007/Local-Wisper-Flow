@@ -212,6 +212,10 @@ struct LinuxHotkeyListener::Impl {
     std::atomic<bool> learn_requested{false};
     std::atomic<bool> regrab_requested{false};
     std::atomic<bool> worker_running{false};
+    // Issue #81: set once the worker's X connection is open, cleared on
+    // every RunLoop exit (ScopedWorkerAlive) - the liveness signal learn
+    // mode is gated on. hook_installed only says a chord is grabbed.
+    std::atomic<bool> worker_alive{false};
 
     // REV-2 (P1-1 follow-up): set by UpdateBindings right before it requests
     // the re-grab. SetBindings (the tracker-side half of UpdateBindings)
@@ -236,7 +240,11 @@ struct LinuxHotkeyListener::Impl {
     bool startup_done = false;
     std::string start_error;
 
-    bool learn_active = false;  // worker-side learn state
+    // Worker-side state, read from the daemon thread through LearnActive():
+    // the worker flips it false only AFTER the session's exit is complete
+    // (the chord, if any, is published and the keyboard released), so a
+    // loop pass that sees the session over can also take its chord.
+    std::atomic<bool> learn_active{false};
     // UP-N2 (learn-mode lockup): the absolute steady-clock deadline of the
     // active learn session (set when the keyboard grab succeeds); the loop
     // and the event path feed it to EvaluateLearnEvent so an abandoned
@@ -403,6 +411,18 @@ bool LinuxHotkeyListener::HookInstalled() const {
     return impl_ != nullptr && impl_->hook_installed.load();
 }
 
+bool LinuxHotkeyListener::WorkerAlive() const {
+    return impl_ != nullptr && impl_->worker_alive.load();
+}
+
+bool LinuxHotkeyListener::LearnRequestPending() const {
+    return impl_ != nullptr && impl_->learn_requested.load();
+}
+
+bool LinuxHotkeyListener::LearnActive() const {
+    return impl_ != nullptr && impl_->learn_active.load();
+}
+
 void LinuxHotkeyListener::RunLoop() {
     impl_->worker_running.store(true);
     // P1-1: fresh connection, fresh synthesis state (a restart after Stop()
@@ -431,6 +451,13 @@ void LinuxHotkeyListener::RunLoop() {
     }
     impl_->display = display;
     impl_->root = DefaultRootWindow(display);
+    // Issue #81: the worker is alive from here until this loop exits, on
+    // every exit path (a failed grab burst, a lost connection, Stop()).
+    const struct ScopedWorkerAlive {
+        std::atomic<bool>& flag;
+        explicit ScopedWorkerAlive(std::atomic<bool>& f) : flag(f) { flag.store(true); }
+        ~ScopedWorkerAlive() { flag.store(false); }
+    } worker_alive(impl_->worker_alive);
 
     // P0-3 (audit C2): ask the server to stop synthesizing fake
     // KeyRelease/KeyPress pairs while a grabbed key is held, so a hold ends
@@ -509,13 +536,7 @@ void LinuxHotkeyListener::RunLoop() {
         lwf::Log::Warning("some hotkey keysyms have no keycode on this keyboard layout; "
                           "those chords are inactive");
     }
-    bool any_grabbed = false;
-    for (const HotkeyGrab& grab : grabs) {
-        if (grab.keycode != 0) {
-            any_grabbed = true;
-        }
-    }
-    impl_->hook_installed.store(any_grabbed);
+    impl_->hook_installed.store(AnyGrabInstalled(grabs));
     impl_->grabs = grabs;
     lwf::Log::Info("x11 hotkey: " + std::to_string(grabs.size()) + " grabs installed");
     {
@@ -566,6 +587,9 @@ void LinuxHotkeyListener::RunLoop() {
                                   "owns that connection); ignoring it");
             }
             impl_->grabs = fresh_grabs;
+            // Issue #81: the flag tracks the chords that ARE grabbed, so it
+            // stops lying after a reload fixes an unparseable chord.
+            impl_->hook_installed.store(AnyGrabInstalled(fresh_grabs));
             if (g_grab_errors.bad_access) {
                 lwf::Log::Error("hotkey re-grab hit BadAccess; a chord is owned by "
                                 "another application and stays inactive");
@@ -796,7 +820,6 @@ void LinuxHotkeyListener::HandleLearnEvent(void* display_ptr, const void* event_
 void LinuxHotkeyListener::CaptureLearnedBinding(void* display_ptr,
                                                 std::vector<std::uint32_t> keys) {
     Display* display = static_cast<Display*>(display_ptr);
-    impl_->learn_active = false;
     XUngrabKeyboard(display, CurrentTime);
     // Same flush as the cancel path below (UP-N2): Xlib does not flush a
     // request that needs no reply, so without the XSync the ungrab sits in
@@ -822,6 +845,7 @@ void LinuxHotkeyListener::CaptureLearnedBinding(void* display_ptr,
         impl_->learned_binding = binding.label;
         impl_->has_learned = true;
     }
+    impl_->learn_active.store(false);  // last: the chord is published (Impl)
     lwf::Log::Info("learn mode: captured " + binding.label);
 }
 
@@ -838,7 +862,6 @@ void LinuxHotkeyListener::CaptureLearnedBinding(void* display_ptr,
 // the notifier.
 void LinuxHotkeyListener::CancelLearnMode(void* display_ptr, const char* log_line) {
     Display* display = static_cast<Display*>(display_ptr);
-    impl_->learn_active = false;
     XUngrabKeyboard(display, CurrentTime);
     // UP-N2: Xlib does not flush a request that needs no reply, and the
     // poll(2) below waits for input only - without this XSync the ungrab
@@ -851,6 +874,7 @@ void LinuxHotkeyListener::CancelLearnMode(void* display_ptr, const char* log_lin
     XSync(display, False);
     impl_->synthesis.OnChordReset();
     impl_->learn.Reset();  // IB-81: a cancelled session leaves no candidate behind
+    impl_->learn_active.store(false);  // last: the keyboard is back (Impl)
     lwf::Log::Info(log_line);
 }
 

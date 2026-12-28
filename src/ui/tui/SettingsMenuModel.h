@@ -125,9 +125,13 @@ public:
     using LearnCommandSender = std::function<std::string()>;
     // Reads <data dir>/learn.status (os/LinuxLearnStatus.h): the daemon's
     // line for the latest learn request, or nullopt when there is none.
-    // The model applies it only when its stamp is not older than the send
-    // that started the waiting capture, so the outcome a PREVIOUS capture
-    // left behind is never mistaken for this one.
+    // The model applies it only when its stamp lies within
+    // [send, send + kHotkeyCaptureWindowMs] of the waiting capture
+    // (IsLearnStatusForCapture): never an outcome a PREVIOUS capture left
+    // behind, never a line from before a reboot (the monotonic clock
+    // restarts at boot). On Captured the store is reloaded from disk before
+    // Learned, so the chord the daemon saved is never overwritten by a
+    // stale one on the next save.
     using LearnStatusReader =
         std::function<std::optional<lwf::linuxplatform::LearnStatus>()>;
     // Steady-clock milliseconds (LinuxLearnStatus's SteadyNowMs - the clock

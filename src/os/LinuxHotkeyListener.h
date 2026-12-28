@@ -682,6 +682,25 @@ public:
     void BeginLearnMode();
     bool TryTakeLearnedBinding(std::string& out);
     bool HookInstalled() const;
+    // Issue #81: whether at least one chord is grabbed - refreshed on every
+    // re-grab. NOT a liveness signal (a daemon started with an unparseable
+    // hotkey_ptt installs zero grabs); use WorkerAlive for that.
+    template <class Grabs>
+    static bool AnyGrabInstalled(const Grabs& grabs) {
+        return std::any_of(grabs.begin(), grabs.end(),
+                           [](const auto& grab) { return grab.keycode != 0; });
+    }
+    // True from the moment the worker's X connection is open until its loop
+    // exits (a lost connection, a failed restart). Learn mode needs this,
+    // not HookInstalled: the keyboard grab works with zero chord grabs.
+    bool WorkerAlive() const;
+    // True while a learn request is still waiting for the worker to pick it
+    // up, and while the worker's learn session is active. The daemon ends its
+    // learn session on the first pass that sees both false (and takes a
+    // chord first). LearnActive turns false only AFTER the session's exit is
+    // complete - the chord, if any, is published and the keyboard released.
+    bool LearnRequestPending() const;
+    bool LearnActive() const;
 
     // True when an X server is reachable (DISPLAY set and connects).
     static bool DisplayAvailable();

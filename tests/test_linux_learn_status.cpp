@@ -232,12 +232,12 @@ TEST_CASE("a learn session publishes the chord first and otherwise ends after th
 
     LearnSession session;
     CHECK_FALSE(session.pending());
-    CHECK_FALSE(session.Poll(1'000, false).has_value());
+    CHECK_FALSE(session.Poll(1'000, false, true).has_value());
 
     // A chord taken with no session in flight is still published, stamped
     // with this pass so a TUI that has been waiting accepts it.
     LearnSession orphan;
-    const auto loose = orphan.Poll(5'000, true);
+    const auto loose = orphan.Poll(5'000, true, false);
     REQUIRE(loose.has_value());
     CHECK(loose->requested_at_ms == 5'000);
     CHECK(loose->outcome == LearnOutcome::Captured);
@@ -253,40 +253,40 @@ TEST_CASE("a learn session publishes the chord first and otherwise ends after th
     const std::int64_t ends_at = 1'000 + budget_ms + kLearnSettleMs;
     const std::int64_t inside[]{1'000, 1'050, 1'000 + budget_ms, ends_at - 1};
     for (const std::int64_t now : inside) {
-        CHECK_FALSE(live.Poll(now, false).has_value());
+        CHECK_FALSE(live.Poll(now, false, true).has_value());
         CHECK(live.pending());
     }
 
     // The chord wins over the deadline, even past it.
-    const auto captured = live.Poll(ends_at + 10'000, true);
+    const auto captured = live.Poll(ends_at + 10'000, true, false);
     REQUIRE(captured.has_value());
     CHECK(captured->outcome == LearnOutcome::Captured);
     CHECK(captured->requested_at_ms == 1'000);  // stamped by the request, not the take
     CHECK(captured->detail.empty());            // the caller adds the label
     CHECK_FALSE(live.pending());
-    CHECK_FALSE(live.Poll(ends_at + 10'001, false).has_value());  // ended once, published once
+    CHECK_FALSE(live.Poll(ends_at + 10'001, false, true).has_value());  // ended once, published once
 
     // A session nobody captures ends exactly at the budget + settle and is
     // published once, stamped by its request.
     LearnSession abandoned;
     abandoned.NoteRequested(2'000);
-    CHECK_FALSE(abandoned.Poll(1'999 + budget_ms + kLearnSettleMs, false).has_value());
-    const auto ended = abandoned.Poll(2'000 + budget_ms + kLearnSettleMs, false);
+    CHECK_FALSE(abandoned.Poll(1'999 + budget_ms + kLearnSettleMs, false, true).has_value());
+    const auto ended = abandoned.Poll(2'000 + budget_ms + kLearnSettleMs, false, true);
     REQUIRE(ended.has_value());
     CHECK(ended->outcome == LearnOutcome::Ended);
     CHECK(ended->requested_at_ms == 2'000);
     CHECK(ended->detail.empty());
     CHECK_FALSE(abandoned.pending());
-    CHECK_FALSE(abandoned.Poll(9'999'999, false).has_value());
+    CHECK_FALSE(abandoned.Poll(9'999'999, false, true).has_value());
 
     // A second request supersedes a pending one: the deadline restarts.
     LearnSession renewed;
     renewed.NoteRequested(3'000);
     renewed.NoteRequested(4'000);
     CHECK(renewed.requested_at_ms() == 4'000);
-    CHECK_FALSE(renewed.Poll(3'000 + budget_ms + kLearnSettleMs, false).has_value());
+    CHECK_FALSE(renewed.Poll(3'000 + budget_ms + kLearnSettleMs, false, true).has_value());
     CHECK(renewed.pending());
-    CHECK(renewed.Poll(4'000 + budget_ms + kLearnSettleMs, false).has_value());
+    CHECK(renewed.Poll(4'000 + budget_ms + kLearnSettleMs, false, true).has_value());
 
     // The settle margin is what the header says it is for: a bounded
     // grace after the listener's own budget.
@@ -314,4 +314,73 @@ TEST_CASE("the learn status path sits in the data dir (#81)") {
     CHECK(lwf::linuxplatform::LearnStatusPath("/home/u/.local/share/lwf") ==
           "/home/u/.local/share/lwf/learn.status");
     CHECK(lwf::linuxplatform::LearnStatusPath("") == "/learn.status");
+}
+
+TEST_CASE("the daemon's start removes a stale status file (#81)") {
+    Scratch scratch("remove");
+    const std::string path = scratch.path;
+    using lwf::linuxplatform::RemoveLearnStatus;
+    CHECK(RemoveLearnStatus(path));  // absent: nothing left
+    REQUIRE(lwf::linuxplatform::WriteLearnStatus(
+        path, {999'999'999'999, LearnOutcome::Captured, "F5"}));
+    CHECK(RemoveLearnStatus(path));
+    CHECK_FALSE(lwf::linuxplatform::ReadLearnStatus(path).has_value());
+    CHECK_FALSE(std::filesystem::exists(path));
+    // A path that cannot be removed (a non-empty directory) is reported.
+    std::filesystem::create_directories(path);
+    { std::ofstream inside(path + "/x"); inside << "y"; }
+    CHECK_FALSE(RemoveLearnStatus(path));
+}
+
+TEST_CASE("a status line counts only inside the capture's stamp window (#81)") {
+    using lwf::linuxplatform::IsLearnStatusForCapture;
+    const auto line = [](std::int64_t stamp) {
+        return LearnStatus{stamp, LearnOutcome::Ended, ""};
+    };
+    CHECK(IsLearnStatusForCapture(line(1'000), 1'000, 11'000));   // stamped at the send
+    CHECK(IsLearnStatusForCapture(line(1'050), 1'000, 11'000));   // processing latency
+    CHECK(IsLearnStatusForCapture(line(12'000), 1'000, 11'000));  // the window's last ms
+    CHECK_FALSE(IsLearnStatusForCapture(line(999), 1'000, 11'000));  // an earlier capture
+    CHECK_FALSE(IsLearnStatusForCapture(line(12'001), 1'000, 11'000));
+    // A line from before a reboot carries the previous boot's uptime.
+    CHECK_FALSE(IsLearnStatusForCapture(line(3'600'000), 60'000, 11'000));
+}
+
+TEST_CASE("a learn request is refused for a missing listener or a dead worker (#81)") {
+    using lwf::linuxplatform::LearnRequestRefusal;
+    CHECK(LearnRequestRefusal(false, true) ==
+          std::optional<std::string>("the X11 hotkey backend is not active (evdev session or "
+                                     "Wayland)"));
+    CHECK(LearnRequestRefusal(true, false) ==
+          std::optional<std::string>("the X11 hotkey worker is not running"));
+    CHECK_FALSE(LearnRequestRefusal(true, true).has_value());
+}
+
+TEST_CASE("a learn session ends on the first pass after the listener is no longer busy (#81)") {
+    using lwf::linuxplatform::kLearnSettleMs;
+    LearnSession escaped;
+    escaped.NoteRequested(1'000);
+    CHECK_FALSE(escaped.Poll(1'050, false, true).has_value());  // the session is active
+    CHECK_FALSE(escaped.Poll(5'000, false, true).has_value());
+    // Escape handled by the listener at ~1.2 s: ended on this pass, stamped
+    // by the request - not 10 s later at the budget's deadline.
+    const auto ended = escaped.Poll(1'250, false, false);
+    REQUIRE(ended.has_value());
+    CHECK(ended->outcome == LearnOutcome::Ended);
+    CHECK(ended->requested_at_ms == 1'000);
+    CHECK_FALSE(escaped.pending());
+    CHECK_FALSE(escaped.Poll(1'300, false, false).has_value());
+    // Fallback: a listener that never reports ends at the deadline.
+    LearnSession hung;
+    hung.NoteRequested(1'000);
+    const std::int64_t deadline = 1'000 + kLearnModeTimeoutMs + kLearnSettleMs;
+    CHECK_FALSE(hung.Poll(deadline - 1, false, true).has_value());
+    REQUIRE(hung.Poll(deadline, false, true).has_value());
+    CHECK(hung.Poll(deadline, false, true)->outcome == LearnOutcome::Ended);
+    // The chord wins whatever the listener says.
+    LearnSession captured;
+    captured.NoteRequested(1'000);
+    const auto chord = captured.Poll(1'100, true, false);
+    REQUIRE(chord.has_value());
+    CHECK(chord->outcome == LearnOutcome::Captured);
 }

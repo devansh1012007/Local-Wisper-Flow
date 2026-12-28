@@ -1346,7 +1346,7 @@ TEST_CASE("begin hotkey capture sends the learn command through the injected sen
     CHECK(h.send_calls == 1);
     CHECK(h.model.learn_state() == LS::Waiting);
     CHECK(h.model.learn_detail().empty());
-    CHECK(h.model.LearnStatusLine().find("Press the new hotkey now") == 0);
+    CHECK(h.model.LearnStatusLine().find("Press the new hotkey") == 0);
     CHECK(h.model.LearnStatusLine().find("Esc cancels") != std::string::npos);
     // The row itself shows the live state.
     const auto& items = h.model.item_rows();
@@ -1786,12 +1786,84 @@ TEST_CASE("the waiting hint renders the listener's hold and budget from their co
     const auto rendered = [](std::int64_t ms) {
         return ms % 1000 == 0 ? std::to_string(ms / 1000) + " s" : std::to_string(ms) + " ms";
     };
-    CHECK(h.model.LearnStatusLine() ==
-          "Press the new hotkey now (hold a modifier alone " + rendered(kModifierOnlyHoldMs) +
-              " to bind it alone; Esc cancels; auto-cancels after " + rendered(kLearnModeTimeoutMs) +
-              ")");
+    const std::string hint = h.model.LearnStatusLine();
+    CHECK(hint ==
+          "Press the new hotkey (or a modifier held " + rendered(kModifierOnlyHoldMs) +
+              "); Esc cancels; " + rendered(kLearnModeTimeoutMs) + " timeout");
+    // The hint fits an 80-column terminal uncut: the status line is drawn
+    // into width - 1 columns and the old 110-column text lost its end.
+    CHECK(hint.size() <= 79);  // the width - 1 budget of an 80-column terminal
+    CHECK(SettingsMenuModel::FitEllipsis(hint, 79) == hint);
+    CHECK(hint.find("Esc cancels") != std::string::npos);
+    CHECK(hint.find("timeout") != std::string::npos);
     // The daemon's budget and the hold are the listener's, not the TUI's.
     CHECK(kModifierOnlyHoldMs > 0);
     CHECK(kModifierOnlyHoldMs < kLearnModeTimeoutMs);
+    std::remove(path.c_str());
+}
+
+TEST_CASE("an escape under the keyboard grab ends the wait on the next poll (#81)") {
+    const std::string path = TempConfigPath("captureescdaemon");
+    std::remove(path.c_str());
+    SettingsStore store(path);
+    CaptureHarness h(store, path);
+    using LS = SettingsMenuModel::LearnState;
+    h.EnterOnCaptureRow();
+    REQUIRE(h.model.learn_state() == LS::Waiting);
+    const std::int64_t sent = h.now_ms;
+    // Escape 200 ms in: the daemon publishes `ended` one pass later - far
+    // from the 10 s budget the old daemon waited for.
+    h.now_ms = sent + 250;
+    h.DaemonWrites(sent + 10, LearnOutcome::Ended);
+    h.model.PollHotkeyCapture();
+    CHECK(h.model.learn_state() == LS::Failed);
+    CHECK(h.model.learn_detail() == "capture ended without a chord");
+    std::remove(path.c_str());
+}
+
+TEST_CASE("a status line stamped beyond the capture window is not this capture's (#81)") {
+    const std::string path = TempConfigPath("capturewindow");
+    std::remove(path.c_str());
+    SettingsStore store(path);
+    CaptureHarness h(store, path);
+    using LS = SettingsMenuModel::LearnState;
+    constexpr std::int64_t window = SettingsMenuModel::kHotkeyCaptureWindowMs;
+    h.EnterOnCaptureRow();
+    REQUIRE(h.model.learn_state() == LS::Waiting);
+    const std::int64_t sent = h.now_ms;
+    // A line from before a reboot: its stamp is the old boot's uptime, far
+    // beyond anything this boot can stamp inside the window.
+    h.DaemonWrites(sent + window + 1, LearnOutcome::Captured, "F5");
+    h.model.PollHotkeyCapture();
+    CHECK(h.model.learn_state() == LS::Waiting);
+    // The window's last millisecond still counts.
+    h.DaemonWrites(sent + window, LearnOutcome::Captured, "F5");
+    h.model.PollHotkeyCapture();
+    CHECK(h.model.learn_state() == LS::Learned);
+    CHECK(h.model.learn_detail() == "F5");
+    std::remove(path.c_str());
+}
+
+TEST_CASE("the captured line reloads the chord the daemon saved (#81)") {
+    const std::string path = SeedChord("capturereload", "Ctrl+Win");
+    SettingsStore store(path);
+    store.Load();
+    CaptureHarness h(store, path);
+    using LS = SettingsMenuModel::LearnState;
+    h.EnterOnCaptureRow();
+    REQUIRE(h.model.learn_state() == LS::Waiting);
+    // The daemon saved F9 AFTER the frontend's reload for this poll: the
+    // store still holds the old chord while the status line says captured.
+    h.ExternalWrite("F9");
+    REQUIRE(store.GetString("hotkey_ptt") == "Ctrl+Win");
+    h.DaemonWrites(h.now_ms, LearnOutcome::Captured, "F9");
+    h.model.PollHotkeyCapture();
+    CHECK(h.model.learn_state() == LS::Learned);
+    CHECK(h.model.learn_detail() == "F9");
+    // The store now holds the saved chord, so a later F2 cannot write the
+    // old one back, and the row shows it.
+    CHECK(store.GetString("hotkey_ptt") == "F9");
+    CHECK(h.model.item_rows()[0].value == "F9");
+    CHECK_FALSE(h.model.dirty());
     std::remove(path.c_str());
 }

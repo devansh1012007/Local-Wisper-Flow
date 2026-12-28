@@ -20,19 +20,27 @@
 // the same text the daemon logs - and nothing else about the chord.
 // `ignored` carries a fixed reason (built without X11, no X11 backend, the
 // worker is gone): the request never started a session. `ended` means the
-// session ran and finished without a chord. `cancelled` and `timeout` are
-// the listener's own two exits (Escape / budget); this daemon cannot tell
-// them apart (LinuxHotkeyListener exposes no "learn mode still active"
-// state), so it writes `ended` for both and a listener that does expose it
-// can write the precise one without a format change.
+// session ran and finished without a chord; the daemon writes it on the
+// first loop pass after the listener reports its session over
+// (LinuxHotkeyListener::LearnActive), so an Escape ends the TUI's wait
+// within ~50 ms. `cancelled` and `timeout` are the listener's own two exits
+// (Escape / budget); the listener does not say WHICH exit ended the session
+// (it only logs it), so this daemon writes `ended` for both and a listener
+// that exposes the reason can write the precise one without a format change.
 //
 // INVARIANT: requested_at_ms is CLOCK_MONOTONIC milliseconds (SteadyNowMs).
 // The daemon stamps a session when it processes the request; the TUI stamps
 // the moment it sends. CLOCK_MONOTONIC is one clock for every process on
-// the machine and never steps, so "stamp >= my send stamp" means "written
-// for my request" - the outcome a PREVIOUS capture left in the file never
-// passes, however quickly the next capture starts. The wall clock is not
-// used for this: it can step backwards.
+// the machine and never steps, so within one boot "stamp >= my send stamp"
+// means "written for my request" - the outcome a PREVIOUS capture left in
+// the file never passes, however quickly the next capture starts. The clock
+// does RESET at boot, though: a line kept across a reboot carries the
+// previous boot's uptime and can be larger than the new boot's send stamp,
+// passing the lower bound on its own. Hence the two guards: the daemon
+// removes the file when it starts (RemoveLearnStatus - the daemon is a
+// process, so a reboot always restarts it), and the TUI also bounds the
+// stamp from above by its capture window (IsLearnStatusForCapture). The
+// wall clock is not used for this: it can step backwards.
 //
 // INVARIANT: the file is replaced atomically (unique tmp + rename) and is
 // created 0600 like every other file under the data dir (P1-9). A reader
@@ -62,12 +70,14 @@ struct LearnStatus {
     std::string detail;  // label (Captured) or reason (Ignored); "" otherwise
 };
 
-// How long after the listener's own budget the daemon declares a session
-// ended. The listener's worker polls at most 100 ms before it picks the
-// request up and honors its deadline on the next pass, so its session is
-// over within ~200 ms of requested + kLearnModeTimeoutMs; the rest of this
-// margin is the daemon loop's own pass. A chord is still preferred over
-// this deadline (LearnSession::Poll checks the binding first).
+// The fallback deadline for a session the listener never reports over: the
+// listener's budget (kLearnModeTimeoutMs) plus this margin. The listener's
+// worker polls at most 100 ms before it picks the request up and honors its
+// deadline on the next pass, so its session is normally over within ~200 ms
+// of requested + kLearnModeTimeoutMs; the rest of this margin is the daemon
+// loop's own pass. Normally the daemon does not wait for this: it publishes
+// `ended` as soon as the listener says the session is over (LearnSession::Poll
+// takes that flag). A chord is still preferred over the deadline either way.
 inline constexpr std::int64_t kLearnSettleMs = 500;
 
 // CLOCK_MONOTONIC milliseconds; the clock both stamps come from.
@@ -97,6 +107,32 @@ bool WriteLearnStatus(const std::string& path, const LearnStatus& status);
 // The file's status, or nullopt when it is absent, unreadable, empty or
 // malformed (an older daemon never writes it).
 std::optional<LearnStatus> ReadLearnStatus(const std::string& path);
+// Remove the file (a no-op when it is absent). The daemon calls this once
+// when it starts: CLOCK_MONOTONIC restarts at boot, so a line kept across a
+// reboot could otherwise pass the TUI's stamp test (see the INVARIANT).
+// True when nothing is left at `path`; false when it still exists (the
+// caller then relies on the TUI's stamp window alone). Never throws.
+bool RemoveLearnStatus(const std::string& path);
+
+// The TUI's acceptance rule for a line read from the file: it belongs to the
+// capture whose command was sent at `sent_at_ms` only when its stamp lies
+// in [sent_at_ms, sent_at_ms + window_ms] - the daemon stamps the request
+// when it processes it, which is this side of the send and well inside the
+// capture window. The lower bound rejects the outcome of an earlier capture
+// (same boot); the upper bound rejects a line from before a reboot, whose
+// stamp is the previous boot's uptime and can exceed any stamp of this boot
+// by hours. Pure - pinned by tests.
+bool IsLearnStatusForCapture(const LearnStatus& status, std::int64_t sent_at_ms,
+                             std::int64_t window_ms);
+
+// The `ignored` reason a learn request is refused with, or nullopt when it
+// may start a session: the X11 listener must exist (an evdev session or
+// Wayland has none) and its worker thread must be alive
+// (LinuxHotkeyListener::WorkerAlive - NOT HookInstalled, which only says
+// that a chord is grabbed: a daemon started with an unparseable hotkey_ptt
+// installs zero grabs and would otherwise refuse every capture until a
+// restart). Pure - the daemon's RequestHotkeyLearn decides through it.
+std::optional<std::string> LearnRequestRefusal(bool x11_listener, bool worker_alive);
 
 // The daemon's bookkeeping for the one learn session it can have in flight.
 // Pure (the clock is passed in) so the deadline logic is unit-testable.
@@ -109,11 +145,18 @@ public:
 
     // One daemon-loop pass. `took_binding` says TryTakeLearnedBinding
     // returned a chord on this pass - that is the capture, whatever the
-    // clock says, and it ends the session. Otherwise a pending session ends
-    // once requested_at_ms + kLearnModeTimeoutMs + kLearnSettleMs has
-    // passed. Returns the status to publish (detail empty: the caller adds
-    // the label or reason), or nullopt when there is nothing to publish.
-    std::optional<LearnStatus> Poll(std::int64_t now_ms, bool took_binding);
+    // clock says, and it ends the session. `listener_busy` says the
+    // listener still owes an outcome: it has not picked the request up yet
+    // (LearnRequestPending) or its learn session is active (LearnActive).
+    // Without a chord, a pending session ends as soon as the listener is no
+    // longer busy (Escape, the listener's own budget, a keyboard grab that
+    // was refused) - and, as the fallback for a listener that never reports
+    // (a worker that lost its X connection), once
+    // requested_at_ms + kLearnModeTimeoutMs + kLearnSettleMs has passed.
+    // Returns the status to publish (detail empty: the caller adds the
+    // label or reason), or nullopt when there is nothing to publish.
+    std::optional<LearnStatus> Poll(std::int64_t now_ms, bool took_binding,
+                                    bool listener_busy);
 
 private:
     bool pending_ = false;

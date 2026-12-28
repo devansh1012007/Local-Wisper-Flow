@@ -207,12 +207,35 @@ std::optional<LearnStatus> ReadLearnStatus(const std::string& path) {
     return ParseLearnStatus(line);
 }
 
+bool RemoveLearnStatus(const std::string& path) {
+    std::error_code ec;
+    std::filesystem::remove(path, ec);  // a no-op when the file is absent
+    return !ec;
+}
+
+bool IsLearnStatusForCapture(const LearnStatus& status, std::int64_t sent_at_ms,
+                             std::int64_t window_ms) {
+    return status.requested_at_ms >= sent_at_ms &&
+           status.requested_at_ms <= sent_at_ms + window_ms;
+}
+
+std::optional<std::string> LearnRequestRefusal(bool x11_listener, bool worker_alive) {
+    if (!x11_listener) {
+        return "the X11 hotkey backend is not active (evdev session or Wayland)";
+    }
+    if (!worker_alive) {
+        return "the X11 hotkey worker is not running";
+    }
+    return std::nullopt;
+}
+
 void LearnSession::NoteRequested(std::int64_t now_ms) {
     pending_ = true;
     requested_at_ms_ = now_ms;
 }
 
-std::optional<LearnStatus> LearnSession::Poll(std::int64_t now_ms, bool took_binding) {
+std::optional<LearnStatus> LearnSession::Poll(std::int64_t now_ms, bool took_binding,
+                                              bool listener_busy) {
     if (took_binding) {
         // A chord taken outside any tracked session (nothing on Linux does
         // this) is stamped with this pass, so a TUI waiting since before
@@ -221,7 +244,13 @@ std::optional<LearnStatus> LearnSession::Poll(std::int64_t now_ms, bool took_bin
         pending_ = false;
         return LearnStatus{stamp, LearnOutcome::Captured, std::string()};
     }
-    if (pending_ && now_ms >= requested_at_ms_ + kLearnModeTimeoutMs + kLearnSettleMs) {
+    if (!pending_) {
+        return std::nullopt;
+    }
+    // The listener's own exit (Escape, its budget, a refused grab) ends the
+    // session on the first pass that sees it; the deadline is the fallback
+    // for a listener that never reports (a worker that lost its connection).
+    if (!listener_busy || now_ms >= requested_at_ms_ + kLearnModeTimeoutMs + kLearnSettleMs) {
         pending_ = false;
         return LearnStatus{requested_at_ms_, LearnOutcome::Ended, std::string()};
     }

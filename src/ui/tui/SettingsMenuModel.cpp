@@ -788,10 +788,12 @@ std::string SettingsMenuModel::LearnStatusLine() const {
             // The hold window and the budget are the listener's own
             // constants, so the hint cannot drift from what the daemon does
             // (its session-start log line is rendered from the same values).
-            return "Press the new hotkey now (hold a modifier alone " +
-                   FormatLearnDuration(kModifierOnlyHoldMs) + " to bind it alone; Esc cancels; "
-                   "auto-cancels after " +
-                   FormatLearnDuration(kLearnModeTimeoutMs) + ")";
+            // 75 columns at the current constants: the status line gets
+            // width - 1 columns, and at 80 the old 110-column hint lost
+            // its end ("auto-cancels after 10 s") to FitEllipsis.
+            return "Press the new hotkey (or a modifier held " +
+                   FormatLearnDuration(kModifierOnlyHoldMs) +
+                   "); Esc cancels; " + FormatLearnDuration(kLearnModeTimeoutMs) + " timeout";
         case LearnState::Learned:
             return "Hotkey set to " + learn_detail_;
         case LearnState::Failed:
@@ -855,7 +857,11 @@ void SettingsMenuModel::PollHotkeyCapture() {
     // in the file (see os/LinuxLearnStatus.h).
     if (learn_status_reader_) {
         const std::optional<lwf::linuxplatform::LearnStatus> status = learn_status_reader_();
-        if (status.has_value() && status->requested_at_ms >= learn_sent_at_ms_) {
+        // Bounded on both sides: >= the send rejects an earlier capture's
+        // line; <= send + window rejects a line from before a reboot (the
+        // monotonic clock restarts at boot - see os/LinuxLearnStatus.h).
+        if (status.has_value() && lwf::linuxplatform::IsLearnStatusForCapture(
+                                      *status, learn_sent_at_ms_, kHotkeyCaptureWindowMs)) {
             ApplyLearnStatus(*status);
             return;
         }
@@ -885,6 +891,14 @@ void SettingsMenuModel::ApplyLearnStatus(const lwf::linuxplatform::LearnStatus& 
     using lwf::linuxplatform::LearnOutcome;
     switch (status.outcome) {
         case LearnOutcome::Captured:
+            // The daemon saves the chord BEFORE it publishes `captured`, so
+            // a reload here always finds it. The frontend reloaded before
+            // this poll; if the daemon's rename landed after that reload,
+            // the store still held the OLD chord while the state said
+            // Learned - and a later F2 would have written the old chord
+            // back. Waiting implies a clean model, so the reload discards
+            // nothing. RefreshItemRows below then shows the chord.
+            store_.Load();
             SetLearnState(LearnState::Learned, status.detail);
             return;
         case LearnOutcome::Cancelled:

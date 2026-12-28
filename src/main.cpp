@@ -1216,25 +1216,22 @@ void RequestHotkeyLearn(IHotkeyListener* hotkey, const std::string& status_path,
     lwf::Log::Info("hotkey learn mode requested");
     const std::int64_t now = lwf::linuxplatform::SteadyNowMs();
     LinuxHotkeyListener* x11 = X11Listener(hotkey);
-    if (x11 == nullptr) {
-        lwf::Log::Warning("hotkey learn mode ignored: the X11 hotkey backend is not "
-                          "active (evdev session or Wayland)");
-        PublishLearnStatus(status_path, {now, lwf::linuxplatform::LearnOutcome::Ignored,
-                                         "the X11 hotkey backend is not active (evdev session "
-                                         "or Wayland)"});
-        return;
-    }
-    if (!x11->HookInstalled()) {
-        // The worker clears its hook flag when the X connection is lost and
-        // never reconnects (P2-11). BeginLearnMode would only set a flag no
-        // thread reads any more, and the TUI would sit out its whole
-        // capture window for a session that never started.
-        lwf::Log::Warning("hotkey learn mode ignored: the X11 hotkey worker is not running "
-                          "(no chord is grabbed - the X connection may have been lost; "
-                          "restart the daemon)");
+    // Issue #81 (round 3): the gate is worker LIVENESS (WorkerAlive), not
+    // HookInstalled - that flag only says a chord is grabbed, and a daemon
+    // started with an unparseable hotkey_ptt installs zero grabs although
+    // its worker learns perfectly well; it refused every capture until a
+    // restart. A dead worker (lost X connection, never reconnects - P2-11)
+    // would leave the TUI waiting out its whole capture window.
+    const std::optional<std::string> refusal =
+        lwf::linuxplatform::LearnRequestRefusal(x11 != nullptr,
+                                                x11 != nullptr && x11->WorkerAlive());
+    if (refusal.has_value()) {
+        lwf::Log::Warning("hotkey learn mode ignored: " + *refusal +
+                          (x11 == nullptr ? std::string()
+                                          : " (the X connection may have been lost; "
+                                            "restart the daemon)"));
         PublishLearnStatus(status_path,
-                           {now, lwf::linuxplatform::LearnOutcome::Ignored,
-                            "the X11 hotkey worker is not running"});
+                           {now, lwf::linuxplatform::LearnOutcome::Ignored, *refusal});
         return;
     }
     x11->BeginLearnMode();
@@ -1264,11 +1261,19 @@ void TakeLearnedHotkey(IHotkeyListener& hotkey, ConfigManager& config,
     const std::int64_t now = lwf::linuxplatform::SteadyNowMs();
     std::string learned;
     const bool took_binding = x11->TryTakeLearnedBinding(learned);
-    std::optional<lwf::linuxplatform::LearnStatus> outcome = session.Poll(now, took_binding);
+    // The listener still owes an outcome while it has not picked the request
+    // up or its session is active; a worker that lost its X connection owes
+    // nothing. Escape therefore reaches the status file one pass (~50 ms)
+    // after the listener handled it, not at the budget's deadline.
+    const bool listener_busy =
+        x11->WorkerAlive() && (x11->LearnRequestPending() || x11->LearnActive());
+    std::optional<lwf::linuxplatform::LearnStatus> outcome =
+        session.Poll(now, took_binding, listener_busy);
     if (!took_binding) {
         if (outcome.has_value()) {
-            lwf::Log::Info("hotkey learn mode ended without a chord (Escape or the "
-                           "learn budget)");
+            lwf::Log::Info("hotkey learn mode ended without a chord (the listener logged "
+                           "the reason: Escape, its own budget, or a refused keyboard "
+                           "grab)");
             PublishLearnStatus(status_path, *outcome);
         }
         return;
@@ -1283,6 +1288,20 @@ void TakeLearnedHotkey(IHotkeyListener& hotkey, ConfigManager& config,
         return;
     }
     const std::string label = HotkeyBinding::Serialize(*binding);
+    // Issue #81 (round 3): re-read config.json first. Save() writes the
+    // in-memory store, which would silently revert a known key hand-edited
+    // since the last SIGHUP; the reload makes the file the base of the save.
+    // Corrupt / clamped values are surfaced like the SIGHUP path (a corrupt
+    // file is moved aside by the load and would otherwise be overwritten
+    // silently by the save below).
+    config.Reload();
+    for (const std::string& clamped : config.Store().ClampedOnLastLoad()) {
+        lwf::Log::Warning(std::string("config value clamped: ") + clamped);
+    }
+    if (config.Store().CorruptOnLastLoad()) {
+        lwf::Log::Error("hotkey learned: config.json was corrupt; moved aside and "
+                        "the reloaded defaults (or backup) plus the chord were saved");
+    }
     config.Store().SetString("hotkey_ptt", label);
     if (!config.Save()) {
         // The chord is applied below regardless: it works until the next
@@ -1762,6 +1781,14 @@ int RunDaemon() {
     // (a second learn-hotkey request restarts it).
     const std::string learn_status_path = lwf::linuxplatform::LearnStatusPath(data_dir);
     lwf::linuxplatform::LearnSession learn_session;
+    // Issue #81 (round 3): the status file holds CLOCK_MONOTONIC stamps,
+    // which restart at boot - a line kept across a reboot could pass the
+    // TUI's stamp test ("Hotkey set to <old chord>" on the first capture
+    // after a reboot). A daemon start (every boot starts one) removes it.
+    if (!lwf::linuxplatform::RemoveLearnStatus(learn_status_path)) {
+        lwf::Log::Warning("hotkey learn mode: a stale status file could not be "
+                          "removed at start: " + learn_status_path);
+    }
 
     // P0-1 (audit L3 + UP-N5, FR-12): honest readiness. The daemon may say
     // "ready" only when a hotkey backend exists AND the speech engine is
