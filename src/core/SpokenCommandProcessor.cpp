@@ -52,16 +52,25 @@ bool IsPunctuation(char c) {
     return c == ',' || c == '.' || c == '!' || c == '?' || c == ';' || c == ':';
 }
 
+bool IsWhitespace(char c) {
+    return std::isspace(static_cast<unsigned char>(c)) != 0;
+}
+
 std::vector<std::string> SplitSegments(const std::string& text) {
     std::vector<std::string> segments;
     std::string current;
-    for (const char c : text) {
-        if (IsPunctuation(c)) {
-            current.push_back(c);
+    for (std::size_t i = 0; i < text.size(); ++i) {
+        const char c = text[i];
+        current.push_back(c);
+
+        // A punctuation mark inside a token is data, not a spoken-command
+        // boundary: preserve decimals, grouped numbers, times and domains.
+        // A segment ends only when punctuation is followed by whitespace or
+        // the end of the utterance, where an isolated command can be matched.
+        if (IsPunctuation(c) &&
+            (i + 1 == text.size() || IsWhitespace(text[i + 1]))) {
             segments.push_back(std::move(current));
             current.clear();
-        } else {
-            current.push_back(c);
         }
     }
     if (!current.empty()) {

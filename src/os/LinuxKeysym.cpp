@@ -101,6 +101,7 @@ std::uint32_t KeysymToCoreVk(std::uint32_t keysym) {
         case XK_Shift_R:
             return kVkShift;
         case XK_Alt_R:
+        case XK_ISO_Level3_Shift:
             return kVkRightAlt;
         case XK_Super_L:
         case XK_Super_R:
@@ -169,6 +170,7 @@ bool IsModifierKeysym(std::uint32_t keysym) {
         case XK_Shift_R:
         case XK_Alt_L:
         case XK_Alt_R:
+        case XK_ISO_Level3_Shift:
         case XK_Super_L:
         case XK_Super_R:
             return true;
