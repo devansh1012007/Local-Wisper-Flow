@@ -18,7 +18,9 @@
 #include "core/IHotkeyListener.h"
 #include "os/LinuxKeysym.h"
 
+#include <algorithm>
 #include <atomic>
+#include <initializer_list>
 #include <cstdint>
 #include <functional>
 #include <map>
@@ -308,28 +310,60 @@ inline std::vector<X11KeyGrab> PlanX11Grabs(const std::vector<Binding>& bindings
             continue;  // D-6: idle users keep the cancel key
         }
         unsigned int modmask = 0;
+        struct ModifierParticipant {
+            std::uint32_t vk = 0;
+            std::vector<std::uint32_t> keycodes;
+        };
         std::vector<std::uint32_t> main_keys;
-        std::vector<std::uint32_t> modifier_keys;
+        std::vector<ModifierParticipant> modifier_keys;
+        const auto keycodes_for = [&](std::initializer_list<std::uint32_t> keysyms) {
+            std::vector<std::uint32_t> keycodes;
+            for (const std::uint32_t keysym : keysyms) {
+                const std::uint32_t keycode = keycode_of(keysym);
+                if (keycode != 0 &&
+                    std::find(keycodes.begin(), keycodes.end(), keycode) == keycodes.end()) {
+                    keycodes.push_back(keycode);
+                }
+            }
+            return keycodes;
+        };
         for (const std::uint32_t vk : binding.keys) {
-            const std::uint32_t keycode = keycode_of(lwf::linuxkeys::CoreVkToKeysym(vk));
+            const std::uint32_t keysym = lwf::linuxkeys::CoreVkToKeysym(vk);
+            const std::uint32_t keycode = keycode_of(keysym);
             switch (vk) {
                 case lwf::linuxkeys::kVkCtrl:
                     modmask |= kX11ControlMask;
-                    modifier_keys.push_back(keycode);
+                    modifier_keys.push_back(
+                        {vk, keycodes_for({lwf::linuxkeys::XK_Control_L,
+                                           lwf::linuxkeys::XK_Control_R})});
                     break;
                 case lwf::linuxkeys::kVkShift:
                     modmask |= kX11ShiftMask;
-                    modifier_keys.push_back(keycode);
+                    modifier_keys.push_back(
+                        {vk, keycodes_for({lwf::linuxkeys::XK_Shift_L,
+                                           lwf::linuxkeys::XK_Shift_R})});
                     break;
                 case lwf::linuxkeys::kVkAlt:
+                    modmask |= kX11Mod1Mask;
+                    modifier_keys.push_back(
+                        {vk, keycodes_for({lwf::linuxkeys::XK_Alt_L,
+                                           lwf::linuxkeys::XK_Alt_R})});
+                    break;
                 case lwf::linuxkeys::kVkLeftAlt:
+                    modmask |= kX11Mod1Mask;
+                    modifier_keys.push_back({vk, keycodes_for({lwf::linuxkeys::XK_Alt_L})});
+                    break;
                 case lwf::linuxkeys::kVkRightAlt:
                     modmask |= kX11Mod1Mask;
-                    modifier_keys.push_back(keycode);
+                    modifier_keys.push_back(
+                        {vk, keycodes_for({lwf::linuxkeys::XK_Alt_R,
+                                           lwf::linuxkeys::XK_ISO_Level3_Shift})});
                     break;
                 case lwf::linuxkeys::kVkWin:
                     modmask |= kX11Mod4Mask;
-                    modifier_keys.push_back(keycode);
+                    modifier_keys.push_back(
+                        {vk, keycodes_for({lwf::linuxkeys::XK_Super_L,
+                                           lwf::linuxkeys::XK_Super_R})});
                     break;
                 default:
                     main_keys.push_back(keycode);
@@ -353,9 +387,9 @@ inline std::vector<X11KeyGrab> PlanX11Grabs(const std::vector<Binding>& bindings
         } else {
             // Modifiers-only chord (e.g. RightAlt alone): grab each modifier
             // keycode under the mask formed by the other participants.
-            for (std::size_t i = 0; i < modifier_keys.size() && i < binding.keys.size(); ++i) {
+            for (const ModifierParticipant& modifier : modifier_keys) {
                 unsigned int others = modmask;
-                switch (binding.keys[i]) {
+                switch (modifier.vk) {
                     case lwf::linuxkeys::kVkCtrl:
                         others = modmask & ~kX11ControlMask;
                         break;
@@ -373,7 +407,9 @@ inline std::vector<X11KeyGrab> PlanX11Grabs(const std::vector<Binding>& bindings
                     default:
                         break;
                 }
-                add_grab(modifier_keys[i], others);
+                for (const std::uint32_t keycode : modifier.keycodes) {
+                    add_grab(keycode, others);
+                }
             }
         }
     }
