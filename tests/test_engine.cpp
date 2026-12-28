@@ -150,14 +150,14 @@ TEST_CASE("silence-only recording is discarded") {
 
 TEST_CASE("armed release with quiet audio transcribes despite vad never firing") {
     // #32/#140: a quiet voice or weak mic that never crosses VAD may still
-    // be rescued, but only with calibrated RMS energy sustained for 160 ms.
+    // be rescued, but only with calibrated RMS energy sustained for 200 ms.
     // Quiet-speech boost runs after this gate, so it cannot rescue silence.
     Harness h;
     auto engine = MakeEngine(h);
 
     engine->PostEvent(EngineEventType::PttPress);
     engine->ProcessOne(0);
-    h.Quiet(6, kQuietSpeechRmsFloor * 1.25f);  // six qualifying windows at 16 kHz
+    h.Quiet(8, kQuietSpeechRmsFloor * 1.25f);  // 256 ms qualifying audio at 16 kHz
     engine->PostEvent(EngineEventType::PttRelease);
     engine->ProcessOne(0);
 
