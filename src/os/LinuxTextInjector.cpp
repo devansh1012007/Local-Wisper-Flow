@@ -496,13 +496,19 @@ void LinuxTextInjector::InjectViaClipboard(const std::string& text) {
         tool == "wl-copy" && targets.exit_code == 1 &&
         (target_diagnostic.find("no selection") != std::string::npos ||
          target_diagnostic.find("nothing is copied") != std::string::npos);
-    if (targets.exit_code != 0 && !empty_wayland_clipboard) {
+    const bool empty_x11_clipboard =
+        tool == "xclip" && targets.exit_code == 1 &&
+        (target_diagnostic.find("target targets not available") != std::string::npos ||
+         target_diagnostic.find("no owner for the clipboard selection") !=
+             std::string::npos);
+    if (targets.exit_code != 0 &&
+        !empty_wayland_clipboard && !empty_x11_clipboard) {
         throw InjectionException(
             ErrorCode::ClipboardBusy,
             "could not inspect existing clipboard formats; refusing to overwrite clipboard");
     }
     const std::string available_targets =
-        empty_wayland_clipboard ? std::string() : targets.output;
+        (empty_wayland_clipboard || empty_x11_clipboard) ? std::string() : targets.output;
     if (HasNonTextClipboardTargets(available_targets)) {
         throw InjectionException(
             ErrorCode::ClipboardBusy,
