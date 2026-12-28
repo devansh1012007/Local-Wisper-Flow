@@ -183,6 +183,60 @@ std::vector<HotkeyGrab> ComputeGrabs(Display* display, const std::vector<Binding
     });
 }
 
+struct GrabInstallResult {
+    std::vector<HotkeyGrab> installed;
+    std::vector<std::string> conflicting_bindings;
+    bool saw_bad_access = false;
+    bool saw_bad_value = false;
+    bool foreign_error = false;
+};
+
+std::string JoinBindingNames(const std::vector<std::string>& names) {
+    std::string joined;
+    for (const std::string& name : names) {
+        if (!joined.empty()) {
+            joined += ", ";
+        }
+        joined += name.empty() ? "(unnamed binding)" : name;
+    }
+    return joined;
+}
+
+GrabInstallResult InstallGrabs(Display* display, Window root,
+                               const std::vector<HotkeyGrab>& candidates) {
+    GrabInstallResult result;
+    std::vector<bool> installed_mask;
+    installed_mask.reserve(candidates.size());
+
+    // FD2 (RV-FD N2): serialize install/restore with any concurrently open
+    // probe trap using LIFO discipline, and flush each request separately so
+    // asynchronous BadAccess/BadValue errors map to exactly one candidate
+    // variant instead of invalidating the entire burst.
+    const lwf::x11trap::X11ErrorTrap grab_trap(&GrabErrorHandler, display);
+    for (const HotkeyGrab& grab : candidates) {
+        g_grab_errors.Reset();
+        XGrabKey(display, static_cast<KeyCode>(grab.keycode), grab.modifiers, root, False,
+                 GrabModeAsync, GrabModeAsync);
+        XSync(display, False);
+        const bool bad_access = g_grab_errors.bad_access.load();
+        const bool bad_value = g_grab_errors.bad_value.load();
+        result.saw_bad_access = result.saw_bad_access || bad_access;
+        result.saw_bad_value = result.saw_bad_value || bad_value;
+        installed_mask.push_back(!bad_access && !bad_value);
+        if ((bad_access || bad_value) &&
+            std::find(result.conflicting_bindings.begin(), result.conflicting_bindings.end(),
+                      grab.binding) == result.conflicting_bindings.end()) {
+            result.conflicting_bindings.push_back(grab.binding);
+        }
+    }
+    // N1: an error no open trap owns was delegated past the whole chain
+    // during the grab loop - read before the layer closes.
+    result.foreign_error = grab_trap.ForeignErrorRecorded();
+
+    result.installed = FilterSuccessfulX11Grabs(candidates, installed_mask);
+    return result;
+}
+
 }  // namespace
 
 struct LinuxHotkeyListener::Impl {
@@ -444,63 +498,26 @@ void LinuxHotkeyListener::RunLoop() {
     // untouched, and this layer's restore cannot be overthrown by one);
     // the restore also runs on exception unwind, closing the ComputeGrabs
     // bad_alloc gap between install and restore the review noted.
-    std::vector<HotkeyGrab> candidate_grabs;
-    std::vector<HotkeyGrab> grabs;
-    std::vector<bool> installed_grabs;
-    std::vector<std::string> conflicting_bindings;
-    bool saw_bad_access = false;
-    bool saw_bad_value = false;
-    bool grab_foreign_error = false;
-    {
-        const lwf::x11trap::X11ErrorTrap grab_trap(&GrabErrorHandler, display);
-        candidate_grabs = ComputeGrabs(display, impl_->bindings, impl_->cancel_armed.load());
-        installed_grabs.reserve(candidate_grabs.size());
-        // Xlib reports errors asynchronously. Flush each request separately
-        // so BadAccess/BadValue can be attributed to THIS binding variant,
-        // instead of one conflict invalidating the entire grab burst.
-        for (const HotkeyGrab& grab : candidate_grabs) {
-            g_grab_errors.Reset();
-            XGrabKey(display, static_cast<KeyCode>(grab.keycode), grab.modifiers, impl_->root, False,
-                     GrabModeAsync, GrabModeAsync);
-            XSync(display, False);
-            const bool bad_access = g_grab_errors.bad_access.load();
-            const bool bad_value = g_grab_errors.bad_value.load();
-            saw_bad_access = saw_bad_access || bad_access;
-            saw_bad_value = saw_bad_value || bad_value;
-            installed_grabs.push_back(!bad_access && !bad_value);
-            if (bad_access || bad_value) {
-                if (std::find(conflicting_bindings.begin(), conflicting_bindings.end(),
-                              grab.binding) == conflicting_bindings.end()) {
-                    conflicting_bindings.push_back(grab.binding);
-                }
-            }
-        }
-        // N1: an error no open trap owns was delegated past the whole chain
-        // during the grab loop - read before the layer closes.
-        grab_foreign_error = grab_trap.ForeignErrorRecorded();
-    }
-    grabs = FilterSuccessfulX11Grabs(candidate_grabs, installed_grabs);
-    if (grab_foreign_error) {
+    const std::vector<HotkeyGrab> candidate_grabs =
+        ComputeGrabs(display, impl_->bindings, impl_->cancel_armed.load());
+    const GrabInstallResult install = InstallGrabs(display, impl_->root, candidate_grabs);
+    if (install.foreign_error) {
         lwf::Log::Warning("x11 hotkey: an error arrived on another X connection during the "
                           "grab burst (recorded by the shared error trap; no trap owns that "
                           "connection); ignoring it");
     }
-    if (!conflicting_bindings.empty()) {
-        std::string names;
-        for (const std::string& name : conflicting_bindings) {
-            if (!names.empty()) names += ", ";
-            names += name.empty() ? "(unnamed binding)" : name;
-        }
+    if (!install.conflicting_bindings.empty()) {
         lwf::Log::Warning(
-            "x11 hotkey: skipped conflicting grab variants for " + names +
+            "x11 hotkey: skipped conflicting grab variants for " +
+            JoinBindingNames(install.conflicting_bindings) +
             "; retaining every successfully installed variant" +
-            (saw_bad_access ? " (another client owns one or more grabs)" : "") +
-            (saw_bad_value ? " (the X server rejected one or more keycodes)" : ""));
+            (install.saw_bad_access ? " (another client owns one or more grabs)" : "") +
+            (install.saw_bad_value ? " (the X server rejected one or more keycodes)" : ""));
     }
-    if (!candidate_grabs.empty() && grabs.empty()) {
+    if (!candidate_grabs.empty() && install.installed.empty()) {
         {
             std::lock_guard<std::mutex> lock(impl_->start_mutex);
-            impl_->start_error = saw_bad_access
+            impl_->start_error = install.saw_bad_access
                 ? "all configured X11 hotkey grabs conflict with another application"
                 : "the X server rejected all configured hotkey grab requests";
             impl_->startup_done = true;
@@ -512,9 +529,10 @@ void LinuxHotkeyListener::RunLoop() {
         // thread and clears the flag (R28-1).
         return;
     }
-    impl_->hook_installed.store(!grabs.empty());
-    impl_->grabs = grabs;
-    lwf::Log::Info("x11 hotkey: " + std::to_string(grabs.size()) + " grab variants installed");
+    impl_->hook_installed.store(!install.installed.empty());
+    impl_->grabs = install.installed;
+    lwf::Log::Info("x11 hotkey: " + std::to_string(impl_->grabs.size()) +
+                   " grab variants installed");
     {
         std::lock_guard<std::mutex> lock(impl_->start_mutex);
         impl_->startup_done = true;
@@ -542,55 +560,27 @@ void LinuxHotkeyListener::RunLoop() {
             for (const HotkeyGrab& grab : impl_->grabs) {
                 XUngrabKey(display, static_cast<KeyCode>(grab.keycode), grab.modifiers, impl_->root);
             }
-            std::vector<bool> fresh_installed;
-            std::vector<std::string> fresh_conflicts;
-            bool fresh_bad_access = false;
-            bool fresh_bad_value = false;
-            bool grab_foreign_error = false;
-            fresh_installed.reserve(fresh_grabs.size());
-            {
-                // FD2 (RV-FD N2): same shared-trap discipline as the startup
-                // grab - serialized, LIFO-safe against a concurrently open
-                // probe layer. Sync every request so each asynchronous error
-                // is attributed to exactly one candidate variant.
-                const lwf::x11trap::X11ErrorTrap grab_trap(&GrabErrorHandler, display);
-                for (const HotkeyGrab& grab : fresh_grabs) {
-                    g_grab_errors.Reset();
-                    XGrabKey(display, static_cast<KeyCode>(grab.keycode), grab.modifiers, impl_->root, False,
-                             GrabModeAsync, GrabModeAsync);
-                    XSync(display, False);
-                    const bool bad_access = g_grab_errors.bad_access.load();
-                    const bool bad_value = g_grab_errors.bad_value.load();
-                    fresh_bad_access = fresh_bad_access || bad_access;
-                    fresh_bad_value = fresh_bad_value || bad_value;
-                    fresh_installed.push_back(!bad_access && !bad_value);
-                    if ((bad_access || bad_value) &&
-                        std::find(fresh_conflicts.begin(), fresh_conflicts.end(), grab.binding) ==
-                            fresh_conflicts.end()) {
-                        fresh_conflicts.push_back(grab.binding);
-                    }
-                }
-                grab_foreign_error = grab_trap.ForeignErrorRecorded();
-            }
-            impl_->grabs = FilterSuccessfulX11Grabs(fresh_grabs, fresh_installed);
+            const GrabInstallResult regrab = InstallGrabs(display, impl_->root, fresh_grabs);
+            impl_->grabs = regrab.installed;
             impl_->hook_installed.store(!impl_->grabs.empty());
-            if (grab_foreign_error) {
+            if (regrab.foreign_error) {
                 lwf::Log::Warning("x11 hotkey: an error arrived on another X connection during "
                                   "the re-grab (recorded by the shared error trap; no trap "
                                   "owns that connection); ignoring it");
             }
-            if (!fresh_conflicts.empty()) {
-                std::string names;
-                for (const std::string& name : fresh_conflicts) {
-                    if (!names.empty()) names += ", ";
-                    names += name.empty() ? "(unnamed binding)" : name;
-                }
-                lwf::Log::Warning(
-                    "x11 hotkey: re-grab skipped conflicting variants for " + names +
-                    (fresh_bad_access ? " (another client owns one or more grabs)" : "") +
-                    (fresh_bad_value ? " (the X server rejected one or more keycodes)" : "") +
+            if (!regrab.conflicting_bindings.empty()) {
+                const std::string message =
+                    "x11 hotkey: re-grab skipped conflicting variants for " +
+                    JoinBindingNames(regrab.conflicting_bindings) +
+                    (regrab.saw_bad_access ? " (another client owns one or more grabs)" : "") +
+                    (regrab.saw_bad_value ? " (the X server rejected one or more keycodes)" : "") +
                     (impl_->grabs.empty() ? "; no X11 hotkey grabs remain active"
-                                          : "; remaining hotkeys stay active"));
+                                          : "; remaining hotkeys stay active");
+                if (impl_->grabs.empty()) {
+                    lwf::Log::Error(message);
+                } else {
+                    lwf::Log::Warning(message);
+                }
             }
         }
 
