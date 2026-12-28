@@ -1170,10 +1170,6 @@ std::string ConfigPath(const std::string& data_dir) {
 LinuxHotkeyListener* X11Listener(IHotkeyListener* hotkey) {
     return dynamic_cast<LinuxHotkeyListener*>(hotkey);
 }
-#else
-LinuxHotkeyListener* X11Listener(IHotkeyListener*) {
-    return nullptr;  // built without X11: there is no learn-mode backend
-}
 #endif
 
 // P1-8 (FR-16, UP-N10): apply the configured bindings to the live listener -
@@ -1182,6 +1178,9 @@ LinuxHotkeyListener* X11Listener(IHotkeyListener*) {
 // without a restart. Issue #81 factored the SIGHUP reload's hotkey step so
 // a chord learned through the trigger socket is applied through the SAME
 // path: one definition of "the listener's bindings match config.json".
+// INVARIANT: stays outside the LWF_HAVE_X11 guard - it talks to the
+// IHotkeyListener interface only, so an X11-less build (evdev or no backend)
+// still reloads bindings.
 void ApplyHotkeyBindings(IHotkeyListener& hotkey, ConfigManager& config) {
     const std::vector<Binding> reloaded =
         lwf::linuxplatform::LoadBindingsLinux(config.Store());
@@ -1190,19 +1189,19 @@ void ApplyHotkeyBindings(IHotkeyListener& hotkey, ConfigManager& config) {
                    std::to_string(reloaded.size()) + " active)");
 }
 
+#ifdef LWF_HAVE_X11
 // Issue #81: the trigger socket's learn-hotkey command (the TUI's "Capture
 // Hotkey" row, or `--trigger learn-hotkey`). Only the X11 listener can
-// learn; evdev sessions, Wayland and X11-less builds answer with a log line
-// and the TUI's capture window expires with "No chord captured". The
-// listener's own worker logs the session ("press the new hotkey ...") and
-// its Escape / 10 s exits.
+// learn; an evdev session answers with a log line and the TUI's capture
+// window expires with "No chord captured". The listener's own worker logs
+// the session ("press the new hotkey ...") and its Escape / 10 s exits.
 void RequestHotkeyLearn(IHotkeyListener* hotkey) {
     lwf::Log::Info("hotkey learn mode requested");
     if (LinuxHotkeyListener* x11 = X11Listener(hotkey)) {
         x11->BeginLearnMode();
     } else {
         lwf::Log::Warning("hotkey learn mode ignored: the X11 hotkey backend is not "
-                          "active (evdev session, Wayland, or a build without X11)");
+                          "active (evdev session or Wayland)");
     }
 }
 
@@ -1242,6 +1241,23 @@ void TakeLearnedHotkey(IHotkeyListener& hotkey, ConfigManager& config) {
     lwf::Log::Info("hotkey learned: " + label);
     ApplyHotkeyBindings(hotkey, config);
 }
+#else
+// Issue #81: LinuxHotkeyListener.cpp is compiled only when X11 was found
+// (CMakeLists.txt), so none of its types exist here. The learn-hotkey
+// command still reaches the daemon from a TUI built against X11 headers or
+// from `--trigger learn-hotkey`; it is answered honestly and nothing is
+// grabbed. Without these stubs the X11-less configure - a supported shape
+// ("a configure on a minimal box still produces a working daemon") - failed
+// to compile main.cpp.
+void RequestHotkeyLearn(IHotkeyListener*) {
+    lwf::Log::Info("hotkey learn mode requested");
+    lwf::Log::Warning("built without X11: hotkey capture ignored");
+}
+
+void TakeLearnedHotkey(IHotkeyListener&, ConfigManager&) {
+    // No X11 listener exists in this build, so no chord can be learned.
+}
+#endif
 
 int RunDaemon() {
     const std::string data_dir = GetDataDir();
