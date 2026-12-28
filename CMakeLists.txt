@@ -235,6 +235,9 @@ if(CMAKE_SYSTEM_NAME STREQUAL "Linux")
         src/os/LinuxProcess.cpp
         src/os/LinuxNotifier.cpp
         src/os/LinuxPlatform.cpp
+        # Issue #141: the SIGHUP reload-scope log line, derived from the
+        # schema's hot_apply flags (Xlib-free; tested in the Linux test block).
+        src/os/LinuxReloadScope.cpp
         src/os/LinuxHotkeyEvdev.cpp
         src/os/LinuxTextInjector.cpp
         src/os/SingleInstance.cpp
@@ -525,6 +528,8 @@ if(CMAKE_SYSTEM_NAME STREQUAL "Linux")
         src/os/LinuxHotkeyEvdev.cpp
         src/os/LinuxTextInjector.cpp
         src/os/SingleInstance.cpp
+        # Issue #141: the reload-scope formatter (pure, Xlib-free).
+        src/os/LinuxReloadScope.cpp
         # D-11/D-1 (review 2026-12-21): downloader helpers compiled into the
         # tests WITHOUT LWF_HAVE_CURL - see the block comment above.
         src/os/LinuxDownloader.cpp
@@ -544,6 +549,9 @@ if(CMAKE_SYSTEM_NAME STREQUAL "Linux")
         tests/test_linux_downloader.cpp
         tests/test_datadir_permissions.cpp
         tests/test_singleinstance.cpp
+        # Issue #141: the daemon's reload-scope line follows the schema's
+        # hot_apply flags (privacy switches reported live).
+        tests/test_linux_reload_scope.cpp
         tests/test_tui_model.cpp
     )
 endif()
