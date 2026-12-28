@@ -749,6 +749,7 @@ if(LWF_BUILD_FULL)
                 # their only app-side consumers, so they ride the LWF_GUI
                 # registration here (InsightsPage -> InsightsModel,
                 # TransformsPage -> TransformStore + TextDiff).
+                src/audio/CaptureDevices.cpp
                 src/core/InsightsModel.cpp
                 src/core/TextDiff.cpp
                 src/core/TransformStore.cpp
