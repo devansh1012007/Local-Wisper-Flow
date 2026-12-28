@@ -22,3 +22,11 @@ gates (worktree merged with origin/main 749730a; scripts/lwf-local-gates.sh all,
   le-tsan: build OK; ctest under TSan 970 cases passed; daemon headless smoke (start, SIGHUP, SIGTERM) OK; 0 race reports. The TSan build emits two pre-existing -Wtsan notes from the system header inlined at src/core/UiBus.cpp:35/57 (file not touched by this PR; G1 build is warning-free)
   G3 n/a (no Windows-only file touched)
   not verified here: no real Wayland/X11 clipboard in this sandbox - the wl-paste/xclip contract, the paste chord and the terminal detection remain a desktop check
+
+merge resolution 2026-12-28T22:39:56Z (origin/main 92f059e into fix/linux-multiline-paste, PR #162):
+- fix: src/os/LinuxTextInjector.h kept both members appended after inject_delay_ms_ - restore_delay_ms_ (this PR) and last_outcome_ (main, IB-64/104); PR #158's kTypingUnsafeModifierMask / kModifierReleaseTimeoutMs / HasUnsafeModifiersDown auto-merged.
+- fix: docs/PROGRESS.md resolved by union - the IB-61/62/63 row plus main's IB-103, IB-80, IB-86, IB-KINK10-M, IB-KINK10-P, IB-66/67, IB-64/104, IB-57b, IB-71 and IB-113 rows.
+- fix: the multiline bypass (RequiresClipboardPaste) sat at the top of InjectViaTyping, above PR #158's XKB modifier poll, so multiline dictation reached the synthetic Ctrl+V / Ctrl+Shift+V chord with no modifier check; the bypass now runs after the guard (the position of the group/untypable-key fallbacks), so a held modifier fails closed before the clipboard is touched. The terminal Ctrl+Shift+V chord is unchanged.
+- fix: test "wayland keeps the dictation on the clipboard instead of restoring (P1-6)" asserted on the restore thread's notice after a fixed 1500 ms wait equal to the settling delay; WaitUntilIdleFor returns on an instantaneously idle notifier and missed the not-yet-queued notice. The test waits for the notice itself (bounded 3 s) before settling; body_hits == 1 is unchanged.
+- gates: scripts/lwf-local-gates.sh /tmp/wt/fix_linux-multiline-paste /tmp/build-162m all -> G1 0 warnings; G2 ,  (ctest 100%); G4 hygiene OK; no-network OK.
+- not verified: no real X11/Wayland desktop in this sandbox - the guard-before-paste ordering is a source trace plus a compile of the LWF_HAVE_XTST path (lwf_tests is built without XTest).
