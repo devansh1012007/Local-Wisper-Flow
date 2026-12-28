@@ -324,6 +324,10 @@ TEST_CASE("postinst never passes a non-uid directory name to systemctl") {
     const RunResult result = h.RunUpgrade();
     REQUIRE(result.exit_code == 0);
     CHECK(h.Invocations() == Harness::ExpectedTryRestart("7", "localwisperflow.service"));
+    // And quietly: the digit pattern rejects such names before the shell's
+    // integer test could see them (it would print "Illegal number: nobody"
+    // during the install - harmless, but noise the postinst must not make).
+    CHECK(result.output.empty());
 }
 
 // uid_t is uint32_t: valid uids run up to 4294967294, so a ten-digit
