@@ -1871,9 +1871,15 @@ int RunDaemon() {
         std::string learned_hotkey;
         if (hotkey != nullptr && hotkey->TryTakeLearnedBinding(learned_hotkey)) {
             const std::string previous_hotkey = config.Store().GetString("hotkey_ptt");
+            const int previous_linux_keysym = config.Store().GetInt("hotkey_keysym");
             config.Store().SetString("hotkey_ptt", learned_hotkey);
+            // The capture replaces the previous Linux PTT binding; clear
+            // the legacy single-keysym fallback so the old RightAlt key does
+            // not remain as a second active PTT shortcut.
+            config.Store().SetInt("hotkey_keysym", 0);
             if (!config.Save()) {
                 config.Store().SetString("hotkey_ptt", previous_hotkey);
+                config.Store().SetInt("hotkey_keysym", previous_linux_keysym);
                 lwf::Log::Error("learn mode: could not persist captured hotkey; previous "
                                 "binding remains active");
                 notifier.Notify("Hotkey not saved",
