@@ -60,3 +60,23 @@ not verified in this sandbox:
   - a real desktop session (Xvfb has no window manager, no layout switching; AltGr on a Mod5 layout and CapsLock/NumLock combinations were not exercised on a server)
   - Wayland is out of scope (learn mode is X11-only)
   - Windows: no Windows files touched
+
+round 3 (2026-12-29, independent reviewer REQUESTED CHANGES on the combined branch; all seven findings applied in b8026c1 - details in plumbing.txt):
+  - fix: the status stamp is bounded on both sides (IsLearnStatusForCapture: send <= stamp <= send + window) and the daemon removes learn.status at start (RemoveLearnStatus) - CLOCK_MONOTONIC restarts at boot, so a line kept across a reboot used to pass "stamp >= send"
+  - fix: learn mode is gated on worker liveness (LinuxHotkeyListener::WorkerAlive, an atomic set once XOpenDisplay succeeds and cleared on every RunLoop exit), not HookInstalled; hook_installed is refreshed on every re-grab (AnyGrabInstalled)
+  - fix: the worker's learn_active is an atomic (LearnActive) flipped false only AFTER the chord is published and the keyboard released; with LearnRequestPending it lets the daemon publish `ended` on the first pass after Escape (the budget deadline stays as the fallback)
+  - tests added: tests/test_linux_learn_status.cpp "the daemon's start removes a stale status file (#81)", "a status line counts only inside the capture's stamp window (#81)", "a learn request is refused for a missing listener or a dead worker (#81)", "a learn session ends on the first pass after the listener is no longer busy (#81)"; tests/test_linux_hotkey_x11.cpp "any-grab-installed is true only for a plan with a resolvable keycode (#81)"; tests/test_tui_model.cpp "an escape under the keyboard grab ends the wait on the next poll (#81)", "a status line stamped beyond the capture window is not this capture's (#81)", "the captured line reloads the chord the daemon saved (#81)"
+  - worker liveness itself (WorkerAlive) is not unit-testable without X (the listener TU is X11-only); it is proven on the real daemon below
+
+real X server check, round 3 (the real daemon built from b8026c1, Xvfb on :99, LWF_HOME in a scratch dir, keys via XTest; /tmp/probe81r3):
+  Escape under the grab -> ended:
+    "Escape press -> '12649643 ended' after 50 ms"          (before the fix: "Escape press -> ended after 10020 ms")
+  zero-grab worker (hotkey_ptt=bogus-chord, "x11 hotkey: 0 grabs installed") -> capture accepted:
+    "status: 12650580 captured Ctrl" / "config: \"hotkey_ptt\": \"Ctrl\""   (before: "ignored the X11 hotkey worker is not running", also after SIGHUP fixed the chord)
+  seeded stale file removed at daemon start:
+    "before start: 999999999999 captured F5" / "after start: (no learn.status)"
+  a hand edit made after the daemon started survives the learn save: "inject_delay_ms": 123 still in config.json after "captured 0x4b+Ctrl"
+  end-to-end chord: Ctrl+K -> "captured 0x4b+Ctrl", config "hotkey_ptt": "0x4b+Ctrl"
+
+gates (scripts/lwf-local-gates.sh <worktree> /tmp/build-81b all, on b8026c1): build exit 0; G1 0 compiler warnings; G2 100% tests passed, doctest 1006 cases / 50208 assertions; G4 hygiene: OK; no-network: OK
+X11-less proof on the final tree: -DCMAKE_DISABLE_FIND_PACKAGE_X11=TRUE -> "X11 not found", CXX_DEFINES without LWF_HAVE_X11, build exit 0 with 0 warnings, --smoke exit 0
