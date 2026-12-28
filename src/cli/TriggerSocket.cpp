@@ -69,6 +69,9 @@ std::optional<Command> ParseCommand(const std::string& text) {
     if (trimmed == "retry") {
         return Command::Retry;
     }
+    if (trimmed == "learn-hotkey") {
+        return Command::LearnHotkey;
+    }
     return std::nullopt;
 }
 
@@ -82,6 +85,8 @@ const char* CommandName(Command command) {
             return "paste-last";
         case Command::Retry:
             return "retry";
+        case Command::LearnHotkey:
+            return "learn-hotkey";
     }
     return "unknown";
 }
