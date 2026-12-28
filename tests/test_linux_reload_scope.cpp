@@ -1,24 +1,24 @@
 // Issue #141 (follow-up to the live privacy switches): the daemon's SIGHUP
-// reload-scope log line is derived from the schema's hot_apply flag through
+// reload-scope log lines are derived from the schema's hot_apply flag through
 // lwf::linuxplatform::FormatReloadScope instead of being hand-written.
 //
-// Two layers are pinned here. The formatter itself is pinned with an explicit
-// predicate, so the exact output shape is stable regardless of the schema.
-// The daemon wiring is pinned against the REAL schema: every schema key must
-// land in exactly the segment SettingsStore::IsHotApply selects, so the log
-// line can never disagree with the TUI's "applies on reload" label (which
-// reads the same flag). The flag VALUES are owned by tests/test_settings.cpp
-// ("history and pre-roll privacy switches are live settings"); once those
-// three flags are hot, the consistency pin below reports them live with no
-// further change here.
+// hot_apply is static schema data (SettingsStore::Schema()), so every
+// SettingsStore selects the same side for a key and the formatter is pinned
+// against the REAL schema. Each case derives its expected partition from
+// SettingsStore::IsHotApply over the same keys, so the cases hold whatever the
+// flag values are; the VALUES are owned by tests/test_settings.cpp ("history
+// and pre-roll privacy switches are live settings"). The exact-string cases
+// use keys whose flags are stable across the #175 flip and assert that
+// precondition first, so a later flag change fails the case loudly instead of
+// silently testing something else.
 #include <doctest/doctest.h>
 
 #include "core/SettingsStore.h"
 #include "os/LinuxReloadScope.h"
 #include "test_env.h"
 
+#include <algorithm>
 #include <filesystem>
-#include <functional>
 #include <set>
 #include <string>
 #include <vector>
@@ -37,158 +37,277 @@ std::string TempDir(const char* name) {
     return dir;
 }
 
-// Predicate over an explicit hot-key set. Captured by value so the caller may
-// pass a brace-initialised temporary.
-std::function<bool(const std::string&)> HotKeys(std::set<std::string> hot) {
-    return [hot = std::move(hot)](const std::string& key) {
-        return hot.count(key) != 0;
-    };
+// A config path in a fresh scratch dir (absent file -> defaults). IsHotApply
+// reads only the static schema, but the SettingsStore constructor loads its
+// path, so no case may point a store at a real config.
+std::string ScratchConfig(const char* name) {
+    return (std::filesystem::path(TempDir(name)) / "config.json").string();
 }
 
-std::set<std::string> ParseKeyList(const std::string& text) {
-    std::set<std::string> out;
-    if (text == "none") {
+std::vector<std::string> SchemaKeys() {
+    std::vector<std::string> keys;
+    for (const SettingsStore::SchemaEntry& entry : SettingsStore::Schema()) {
+        keys.emplace_back(entry.key);
+    }
+    return keys;
+}
+
+// Reference partition, written independently of the formatter: the keys of
+// `keys` whose IsHotApply equals `hot`, in input order.
+std::vector<std::string> KeysWithFlag(const std::vector<std::string>& keys,
+                                      const SettingsStore& store, bool hot) {
+    std::vector<std::string> out;
+    for (const std::string& key : keys) {
+        if (store.IsHotApply(key) == hot) {
+            out.push_back(key);
+        }
+    }
+    return out;
+}
+
+std::string Join(const std::vector<std::string>& keys) {
+    std::string out;
+    for (const std::string& key : keys) {
+        if (!out.empty()) {
+            out += ", ";
+        }
+        out += key;
+    }
+    return out;
+}
+
+// Splits a ", "-joined list back into names. A vector, not a set, so a name
+// the formatter repeated stays visible to the size checks.
+std::vector<std::string> ParseKeyList(const std::string& text) {
+    std::vector<std::string> out;
+    if (text.empty()) {
         return out;
     }
     std::size_t start = 0;
     while (true) {
         const std::size_t comma = text.find(", ", start);
         if (comma == std::string::npos) {
-            out.insert(text.substr(start));
+            out.push_back(text.substr(start));
             return out;
         }
-        out.insert(text.substr(start, comma - start));
+        out.push_back(text.substr(start, comma - start));
         start = comma + 2;
     }
 }
 
-struct ScopeSegments {
-    std::set<std::string> live;
-    std::set<std::string> restart_only;
-};
+bool Unique(const std::vector<std::string>& names) {
+    const std::set<std::string> distinct(names.begin(), names.end());
+    return distinct.size() == names.size();
+}
 
-// Splits "config reloaded (live: A); restart-only keys NOT applied: B" into
-// its two key sets (the restart-only clause may be absent).
-ScopeSegments SplitScope(const std::string& line) {
-    const std::string kLivePrefix = "config reloaded (live: ";
-    const std::string kMiddle = "); restart-only keys NOT applied: ";
-    REQUIRE(line.rfind(kLivePrefix, 0) == 0);
-
-    ScopeSegments segments;
-    const std::size_t middle = line.find(kMiddle);
-    if (middle == std::string::npos) {
-        REQUIRE(line.back() == ')');
-        segments.live = ParseKeyList(
-            line.substr(kLivePrefix.size(), line.size() - kLivePrefix.size() - 1));
-        return segments;
-    }
-    segments.live =
-        ParseKeyList(line.substr(kLivePrefix.size(), middle - kLivePrefix.size()));
-    segments.restart_only = ParseKeyList(line.substr(middle + kMiddle.size()));
-    return segments;
+// The Info line's restart-only clause for `count` keys (singular for one).
+std::string RestartOnlyClause(std::size_t count) {
+    return std::to_string(count) + " restart-only key" + (count == 1 ? "" : "s") +
+           " not applied on reload (restart required, or not read on this "
+           "platform)";
 }
 
 }  // namespace
 
 using lwf::linuxplatform::FormatReloadScope;
+using lwf::linuxplatform::ReloadScope;
 
 TEST_CASE("reload scope lists hot-apply keys as live and the rest as restart-only") {
-    const std::string line =
-        FormatReloadScope({"dictation_enabled", "min_hold_ms", "snippet_mode",
-                           "whisper_model_path"},
-                          HotKeys({"dictation_enabled", "snippet_mode"}));
-    CHECK(line ==
-          "config reloaded (live: dictation_enabled, snippet_mode); "
-          "restart-only keys NOT applied: min_hold_ms, whisper_model_path");
+    SettingsStore store(ScratchConfig("reloadscope_live"));
+    // Preconditions: the pause switch has been live since issue #19 and the
+    // model path is read at startup only on both platforms.
+    REQUIRE(store.IsHotApply("dictation_enabled"));
+    REQUIRE(store.IsHotApply("snippet_mode"));
+    REQUIRE_FALSE(store.IsHotApply("whisper_model_path"));
+
+    const ReloadScope scope =
+        FormatReloadScope({"dictation_enabled", "whisper_model_path", "snippet_mode"},
+                          store);
+    CHECK(scope.live_text == "dictation_enabled, snippet_mode");
+    CHECK(scope.restart_only_text == "whisper_model_path");
+    CHECK(scope.restart_only_count == 1);
 }
 
-TEST_CASE("reload scope reports the history and pre-roll privacy switches as live") {
-    // Issue #141: given the hot flags (history_enabled, preroll_enabled,
-    // preroll_ms), the three privacy switches must land on the live side, in
-    // input order, and must NOT appear in the restart-only list - the exact
-    // drift the hand-written line had (pre-roll listed restart-only, history
-    // folded into a restart-only wildcard).
-    const std::string line = FormatReloadScope(
-        {"history_enabled", "keep_raw_in_history", "preroll_enabled", "preroll_ms",
-         "min_hold_ms"},
-        HotKeys({"history_enabled", "preroll_enabled", "preroll_ms"}));
-    CHECK(line ==
-          "config reloaded (live: history_enabled, preroll_enabled, preroll_ms); "
-          "restart-only keys NOT applied: keep_raw_in_history, min_hold_ms");
+TEST_CASE("reload scope info line names the live keys and only counts the restart-only keys") {
+    SettingsStore store(ScratchConfig("reloadscope_info"));
+    REQUIRE(store.IsHotApply("dictation_enabled"));
+    REQUIRE_FALSE(store.IsHotApply("whisper_model_path"));
+    REQUIRE_FALSE(store.IsHotApply("llm_model_path"));
 
-    // A restart-only neighbour must never leak into the live list.
-    const ScopeSegments segments = SplitScope(line);
-    CHECK(segments.live ==
-          std::set<std::string>{"history_enabled", "preroll_enabled", "preroll_ms"});
-    CHECK(segments.restart_only ==
-          std::set<std::string>{"keep_raw_in_history", "min_hold_ms"});
+    // Exactly one restart-only key reads as a singular noun.
+    const ReloadScope one =
+        FormatReloadScope({"dictation_enabled", "whisper_model_path"}, store);
+    CHECK(one.InfoLine() ==
+          "config reloaded (live: dictation_enabled); "
+          "1 restart-only key not applied on reload "
+          "(restart required, or not read on this platform)");
+
+    // Two or more read as a plural, and no restart-only key is named.
+    const ReloadScope two = FormatReloadScope(
+        {"dictation_enabled", "whisper_model_path", "llm_model_path"}, store);
+    CHECK(two.InfoLine() ==
+          "config reloaded (live: dictation_enabled); "
+          "2 restart-only keys not applied on reload "
+          "(restart required, or not read on this platform)");
+    CHECK(two.InfoLine().find("whisper_model_path") == std::string::npos);
+    CHECK(two.InfoLine().find("llm_model_path") == std::string::npos);
 }
 
-TEST_CASE("reload scope with the real schema keeps every key on its hot_apply side") {
-    // The daemon passes SettingsStore::Schema() and Store().IsHotApply - the
-    // same call shape as here. Whatever the flags say today, each key is
-    // named exactly once, in the segment its flag selects.
-    const std::string dir = TempDir("reloadscope");
-    const std::string cfg = (std::filesystem::path(dir) / "config.json").string();
-    SettingsStore store(cfg);
+TEST_CASE("reload scope debug line names every restart-only key in input order") {
+    SettingsStore store(ScratchConfig("reloadscope_debug"));
+    REQUIRE_FALSE(store.IsHotApply("whisper_model_path"));
+    REQUIRE_FALSE(store.IsHotApply("llm_model_path"));
+    REQUIRE(store.IsHotApply("dictation_enabled"));
 
-    std::vector<std::string> keys;
-    for (const SettingsStore::SchemaEntry& entry : SettingsStore::Schema()) {
-        keys.emplace_back(entry.key);
-    }
+    const ReloadScope scope = FormatReloadScope(
+        {"whisper_model_path", "dictation_enabled", "llm_model_path"}, store);
+    CHECK(scope.DebugLine() ==
+          "config reload: restart-only keys not applied: "
+          "whisper_model_path, llm_model_path");
+}
+
+TEST_CASE("reload scope with the real schema keeps every key on its hot_apply side exactly once") {
+    // The daemon passes SettingsStore::Schema() and its own store - the same
+    // call shape as here. Whatever the flags say today, each key is named
+    // exactly once, in the segment its flag selects, and the Info line never
+    // carries the restart-only list.
+    SettingsStore store(ScratchConfig("reloadscope_schema"));
+    const std::vector<std::string> keys = SchemaKeys();
     REQUIRE_FALSE(keys.empty());
+    REQUIRE(Unique(keys));
 
-    const std::string line = FormatReloadScope(
-        keys, [&store](const std::string& key) { return store.IsHotApply(key); });
-    const ScopeSegments segments = SplitScope(line);
+    const ReloadScope scope = FormatReloadScope(keys, store);
+    const std::vector<std::string> live = ParseKeyList(scope.live_text);
+    const std::vector<std::string> restart_only =
+        ParseKeyList(scope.restart_only_text);
 
-    std::size_t live_count = 0;
-    std::size_t restart_only_count = 0;
+    // Exactly once: the two segments hold as many names as there are keys,
+    // neither repeats a name, and each segment equals the reference partition
+    // in schema order.
+    CHECK(live.size() + restart_only.size() == keys.size());
+    CHECK(Unique(live));
+    CHECK(Unique(restart_only));
+    CHECK(live == KeysWithFlag(keys, store, true));
+    CHECK(restart_only == KeysWithFlag(keys, store, false));
+    CHECK(scope.restart_only_count == restart_only.size());
+
+    const std::set<std::string> live_set(live.begin(), live.end());
+    const std::set<std::string> restart_set(restart_only.begin(),
+                                            restart_only.end());
     for (const std::string& key : keys) {
-        const bool in_live = segments.live.count(key) != 0;
-        const bool in_restart_only = segments.restart_only.count(key) != 0;
-        CHECK(in_live == store.IsHotApply(key));
-        CHECK(in_restart_only != store.IsHotApply(key));
-        // Exactly one segment names the key.
-        CHECK((in_live || in_restart_only));
-        live_count += in_live ? 1 : 0;
-        restart_only_count += in_restart_only ? 1 : 0;
+        // count() is 0 or 1 and must equal the flag as a number.
+        const std::size_t hot = static_cast<std::size_t>(store.IsHotApply(key));
+        CHECK(live_set.count(key) == hot);
+        CHECK(restart_set.count(key) == (1 - hot));
     }
-    CHECK(live_count + restart_only_count == keys.size());
-    CHECK(segments.live.size() == live_count);
-    CHECK(segments.restart_only.size() == restart_only_count);
 
-    // A genuinely restart-only key is reported under restart-only with the
-    // real flags: the model path is only read at startup on both platforms.
+    // Stable anchors with the real flags: the model path is read at startup
+    // only on both platforms; the pause switch is pushed by the reload.
     CHECK_FALSE(store.IsHotApply("whisper_model_path"));
-    CHECK(segments.restart_only.count("whisper_model_path") == 1);
-    CHECK(segments.live.count("whisper_model_path") == 0);
-
-    // ...and a key that has been live since the hot_apply flag landed is on
-    // the live side: the pause switch the reload pushes into the engine.
+    CHECK(restart_set.count("whisper_model_path") == 1);
+    CHECK(live_set.count("whisper_model_path") == 0);
     CHECK(store.IsHotApply("dictation_enabled"));
-    CHECK(segments.live.count("dictation_enabled") == 1);
-    CHECK(segments.restart_only.count("dictation_enabled") == 0);
+    CHECK(live_set.count("dictation_enabled") == 1);
+    CHECK(restart_set.count("dictation_enabled") == 0);
 
     // The privacy switches follow their flags: each is named exactly once,
-    // on the side IsHotApply selects (hot after the #141 schema flip).
+    // on the side IsHotApply selects (hot after the #175 schema flip).
     for (const char* key : {"history_enabled", "preroll_enabled", "preroll_ms"}) {
         const bool hot = store.IsHotApply(key);
-        CHECK((segments.live.count(key) != 0) == hot);
-        CHECK((segments.restart_only.count(key) != 0) != hot);
+        CHECK((live_set.count(key) == 1) == hot);
+        CHECK((restart_set.count(key) == 1) != hot);
     }
+
+    // The Info line names the live keys and counts the rest; the full
+    // restart-only list rides on the Debug line only.
+    REQUIRE_FALSE(restart_only.empty());
+    const std::string expected_info =
+        "config reloaded (live: " + Join(live) + "); " +
+        RestartOnlyClause(restart_only.size());
+    CHECK(scope.InfoLine() == expected_info);
+    CHECK(scope.InfoLine().find(Join(restart_only)) == std::string::npos);
+    CHECK(scope.DebugLine() ==
+          "config reload: restart-only keys not applied: " + Join(restart_only));
 }
 
-TEST_CASE("reload scope with no keys names no live keys and omits the restart-only list") {
-    CHECK(FormatReloadScope({}, HotKeys({})) == "config reloaded (live: none)");
+TEST_CASE("reload scope with no keys names no live keys and omits the restart-only clause") {
+    SettingsStore store(ScratchConfig("reloadscope_empty"));
+    const ReloadScope scope = FormatReloadScope({}, store);
+    CHECK(scope.live_text.empty());
+    CHECK(scope.restart_only_text.empty());
+    CHECK(scope.restart_only_count == 0);
+    CHECK(scope.InfoLine() == "config reloaded (live: none)");
+    CHECK(scope.DebugLine() ==
+          "config reload: restart-only keys not applied: none");
 }
 
 TEST_CASE("reload scope with only live keys omits the restart-only clause") {
-    CHECK(FormatReloadScope({"a", "b"}, HotKeys({"a", "b"})) ==
-          "config reloaded (live: a, b)");
+    SettingsStore store(ScratchConfig("reloadscope_hot"));
+    const std::vector<std::string> hot =
+        KeysWithFlag(SchemaKeys(), store, true);
+    REQUIRE_FALSE(hot.empty());
+
+    const ReloadScope scope = FormatReloadScope(hot, store);
+    CHECK(scope.live_text == Join(hot));
+    CHECK(scope.restart_only_text.empty());
+    CHECK(scope.restart_only_count == 0);
+    CHECK(scope.InfoLine() == "config reloaded (live: " + Join(hot) + ")");
 }
 
 TEST_CASE("reload scope with only restart-only keys says live none") {
-    CHECK(FormatReloadScope({"x"}, HotKeys({})) ==
-          "config reloaded (live: none); restart-only keys NOT applied: x");
+    SettingsStore store(ScratchConfig("reloadscope_cold"));
+    const std::vector<std::string> cold =
+        KeysWithFlag(SchemaKeys(), store, false);
+    REQUIRE_FALSE(cold.empty());
+
+    const ReloadScope scope = FormatReloadScope(cold, store);
+    CHECK(scope.live_text.empty());
+    CHECK(scope.restart_only_text == Join(cold));
+    CHECK(scope.restart_only_count == cold.size());
+    CHECK(scope.InfoLine() ==
+          "config reloaded (live: none); " + RestartOnlyClause(cold.size()));
+}
+
+TEST_CASE("reload scope keeps input order inside each segment") {
+    SettingsStore store(ScratchConfig("reloadscope_order"));
+    REQUIRE(store.IsHotApply("dictation_enabled"));
+    REQUIRE(store.IsHotApply("snippet_mode"));
+    REQUIRE_FALSE(store.IsHotApply("whisper_model_path"));
+    REQUIRE_FALSE(store.IsHotApply("llm_model_path"));
+
+    const ReloadScope forward =
+        FormatReloadScope({"whisper_model_path", "snippet_mode", "llm_model_path",
+                           "dictation_enabled"},
+                          store);
+    CHECK(forward.live_text == "snippet_mode, dictation_enabled");
+    CHECK(forward.restart_only_text == "whisper_model_path, llm_model_path");
+
+    // Reversing the input reverses both segments.
+    const ReloadScope backward =
+        FormatReloadScope({"dictation_enabled", "llm_model_path", "snippet_mode",
+                           "whisper_model_path"},
+                          store);
+    CHECK(backward.live_text == "dictation_enabled, snippet_mode");
+    CHECK(backward.restart_only_text == "llm_model_path, whisper_model_path");
+
+    // The daemon's input is the schema in its own order.
+    std::vector<std::string> reversed = SchemaKeys();
+    std::reverse(reversed.begin(), reversed.end());
+    const ReloadScope schema_reversed = FormatReloadScope(reversed, store);
+    CHECK(schema_reversed.live_text ==
+          Join(KeysWithFlag(reversed, store, true)));
+    CHECK(schema_reversed.restart_only_text ==
+          Join(KeysWithFlag(reversed, store, false)));
+}
+
+TEST_CASE("reload scope counts a key outside the schema as restart-only") {
+    // IsHotApply is false for an unknown key, so the line never promises
+    // "live" for a key the reload cannot have applied.
+    SettingsStore store(ScratchConfig("reloadscope_unknown"));
+    REQUIRE(store.IsHotApply("dictation_enabled"));
+    const ReloadScope scope =
+        FormatReloadScope({"dictation_enabled", "not_a_schema_key"}, store);
+    CHECK(scope.live_text == "dictation_enabled");
+    CHECK(scope.restart_only_text == "not_a_schema_key");
+    CHECK(scope.restart_only_count == 1);
 }

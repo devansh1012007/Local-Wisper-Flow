@@ -1757,6 +1757,10 @@ int RunDaemon() {
                 if (local_stt) {
                     local_stt->SetPromptPrefix(
                         DictionaryPromptPrefix(prompt_dictionary));
+                    // Keep the live effect visible: every other reload push
+                    // above logs what it applied, and this one used to be
+                    // silent, so a dictionary.json edit left no trace.
+                    lwf::Log::Info("dictionary prompt prefix refreshed");
                 }
             }
 #endif
@@ -1767,27 +1771,29 @@ int RunDaemon() {
             // hot_apply=true, and the TUI labels + MarkSaved's restart list
             // read the same flag (SettingsMenuModel::LinuxKeyAppliesOnReload).
             // FormatReloadScope partitions the schema keys by that flag, so
-            // this line cannot drift from the block above again - the way the
-            // old literal did (pre-roll listed restart-only, history folded
+            // these lines cannot drift from the block above again - the way
+            // the old literal did (pre-roll listed restart-only, history folded
             // into a restart-only wildcard). The privacy switches are live
             // since #141: history_enabled through HistoryStore::SetEnabled,
             // and preroll_enabled / preroll_ms through the SetSettings push,
             // which refreshes exactly those fields plus dictation_enabled on
             // the startup snapshot - every other EngineSettings field keeps
-            // its startup value until a restart. Two live effects are not
-            // config keys and so are not named by the line: the hotkey
-            // bindings (reloaded above) and, in full builds, the
-            // dictionary.json prompt prefix.
+            // its startup value until a restart. Info names the live keys and
+            // only counts the restart-only keys: listing all of them made a
+            // ~1.2 KB line that also named Windows-only keys (hotkey_code,
+            // mini_x, ...) a Linux restart never reads either; the full list
+            // rides at Debug. Two live effects are not config keys and so are
+            // not named by the line: the hotkey bindings (reloaded above) and,
+            // in full builds, the dictionary.json prompt prefix (logged above).
             if (!reload_corrupt) {
                 std::vector<std::string> reloaded_keys;
                 for (const SettingsStore::SchemaEntry& entry : SettingsStore::Schema()) {
                     reloaded_keys.emplace_back(entry.key);
                 }
-                const SettingsStore& reloaded_store = config.Store();
-                lwf::Log::Info(lwf::linuxplatform::FormatReloadScope(
-                    reloaded_keys, [&reloaded_store](const std::string& key) {
-                        return reloaded_store.IsHotApply(key);
-                    }));
+                const lwf::linuxplatform::ReloadScope scope =
+                    lwf::linuxplatform::FormatReloadScope(reloaded_keys, config.Store());
+                lwf::Log::Info(scope.InfoLine());
+                lwf::Log::Debug(scope.DebugLine());
             }
         }
 
