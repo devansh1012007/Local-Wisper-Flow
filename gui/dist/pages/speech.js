@@ -6,6 +6,18 @@
  *  ledger rows; every control commits straight to the store (optimistic
  *  merge; the store rolls back on rejection).
  *
+ *  Issue #48 (mic picker / live meter, honest scope): this front-end is a
+ *  browser page served by a host bridge — it has NO device enumeration of
+ *  the engine's capture devices (the HostBridge protocol has no listDevices
+ *  command; the frozen contract is settings + push events only). So
+ *  mic_device stays a free-text input here, and the live level meter draws
+ *  ONLY from the host's `level` events ({ type: 'level'; level: number },
+ *  types.ts) — real engine audio inside the Windows app, nothing at all in
+ *  a plain browser (the MockHost deliberately never invents level data),
+ *  where the fallback notice explains that the picker + meter need the
+ *  desktop host. No level is ever fabricated. The real picker lives in the
+ *  Linux TUI (SettingsMenuModel) where the enumeration seam exists.
+ *
  *  Live gating: the two streaming-timing rows REBUILD whenever streaming_stt
  *  settles, so the sliders are recreated with options.disabled (native
  *  input[disabled] + aria-disabled carry the real disabled semantics).
@@ -13,9 +25,9 @@
  *  route render, so a mid-page re-render re-attaches the data-attribute
  *  interactions itself (interactions/index.ts contract).
  */
-import { registerPage } from '../router.js';
+import { registerPage, onRouteChange } from '../router.js';
 import { c } from '../components/index.js';
-import { store } from '../settings/store.js';
+import { store, hostEvents } from '../settings/store.js';
 import { initAll } from '../interactions/index.js';
 import { engineSettings, saveEngineKeys } from './shared.js';
 /** Local Whisper language hint — value 'auto' lets Whisper autodetect. */
@@ -33,7 +45,89 @@ function reveal(el) {
     el.setAttribute('data-reveal', '');
     return el;
 }
+/* ---- #48: the mic meter (host `level` events only) ---------------------- */
+/** The level subscription of the previous render — cleaned at the top of
+ *  render() and, via the one route-change listener registered below, after
+ *  every navigation away (the home.ts lifecycle pattern: module-level refs
+ *  because the store has no unsubscribe). */
+let unsubLevel = null;
+onRouteChange(() => {
+    unsubLevel?.();
+    unsubLevel = null;
+});
+function levelState(level) {
+    if (level >= 0.98)
+        return 'clip';
+    if (level > 0 && level < 0.02)
+        return 'quiet';
+    if (level === 0)
+        return 'silent';
+    return 'ok';
+}
+function levelBadge(state) {
+    switch (state) {
+        case 'clip':
+            return c.statusBadge('warn', 'Clipping \u2014 lower the input gain or move away');
+        case 'quiet':
+            return c.statusBadge('warn', 'Too quiet \u2014 raise the input gain or check the mic');
+        case 'silent':
+            return c.statusBadge('idle', 'Silent');
+        default:
+            return c.statusBadge('ok', 'Level OK');
+    }
+}
+/** The meter block: a hairline track + accent fill (width = the level), a
+ *  role=meter exposing 0..1 to assistive tech, and the status badge whose
+ *  word carries the state (color never alone, CONVENTIONS.md rule 5). */
+function buildMicMeter() {
+    const root = document.createElement('div');
+    root.className = 'speech-meter';
+    const bar = document.createElement('div');
+    bar.className = 'speech-meter__bar';
+    bar.setAttribute('role', 'meter');
+    bar.setAttribute('aria-valuemin', '0');
+    bar.setAttribute('aria-valuemax', '1');
+    bar.setAttribute('aria-valuenow', '0');
+    bar.setAttribute('aria-label', 'Microphone level (host events)');
+    const fill = document.createElement('span');
+    fill.className = 'speech-meter__fill';
+    fill.style.width = '0%';
+    bar.append(fill);
+    let badge = levelBadge('silent');
+    root.append(bar, badge);
+    let current = 'silent';
+    const setLevel = (level) => {
+        const clamped = Math.max(0, Math.min(1, level));
+        fill.style.width = `${Math.round(clamped * 100)}%`;
+        bar.setAttribute('aria-valuenow', clamped.toFixed(2));
+        const next = levelState(clamped);
+        if (next !== current) {
+            const fresh = levelBadge(next);
+            badge.replaceWith(fresh);
+            badge = fresh;
+            current = next;
+        }
+    };
+    return { root, setLevel };
+}
+/** The browser-preview fallback notice (#48): no host -> no device list,
+ *  no levels. Says what works instead (the exact-name free text) and where
+ *  the picker + meter actually live. */
+function micMeterNotice() {
+    const p = document.createElement('p');
+    p.className = 'speech-meter__note';
+    p.textContent =
+        'A device picker and a live level meter need the desktop host \u2014 this ' +
+            'browser preview has no engine audio and no capture-device list. Keep the ' +
+            'exact device name (empty = system default); local-wisper-flow doctor prints ' +
+            'the device names the engine sees.';
+    return p;
+}
 function render(root) {
+    // #48: tear down the previous render's level subscription before the
+    // rebuilt page drops its elements (same discipline as home.ts's demo).
+    unsubLevel?.();
+    unsubLevel = null;
     // engineSettings(): the snapshot widened with the engine keys this page
     // wires that the schema type does not carry yet (see shared.ts).
     const s = engineSettings();
@@ -79,14 +173,28 @@ function render(root) {
     function syncBoost(state) {
         boostToggle.setAttribute('aria-checked', state.quiet_speech_boost === true ? 'true' : 'false');
     }
+    // #48: the mic meter rides right under the mic_device row. Inside the
+    // desktop host the engine pushes real `level` events while capturing ->
+    // the bar + the too-quiet/clipping words. In a plain browser the MockHost
+    // never pushes any -> the fallback notice instead (no invented levels).
+    const micMeter = store.hostKind === 'webview' ? buildMicMeter() : null;
+    if (micMeter !== null) {
+        unsubLevel = hostEvents(store.host, (e) => {
+            if (e.type === 'level')
+                micMeter.setLevel(e.level);
+        });
+    }
+    const micMeterBlock = micMeter !== null ? micMeter.root : micMeterNotice();
     capture.append(
     // Microphone device (W5-R4-F4, engine key mic_device, default "") — the
-    // input/capture side of the section. Read once at engine startup; an
+    // input/capture side of the section. Empty = the session default; an
     // unmatched name falls back to the default device with a logged
-    // warning (src/main.cpp W08-1) — hence "exact device name".
+    // warning (src/main.cpp W08-1) — hence "exact device name". The Linux
+    // daemon applies a changed name at the next dictation (#48); the
+    // Windows app reads it at startup.
     c.row('Microphone device', c.input(s.mic_device ?? '', (v) => {
         return saveEngineKeys({ mic_device: v });
-    }, { mono: true }), 'Empty = system default. Exact device name as the engine sees it.'), c.row('Double-tap window', c.slider(s.double_tap_window_ms, 100, 1000, 50, (v) => {
+    }, { mono: true }), 'Empty = system default. Exact device name as the engine sees it.'), micMeterBlock, c.row('Double-tap window', c.slider(s.double_tap_window_ms, 100, 1000, 50, (v) => {
         return store.save({ double_tap_window_ms: v });
     }, { unit: 'ms' }), 'Double-tap detection window'), c.row('Minimum hold', c.slider(s.min_hold_ms, 100, 800, 50, (v) => {
         return store.save({ min_hold_ms: v });

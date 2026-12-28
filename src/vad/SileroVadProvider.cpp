@@ -2,6 +2,7 @@
 
 #include <onnxruntime_cxx_api.h>
 
+#include <algorithm>
 #include <cstdint>
 #include <cstring>
 #include <fstream>
@@ -95,6 +96,29 @@ SileroVadProvider::SileroVadProvider(const std::string& model_path, float speech
     : impl_(std::make_unique<Impl>(model_path)), threshold_(speech_threshold) {}
 
 SileroVadProvider::~SileroVadProvider() = default;
+
+void SileroVadProvider::Reset() {
+    // issue #21: clear only what the pimpl initializes at construction - the
+    // recurrent state and the 64-sample trailing context - so the first
+    // windows of a new session are not scored against the previous one. The
+    // ONNX session itself persists across sessions and stays untouched; the
+    // same mutex as IsSpeech() keeps a concurrent window scoring from
+    // interleaving with the zeroing.
+    std::lock_guard<std::mutex> lock(mutex_);
+    std::fill(impl_->state.begin(), impl_->state.end(), 0.0f);
+    std::fill(impl_->context.begin(), impl_->context.end(), 0.0f);
+}
+
+void SileroVadProvider::SetThreshold(float threshold) {
+    // Issue #49: the daemon's SIGHUP reload and the calibration write path
+    // (engine.SetVadThreshold) hand the live value here while the audio
+    // thread may be inside IsSpeech(); the same mutex that serializes
+    // scoring also serializes the threshold write, and the comparison in
+    // IsSpeech() happens under that lock, so no window can observe a torn
+    // value.
+    std::lock_guard<std::mutex> lock(mutex_);
+    threshold_ = threshold;
+}
 
 bool SileroVadProvider::IsSpeech(const std::vector<float>& audio_chunk) {
     if (audio_chunk.size() != kRequiredChunkSamples) {

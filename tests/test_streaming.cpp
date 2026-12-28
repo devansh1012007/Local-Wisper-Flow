@@ -177,6 +177,58 @@ TEST_CASE("begin resets state between sessions") {
     CHECK(out2.empty());
 }
 
+TEST_CASE("partial observer reports the accumulated committed text per segment") {
+    // Issue #52 (#52 live partial transcript), streamer level: one
+    // notification per committed segment, carrying the accumulated text of
+    // the segments committed so far (never the in-flight segment, never
+    // the tail). Finish() drains the queue before returning and the
+    // observer runs inside the streamer's locked region, so every
+    // notification has landed by the time Finish() returns; the destructor
+    // joins the worker before the assertions read the vector.
+    ScriptedSegmentStt stt;
+    stt.replies = {"alpha", "beta", "gamma"};
+    std::vector<std::string> observed;
+    {
+        StreamingDictator dictator(stt, [&observed](const std::string& text) {
+            observed.push_back(text);
+        });
+        dictator.Begin();
+        dictator.CommitSegment(std::vector<float>(512, 0.1f));
+        dictator.CommitSegment(std::vector<float>(512, 0.2f));
+        dictator.CommitSegment(std::vector<float>(512, 0.3f));
+        std::string out;
+        CHECK(dictator.Finish({}, out));
+        CHECK(out == "alpha beta gamma");
+        CHECK(dictator.CommittedCount() == 3);
+    }
+    REQUIRE(observed.size() == 3);
+    CHECK(observed[0] == "alpha");
+    CHECK(observed[1] == "alpha beta");
+    CHECK(observed[2] == "alpha beta gamma");
+}
+
+TEST_CASE("cancelled in-flight segment never reaches the partial observer") {
+    // Issue #52: the cancel guard is what makes the clear final - once
+    // Cancel() has taken the streamer's lock, the in-flight result is
+    // discarded instead of notified, so no partial can arrive after it.
+    ScriptedSegmentStt stt;
+    stt.replies = {"slow"};
+    stt.sleep_ms = {200};
+    std::vector<std::string> observed;
+    {
+        StreamingDictator dictator(stt, [&observed](const std::string& text) {
+            observed.push_back(text);
+        });
+        dictator.Begin();
+        dictator.CommitSegment(std::vector<float>(512, 0.1f));
+        dictator.Cancel();
+        std::string out;
+        CHECK_FALSE(dictator.Finish({}, out));
+    }  // destructor joins: the in-flight transcription has returned and been
+       // discarded by the cancel guard - the observer saw nothing.
+    CHECK(observed.empty());
+}
+
 TEST_CASE("long utterance with a pause commits a segment and joins with the tail") {
     Harness h;
     h.stt.transcript = "hello world";
@@ -212,6 +264,7 @@ TEST_CASE("long utterance with a pause commits a segment and joins with the tail
     }
     engine->PostEvent(EngineEventType::PttRelease);
     engine->ProcessOne(0);
+    FinishReleaseHangover(h, *engine);
 
     REQUIRE_FALSE(h.injector.injected.empty());
     CHECK(h.injector.injected.back() == "hello world hello world");
@@ -264,6 +317,7 @@ TEST_CASE("pause shorter than the configured threshold does not commit a segment
     }
     engine->PostEvent(EngineEventType::PttRelease);
     engine->ProcessOne(0);
+    FinishReleaseHangover(h, *engine);
 
     CHECK(engine->StreamedSegments() == 0);
     CHECK(h.stt.transcribe_count == 1);
@@ -290,9 +344,149 @@ TEST_CASE("streaming disabled keeps the one-shot path") {
     }
     engine->PostEvent(EngineEventType::PttRelease);
     engine->ProcessOne(0);
+    FinishReleaseHangover(h, *engine);
 
     CHECK(engine->StreamedSegments() == 0);
     CHECK(h.stt.transcribe_count == 1);
+    REQUIRE_FALSE(h.injector.injected.empty());
+}
+
+// Issue #52 (#52 live partial transcript), engine level: bounded poll for
+// committed-segment partials. The streamer transcribes on its own thread, so
+// a mid-session partial (the issue's done-criterion: text appears while the
+// dictation is still running, before the release) is awaited through the
+// mutex-guarded RecordingSink::Partials() snapshot.
+bool WaitForPartialCount(RecordingSink& sink, std::size_t non_empty_wanted,
+                         int max_ms = 2000) {
+    const auto deadline = std::chrono::steady_clock::now() +
+                          std::chrono::milliseconds(max_ms);
+    while (std::chrono::steady_clock::now() < deadline) {
+        std::size_t non_empty = 0;
+        for (const std::string& text : sink.Partials()) {
+            if (!text.empty()) {
+                ++non_empty;
+            }
+        }
+        if (non_empty >= non_empty_wanted) {
+            return true;
+        }
+        std::this_thread::sleep_for(std::chrono::milliseconds(1));
+    }
+    return false;
+}
+
+TEST_CASE("live partial transcripts arrive per committed segment and only the final result is injected") {
+    // Issue #52 engine pin: a long dictation split by pauses surfaces one
+    // partial per committed segment (accumulated, mid-session), the session
+    // end clears the line with an empty callback, and the injection path is
+    // untouched - exactly one injection carrying the joined final result
+    // (the partial text itself is never injected).
+    Harness h;
+    h.stt.transcript = "hello world";
+    h.settings.streaming_stt = true;
+    h.settings.streaming_min_segment_ms = 3000;
+    h.settings.streaming_pause_ms = 700;
+    auto engine = MakeEngine(h);
+
+    engine->PostEvent(EngineEventType::PttPress);
+    engine->ProcessOne(0);
+    h.vad.SetSpeech(true);
+    const std::vector<float> voiced(kChunkSamples, 0.3f);
+    for (int i = 0; i < 100; ++i) {
+        h.capture.Append(voiced);
+        engine->ProcessOne(0);
+    }
+    h.vad.SetSpeech(false);
+    const std::vector<float> silent(kChunkSamples, 0.0f);
+    for (int i = 0; i < 26; ++i) {
+        h.capture.Append(silent);
+        engine->ProcessOne(0);
+    }
+    CHECK(engine->StreamedSegments() == 1);
+    // Text appears while the dictation is still running (before the release).
+    REQUIRE(WaitForPartialCount(h.sink, 1));
+    h.vad.SetSpeech(true);
+    for (int i = 0; i < 100; ++i) {
+        h.capture.Append(voiced);
+        engine->ProcessOne(0);
+    }
+    h.vad.SetSpeech(false);
+    for (int i = 0; i < 26; ++i) {
+        h.capture.Append(silent);
+        engine->ProcessOne(0);
+    }
+    CHECK(engine->StreamedSegments() == 2);
+    REQUIRE(WaitForPartialCount(h.sink, 2));
+    engine->PostEvent(EngineEventType::PttRelease);
+    engine->ProcessOne(0);
+    FinishReleaseHangover(h, *engine);
+
+    const std::vector<std::string> partials = h.sink.Partials();
+    REQUIRE(partials.size() == 3);
+    CHECK(partials[0] == "hello world");
+    CHECK(partials[1] == "hello world hello world");
+    CHECK(partials[2].empty());  // session-end clear, before the injection
+    // Final injection unaffected: one shot, the joined final text only.
+    REQUIRE(h.injector.injected.size() == 1);
+    CHECK(h.injector.injected[0] == "hello world hello world hello world");
+    CHECK(h.stt.transcribe_count == 3);  // two committed segments plus the tail
+}
+
+TEST_CASE("cancel clears the live partial line and no partial follows the clear") {
+    // Issue #52 done-criterion, cancel half: after a mid-session cancel the
+    // sink observes the explicit clear callback (empty text) plus the
+    // existing "cancelled" status, and no further partial arrives.
+    Harness h;
+    h.stt.transcript = "hello world";
+    h.settings.streaming_stt = true;
+    h.settings.streaming_min_segment_ms = 3000;
+    h.settings.streaming_pause_ms = 700;
+    auto engine = MakeEngine(h);
+
+    engine->PostEvent(EngineEventType::PttPress);
+    engine->ProcessOne(0);
+    h.vad.SetSpeech(true);
+    const std::vector<float> voiced(kChunkSamples, 0.3f);
+    for (int i = 0; i < 100; ++i) {
+        h.capture.Append(voiced);
+        engine->ProcessOne(0);
+    }
+    h.vad.SetSpeech(false);
+    const std::vector<float> silent(kChunkSamples, 0.0f);
+    for (int i = 0; i < 26; ++i) {
+        h.capture.Append(silent);
+        engine->ProcessOne(0);
+    }
+    CHECK(engine->StreamedSegments() == 1);
+    REQUIRE(WaitForPartialCount(h.sink, 1));
+
+    engine->PostEvent(EngineEventType::Cancel);
+    engine->ProcessOne(0);
+
+    const std::vector<std::string> partials = h.sink.Partials();
+    REQUIRE(partials.size() == 2);
+    CHECK(partials[0] == "hello world");
+    CHECK(partials[1].empty());  // the explicit clear callback
+    CHECK(HasStatus(h.sink.statuses, "cancelled"));
+    // The clear is final: driving the (canceled) engine produces no further
+    // partial, non-empty or otherwise.
+    for (int i = 0; i < 20; ++i) {
+        engine->ProcessOne(0);
+        std::this_thread::sleep_for(std::chrono::milliseconds(1));
+    }
+    CHECK(h.sink.Partials().size() == 2);
+}
+
+TEST_CASE("one-shot session without streaming never surfaces a partial callback") {
+    // Issue #52: with streaming off nothing commits a segment, so the sink
+    // sees no partial at all - not even the clear (the engine gates the
+    // clear on a partial actually having been shown).
+    Harness h;
+    h.settings.streaming_stt = false;
+    auto engine = MakeEngine(h);
+    PressAndSpeak(h, *engine);
+    CHECK(h.sink.Partials().empty());
+    CHECK(engine->StreamedSegments() == 0);
     REQUIRE_FALSE(h.injector.injected.empty());
 }
 
@@ -355,6 +549,10 @@ TEST_CASE("segment failure falls back to one-shot transcription of the full buff
         engine.ProcessOne(0);
     }
     engine.PostEvent(EngineEventType::PttRelease);
+    engine.ProcessOne(0);
+    // Issue #25: raw-fixture twin of FinishReleaseHangover - end the
+    // session through the default 200 ms tail window.
+    clock.Advance(201);
     engine.ProcessOne(0);
 
     CHECK(engine.StreamedSegments() == 2);
@@ -426,6 +624,12 @@ public:
     std::vector<std::size_t> sizes;
     std::vector<std::string> prompts;
 };
+
+// IB-33 (#33): the captured start-tone window in samples at the fake
+// capture's 16 kHz rate - the head the engine masks out of every session
+// whose start tone actually played (StartTone spec duration).
+const std::size_t kStartToneWindowSamples =
+    static_cast<std::size_t>(ToneGenerator::StartTone().duration_ms) * 16000 / 1000;
 
 bool WaitForState(DictationFSM& fsm, State wanted, std::chrono::milliseconds budget) {
     const auto deadline = std::chrono::steady_clock::now() + budget;
@@ -507,6 +711,22 @@ TEST_CASE("started worker commits a pause exactly once and preserves the tail") 
     for (int i = 0; i < 100; ++i) {
         capture.Append(voiced);
     }
+    // Issue #31: the chunks sit in the transport ring until the worker's
+    // Run() loop drains them (<=20 ms cadence). The fake VAD's speech flag
+    // IS the chunk content, so it must stay speech until the drain has
+    // scored EVERY voiced window: waiting for the ring to empty (with the
+    // FSM already past onset) is the worker-side twin of the drain-point
+    // turns the deterministic tests insert - only then may the flag flip
+    // to the 26-chunk pause without misclassifying still-queued speech.
+    {
+        const auto drained = std::chrono::steady_clock::now() + std::chrono::seconds(2);
+        while ((fsm.GetCurrentState() != State::CAPTURING || capture.RingSize() > 0) &&
+               std::chrono::steady_clock::now() < drained) {
+            std::this_thread::sleep_for(std::chrono::milliseconds(1));
+        }
+        REQUIRE(fsm.GetCurrentState() == State::CAPTURING);
+        REQUIRE(capture.RingSize() == 0);
+    }
     vad.SetSpeech(false);
     const std::vector<float> silent(kChunkSamples, 0.0f);
     for (int i = 0; i < 26; ++i) {
@@ -524,28 +744,112 @@ TEST_CASE("started worker commits a pause exactly once and preserves the tail") 
     REQUIRE(engine.StreamedSegments() == 1);
 
     engine.PostEvent(EngineEventType::PttRelease);
-    const auto idle_deadline = std::chrono::steady_clock::now() + std::chrono::seconds(2);
-    while (fsm.GetCurrentState() != State::IDLE &&
-           std::chrono::steady_clock::now() < idle_deadline) {
-        engine.ProcessOne(0);
-        std::this_thread::sleep_for(std::chrono::milliseconds(1));
-    }
-    REQUIRE(fsm.GetCurrentState() == State::IDLE);
+    // Issue #25: the release arms the tail window; only the worker's own
+    // Tick() can end the session once the deadline passes, and the fake
+    // clock never advances on its own - keep nudging it (atomic, safe while
+    // the worker runs) until the FSM settles in IDLE.
+    REQUIRE(AdvanceClockUntilIdle(clock, fsm));
     engine.Stop();
 
     // One streamed segment + one tail, disjoint, covering every sample. A
     // double commit would surface as a third transcription call whose size
     // overlaps the committed range (and as a duplicated "hello world").
+    // IB-33 (#33): the first (head) segment drops the captured start-tone
+    // window, so the slices cover every appended sample except that masked
+    // head - the engine recorded the beep because the tone plays after
+    // capture_.Start().
     REQUIRE(stt.sizes.size() == 2);
-    CHECK(stt.sizes[0] == static_cast<std::size_t>(100) * kChunkSamples);
+    CHECK(stt.sizes[0] == static_cast<std::size_t>(100) * kChunkSamples -
+                               kStartToneWindowSamples);
     CHECK(stt.sizes[1] == static_cast<std::size_t>(26) * kChunkSamples);
-    CHECK(stt.sizes[0] + stt.sizes[1] == static_cast<std::size_t>(126) * kChunkSamples);
+    CHECK(stt.sizes[0] + stt.sizes[1] ==
+          static_cast<std::size_t>(126) * kChunkSamples - kStartToneWindowSamples);
     REQUIRE(stt.prompts.size() == 2);
     CHECK(stt.prompts[0].empty());
     CHECK(stt.prompts[1] == "hello world");
     REQUIRE_FALSE(injector.injected.empty());
     CHECK(injector.injected.back() == "hello world hello world");
     CHECK(engine.StreamedSegments() == 1);
+}
+
+// IB-33 (#33): the tone-window trim lands where the head slice originates -
+// the FIRST committed segment - and only there. The second segment and the
+// tail start past a committed offset that already spans the window, so they
+// arrive untouched. Deterministic single-threaded drive (see the drive-loop
+// note at the top of this file): the exact sample counts are the assertion.
+TEST_CASE("tone window is trimmed from the first streamed segment only") {
+    FakeClock clock;
+    FakeAudioCapture capture;
+    ScriptedVad vad{false};
+    SampleCountingStt stt;
+    PassthroughLlm llm;
+    DictationCleanup cleanup(&llm);
+    TextPipeline pipeline(cleanup);
+    RecordingInjector injector;
+    DictationFSM fsm;
+    RecordingSink sink;
+    EngineSettings settings;
+    settings.streaming_stt = true;
+    settings.streaming_min_segment_ms = 3000;
+    settings.streaming_pause_ms = 700;
+
+    DictationEngine engine(capture, &vad, stt, pipeline, injector, fsm, clock, sink, settings);
+    BarrierTones tones;
+    engine.SetToneFeedback(&tones);
+
+    engine.PostEvent(EngineEventType::PttPress);
+    engine.ProcessOne(0);
+    REQUIRE(tones.Count() == 1);  // the start tone played: the window is armed
+
+    // First utterance: 100 voiced chunks (3200 ms) then a 26-chunk pause
+    // (832 ms) commits the head segment [0, 51200).
+    vad.SetSpeech(true);
+    const std::vector<float> voiced(kChunkSamples, 0.3f);
+    for (int i = 0; i < 100; ++i) {
+        capture.Append(voiced);
+        engine.ProcessOne(0);
+    }
+    vad.SetSpeech(false);
+    const std::vector<float> silent(kChunkSamples, 0.0f);
+    for (int i = 0; i < 26; ++i) {
+        capture.Append(silent);
+        engine.ProcessOne(0);
+    }
+    CHECK(engine.StreamedSegments() == 1);
+
+    // Second utterance commits [51200, 115712) - the inter-utterance
+    // silence plus the voiced phase, all past the window: untrimmed.
+    vad.SetSpeech(true);
+    for (int i = 0; i < 100; ++i) {
+        capture.Append(voiced);
+        engine.ProcessOne(0);
+    }
+    vad.SetSpeech(false);
+    for (int i = 0; i < 26; ++i) {
+        capture.Append(silent);
+        engine.ProcessOne(0);
+    }
+    CHECK(engine.StreamedSegments() == 2);
+
+    engine.PostEvent(EngineEventType::PttRelease);
+    engine.ProcessOne(0);
+    // Issue #25 interplay: the tail STT call lands after the release window.
+    clock.Advance(600);  // drain the default release_hangover_ms tail
+    engine.ProcessOne(0);
+
+    // 252 chunks recorded = 129024 samples; the only trim is the 960-sample
+    // window off the first segment's head. The second segment spans the 26
+    // trailing silent chunks of pause 1 plus the 100 voiced chunks (126
+    // chunks); the tail is the final pause.
+    REQUIRE(stt.sizes.size() == 3);
+    CHECK(stt.sizes[0] == static_cast<std::size_t>(100) * kChunkSamples -
+                               kStartToneWindowSamples);
+    CHECK(stt.sizes[1] == static_cast<std::size_t>(126) * kChunkSamples);
+    CHECK(stt.sizes[2] == static_cast<std::size_t>(26) * kChunkSamples);
+    CHECK(stt.sizes[0] + stt.sizes[1] + stt.sizes[2] ==
+          static_cast<std::size_t>(252) * kChunkSamples - kStartToneWindowSamples);
+    REQUIRE_FALSE(injector.injected.empty());
+    CHECK(fsm.GetCurrentState() == State::IDLE);
 }
 
 // N-5 helpers: bounded polls with the same convention as WaitForState above
@@ -592,7 +896,9 @@ TEST_CASE("quit stops the engine and start after quit restarts it") {
     h.Speak();
     REQUIRE(WaitForState(h.fsm, State::CAPTURING, std::chrono::seconds(2)));
     engine->PostEvent(EngineEventType::PttRelease);
-    REQUIRE(WaitForState(h.fsm, State::IDLE, std::chrono::seconds(2)));
+    // Issue #25: keep nudging the fake clock past the tail-window deadline
+    // until the worker's Tick ends the session.
+    REQUIRE(AdvanceClockUntilIdle(h.clock, h.fsm));
 
     engine->PostEvent(EngineEventType::Quit);
     // The release path already stopped the device once; the Quit teardown
@@ -611,7 +917,9 @@ TEST_CASE("quit stops the engine and start after quit restarts it") {
     h.Speak();
     REQUIRE(WaitForState(h.fsm, State::CAPTURING, std::chrono::seconds(2)));
     engine->PostEvent(EngineEventType::PttRelease);
-    REQUIRE(WaitForState(h.fsm, State::IDLE, std::chrono::seconds(2)));
+    // Issue #25: keep nudging the fake clock past the tail-window deadline
+    // until the worker's Tick ends the session.
+    REQUIRE(AdvanceClockUntilIdle(h.clock, h.fsm));
 
     engine->Stop();  // joins the restarted worker; Fakes.h read barrier
     REQUIRE(h.injector.injected.size() == 2);
@@ -664,7 +972,9 @@ TEST_CASE("quit during capture releases the mic like stop does and stays restart
     h.Speak();
     REQUIRE(WaitForState(h.fsm, State::CAPTURING, std::chrono::seconds(2)));
     engine->PostEvent(EngineEventType::PttRelease);
-    REQUIRE(WaitForState(h.fsm, State::IDLE, std::chrono::seconds(2)));
+    // Issue #25: keep nudging the fake clock past the tail-window deadline
+    // until the worker's Tick ends the session.
+    REQUIRE(AdvanceClockUntilIdle(h.clock, h.fsm));
     engine->Stop();
 
     REQUIRE(h.injector.injected.size() == 1);

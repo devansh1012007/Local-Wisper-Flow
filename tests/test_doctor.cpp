@@ -2,7 +2,10 @@
 // inputs - light-build honesty (E-01 required), model presence/hash rows
 // (E-02/E-03), the session-dependent hotkey policy (required on X11,
 // advisory on Wayland with the toggle fallback), the P1-9 permission row,
-// and the exit-code contract (required rows only).
+// the exit-code contract (required rows only), and the #30 mic_device
+// rows (advisory flag on a configured name that matches no enumerated
+// capture device, informational row naming the device the setup mic test
+// exercises).
 
 #include "cli/Doctor.h"
 
@@ -64,6 +67,17 @@ TEST_CASE("a configured desktop passes every required check") {
             CHECK(row.ok);
         }
     }
+    // #30 (d): the new mic_device rows change nothing about the existing
+    // surface - every row the diagnosis had before this change is still
+    // there, in a full-build input set with the two new rows added.
+    for (const char* name : {"session", "speech engine (build)", "speech model",
+                             "hotkey backend", "evdev input group", "microphone",
+                             "silence gating (VAD)", "clipboard tool", "notifications",
+                             "data dir permissions", "config", "systemd user manager",
+                             "daemon", "terminal (TERM)"}) {
+        CHECK(Find(rows, name) != nullptr);
+    }
+    CHECK(rows.size() == 16);  // 14 original rows + microphone selection + test device
 }
 
 TEST_CASE("light build fails the required engine row with E-01") {
@@ -232,5 +246,146 @@ TEST_CASE("FormatChecks marks failures with a fix line and advisory rows") {
             });
             CHECK(it != lines.end());
         }
+    }
+}
+
+TEST_CASE("#30: mic_device set and present - no flag, the info row names it") {
+    lwf::cli::DoctorInputs in = BaseInputs();
+    in.mic_device = "USB Mic";
+    in.capture_devices = {"Built-in Mic", "USB Mic"};
+    const auto rows = lwf::cli::Diagnose(in);
+    const auto* selection = Find(rows, "microphone selection");
+    REQUIRE(selection != nullptr);
+    CHECK(selection->ok);
+    CHECK_FALSE(selection->required);  // advisory: consistent with the microphone row
+    CHECK(selection->fix.empty());
+    const auto* test_device = Find(rows, "microphone test device");
+    REQUIRE(test_device != nullptr);
+    CHECK(test_device->informational);
+    CHECK(test_device->ok);
+    CHECK(test_device->detail.find("USB Mic") != std::string::npos);
+    CHECK(lwf::cli::AllRequiredPass(rows));
+}
+
+TEST_CASE("#30: mic_device set but absent - flagged advisory, doctor stays green") {
+    lwf::cli::DoctorInputs in = BaseInputs();
+    in.mic_device = "Gone Mic";
+    in.capture_devices = {"Built-in Mic"};
+    const auto rows = lwf::cli::Diagnose(in);
+    const auto* selection = Find(rows, "microphone selection");
+    REQUIRE(selection != nullptr);
+    CHECK_FALSE(selection->ok);
+    CHECK_FALSE(selection->required);  // dictation still works on the default
+    CHECK(selection->catalog_id == "E-10");
+    CHECK_FALSE(selection->fix.empty());
+    // advisory red never gates the exit code
+    CHECK(lwf::cli::AllRequiredPass(rows));
+    // the info row still names the configured device
+    const auto* test_device = Find(rows, "microphone test device");
+    REQUIRE(test_device != nullptr);
+    CHECK(test_device->informational);
+    CHECK(test_device->detail.find("Gone Mic") != std::string::npos);
+}
+
+TEST_CASE("#30: mic_device empty (default) - no flag, the default is always OK") {
+    lwf::cli::DoctorInputs in = BaseInputs();
+    in.capture_devices = {"Built-in Mic"};
+    const auto rows = lwf::cli::Diagnose(in);
+    const auto* selection = Find(rows, "microphone selection");
+    REQUIRE(selection != nullptr);
+    CHECK(selection->ok);
+    CHECK(selection->fix.empty());
+    CHECK(lwf::cli::AllRequiredPass(rows));
+    const auto* test_device = Find(rows, "microphone test device");
+    REQUIRE(test_device != nullptr);
+    CHECK(test_device->detail.find("default") != std::string::npos);
+    // a capture list alone (without a configured name) never trips anything
+}
+
+TEST_CASE("#30: a light build emits no mic_device rows - nothing to enumerate") {
+    lwf::cli::DoctorInputs in = BaseInputs();
+    in.build_has_engine = false;
+    in.build_has_capture = false;
+    in.mic_device = "Cannot Verify";  // set or not: a light build cannot check it
+    const auto rows = lwf::cli::Diagnose(in);
+    CHECK(Find(rows, "microphone selection") == nullptr);
+    CHECK(Find(rows, "microphone test device") == nullptr);
+    // the E-01 microphone row owns the light-build story
+    const auto* microphone = Find(rows, "microphone");
+    REQUIRE(microphone != nullptr);
+    CHECK_FALSE(microphone->ok);
+    CHECK(microphone->catalog_id == "E-01");
+}
+
+// Issue #55: the honest cloud STT row - present only for a cloud provider
+// selection, advisory (local dictation keeps working), and each degrade
+// reason (no libcurl transport in the build / consent not accepted / key
+// not in the environment) gets its own wording with a fix.
+TEST_CASE("#55: a cloud provider verdict row is emitted only for a cloud selection") {
+    lwf::cli::DoctorInputs in = BaseInputs();
+    const auto rows = lwf::cli::Diagnose(in);
+    CHECK(Find(rows, "cloud STT (gnani)") == nullptr);
+    CHECK(Find(rows, "cloud STT (elevenlabs)") == nullptr);
+    CHECK(Find(rows, "cloud STT (muse)") == nullptr);
+}
+
+TEST_CASE("#55: cloud STT row is green when transport, consent and key are all present") {
+    lwf::cli::DoctorInputs in = BaseInputs();
+    in.stt_provider = "gnani";
+    in.build_has_curl = true;
+    in.stt_consent = true;
+    in.stt_api_key_present = true;
+    const auto rows = lwf::cli::Diagnose(in);
+    const auto* cloud = Find(rows, "cloud STT (gnani)");
+    REQUIRE(cloud != nullptr);
+    CHECK(cloud->ok);
+    CHECK_FALSE(cloud->required);  // advisory: local dictation keeps working
+    CHECK(cloud->detail == "libcurl transport, consent accepted, key present");
+    CHECK(cloud->fix.empty());
+    CHECK(lwf::cli::AllRequiredPass(rows));
+}
+
+TEST_CASE("#55: no libcurl transport degrades the cloud row honestly") {
+    lwf::cli::DoctorInputs in = BaseInputs();
+    in.stt_provider = "elevenlabs";
+    in.build_has_curl = false;
+    in.stt_consent = true;
+    in.stt_api_key_present = true;
+    const auto rows = lwf::cli::Diagnose(in);
+    const auto* cloud = Find(rows, "cloud STT (elevenlabs)");
+    REQUIRE(cloud != nullptr);
+    CHECK_FALSE(cloud->ok);
+    CHECK_FALSE(cloud->required);  // still advisory: routing local keeps dictation
+    CHECK(cloud->detail == "no libcurl transport in this build - routing local");
+    CHECK_FALSE(cloud->fix.empty());
+    // advisory red never gates the exit code
+    CHECK(lwf::cli::AllRequiredPass(rows));
+}
+
+TEST_CASE("#55: consent and env key degrades name the exact reason") {
+    lwf::cli::DoctorInputs in = BaseInputs();
+    in.stt_provider = "gnani";
+    in.build_has_curl = true;
+    in.stt_consent = false;
+    in.stt_api_key_present = true;
+    {
+        const auto rows = lwf::cli::Diagnose(in);
+        const auto* cloud = Find(rows, "cloud STT (gnani)");
+        REQUIRE(cloud != nullptr);
+        CHECK_FALSE(cloud->ok);
+        CHECK(cloud->detail == "consent not accepted - routing local");
+        CHECK_FALSE(cloud->fix.empty());
+    }
+    in.stt_consent = true;
+    in.stt_api_key_present = false;
+    {
+        const auto rows = lwf::cli::Diagnose(in);
+        const auto* cloud = Find(rows, "cloud STT (gnani)");
+        REQUIRE(cloud != nullptr);
+        CHECK_FALSE(cloud->ok);
+        // env var names only - never a key value, never an endpoint
+        CHECK(cloud->detail == "GNANI_API_KEY not set - routing local");
+        CHECK(cloud->fix.find("GNANI_API_KEY") != std::string::npos);
+        CHECK(lwf::cli::AllRequiredPass(rows));
     }
 }

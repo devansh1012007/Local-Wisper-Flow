@@ -81,13 +81,14 @@ microphone test and autostart. The command surface:
 | Command | What it does |
 |---|---|
 | `local-wisper-flow setup` | guided first run (FR-02) |
+| `local-wisper-flow calibrate` | one-click VAD + noise-floor calibration (records 3 s silence + 4 s speech on the configured mic, writes `vad_threshold`, SIGHUPs the daemon so it applies live) |
 | `local-wisper-flow doctor` | checks the setup, prints exact fix commands |
 | `local-wisper-flow status` | one-screen summary + today's counters |
 | `local-wisper-flow report [--out FILE]` | redacted local report for a maintainer |
 | `local-wisper-flow model install\|list\|remove` | model management (consent + hash check) |
 | `local-wisper-flow autostart enable\|disable\|status` | systemd --user unit |
 | `local-wisper-flow --daemon` | run the daemon in the foreground |
-| `local-wisper-flow --trigger toggle\|cancel\|paste-last` | drive the running daemon (Wayland fallback) |
+| `local-wisper-flow --trigger toggle\|cancel\|paste-last\|retry` | drive the running daemon (Wayland fallback; `retry` recovers the last failed dictation from memory - no re-speaking, no disk) |
 | `local-wisper-flow` | the settings TUI (F2 saves + SIGHUPs the daemon) |
 
 Every setting shows `[applies now]` (live on daemon reload) or `[restart]`.
@@ -167,11 +168,19 @@ unknown keys are preserved on save. The important rows:
 | `min_hold_ms` | 250 | shortest hold treated as dictation |
 | `max_recording_ms` | 30000 | hard recording cap |
 | `hands_free_silence_ms` | 1500 | silence that ends a hands-free utterance |
+| `release_hangover_ms` | 200 | mic tail kept after key release so the utterance's last syllable is not clipped (0 = stop immediately) |
+| `preroll_enabled` | false | opt-in pre-roll buffer — the mic stays open between dictations and the last `preroll_ms` of pre-press audio is prepended to the next session, so speech that starts as the key goes down survives (in-memory only, never written to disk) |
+| `preroll_ms` | 350 | pre-roll window in ms (0–1000; 0 disables the ring and keeps the mic closed between sessions) |
+| `silence_trim_enabled` | false | trim leading/trailing silence from the audio handed to STT, sliced at the recorded VAD speech boundaries (opt-in; the too-short gates and quiet-speech ratio still run on the raw recording) |
+| `silence_trim_pad_ms` | 150 | head/tail padding kept around the VAD speech span when `silence_trim_enabled` is on (0-500) |
 | `avoid_altgr_conflict` | true | keep shortcuts off AltGr chords |
 | `whisper_model_path` | `ggml-base.en.bin` | local STT model |
 | `whisper_language` | `auto` | local whisper language |
 | `vad_threshold` | 0.6 | Silero VAD speech threshold |
-| `mic_device` | (empty) | capture device name — empty = system default (web GUI: Speech; takes effect after restart) |
+| `noise_suppression_enabled` | false | opt-in local noise suppression on the capture stream, before VAD and STT: overlap-add spectral subtraction with a running noise-floor estimate (in-repo DSP, no vendored model — see `Noise suppression and AGC (opt-in)` below); off by default, benchmarked in `lwf-dsp-bench` before it is ever enabled by default |
+| `noise_suppression_strength` | 60 | suppression strength 0-100 (overestimation factor and spectral gain floor derive from it) |
+| `agc_enabled` | false | opt-in automatic gain control on the capture stream: slow bounded amplification of quiet speech (gain in [1, 8], never attenuates, silence-safe, clip-clamped); distinct from `quiet_speech_boost`, which normalizes the finished STT buffer post-hoc |
+| `mic_device` | (empty) | capture device name — empty = system default (web GUI: Speech; the Linux settings TUI has a device picker — a change applies at the next dictation; the Windows app reads it once at startup) |
 | `quiet_speech_boost` | false | extra gain for quiet speech (web GUI: Speech) |
 | `llm_model_path` | (empty) | cleanup LLM model; empty disables cleanup |
 | `cleanup_enabled` | true | LLM cleanup of dictated text |
@@ -181,13 +190,14 @@ unknown keys are preserved on save. The important rows:
 | `dictionary_fuzzy` | true | fuzzy matching for personal-dictionary triggers (web GUI: Dictionary) |
 | `snippet_mode` | `whole` | snippet expansion: `whole` replaces the full spoken phrase; `contains` expands triggers inline after whole words |
 | `command_timeout_ms` | 8000 | budget for command-mode LLM edits |
-| `use_remote` | false | reserved — the remote gRPC engine is not wired engine-side (never instantiated); hidden in both GUIs |
-| `remote_endpoint` | `localhost:50051` | reserved — gRPC target for the unwired remote engine |
+| `use_remote` | false | reserved — the gRPC client was removed (issue #42); a future remote engine would reintroduce it under TLS with proper limits; hidden in both GUIs |
+| `remote_endpoint` | `localhost:50051` | reserved — gRPC target for a future remote engine (the gRPC client was removed, issue #42) |
 | `stt_provider` | `local` | `local` keeps Whisper on-device; `gnani`, `elevenlabs`, or `muse` route through cloud STT |
 | `stt_consent_accepted` | false | consent gate for cloud STT; cloud stays off until accepted (Settings > Cloud) |
+| `stt_cloud_dictionary_off` | false | opt-out (issue #40): stop attaching personal-dictionary terms to cloud STT requests — audio still goes; applies after restart (web GUI: Cloud) |
 | `stt_language` | `indic-auto` | provider-neutral language hint: ISO code or comma list; per-provider mapping in docs/STT_CLOUD.md |
 | `stt_timeout_ms` | 15000 | per-request cloud timeout (failures fall back to local) |
-| `stt_max_clips` | 40 | cloud request budget per dictation (30 s clips, Gnani/ElevenLabs; Muse uses one request up to 10 min) |
+| `stt_max_clips` | 40 | cloud request budget per dictation (30 s clips, Gnani/ElevenLabs; Muse uses one request up to 10 min); audio past the budget fails over to local instead of returning truncated text |
 | `inject_delay_ms` | 0 | extra delay before paste for slow apps |
 | `streaming_stt` | true | commit long dictations in segments at pauses |
 | `streaming_min_segment_ms` | 3000 | minimum audio before a segment may commit |
@@ -204,6 +214,37 @@ App-specific behavior (paste chord, tone profile) lives in `app_profiles.json` i
 the data dir; dictionary and snippets in `dictionary.json` / `snippets.json`; history in
 `history.jsonl`.
 
+## Noise suppression and AGC (opt-in)
+
+Issue #50: fans, keyboards and distant mics hurt accuracy, so there is an optional local
+DSP stage (`src/audio/Dsp.h`, wired into `DictationEngine::OnAudioChunk`) that runs on the
+capture stream **before VAD scoring and STT-bound accumulation**. It is entirely
+in-repo signal math - a 512-sample-frame (32 ms) FFT spectral-subtraction suppressor
+with a running noise-floor estimate plus a slow bounded AGC - no vendored model, no
+network, no file writes, no locks in the per-callback path. Three settings rows control
+it (`noise_suppression_enabled`, `noise_suppression_strength`, `agc_enabled`), all off
+by default; the Linux settings TUI lists them under Speech & STT.
+
+What it is honest about:
+
+- **WER is not measured here.** The issue's "done when" (measured word error rate
+  improves on noisy samples) needs a labeled speech corpus and a live STT run, which
+  this repo does not vendor; no WER number is claimed anywhere. `lwf-dsp-bench`
+  (bench/lwf_dsp_bench.cpp, numbers in docs/BENCHMARKS.md) measures what can be
+  measured offline and deterministically: SNR improvement on synthetic noisy
+  speech-like signals, AGC level-riding, and per-callback latency. Verifying WER on
+  real noisy speech is the documented follow-up gate for ever enabling either flag by
+  default.
+- **Stationary noise is the target.** Spectral subtraction suppresses what sits at a
+  stable floor (fans, hum, distant room tone); sharp transient noise (keyboard clacks)
+  is only partially reduced - an RNNoise-class model is the follow-up for that, and it
+  was deliberately not vendored here (the repo's dependency rules forbid inventing
+  vendor model data mid-feature).
+- **The stage keeps the sample count one-to-one** (a bounded 16 ms emission lag, and
+  the classic session-end flush drains it), so the tone-window trim and every other
+  raw-sample-space bookkeeping invariant keeps holding on the processed stream; the
+  engine pads the rolling-capture tone masks by one frame for the same reason.
+
 ## Cloud speech-to-text (opt-in)
 
 Dictation stays on-device by default. Three opt-in cloud providers are available behind
@@ -216,20 +257,34 @@ comes from the environment - never from config.json, and never written to logs:
 | ElevenLabs Scribe | `elevenlabs` | `ELEVENLABS_API_KEY` | `api.elevenlabs.io/v1/speech-to-text` |
 | Meta Muse Voice | `muse` | `META_MODEL_API_KEY` | `api.meta.ai/v1/asr/transcribe` |
 
-When a cloud request fails - auth, rate limit, timeout, network, malformed response -
-that utterance falls back to local Whisper; local is never upgraded to cloud mid-utterance.
+When a cloud request fails - auth, rate limit, timeout, network, malformed response, clip
+budget exceeded - that utterance falls back to local Whisper; local is never upgraded to
+cloud mid-utterance.
 Audio is encoded in memory and never touches disk; logs carry provider, request id,
 status, error category, byte counts and latency only. Before trusting a cloud path, run
 the first live dictation on a machine with a real key and check it against the
 contract (docs/STT_CLOUD.md) - the request shapes
 are vendor-verified from documentation but not yet exercised against the live endpoints.
 
+What leaves the machine is audio **plus, by default, the words in your personal
+dictionary** (up to 200 terms, provider-filtered) sent as recognition hints -
+Gnani and ElevenLabs attach them as `keyterms` fields, Muse as a `keywords` array -
+so names and internal terms reach the provider together with the recording. Set
+`stt_cloud_dictionary_off` (Settings > Cloud in the web GUI; the TUI lists it under
+Speech & STT) to send audio only; the default `false` keeps the pre-existing request
+shape for existing installs, and the consent notices above now name the dictionary
+instead of claiming recordings-only. Excluding the terms does not change local
+dictionary behavior - recognition of those terms may be less accurate in the cloud
+transcript. Dictionary contents are never written to logs.
+
 ## Troubleshooting
 
 - **Microphone blocked**: if the level meter stays empty, the app may lack mic
   permission, or the device is exclusive-mode capture. Pick another input in
-  Settings > Speech (`mic_device` — empty = system default) and restart; the
-  capture device is read once at startup.
+  the Linux settings TUI's device picker (it carries a live level meter) or
+  set `mic_device` — empty = system default — in Settings > Speech: the Linux
+  daemon applies the change at the next dictation; the Windows app reads the
+  capture device once at startup, so it needs a restart.
 - **Admin (elevated) apps ignore injection**: UIPI blocks synthetic input into
   higher-integrity windows. Run the app elevated to dictate into elevated apps.
 - **Slow STT**: pick a smaller whisper model; keep `cleanup` off on weak
@@ -242,7 +297,8 @@ are vendor-verified from documentation but not yet exercised against the live en
 ## Privacy
 
 No telemetry. No network calls except explicit model downloads and, if and
-only if you enable a cloud provider, that provider's transcription requests
+only if you enable a cloud provider, that provider's transcription requests -
+audio plus your personal-dictionary terms unless `stt_cloud_dictionary_off` is set
 (consent + API key required). Transcripts stay on disk only if history is
 enabled; `debug_log_transcripts` writes text to the log and the UI warns when
 it is on. On Linux, `strace` evidence shows zero network syscalls for every

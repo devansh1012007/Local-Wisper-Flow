@@ -31,7 +31,7 @@ public:
         Quit,
     };
 
-    enum class Page { Groups, Items, Editor, Log, Status, Help };
+    enum class Page { Groups, Items, Editor, Picker, Log, Status, Help };
 
     struct ItemRow {
         std::string key;
@@ -45,7 +45,41 @@ public:
         bool linux_applies_now = false;
     };
 
+    // #48 (mic picker): one selectable row of the microphone picker -
+    // `value` is what mic_device becomes ("" for the system default, the
+    // exact device name otherwise); `label` is what the row shows.
+    struct PickerRow {
+        std::string label;
+        std::string value;
+    };
+
     explicit SettingsMenuModel(SettingsStore& store);
+
+    // --- #48 (mic picker) ------------------------------------------------------
+    // The frontend injects the enumerated capture device names (TuiApp:
+    // lwf::audio::EnumerateCaptureDevices()). A NON-empty list turns the
+    // mic_device row into a selection list (System default + the devices);
+    // an EMPTY list - a light build, or no enumeration on this box - is the
+    // honest degrade: mic_device keeps the free-text editor. Idempotent;
+    // call with fresh data whenever the device set may have changed (the
+    // frontend refreshes right before opening the row).
+    void SetCaptureDevices(const std::vector<std::string>& devices);
+
+    // True when a picker list is available for mic_device (the frontend
+    // uses this to decide which help copy to show).
+    bool HasCaptureDevices() const { return !capture_devices_.empty(); }
+
+    // The picker's rows (empty unless page() == Picker). Entry 0 is always
+    // the system default (""), the rest mirror the injected list in order.
+    const std::vector<PickerRow>& picker_rows() const { return picker_rows_; }
+
+    // Cursor into picker_rows() while page() == Picker.
+    int picker_cursor() const { return picker_cursor_; }
+
+    // mic_device value the highlighted picker row would write ("" = system
+    // default). Valid while page() == Picker; the meter (TuiApp) opens its
+    // preview capture on exactly this name.
+    std::string PickerSelectedValue() const;
 
     // Drives the state machine; returns a short status-line message for the
     // frontend to display ("" when nothing to say).
@@ -133,6 +167,16 @@ private:
     void MoveCursor(int delta, int page_delta);
     void MarkKeyDirty(const std::string& key);
 
+    // --- #48 (mic picker) --------------------------------------------------
+    // Enter pressed on the mic_device row with a device list available:
+    // build picker_rows_ (System default + devices), cursor onto the entry
+    // matching the current mic_device (row 0 when unset/unmatched), open
+    // Page::Picker.
+    void OpenDevicePicker();
+    // Picker navigation / selection commit (wired from Apply()).
+    void MovePickerCursor(int delta, int page_delta);
+    void CommitPickerSelection();
+
     SettingsStore& store_;
     std::vector<GroupDef> groups_;
     std::vector<std::string> group_names_;
@@ -147,4 +191,12 @@ private:
     std::set<std::string> dirty_keys_;
     bool quit_armed_ = false;   // P2-9: unsaved-changes quit confirmation
     bool reload_armed_ = false;  // W06-5: unsaved-changes reload confirmation
+
+    // --- #48 (mic picker) ---------------------------------------------------
+    // The injected capture device names (SetCaptureDevices) and the picker
+    // state (built by OpenDevicePicker, consumed by the frontend's
+    // rendering and the meter's device targeting).
+    std::vector<std::string> capture_devices_;
+    std::vector<PickerRow> picker_rows_;
+    int picker_cursor_ = 0;
 };

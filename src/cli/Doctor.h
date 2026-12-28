@@ -60,6 +60,26 @@ struct DoctorInputs {
     std::string data_dir_mode;        // "" when the dir does not exist
     std::string config_mode;           // "" when the file does not exist
     bool sound_cards_present = false; // /proc/asound/cards lists hardware
+    // #30 (mic device selection): the configured mic_device ("" = the session
+    // default, always OK) and the enumerated capture device names. The pure
+    // layer only compares strings - the CLI mains read mic_device from the
+    // config in every build, but only the enumeration is FULL-gated (it
+    // goes through miniaudio): a light build still fills mic_device and
+    // leaves capture_devices empty, and Diagnose skips these rows on the
+    // capture flag - the E-01 microphone row already reports the missing
+    // capture support.
+    std::string mic_device;
+    std::vector<std::string> capture_devices;
+    // Issue #55: the honest cloud STT verdict, gathered from the config +
+    // environment ("" stt_provider = not gathered, i.e. no cloud row at
+    // all - the default local daemon is offline by design and has nothing
+    // to check). The daemon only routes cloud when the build carries the
+    // libcurl transport (LWF_HAVE_CURL), consent is recorded and the
+    // provider's key is in the environment; anything else routes local.
+    std::string stt_provider;
+    bool stt_consent = false;
+    bool stt_api_key_present = false;
+    bool build_has_curl = false;
     // U10 (2026-12-21 review, cheap rows): $TERM ("" when unset) for the
     // settings-TUI cold-open row.
     std::string term;

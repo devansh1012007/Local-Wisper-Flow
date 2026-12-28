@@ -1,7 +1,9 @@
 #include "cli/Doctor.h"
 
+#include "core/ConsentGate.h"
 #include "core/MessageCatalog.h"
 
+#include <algorithm>
 #include <cstdio>
 
 namespace lwf::cli {
@@ -88,6 +90,37 @@ std::vector<CheckResult> Diagnose(const DoctorInputs& in) {
         add(row);
     }
 
+    // Cloud STT (issue #55) - advisory: only for a cloud provider selection
+    // (a local daemon is offline by design and gets no cloud row at all).
+    // Dictation keeps working locally whatever the verdict, so a red row
+    // never gates the exit code; it reports WHY cloud routing degrades.
+    if (IsKnownCloudProvider(in.stt_provider)) {
+        CheckResult row;
+        row.name = "cloud STT (" + in.stt_provider + ")";
+        row.required = false;
+        if (!in.build_has_curl) {
+            row.ok = false;
+            row.detail = "no libcurl transport in this build - routing local";
+            row.fix = "install libcurl4-openssl-dev and rebuild "
+                      "(see docs/UBUNTU_DEPS.md)";
+        } else if (!in.stt_consent) {
+            row.ok = false;
+            row.detail = "consent not accepted - routing local";
+            row.fix = "record cloud consent (stt_consent_accepted=true in "
+                      "config.json or the settings TUI)";
+        } else if (!in.stt_api_key_present) {
+            row.ok = false;
+            row.detail =
+                std::string(ApiKeyEnvFor(in.stt_provider)) + " not set - routing local";
+            row.fix = "export " + std::string(ApiKeyEnvFor(in.stt_provider)) +
+                      " for the daemon session (env-only, never stored)";
+        } else {
+            row.ok = true;
+            row.detail = "libcurl transport, consent accepted, key present";
+        }
+        add(row);
+    }
+
     // Hotkey backend (E-04/E-05/E-06) - required on X11 sessions; on Wayland
     // the --trigger toggle fallback (P2-7) keeps dictation reachable, so the
     // row is advisory there with the honest next step.
@@ -151,7 +184,7 @@ std::vector<CheckResult> Diagnose(const DoctorInputs& in) {
     }
 
     // Microphone (E-10) - advisory probe; the honest capture test is setup
-    // step 3 (a real 3-second recording) and the daemon's own device-lost
+    // step 4 (a real 3-second recording) and the daemon's own device-lost
     // handling. A light build has no capture at all.
     {
         CheckResult row;
@@ -164,7 +197,7 @@ std::vector<CheckResult> Diagnose(const DoctorInputs& in) {
             row.catalog_id = "E-01";
         } else if (in.sound_cards_present) {
             row.ok = true;
-            row.detail = "sound hardware present (see setup step 3 for a live test)";
+            row.detail = "sound hardware present (see setup step 4 for a live test)";
         } else {
             row.ok = false;
             row.detail = "no sound cards detected";
@@ -173,6 +206,62 @@ std::vector<CheckResult> Diagnose(const DoctorInputs& in) {
             row.catalog_id = "E-10";
         }
         add(row);
+    }
+
+    // Microphone selection (#30) - advisory: a configured mic_device that
+    // matches no enumerated capture device means dictation silently runs on
+    // the session default (MiniaudioCapture's fallback path with a logged
+    // warning) while the user asked for a specific device. Dictation still
+    // works on that fallback, so the severity matches the microphone row
+    // above - advisory, not required: doctor must not exit red for a system
+    // that still dictates. Emitted only in a capture-capable build: a light
+    // build cannot enumerate, and its microphone row already reports the
+    // missing capture support (E-01).
+    if (in.build_has_capture) {
+        const bool configured = !in.mic_device.empty();
+        const bool found =
+            configured && std::find(in.capture_devices.begin(), in.capture_devices.end(),
+                                    in.mic_device) != in.capture_devices.end();
+        {
+            CheckResult row;
+            row.name = "microphone selection";
+            row.required = false;
+            row.ok = !configured || found;
+            if (!configured) {
+                row.detail = "session default (mic_device unset)";
+            } else if (found) {
+                row.detail = "mic_device '" + in.mic_device + "' matches a capture device";
+            } else {
+                row.detail = "mic_device '" + in.mic_device +
+                             "' matches no capture device - dictation falls back "
+                             "to the session default";
+                row.fix = "clear mic_device for the session default, or set it to "
+                          "an enumerated capture device (local-wisper-flow setup "
+                          "step 4 lists them)";
+                row.catalog_id = "E-10";
+            }
+            add(row);
+        }
+        {
+            // #30: informational - names the device the setup mic test
+            // (step 4) exercises, so a green setup run names what was
+            // verified. Not a check; the selection row above owns the
+            // pass/fail policy.
+            CheckResult row;
+            row.name = "microphone test device";
+            row.informational = true;
+            row.ok = true;
+            if (!configured) {
+                row.detail = "the session default device (mic_device unset)";
+            } else if (found) {
+                row.detail = "mic_device '" + in.mic_device +
+                             "' - the setup mic test exercises it";
+            } else {
+                row.detail = "mic_device '" + in.mic_device +
+                             "' - the setup mic test fails on it";
+            }
+            add(row);
+        }
     }
 
     // VAD model (ONNX) - advisory: dictation works without it (silence

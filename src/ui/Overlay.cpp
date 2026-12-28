@@ -77,7 +77,10 @@ OverlayModel::Rect PrimaryWorkArea() {
 OverlayModel::Rect RectFromMonitor(HMONITOR monitor) {
     OverlayModel::Rect area;
 #ifdef _WIN32
-    MONITORINFOW info{};
+    // MONITORINFO (not MONITORINFOW): the W-suffixed alias exists in the
+    // MSVC SDK only - mingw-w64 (zig cc, the G3 Windows proxy) defines the
+    // un-suffixed name, and GetMonitorInfoW takes LPMONITORINFO on both.
+    MONITORINFO info{};
     info.cbSize = sizeof(info);
     if (monitor != nullptr && GetMonitorInfoW(monitor, &info)) {
         area.x = info.rcWork.left;
@@ -223,6 +226,13 @@ void Overlay::PushLevel(float level) {
 
 void Overlay::SetReduceMotion(bool reduce) {
     reduce_motion_ = reduce;
+}
+
+void Overlay::SetPartialTranscript(const std::string& text) {
+    // Issue #52 (live partial transcript): latest committed streaming text,
+    // or empty to clear (the engine's clear callback carries ""). Plain
+    // member like message_ - rendered on the next RenderFrame.
+    partial_transcript_ = text;
 }
 
 void Overlay::SetWorkArea(const OverlayModel::Rect& area, double dpi_scale) {
@@ -534,6 +544,30 @@ void Overlay::DrawBadge() {
             draw.AddText(ImVec2(center.x - text_size.x * 0.5f, dot_max.y + 2.0f * scale),
                          Pack(kDarkPalette.muted, 0.75f * badge_alpha), status_word);
         }
+    }
+
+    // Issue #52 (live partial transcript): the newest committed streaming
+    // text under the status word while a session runs; an empty string
+    // clears it (cancel / session end - the engine's clear callback).
+    // Honest limits of the text-level wiring into the KINK-10 tree: one
+    // line, tail-clipped to a fixed byte budget with an ellipsis marker
+    // (the badge window is ~140 design px and the ImGui clip rect trims
+    // any remainder); no wrapping, no scrolling, no layout changes - the
+    // full transcript still only arrives via the final injected result.
+    if (!partial_transcript_.empty() && state_ != OverlayModel::PillState::Attention) {
+        std::string line = partial_transcript_;
+        constexpr std::string::size_type kPartialTailBytes = 24;
+        if (line.size() > kPartialTailBytes) {
+            std::string::size_type start = line.size() - kPartialTailBytes;
+            while (start > 0 && (static_cast<unsigned char>(line[start]) & 0xC0) == 0x80) {
+                --start;  // land on a UTF-8 lead byte, never mid-sequence
+            }
+            line = "..." + line.substr(start);
+        }
+        const ImVec2 text_size = ImGui::CalcTextSize(line.c_str());
+        draw.AddText(ImVec2(center.x - text_size.x * 0.5f,
+                            dot_max.y + 2.0f * scale + ImGui::GetFontSize() + 1.0f * scale),
+                     Pack(kDarkPalette.text, 0.75f * badge_alpha), line.c_str());
     }
 
     ImGui::End();

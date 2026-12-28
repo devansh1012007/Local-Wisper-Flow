@@ -35,6 +35,9 @@ export const DEFAULT_SETTINGS = {
     // cloud STT (consent-gated)
     stt_provider: 'local',
     stt_consent_accepted: false,
+    // Issue #40: dictionary terms ride along on cloud requests by default
+    // (the engine schema's pre-#40 behavior); true sends audio only.
+    stt_cloud_dictionary_off: false,
     stt_language: 'indic-auto',
     stt_timeout_ms: 15000,
     stt_max_clips: 40,

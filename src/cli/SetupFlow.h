@@ -51,6 +51,13 @@ int ModelChoiceIndex(const std::string& answer, const std::vector<model::Row>& r
 // Pure.
 std::string MicTestUnavailableNote();
 
+// #30: the FAIL lines for setup step 4 when the configured mic_device
+// matches none of the enumerated capture devices. The step refuses to test
+// the session default in that case - a green test on a different device is
+// exactly the false OK the issue describes. Pure.
+std::vector<std::string> MicDeviceMissingLines(const std::string& mic_device,
+                                               const std::vector<std::string>& devices);
+
 // The interactive flow. Returns the process exit code.
 int SetupMain();
 

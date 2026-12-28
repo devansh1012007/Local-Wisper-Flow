@@ -27,7 +27,7 @@ set(CMAKE_CXX_STANDARD 17)
 set(CMAKE_CXX_STANDARD_REQUIRED ON)
 set(CMAKE_CXX_EXTENSIONS OFF)
 
-option(LWF_BUILD_FULL "Build the full app with whisper/llama/grpc/onnx providers" OFF)
+option(LWF_BUILD_FULL "Build the full app with whisper/llama/onnx providers" OFF)
 # Followups-4 ("cmd opens when I run the app"): the full app is a GUI
 # subsystem executable - no console window. Keep the console only for
 # debugging sessions where stdout/stderr on a terminal is wanted.
@@ -36,21 +36,22 @@ if(WIN32)
     set(LWF_BUILD_FULL ON CACHE BOOL "" FORCE)
 endif()
 
-# R24-1 / KINK-10 (review 2026-12-21): the WIN32 GUI frontend (MainWindow,
-# Overlay, pages, theme, widgets) does not compile at HEAD - the Linux port
-# removed 14 store APIs those files still call (AppContextResolver profile
-# editing, SnippetStore editing, PersonalDictionary::Reload, HistoryStore::
-# Path, lwf::EngineSettings, InsightsSummary::total_apps, ...). LWF_GUI gates
-# the GUI sources and their glfw/imgui/OpenGL deps out of the default graph;
-# the revival checklist lives in the KINK-10 PROGRESS row (docs/PROGRESS.md).
-# State at HEAD with LWF_GUI=OFF (default): Windows builds the portable
-# core + tests + benches under MSVC - the ci.yml windows-2022 leg's surface -
-# and there is NO Windows app binary: src/main.cpp's _WIN32 entry is
-# GUI-coupled (it instantiates MainWindow/Overlay and still uses the removed
-# lwf::EngineSettings API), so local-wisper-flow does not build on Windows
-# until the revival. The Windows packaging in .github/workflows/release.yml
-# is parked with the GUI.
-option(LWF_GUI "Build the Windows GUI frontend (KINK-10 revival pending)" OFF)
+# R24-1 / KINK-10 (revival 2026-12-28): the WIN32 GUI frontend (MainWindow,
+# Overlay, pages, theme, widgets) compiles again - the pages were ported to
+# the current portable-core APIs (read-only where the core is read-only:
+# profile inspection, snippet browsing, StatsStore-based insights,
+# TransformManager-run transforms; see docs/agent-ops/20261228-kink10/) and
+# src/main.cpp's _WIN32 bridge was restored (IEngineSink/IClock/DictationEngine/
+# SileroVadProvider includes, ToneGenerator::TonePlayer, global EngineSettings,
+# windows.h/shellapi.h, the FSM instance). LWF_GUI still gates the GUI sources
+# and their glfw/imgui/OpenGL deps out of the default graph; the compile proof
+# is ci.yml's windows-gu leg (MSVC, LWF_GUI=ON, the pre-2026-12-21 app-build
+# sequence) plus the zig x86_64-windows-gnu sweep of all 13 Windows-facing TUs
+# (evidence: docs/agent-ops/20261228-kink10/zig-sweep.log). Honesty limits
+# (unchanged): no runtime/visual verification is claimed - G-W stays
+# "pending: no Windows box" - and the Windows PACKAGING in
+# .github/workflows/release.yml stays parked as a follow-up.
+option(LWF_GUI "Build the Windows GUI frontend (KINK-10 revival: compiles; runtime unverified)" OFF)
 
 include(FetchContent)
 
@@ -101,7 +102,13 @@ set(LWF_CORE_SOURCES
     src/core/CommandModeController.cpp
     src/core/ConfigManager.cpp
     src/core/ConsentGate.cpp
+    # Issue #40: pure opt-out seam for attaching dictionary terms to cloud
+    # STT requests (no I/O; providers stay in src/stt/cloud).
+    src/core/CloudKeyterms.cpp
     src/core/SttRouter.cpp
+    # Issue #54: the routing status record + renderers shared by the router
+    # sink, StatsStore persistence, the CLI status row and the TUI overlay.
+    src/core/SttEngineStatus.cpp
     # CR (review 2026-12-21, R19-1): compile the OpenRouter LLM layer into
     # lwf_core so it cannot rot unwired again (header-injection only - the
     # provider is constructed by callers with an IHttpTransport; still not
@@ -122,6 +129,10 @@ set(LWF_CORE_SOURCES
     src/stt/cloud/MuseRequest.cpp
     src/stt/cloud/MuseResponse.cpp
     src/stt/cloud/MuseProvider.cpp
+    # Issue #38: portable retry + utterance-deadline decorator around any
+    # IHttpTransport (the providers call BeginUtterance at their clip-loop
+    # start; main wraps the real client with it).
+    src/stt/cloud/RetryingTransport.cpp
     src/core/DictationCleanup.cpp
     src/core/DictationEngine.cpp
     src/core/CrashReporter.cpp
@@ -137,7 +148,6 @@ set(LWF_CORE_SOURCES
     src/core/PersonalDictionary.cpp
     src/core/OverlayModel.cpp
     src/core/PathResolver.cpp
-    src/core/ProviderRouter.cpp
     src/core/RateLimiter.cpp
     src/core/SpokenCommandProcessor.cpp
     src/core/Onboarding.cpp
@@ -154,6 +164,22 @@ set(LWF_CORE_SOURCES
     src/core/ToneGenerator.cpp
     src/core/TransformManager.cpp
     src/core/UiBus.cpp
+    # Issue #29: MicPreview (onboarding mic meter) is portable and depends
+    # only on the IAudioCapture interface (unlike MiniaudioCapture, which is
+    # FULL-build only), so the light build compiles it too - the WIN32
+    # wizard wiring and the lwf_tests fake-driven tests both consume it.
+    src/audio/MicPreview.cpp
+    # Issue #49: the VAD calibration pure core + the IAudioCapture/IClock
+    # capture harness are portable the same way - fakes drive the tests,
+    # FULL builds feed the harness a MiniaudioCapture from the calibrate CLI.
+    src/core/VadCalibration.cpp
+    src/audio/VadCalibrator.cpp
+    # Issue #50: the local DSP stage (noise suppression + AGC) is portable
+    # pure signal math (FFT spectral subtraction + adaptive gain; no
+    # miniaudio, no file writes, no network) - the engine consumes it in
+    # lwf_core, the tests drive it with synthetic vectors, the FULL build
+    # runs it on the real capture stream.
+    src/audio/Dsp.cpp
 )
 
 add_library(lwf_core STATIC ${LWF_CORE_SOURCES})
@@ -187,14 +213,25 @@ if(CMAKE_SYSTEM_NAME STREQUAL "Linux")
     # LinuxDownloader.cpp (the only new network surface, D-4) are app-only.
     set(LWF_LINUX_SOURCES
         src/cli/Autostart.cpp
+        src/cli/CalibrateCommand.cpp
         src/cli/Doctor.cpp
         src/cli/Mains.cpp
         src/cli/ModelCommand.cpp
         src/cli/SetupFlow.cpp
         src/cli/StatusCommand.cpp
+        # Issue #54: `stt test` - the provider test button's pure layers (the
+        # app glue SttTestMain lives in Mains.cpp, app-only).
+        src/cli/SttTest.cpp
         src/cli/TriggerSocket.cpp
+        # #48 (mic picker): the portable capture-device enumeration seam -
+        # compiled into the app in BOTH build flavors so doctor, setup and
+        # the TUI pickers share one function. FULL builds (the define below
+        # plus the miniaudio link) enumerate; light builds compile the
+        # honest empty list.
+        src/audio/CaptureDevices.cpp
         src/os/LinuxDownloader.cpp
         src/os/LinuxKeysym.cpp
+        src/os/LinuxHotkeyBindings.cpp
         src/os/LinuxProcess.cpp
         src/os/LinuxNotifier.cpp
         src/os/LinuxPlatform.cpp
@@ -238,6 +275,15 @@ if(CMAKE_SYSTEM_NAME STREQUAL "Linux")
         target_compile_definitions(local-wisper-flow PRIVATE LWF_HAVE_CURL)
         target_include_directories(local-wisper-flow PRIVATE ${CURL_INCLUDE_DIRS})
         target_link_libraries(local-wisper-flow PRIVATE ${CURL_LIBRARIES})
+        # Issue #55: the cloud STT transport joins the curl-gated app
+        # sources (the same LWF_HAVE_CURL optionality as LinuxDownloader
+        # above) - without libcurl the daemon keeps its honest local-only
+        # degrade. The providers themselves are portable lwf_core code;
+        # only this transport was Windows-only (WindowsHttpClient). The
+        # pure transfer-shaping seam in CurlHttpClient.h compiles into
+        # lwf_tests (see tests/curl_http_client_test.cpp) without libcurl;
+        # the curl-backed .cpp stays app-only, the LinuxDownloader split.
+        target_sources(local-wisper-flow PRIVATE src/stt/cloud/CurlHttpClient.cpp)
     endif()
     if(X11_FOUND)
         target_include_directories(local-wisper-flow PRIVATE ${X11_INCLUDE_DIR})
@@ -276,6 +322,13 @@ add_executable(lwf_tests
     src/core/Utf8.cpp
     src/core/VersionCheck.cpp
     src/core/WhisperText.cpp
+    # Issue #54 (windows link, 2026-12-28): the `stt test` pure layers live
+    # outside lwf_core; compiled directly into the test binary on every
+    # platform (the D-9 orphan pattern) so tests/test_stt_test.cpp links
+    # under MSVC too - the Linux-only block below used to be the sole
+    # registration and the windows-2022 leg failed LNK2019 on the three
+    # lwf::cli::SttTest* symbols.
+    src/cli/SttTest.cpp
     tests/main.cpp
     tests/test_cleanup.cpp
     # kink 6 (2026-12-19): command-mode coverage restored (D-9 REV-2 debt);
@@ -284,17 +337,57 @@ add_executable(lwf_tests
     tests/test_appcontext.cpp
     tests/test_config_compat.cpp
     tests/consent_test.cpp
+    # Issue #40: dictionary-upload opt-out pins (pure seam + schema row).
+    tests/test_cloud_keyterms.cpp
     tests/secrets_redaction_test.cpp
+    # Issue #37: quiet-point clip splitting pins (ClipSplitter is pure and
+    # provider-independent - every provider test keeps its own budget and
+    # exact-fit cases).
+    tests/clip_splitter_test.cpp
     tests/gnani_provider_test.cpp
     tests/stt_router_test.cpp
+    # Issue #54: the `stt test` pure layer (gate refusals, the scripted-
+    # transport round-trip, the output lines).
+    tests/test_stt_test.cpp
     tests/elevenlabs_provider_test.cpp
     tests/language_map_test.cpp
     tests/muse_provider_test.cpp
+    # Issue #38: retry-once + total-deadline wrapper pins (fake inner
+    # transport, plus a provider-through-the-wrapper integration case).
+    tests/retrying_transport_test.cpp
+    # Issue #39: fake-driven pins for the cancel/close bookkeeping state
+    # machine (src/stt/cloud/CancelGuard.h - pure seam; the Windows client
+    # is its only production consumer and is G3 zig type-checked only).
+    tests/test_cancel_guard.cpp
+    # Issue #55: the libcurl transport's pure seam (URL/header assembly,
+    # timeout mapping, progress-callback cancel decision, error mapping)
+    # pinned without libcurl - the header is curl-free by design and the
+    # curl-backed .cpp compiles only into the app target.
+    tests/curl_http_client_test.cpp
+    # Issue #31: the RT->worker SPSC sample transport's own unit pins
+    # (ordering across wraparound, drop-new overflow policy, cross-thread
+    # transport) - the engine and capture rework build on this component.
+    tests/test_audioring.cpp
     # N-3 (review 2026-12-21): the OpenRouter provider was compile-clean but
     # behavior-unpinned - wired test through the IHttpTransport fake seam.
     tests/test_openrouter.cpp
     tests/test_crash.cpp
     tests/test_engine.cpp
+    # Issue #53: engine-level pins for the last-recording holder and the
+    # Retry event (holder lifecycle, bounded clip, current-provider re-route
+    # through a real SttRouter with fakes).
+    tests/test_retry.cpp
+    tests/test_quiet_speech.cpp
+    # Issue #51: fake-driven pins for the silence trim - pure slicing math
+    # (SttTrimRange in EngineTypes.h) plus the engine's STT egress points
+    # (one-shot buffer, release-hangover tail, first streamed segment).
+    tests/test_silence_trim.cpp
+    # Issue #50: pins for the local DSP stage - the pure stage (noise
+    # suppression convergence/strength monotonicity, AGC bounds and
+    # anti-pump, count preservation, determinism) plus the engine's
+    # wiring (STT receives the processed stream, the classic session-end
+    # flush, the tone-window arithmetic staying valid).
+    tests/test_dsp.cpp
     tests/test_worker.cpp
     tests/test_fsm.cpp
     tests/test_gain.cpp
@@ -304,16 +397,36 @@ add_executable(lwf_tests
     tests/test_errors.cpp
     tests/test_log.cpp
     tests/test_dictionary.cpp
+    # Issue #24: the dictionary-to-whisper prompt prefix seam
+    # (src/stt/DictionaryPrompt.h compiles in every build; the FULL-only
+    # LocalWhisperProvider wiring is pinned as source text here because it
+    # needs a whisper model to run).
+    tests/dictionary_prompt_test.cpp
     tests/test_onboarding.cpp
     tests/test_overlay_settings_ui.cpp
     tests/test_resilience.cpp
     tests/test_privacy.cpp
-    tests/test_router.cpp
     tests/test_spoken.cpp
     tests/test_streaming.cpp
     tests/test_settings.cpp
     tests/test_snippets.cpp
     tests/test_tones.cpp
+    # Issue #34: TonePlayer shutdown/recovery pins. TonePlayer.cpp itself
+    # is miniaudio-dependent and compiles only into the FULL build, so the
+    # testable halves (bounded device wait, wake predicate, recovery state
+    # machine) were extracted into the portable src/audio/TonePlayerPolicy.h
+    # header this file pins - the same pattern as MicPreview (issue #29).
+    tests/test_toneplayer_policy.cpp
+    # Issue #29: fake-driven pins for the onboarding mic preview meter
+    # (MicPreview itself lives in lwf_core; the subject is portable, so the
+    # file registers unconditionally).
+    tests/test_micpreview.cpp
+    # Issue #49: fake-driven pins for the VAD calibration core (math,
+    # verdicts, clamps), the capture harness (FakeAudioCapture +
+    # FakeClock) and the engine's live threshold apply seam - all portable
+    # subjects, so they register unconditionally like test_micpreview.
+    tests/test_vadcalibration.cpp
+    tests/test_vadcalibrator.cpp
     tests/test_transform.cpp
     tests/test_uibus.cpp
     # D-9 (UP-N7): orphan test files wired back into lwf_tests - each
@@ -326,7 +439,6 @@ add_executable(lwf_tests
     tests/apppaths_test.cpp
     tests/fsm_test.cpp
     tests/preroll_test.cpp
-    tests/router_test.cpp
     tests/test_atomicfile.cpp
     tests/test_chunked.cpp
     tests/test_history_page.cpp
@@ -344,6 +456,11 @@ add_executable(lwf_tests
     # that builds lwf_tests compiles them).
     tests/test_fix_fg.cpp
     tests/test_fix_ft.cpp
+    # #23: LocalProviderStack regression pin - the extracted local-chain
+    # adapter must forward TranscribeWithPrompt to the wrapped stt provider
+    # (the IInferenceProvider default silently dropped the streaming
+    # prompt). Compiles the header directly against tests/Fakes.h.
+    tests/local_provider_stack_test.cpp
 )
 target_include_directories(lwf_tests PRIVATE "${CMAKE_CURRENT_SOURCE_DIR}/src" "${CMAKE_CURRENT_SOURCE_DIR}")
 target_compile_definitions(lwf_tests PRIVATE LWF_SOURCE_DIR="${CMAKE_CURRENT_SOURCE_DIR}")
@@ -365,10 +482,13 @@ if(CMAKE_SYSTEM_NAME STREQUAL "Linux")
     # curl-backed surface stays app-only.
     target_sources(lwf_tests PRIVATE
         src/cli/Autostart.cpp
+        src/cli/CalibrateCommand.cpp
         src/cli/Doctor.cpp
         src/cli/ModelCommand.cpp
         src/cli/SetupFlow.cpp
         src/cli/StatusCommand.cpp
+        # (src/cli/SttTest.cpp moved up into the portable lwf_tests list -
+        # the #54 pure layers must link on Windows too.)
         src/cli/TriggerSocket.cpp
         tests/test_message_catalog.cpp
         tests/test_doctor.cpp
@@ -386,10 +506,15 @@ if(CMAKE_SYSTEM_NAME STREQUAL "Linux")
         tests/test_fix_fb.cpp
         tests/test_fix_fc.cpp
         tests/test_cli_autostart.cpp
+        # Issue #49: the calibrate command's pure helpers (report
+        # formatting, the persistence policy) + the TUI/schema hot-apply
+        # pins for the calibration's "applies live" contract.
+        tests/test_calibrate.cpp
         tests/test_model_command.cpp
         tests/test_setup_flow.cpp
         tests/test_trigger_socket.cpp
         src/os/LinuxKeysym.cpp
+        src/os/LinuxHotkeyBindings.cpp
         src/os/LinuxProcess.cpp
         src/os/LinuxNotifier.cpp
         src/os/LinuxHotkeyEvdev.cpp
@@ -398,8 +523,14 @@ if(CMAKE_SYSTEM_NAME STREQUAL "Linux")
         # D-11/D-1 (review 2026-12-21): downloader helpers compiled into the
         # tests WITHOUT LWF_HAVE_CURL - see the block comment above.
         src/os/LinuxDownloader.cpp
+        # #48 (mic picker): the enumeration seam + its light-build degrade
+        # pin, and the engine mic-switch tests (FakeAudioCapture drives both
+        # through the test harness in tests/EngineHarness.h).
+        src/audio/CaptureDevices.cpp
+        tests/test_micpicker.cpp
         src/ui/tui/SettingsMenuModel.cpp
         tests/test_linux_keysym.cpp
+        tests/test_linux_hotkey_bindings.cpp
         tests/test_linux_process.cpp
         tests/test_linux_evdev.cpp
         tests/test_linux_hotkey_x11.cpp
@@ -415,6 +546,16 @@ endif()
 add_executable(lwf-bench bench/lwf_bench.cpp)
 target_link_libraries(lwf-bench PRIVATE lwf_core)
 lwf_enable_warnings(lwf-bench)
+
+# Issue #50: the DSP stage's offline benchmark - deterministic synthetic
+# noisy speech (sine bursts + band noise + white floor), measuring SNR
+# delta per strength, AGC gain behavior and per-call latency percentiles.
+# This is the "benchmarked before enabling" evidence the issue asks for;
+# word-error-rate needs a real speech corpus this repo does not have (see
+# docs/BENCHMARKS.md for the honest statement).
+add_executable(lwf-dsp-bench bench/lwf_dsp_bench.cpp)
+target_link_libraries(lwf-dsp-bench PRIVATE lwf_core)
+lwf_enable_warnings(lwf-dsp-bench)
 
 add_executable(lwf-cloud-bench bench/lwf_cloud_bench.cpp)
 target_link_libraries(lwf-cloud-bench PRIVATE lwf_core)
@@ -542,77 +683,14 @@ if(LWF_BUILD_FULL)
     )
     FetchContent_MakeAvailable(whisper)
 
-    # UP-B3: the GitHub auto-archive tarball omits gRPC's in-tree third_party/
-    # sources (cares/abseil/protobuf/re2/zlib/boringssl) and configure dies in
-    # cmake/cares.cmake; gRPC publishes no release assets (API-verified
-    # 2026-12-01). Default to a git clone of the tag instead - FetchContent's
-    # GIT download initializes all submodules, which is the only fetch that
-    # produces a working configure without the offline recipe. GRPC_URL stays
-    # as the override for the offline tarball recipe (AGENTS.md): pass
-    # -DGRPC_URL=file://... to use the rebuilt cache tarball.
-    set(GRPC_URL "" CACHE STRING
-        "Optional gRPC source tarball override; must include vendored third_party sources (see AGENTS.md recipe); pass file:// for offline builds. Empty (default) = clone the pinned v1.71.0 commit from git with submodules")
-
-    set(BUILD_TESTING            OFF CACHE BOOL "" FORCE)
-    set(gRPC_BUILD_TESTS         OFF CACHE BOOL "" FORCE)
-    set(gRPC_BUILD_CSHARP_EXT    OFF CACHE BOOL "" FORCE)
-    set(gRPC_INSTALL             OFF CACHE BOOL "" FORCE)
-    set(gRPC_PROTOBUF_PROVIDER   "module" CACHE STRING "" FORCE)
-    set(gRPC_ZLIB_PROVIDER       "module" CACHE STRING "" FORCE)
-    set(gRPC_SSL_PROVIDER        "module" CACHE STRING "" FORCE)
-    set(gRPC_CARES_PROVIDER      "module" CACHE STRING "" FORCE)
-    set(protobuf_BUILD_TESTS     OFF CACHE BOOL "" FORCE)
-    set(protobuf_INSTALL         OFF CACHE BOOL "" FORCE)
-    set(utf8_range_ENABLE_INSTALL OFF CACHE BOOL "" FORCE)
-
-    if(GRPC_URL)
-        FetchContent_Declare(
-            grpc
-            URL              ${GRPC_URL}
-            DOWNLOAD_NAME    grpc-v1.71.0.tar.gz
-            DOWNLOAD_EXTRACT_TIMESTAMP TRUE
-        )
-    else()
-        # W10-3 (post-fix review 2026-12-21): a GIT_TAG of v1.71.0 is a
-        # MUTABLE tag ref - a moved tag would silently change the fetched
-        # tree on the default Linux full-build path (the production .deb).
-        # Clone the exact commit the tag pointed at when pinned, the same
-        # R26-1 commit scripts/fetch_deps.sh pins (the source of truth;
-        # v1.71.0 is a lightweight tag, so the tag ref IS this commit):
-        #   git ls-remote https://github.com/grpc/grpc refs/tags/v1.71.0
-        FetchContent_Declare(
-            grpc
-            GIT_REPOSITORY https://github.com/grpc/grpc.git
-            GIT_TAG         4e9357bca1408596663a218c0c608a4c0560a867  # = tag v1.71.0, per scripts/fetch_deps.sh
-            GIT_SHALLOW     TRUE
-        )
-    endif()
-    FetchContent_MakeAvailable(grpc)
-
-    set(GEN_DIR "${CMAKE_BINARY_DIR}/generated")
-    file(MAKE_DIRECTORY "${GEN_DIR}")
-
-    add_custom_command(
-        OUTPUT "${GEN_DIR}/inference.pb.cc" "${GEN_DIR}/inference.pb.h"
-               "${GEN_DIR}/inference.grpc.pb.cc" "${GEN_DIR}/inference.grpc.pb.h"
-        COMMAND $<TARGET_FILE:protoc>
-                "--cpp_out=${GEN_DIR}"
-                "--grpc_out=${GEN_DIR}"
-                "--plugin=protoc-gen-grpc=$<TARGET_FILE:grpc_cpp_plugin>"
-                "-I${CMAKE_CURRENT_SOURCE_DIR}/proto"
-                "${CMAKE_CURRENT_SOURCE_DIR}/proto/inference.proto"
-        DEPENDS protoc grpc_cpp_plugin
-        COMMENT "Generating gRPC stubs from inference.proto"
-        VERBATIM
-    )
-
-    add_library(lwf_proto STATIC
-        "${GEN_DIR}/inference.pb.cc"
-        "${GEN_DIR}/inference.grpc.pb.cc"
-    )
-    target_include_directories(lwf_proto PUBLIC "${GEN_DIR}")
-    target_link_libraries(lwf_proto PUBLIC grpc++ protobuf::libprotobuf)
-    lwf_enable_warnings(lwf_proto)
+    # Issue #42: the gRPC inference client (src/stt/GrpcInferenceProvider.*)
+    # and its FetchContent/stub-generation/lwf_proto wiring were removed. The
+    # client was compiled but never constructed anywhere, used insecure
+    # credentials, exceeded gRPC's 4 MB default receive limit on long
+    # dictation clips, and collapsed every failure into "gRPC failed".
+    # proto/inference.proto and server/ stay as the wire contract for a
+    # future TLS-based remote engine (use_remote/remote_endpoint stay
+    # reserved config keys).
 
     target_sources(local-wisper-flow PRIVATE
         src/audio/miniaudio_impl.cpp
@@ -626,11 +704,10 @@ if(LWF_BUILD_FULL)
         # whisper/llama providers.
         src/audio/TonePlayer.cpp
         src/stt/LocalWhisperProvider.cpp
-        src/stt/GrpcInferenceProvider.cpp
         src/llm/LocalLlamaProvider.cpp
     )
     add_dependencies(local-wisper-flow llama_ext)
-    target_link_libraries(local-wisper-flow PRIVATE miniaudio whisper llama lwf_proto)
+    target_link_libraries(local-wisper-flow PRIVATE miniaudio whisper llama)
     # The engine wiring in src/main.cpp and src/cli/Mains.cpp is compiled
     # behind `#ifdef LWF_BUILD_FULL` (local whisper/llama providers, real
     # audio capture, doctor's build_has_engine). Without this definition a
@@ -662,6 +739,14 @@ if(LWF_BUILD_FULL)
         # together with the glfw/imgui/OpenGL deps below.
         if(LWF_GUI)
             target_sources(local-wisper-flow PRIVATE
+                # KINK-10 (2026-12-28): the pages' core subjects - D-9 orphan
+                # subjects (compiled into lwf_tests there); the GUI pages are
+                # their only app-side consumers, so they ride the LWF_GUI
+                # registration here (InsightsPage -> InsightsModel,
+                # TransformsPage -> TransformStore + TextDiff).
+                src/core/InsightsModel.cpp
+                src/core/TextDiff.cpp
+                src/core/TransformStore.cpp
                 src/ui/MainWindow.cpp
                 src/ui/Overlay.cpp
                 src/ui/pages/DictionaryPage.cpp
@@ -694,6 +779,15 @@ if(LWF_BUILD_FULL)
         # debug builds (-mconsole, i.e. the previous behaviour).
         if(NOT LWF_CONSOLE)
             set_target_properties(local-wisper-flow PROPERTIES WIN32_EXECUTABLE TRUE)
+            # KINK-10 revival (MSVC): /SUBSYSTEM:WINDOWS defaults the entry
+            # to WinMainCRTStartup, which demands WinMain - the mingw-w64
+            # runtime's stub forwards WinMain to main() for free (the
+            # historical MinGW-only shape above), but MSVC needs the explicit
+            # mainCRTStartup entry to keep the plain main() working (the
+            # windows-gu CI leg's first link failed on exactly this symbol).
+            if(MSVC)
+                target_link_options(local-wisper-flow PRIVATE "/ENTRY:mainCRTStartup")
+            endif()
         endif()
         # Followups-4 ("share the exe, must work on other PCs"): statically
         # link the GCC runtime. A dynamically linked MinGW C++ exe needs
@@ -826,12 +920,13 @@ endif()
 # FULL=ON ... && cpack -G DEB (D-1: the package ships the speech engine).
 if(CMAKE_SYSTEM_NAME STREQUAL "Linux")
     # All our install rules carry COMPONENT lwf and the CPack config below
-    # installs ONLY that component: the FetchContent'd grpc/protobuf/c-ares
-    # subprojects register their own install() rules (headers, cmake
-    # package configs, even their CLI tools) under the default
-    # "Unspecified" component, which a plain `cpack -G DEB` would happily
-    # sweep into the package (found building the release .deb from the
-    # full tree, 2026-12-19: 486 leaked files incl. /usr/bin/adig).
+    # installs ONLY that component: the FetchContent'd subprojects (the
+    # grpc/protobuf/c-ares set that shipped before issue #42 removed the
+    # gRPC client, whisper.cpp, nlohmann/json) register their own install()
+    # rules (headers, cmake package configs, even their CLI tools) under the
+    # default "Unspecified" component, which a plain `cpack -G DEB` would
+    # happily sweep into the package (found building the release .deb from
+    # the full tree, 2026-12-19: 486 leaked files incl. /usr/bin/adig).
     install(TARGETS local-wisper-flow
             RUNTIME DESTINATION lib/local-wisper-flow
             COMPONENT lwf)

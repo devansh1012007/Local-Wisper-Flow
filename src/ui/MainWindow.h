@@ -2,11 +2,17 @@
 
 #include "core/DictationFSM.h"
 
+#include <memory>
 #include <string>
 
 struct GLFWwindow;
 struct ImGuiContext;
 
+// #26 (mic recovery): the full window only renders the audio level, so it
+// takes the interface - a degraded startup (no microphone) hands it the
+// null-capture placeholder instead of a MiniaudioCapture.
+class IAudioCapture;
+class MicPreview;
 class MiniaudioCapture;
 class SettingsStore;
 class UiBus;
@@ -21,7 +27,7 @@ class UiBus;
 // docs/design/mockup.html sections 3 and 5.
 class MainWindow {
 public:
-    MainWindow(const DictationFSM& fsm, const MiniaudioCapture& audio,
+    MainWindow(const DictationFSM& fsm, const IAudioCapture& audio,
                SettingsStore& settings, UiBus& bus);
     ~MainWindow();
 
@@ -73,7 +79,7 @@ private:
     enum class Page { Welcome, Home, Speech, Cloud, Cleanup, Privacy, About };
 
     const DictationFSM& fsm_;
-    const MiniaudioCapture& audio_;
+    const IAudioCapture& audio_;
     SettingsStore& settings_;
     UiBus& bus_;
 
@@ -84,6 +90,15 @@ private:
 
     Page page_ = Page::Home;
     int welcome_step_ = 1;
+    // Issue #29: preview capture driving the welcome step-1 meter; null
+    // whenever the step is not visible (started on entry, stopped on
+    // leave/teardown - MicPreview's destructor stops it).
+    std::unique_ptr<MicPreview> mic_preview_;
+    // Issue #29 review: one-shot latch set when the preview capture's
+    // construction/Start failed on this step entry, so the attempt is not
+    // retried every frame (device enumeration + init at frame rate, log
+    // spam). Re-armed when the step is left, so a re-entry attempts once.
+    bool mic_preview_failed_ = false;
     bool restart_needed_ = false;
     float saved_until_ = -1.0f;
     double dpi_scale_ = 1.0;

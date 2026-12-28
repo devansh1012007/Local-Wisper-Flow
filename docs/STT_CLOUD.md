@@ -16,11 +16,17 @@ Cloud STT is used only when **all three** hold:
 3. the provider's key environment variable is set
    (`GNANI_API_KEY` / `ELEVENLABS_API_KEY` / `META_MODEL_API_KEY`).
 
-Anything else routes to the existing local chain (Whisper, or the gRPC remote
-when `use_remote=true`). When cloud is selected but fails — auth, rate limit,
-timeout, network, 5xx, malformed response — the router retries nothing and
-**falls back to local for that utterance**. The reverse never happens: local
-is never upgraded to cloud mid-utterance. Two results never fall back:
+Anything else routes to the existing local chain (Whisper; `use_remote` is
+reserved — the gRPC client was removed with issue #42). When cloud is selected
+but fails — auth, rate limit, timeout, network, 5xx, malformed response — the
+router retries nothing and **falls back to local for that utterance**. The clip
+budget running out is one more failure category (`clip_budget_exceeded`): when
+the audio needs more clips than `stt_max_clips` allows, the provider refuses
+to return the partial transcript and fails instead — a client-side budget of
+ours, not a vendor contract — so the router re-transcribes the full audio on
+local Whisper rather than silently truncating the text. The reverse never
+happens: local is never upgraded to cloud mid-utterance. Two results never
+fall back:
 
 - an empty cloud transcript (per the Gnani contract, empty is a success), and
 - a cancelled cloud transcription (the user asked to stop).
@@ -35,9 +41,10 @@ Cloud tab all consume the same verdict.
 | --- | --- | --- |
 | `stt_provider` | `local` | `local`, `gnani`, `elevenlabs`, or `muse` (unknown values warn + stay local) |
 | `stt_consent_accepted` | `false` | Consent gate; cloud is refused without it |
+| `stt_cloud_dictionary_off` | `false` | Issue #40 opt-out: stop attaching personal-dictionary terms to cloud requests (audio still goes; applies after restart because the provider pins its term list at construction) |
 | `stt_language` | `indic-auto` | Provider-neutral language hint: ISO code or comma list (e.g. `kn,hi`); mapped per provider by `LanguageMap` |
-| `stt_timeout_ms` | `15000` | Per-request timeout (clamped to 1000-60000) |
-| `stt_max_clips` | `40` | Request budget per dictation (clamped 1-200; ~30 s Gnani/ElevenLabs clips, ~10 min Muse clips) |
+| `stt_timeout_ms` | `15000` | Per-request timeout for one clip request (clamped to 1000-60000). Issue #38 additionally derives the whole-utterance deadline from it: `stt_timeout_ms * (stt_max_clips + 1)`, enforced by the retry transport below (the `+1` is one request's worth of slack for the single retry) |
+| `stt_max_clips` | `40` | Request budget per dictation (clamped 1-200; ~30 s Gnani/ElevenLabs clips, ~10 min Muse clips). Audio needing more clips than the budget fails with `clip_budget_exceeded` (counts-only warning, then local fallback) instead of returning truncated text |
 
 All keys are additive and type-tolerant like every other optional key: wrong
 types produce a warning and keep the default; out-of-range values are clamped.
@@ -54,21 +61,35 @@ written to any file, log, or error message. Do not put it in `config.json`.
 2. `SttRouter` checks the consent gate, picks cloud or local, and owns the
    cloud-to-local fallback.
 3. `GnaniProvider` (`src/stt/cloud/GnaniProvider.*`) splits the audio into
-   fixed at-most-29.5 s clips (`ClipSplitter` cuts on exact frame counts - it
-   has no silence detection, so a clip boundary can land mid-word; the
-   per-clip transcripts are joined with a single space), encodes each clip
-   to an in-memory WAV (`WavEncoder`, 16-bit PCM mono), and builds the
-   multipart body from `GnaniContract.h` (`MultipartBuilder`, `GnaniRequest`).
+   at-most-29.5 s clips (`ClipSplitter`, issue #37: when the audio overflows
+   a clip it cuts at the quietest 100 ms span in the last 2.5 s before the
+   cap point - judged with the shared `kVadAmplitudeFloor` convention - so
+   the boundary lands in a pause instead of mid-word; when nothing near the
+   limit is quiet it falls back to the exact cap point, the old fixed-stride
+   behavior; the per-clip transcripts are joined with a single space),
+   encodes each clip to an in-memory WAV (`WavEncoder`, 16-bit PCM mono), and
+   builds the multipart body from `GnaniContract.h` (`MultipartBuilder`,
+   `GnaniRequest`).
 4. `WindowsHttpClient` (`src/stt/cloud/WindowsHttpClient.*`, one of the two
    WinHTTP transports allowed by the privacy gate - the other is
    `src/os/WindowsDownloader.*`) performs the HTTPS POST and returns
    status/headers/body.
+   Since issue #38 the client holds one WinHTTP session
+   for its lifetime, so clips after the first reuse the pooled TLS connection
+   instead of re-opening a session per request, and the providers actually see
+   a `RetryingTransport` (`src/stt/cloud/RetryingTransport.*`) wrapped around
+   it - see the retry section below.
+
 5. `GnaniResponse` parses success and the three documented error body shapes
    and classifies them into `SttErrorCategory`; the provider aborts remaining
    clips on the first failure and records per-request statistics.
 
 Personal dictionary words ride along as `keyterms` (capped at 200, filtered for
-commas/line breaks), mirroring the local initial-prompt hint.
+commas/line breaks), mirroring the local initial-prompt hint. Muse receives the
+same words as a `keywords` array. `stt_cloud_dictionary_off` (issue #40) empties
+the payload for every provider - audio-only requests, local dictionary behavior
+untouched; the consent copy in the GUI and README names the terms instead of
+claiming recordings-only.
 
 ## Privacy rules
 
@@ -77,8 +98,9 @@ commas/line breaks), mirroring the local initial-prompt hint.
 - **Logs carry only**: provider name, request id, HTTP status, error category,
   byte counts, latency in ms. Never the API key, the audio, or the transcript.
 - **Network allowlist** (`scripts/check_no_network.sh`): direct network APIs
-  may only live in `src/stt/GrpcInferenceProvider.*`, `src/os/WindowsDownloader.*`,
-  `src/os/LinuxDownloader.*` and `src/stt/cloud/WindowsHttpClient.*`; cloud
+  may only live in `src/os/WindowsDownloader.*`, `src/os/LinuxDownloader.*`
+  and `src/stt/cloud/WindowsHttpClient.*` — the gRPC inference client that
+  was the fourth allowlisted file was removed with issue #42; cloud
   endpoint names may only appear in `src/stt/cloud/` (the endpoint confinement
   is mirrored by `scripts/check_hygiene.sh`, which also guards the OS-header
   rules).
@@ -103,6 +125,51 @@ dictation:
    endpoint, header names) and the tolerant field lookup in
    `src/stt/cloud/GnaniResponse.cpp`, then re-run `ctest`.
 
+## Retry and total deadline (issue #38)
+
+The transport the providers talk to is not the raw client: `RetryingTransport`
+wraps it and adds the retry and deadline policy the providers themselves never
+had (a single 429, 5xx or connection reset used to fail the whole utterance,
+and `WinHttpSetTimeouts` applies per phase, so a slow transfer could outwait
+`stt_timeout_ms`). One wrapper - and one client, one WinHTTP session - serves
+every clip of every utterance for the whole run.
+
+- **Retry, exactly once.** After a retryable failure - a Network-kind
+  transport error (connection reset et al.) or an HTTP 429/5xx response - the
+  wrapper waits a fixed 250 ms (jitter-free; the 429 `Retry-After` header is
+  deliberately not parsed) and re-sends the clip once. A retry that fails
+  again stands: no third attempt, no per-utterance retry counter. 4xx
+  auth/contract responses, Timeout-kind errors and everything unclassified are
+  surfaced unretried, so a bad key costs one request, not two. A cancel signal
+  suppresses the retry as well (the wrapper rethrows and the provider keeps
+  classifying it as Cancelled).
+- **Total deadline.** The wrapper is constructed with one utterance-level
+  budget - `stt_timeout_ms * (stt_max_clips + 1)` on the Windows wiring - and
+  the providers call `BeginUtterance()` at their clip-loop start to re-arm it
+  per utterance (a default no-op seam on `IHttpTransport`, so plain clients
+  and test fakes never notice). Each Post hands the inner transport
+  `min(request.timeout_ms, remaining)` as its timeout, a Post that finds no
+  budget left fails as `timeout` before touching the wire, and any attempt
+  that comes back after the deadline is converted into a `timeout` failure.
+  The budget is spent across ALL clips of the utterance, which is what bounds
+  the per-phase client timeouts a slow transfer can drift past. The envelope
+  is the pre-#38 worst case plus one request's worth of slack for the retry,
+  so no utterance that fit the per-clip budgets regresses; only the
+  compounding beyond it is now hard-capped. Honest limit: an in-flight blocking
+  transfer cannot be preempted portably - the deadline converts the outcome
+  after the fact and the reduced per-request timeout (applied to every WinHTTP
+  phase) is what bounds the wait.
+
+Session/connection reuse is the Windows client's half of the fix: one
+WinHTTP session for the client's lifetime (created lazily on the first
+request, closed in the destructor) instead of session + connection + TLS
+handshake per Post; connection and request handles stay per-request, and
+WinHTTP's per-session connection pool is what actually reuses the TLS
+connection between clips. That TU is Windows-only (never compiled on this
+box; it stays G3 zig type-checked clean). Cloud STT on Linux is still
+deferred, so no Linux transport is wrapped anywhere - the wrapper is
+transport-agnostic and ready for whichever client lands there.
+
 ## Cancellation
 
 Cancelling a dictation (Esc while capturing) never reaches the cloud: the
@@ -111,7 +178,13 @@ router checks its cancel hook between clips — wired to the app quit flag — a
 aborts remaining requests without falling back. Since the 2026-12-21 wave, an
 in-flight cloud POST is also abortable mid-request: the providers poll the
 R19-2 cancel token (20 ms) and close the transport on cancel, so the request
-unwedges as a `cancelled` outcome instead of parking until the timeout. The
+unwedges as a `cancelled` outcome instead of parking until the timeout. Since
+the 2026-12-26 wave (#39) that close is one-closer-guarded in the Windows
+client (`src/stt/cloud/CancelGuard.h`, pinned in `lwf_tests`): the watcher
+claims the abort before closing, the requesting thread checks the guard before
+every call on the request handle, and exactly one side ever closes it — a
+cancel can no longer leave later calls using a closed, possibly recycled
+handle value. The
 per-request timeout still bounds a server that ignores the abort:
 `stt_timeout_ms` for Gnani and ElevenLabs,
 while Muse enforces an effective-timeout floor of 10 s + 0.5 s per second of
@@ -145,7 +218,8 @@ id, status, category, byte counts, and latency.
 ## Latency and cost model (S6)
 
 `lwf-cloud-bench` (Linux, portable) measures what can be measured without the live API:
-WAV encode ~3 ms and request build ~5 ms per 30 s clip, clip splitting free, the
+WAV encode ~3 ms and request build ~5 ms per 30 s clip, clip splitting a bounded
+quiet-point scan of the last 2.5 s of each overflowing clip (~0.4 ms, issue #37), the
 router/consent gate sub-0.1 ms, and a round-trip of roughly `clips x (rtt + server_ms)`
 through a loopback transport. Numbers and the reading are in `docs/BENCHMARKS.md`; the
 server-side half of the equation lands here after the first live run against the
@@ -194,7 +268,10 @@ on 2026-11-04:
   optional `keywords` (vocabulary biasing, capped at 200 by us).
 - Vendor caps: audio ≤ 10 minutes and body ≤ 32 MB per request (413/400
   otherwise), so `MuseContract::kMaxClipMs` is 595000 - one clip covers a
-  normal dictation and only extreme sessions split.
+  normal dictation and only extreme sessions split. The `stt_max_clips`
+  budget therefore only bites past that same boundary (budget × ~10 min of
+  audio); when it does, the same `clip_budget_exceeded` failure and local
+  fallback apply as for the other providers.
 - Success body: `transcript` (complete text in every mode) plus `sessionId`,
   `audioDurationMs`, `turns`; we use `transcript` and record `sessionId` as
   the request id. Failures: 413 → payload_too_large, 400 → invalid_request,
@@ -250,3 +327,13 @@ architecture; this is the mapping, so nobody hunts for ghosts:
 | S7 | ElevenLabs provider + LanguageMap | 3df580e |
 | S8 | Meta Muse provider | 16b6f51 |
 | S9 | documentation pass + hygiene self-test | (this commit) |
+
+### #39 merge notes (recorded for the integrator)
+
+The guarded close in `WindowsHttpClient` guards the eight handle-using call sites in
+`Execute` (the request-handle path after `SetHandle`: timeouts, send, receive, both
+query-headers steps, data-available, the read loop, and the tail). When the #38
+session-per-client restructure merges into this file, drop the session-close lines the
+abort/fail paths carry here (the session must survive an aborted request) and keep the
+`CancelGuard` claim/close gates, the connection close, and every `abort_check` exactly
+as-is.

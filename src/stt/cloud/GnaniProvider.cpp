@@ -66,9 +66,24 @@ SttTranscription GnaniProvider::Transcribe(const std::vector<float>& audio_pcm,
     options.keyterms = settings_.keyterms;
     std::string text;
     std::size_t requests = 0;
+    // Issue #38: mark the utterance boundary so the retry/deadline transport
+    // (when one is wrapped around the client) re-arms its utterance budget
+    // for this clip loop. Plain clients ignore the call.
+    transport_.BeginUtterance();
     for (const AudioClip& clip : clips) {
         if (requests >= settings_.max_clips) {
-            break;
+            // Issue #36: audio is left but the stt_max_clips budget is spent.
+            // The old code broke out here and returned the partial text as
+            // success - a silent truncation. Fail instead so the router
+            // re-transcribes the FULL audio on local Whisper. The warning
+            // carries counts only, never transcript content.
+            lwf::Log::Warning("[stt] provider=gnani error=clip_budget_exceeded clips=" +
+                              std::to_string(clips.size()) +
+                              " budget=" + std::to_string(settings_.max_clips) +
+                              " untranscribed_clips=" + std::to_string(clips.size() - requests));
+            result.error = SttErrorCategory::ClipBudgetExceeded;
+            result.text.clear();
+            return result;
         }
         if (cancel_check && cancel_check()) {
             result.cancelled = true;

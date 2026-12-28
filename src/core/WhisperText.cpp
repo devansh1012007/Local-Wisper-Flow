@@ -1,6 +1,7 @@
 #include "core/WhisperText.h"
 
 #include <algorithm>
+#include <cstring>
 
 namespace {
 
@@ -55,48 +56,94 @@ std::string StripSurroundingBrackets(std::string text) {
     return text;
 }
 
-// Removes square-bracket markers wherever they appear. Parenthesised words stay
-// when mixed with speech, because people do dictate them.
-std::string EraseBracketMarkers(std::string text) {
-    for (const char* marker : kHallucinationMarkers) {
-        if (marker[0] != '[') {
-            continue;
-        }
-        const std::string needle(marker);
-        std::size_t at = ToLowerAscii(text).find(needle);
-        while (at != std::string::npos) {
-            std::size_t begin = at;
-            std::size_t end = at + needle.size();
-            // Take one neighbouring space so no double space is left behind.
-            if (begin > 0 && text[begin - 1] == ' ') {
-                --begin;
-            } else if (end < text.size() && text[end] == ' ') {
-                ++end;
-            }
-            text.erase(begin, end - begin);
-            at = ToLowerAscii(text).find(needle);
-        }
-    }
-    return text;
+bool IsSpace(char c) {
+    return c == ' ' || c == '\t' || c == '\r' || c == '\n';
 }
 
-// True when the text is nothing but a run of known markers.
-bool IsMarkerRun(std::string text) {
-    while (!text.empty()) {
-        bool matched = false;
-        for (const char* marker : kHallucinationMarkers) {
-            const std::string needle(marker);
-            if (text.compare(0, needle.size(), needle) == 0) {
-                text = TrimCopy(text.substr(needle.size()));
-                matched = true;
-                break;
-            }
-        }
-        if (!matched) {
+bool IsSentencePunct(char c) {
+    return c == '.' || c == ',' || c == '!' || c == '?' || c == ';' || c == ':';
+}
+
+// True when nothing readable is left: no letters, digits or non-ASCII bytes.
+bool IsPunctuationOnly(const std::string& text) {
+    for (char c : text) {
+        const unsigned char u = static_cast<unsigned char>(c);
+        if ((u >= 'A' && u <= 'Z') || (u >= 'a' && u <= 'z') || (u >= '0' && u <= '9') ||
+            u >= 0x80) {
             return false;
         }
     }
     return true;
+}
+
+// True when the (lowercase, trimmed) text is nothing but known markers
+// separated by whitespace, e.g. "[BLANK_AUDIO] [BLANK_AUDIO]" or
+// "(music) [silence]". The longest marker wins each step so
+// "(music fades)" is not split into "(music)" + "fades)".
+bool IsMarkerRun(const std::string& text) {
+    std::string rest = TrimCopy(text);
+    while (!rest.empty()) {
+        std::size_t consumed = 0;
+        for (const char* marker : kHallucinationMarkers) {
+            const std::size_t len = std::strlen(marker);
+            if (len > consumed && rest.compare(0, len, marker) == 0) {
+                consumed = len;
+            }
+        }
+        if (consumed == 0) {
+            return false;
+        }
+        rest = TrimCopy(rest.substr(consumed));
+    }
+    return true;
+}
+
+// Erases square-bracket markers wherever they occur (inline, repeated,
+// glued) and reports whether any were found; `out` receives the rewritten
+// text. Whisper emits those as machine tokens, so they are never user text,
+// while parenthesised markers and "..." can be dictated and stay for the
+// whole-transcript rules alone. Whitespace around a removal collapses to a
+// single space, so "hello [MUSIC] world" becomes "hello world" and a marker
+// glued between words keeps them apart; sentence punctuation that trailed
+// the marker reattaches to the preceding word. Like IsMarkerRun, the
+// longest marker wins each step so overlapping markers stay symmetric.
+bool EraseSquareBracketMarkers(const std::string& text, std::string& out) {
+    const std::string lower = ToLowerAscii(text);
+    out.clear();
+    out.reserve(text.size());
+    bool erasedAny = false;
+    std::size_t i = 0;
+    while (i < text.size()) {
+        std::size_t consumed = 0;
+        for (const char* marker : kHallucinationMarkers) {
+            if (marker[0] != '[') {
+                continue;
+            }
+            const std::size_t len = std::strlen(marker);
+            if (len > consumed && lower.compare(i, len, marker) == 0) {
+                consumed = len;
+            }
+        }
+        if (consumed == 0) {
+            out.push_back(text[i]);
+            ++i;
+            continue;
+        }
+        erasedAny = true;
+        while (!out.empty() && IsSpace(out.back())) {
+            out.pop_back();
+        }
+        i += consumed;
+        while (i < text.size() && IsSpace(text[i])) {
+            ++i;
+        }
+        const bool hasLeft = !out.empty();
+        const bool hasRight = i < text.size();
+        if (hasLeft && hasRight && !IsSentencePunct(text[i])) {
+            out.push_back(' ');
+        }
+    }
+    return erasedAny;
 }
 
 }  // namespace
@@ -126,7 +173,15 @@ std::string FilterHallucinations(const std::string& transcript) {
     if (IsOnlyHallucination(transcript)) {
         return {};
     }
-    return TrimCopy(EraseBracketMarkers(transcript));
+    std::string stripped;
+    if (!EraseSquareBracketMarkers(transcript, stripped)) {
+        return TrimCopy(transcript);
+    }
+    const std::string trimmed = TrimCopy(stripped);
+    if (IsPunctuationOnly(trimmed)) {
+        return {};
+    }
+    return trimmed;
 }
 
 }  // namespace WhisperText

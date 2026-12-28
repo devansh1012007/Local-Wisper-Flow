@@ -41,7 +41,7 @@ function render(root) {
     sec.setAttribute('data-reveal', '');
     sec.append(c.row('App', textValue('Local WisperFlow')), 
     // Version hardcoded by design (W5-R4-F14): the bridge has no version command yet — read from the host once one is added to HostBridge (settings/types.ts).
-    c.row('Version', monoValue('0.1.0 (web preview)')), c.row('GUI', textValue('Web front-end — HTML, CSS, TypeScript'), 'This preview runs in a browser; the Windows app hosts it in WebView2'), c.row('Engine', textValue('C++17 · whisper.cpp · llama.cpp · gRPC')), c.row('License', inline(textValue('MIT'), extLink('View LICENSE', LICENSE_URL))), c.row('Repository', extLink('github.com/devansh1012007/Local-Wisper-Flow', REPO_URL)));
+    c.row('Version', monoValue('0.1.0 (web preview)')), c.row('GUI', textValue('Web front-end — HTML, CSS, TypeScript'), 'This preview runs in a browser; the Windows app hosts it in WebView2'), c.row('Engine', textValue('C++17 · whisper.cpp · llama.cpp')), c.row('License', inline(textValue('MIT'), extLink('View LICENSE', LICENSE_URL))), c.row('Repository', extLink('github.com/devansh1012007/Local-Wisper-Flow', REPO_URL)));
     root.append(sec);
     const redesign = c.section('The redesign');
     redesign.classList.add('about-page');

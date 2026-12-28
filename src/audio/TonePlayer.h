@@ -2,6 +2,7 @@
 
 #include "core/IToneFeedback.h"
 #include "core/ToneGenerator.h"
+#include "audio/TonePlayerPolicy.h"
 
 #include <condition_variable>
 #include <deque>
@@ -32,6 +33,9 @@ public:
 private:
     void WorkerLoop();
     void EnsureDeviceLocked();
+    // Issue #34: the dead-device teardown extracted so Shutdown and the
+    // worker's re-create path both uninit the device exactly once.
+    void DestroyDeviceLocked();
 
     std::thread worker_;
     std::deque<ToneSpec> queue_;
@@ -41,6 +45,9 @@ private:
     bool device_ready_ = false;
     void* device_ = nullptr;
     std::unique_ptr<DeviceState> state_;
+    // Issue #34: bounded re-create accounting after a device loss (the
+    // policy half lives in audio/TonePlayerPolicy.h).
+    ToneDeviceRecovery recovery_;
     double volume_ = 0.3;
 };
 

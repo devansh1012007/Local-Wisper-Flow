@@ -75,4 +75,23 @@ std::string MicTestUnavailableNote() {
     return lwf::catalog::FormatForNotification(ErrorCode::EngineUnavailable);
 }
 
+std::vector<std::string> MicDeviceMissingLines(const std::string& mic_device,
+                                               const std::vector<std::string>& devices) {
+    std::vector<std::string> lines;
+    lines.push_back("FAIL: the configured microphone (mic_device '" + mic_device +
+                    "') matches no capture device (E-10)");
+    if (devices.empty()) {
+        lines.push_back("no capture devices found to test");
+    } else {
+        lines.push_back("available capture devices:");
+        for (const std::string& name : devices) {
+            lines.push_back("  " + name);
+        }
+    }
+    lines.push_back("dictation falls back to the session default - set mic_device to "
+                    "an available device, or clear it (config.json or the settings "
+                    "TUI: local-wisper-flow)");
+    return lines;
+}
+
 }  // namespace lwf::cli::setup

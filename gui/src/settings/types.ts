@@ -26,7 +26,9 @@ export interface SettingsState {
   // engine master switch (SettingsStore: {"dictation_enabled", Bool, 1})
   dictation_enabled: boolean;
   // capture device (SettingsStore: {"mic_device", String, ""} — empty = system
-  // default; read once at engine startup, so changes need a restart)
+  // default. #48: the Linux daemon's reload applies a changed name at the
+  // next dictation; the Windows app still reads it once at startup, so a
+  // change there needs a restart)
   mic_device: string;
   // speech
   whisper_model_path: string;
@@ -40,6 +42,11 @@ export interface SettingsState {
   // cloud STT (consent-gated)
   stt_provider: 'local' | 'gnani' | 'elevenlabs' | 'muse';
   stt_consent_accepted: boolean;
+  // Issue #40: opt-out for attaching personal-dictionary terms to cloud STT
+  // requests (Gnani/ElevenLabs send them as "keyterms", Muse as "keywords").
+  // false = the pre-#40 behavior: terms ride along with the audio. Mirrors
+  // the engine schema row of the same name (SettingsStore BuildSchema).
+  stt_cloud_dictionary_off: boolean;
   stt_language: string;
   stt_timeout_ms: number;
   stt_max_clips: number;
@@ -125,12 +132,30 @@ export interface HostBridge {
   getProfiles(): Promise<AppProfile[]>;
   /** "not now" — user dismissed onboarding */
   completeOnboarding(): Promise<void>;
+  /** Issue #54: run the configured cloud provider's connectivity/key test
+   * (0.1 s of silence; redacted category + latency). Optional (additive,
+   * like offEvent): hosts without the command surface an honest refusal —
+   * the page must never fabricate a result. */
+  sttTest?(): Promise<SttTestOutcome>;
+}
+
+/** The provider test's answer, as the host bridge reports it (issue #54).
+ * `attempted=false` is a refusal or degrade (consent/key missing, or no
+ * host stack) — `detail` carries the redacted reason; `category` is the
+ * provider's redacted failure vocabulary when a round-trip ran. */
+export interface SttTestOutcome {
+  attempted: boolean;
+  ok: boolean;
+  provider: string;
+  category: string;
+  latencyMs: number;
+  detail: string;
 }
 
 /** WebView2 JSON protocol (for the future C++ host; stable shape):
  *  guest -> host:  { id, cmd: "getSettings" | "saveSettings" | "getHistory"
  *                    | "getDictionary" | "getSnippets" | "getProfiles"
- *                    | "completeOnboarding", patch?, limit? }
+ *                    | "completeOnboarding" | "sttTest", patch?, limit? }
  *  host -> guest:  { id, ok: true, result } | { id, ok: false, error }
  *  host push:     { event: HostEvent }
  * The WebView2Host in host-webview.ts implements HostBridge over this

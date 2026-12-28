@@ -21,7 +21,7 @@ until a PASS box is filled. Add one section per task id with exact steps.
 | D | D7 error surfacing | one error per 10 s window per code |
 | D | D8 first-run onboarding | wizard, downloads, unverified hash warning |
 | E | E1 streaming | long dictation, pause commits, cancel, streaming off |
-| E | E2 resilience | mic unplug, missing models, corrupt config, disk full |
+| E | E2 resilience | mic unplug mid-dictation, no mic at startup, missing models, corrupt config, disk full |
 | E | E3 crash handling | crash file, one-time notice, About version |
 | F | F4 installer | per-user install, tasks, uninstall data choice |
 | S | S4-S8 cloud STT | consent UI, gating, fallback, secrets, cancellation, three providers |
@@ -184,6 +184,12 @@ Expected: v0 keys unchanged, new keys added with defaults, `config.json.bak` cre
 2. models.json entries with empty sha256 show an amber "unverified file" warning.
 3. Download only starts after an explicit click; killing the app mid-download and
    restarting resumes from the partial file.
+4. Step 1 mic test (issue #29): while the step is visible the meter bar moves
+   live with the voice (a preview capture honours `mic_device` like the main
+   capture); rising above the pass line only reveals the "Microphone works"
+   button - the step passes once that button is clicked. Leaving the step
+   (pass/skip/finish or navigating away) stops the preview capture - with no
+   microphone at all the bar stays dead but Skip still works.
 
 ```
 [ ] PASS   [ ] FAIL   notes:
@@ -208,8 +214,11 @@ Expected: v0 keys unchanged, new keys added with defaults, `config.json.bak` cre
 
 ## E2: resilience
 1. Start a dictation and unplug the USB headset mid-utterance: the app shows a
-   clear "microphone lost" error (overlay + tray), returns to idle, nothing is
-   injected; plugging the mic back and dictating again works without restart.
+   clear "microphone lost" error (overlay + tray) and returns to idle, but the
+   partial utterance recorded before the unplug is still transcribed and
+   injected (a status line notes the microphone was lost mid-dictation and the
+   partial audio kept); plugging the mic back in and dictating again works
+   without a restart (the next press re-opens the capture device).
 2. Rename the whisper model file and start the app: it launches anyway, shows
    the ModelMissing notice and Settings > Speech is reachable.
 3. Remove the LLM gguf and start the app: one-time "cleanup is disabled"
@@ -218,6 +227,12 @@ Expected: v0 keys unchanged, new keys added with defaults, `config.json.bak` cre
    old file remains next to config.json.bad; app uses defaults.
 5. Fill the disk (or write-protect %APPDATA%) and dictate: app never crashes;
    history silently misses entries; a warning appears in logs.
+6. Start the app with no microphone connected (headset unplugged or every
+   recording device disabled): it must NOT exit - it launches, one startup
+   notification reports no microphone (E-10), the tray, overlay and Settings
+   all keep working, and a press-and-hold ends as a plain "no speech detected"
+   discard with no transcript and no crash. Restarting with a microphone
+   present restores dictation.
 
 ```
 [ ] PASS   [ ] FAIL   notes:

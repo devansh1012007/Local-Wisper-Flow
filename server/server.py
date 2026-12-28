@@ -93,9 +93,10 @@ class InferenceService(inference_pb2_grpc.InferenceServiceServicer):
             # Explicit opt-in mock: proves the wire format without weights.
             text = f"Remote Transcription: [{len(request.audio_data)} bytes] (LWF_ALLOW_MOCK=1)"
         elif samples:
-            # "" (proto3 unset) means auto-detect - the C++ client's contract
-            # (GrpcInferenceProvider: SetLanguage("")) - and passing "" to
-            # faster-whisper would raise ValueError.
+            # "" (proto3 unset) means auto-detect - the wire contract of the
+            # C++ gRPC client (removed in issue #42, which sent
+            # SetLanguage("")) - and passing "" to faster-whisper would
+            # raise ValueError.
             segments, _info = _WHISPER_MODEL.transcribe(
                 samples, language=request.language or None
             )

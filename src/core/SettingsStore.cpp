@@ -25,11 +25,14 @@ const std::vector<SettingsStore::SchemaEntry>& BuildSchema() {
     // single source of truth for the TUI's [applies now]/[restart] labels
     // and MarkSaved's restart list (SettingsMenuModel reads the schema
     // directly; the hand-mirrored kLinuxLiveKeys list is gone). ClassifyDiff
-    // (SettingsUiModel) uses the same flag; nothing on the Windows side
-    // consumed it, so the Linux truth is now the only truth. The 12 live
-    // keys: hotkey_keysym/ptt/handsfree/cancel/command/paste_last,
-    // cleanup_enabled, spoken_commands_aggressive, snippet_mode,
-    // inject_delay_ms, dictation_enabled, daemon_toasts.
+    // (SettingsUiModel) uses the same flag; the Windows GUI's ApplySettings
+    // rebuild (main.cpp) pushes the same keys via engine setters, so the
+    // flag stays truthful there too. The 13 live keys: hotkey_keysym/ptt/
+    // handsfree/cancel/command/paste_last, cleanup_enabled,
+    // spoken_commands_aggressive, snippet_mode, inject_delay_ms,
+    // dictation_enabled, daemon_toasts, and - since issue #49's one-click
+    // calibration - vad_threshold (the reload block pushes it into the
+    // running engine via SetVadThreshold).
     static const std::vector<SettingsStore::SchemaEntry> schema = {
         {"schema_version", SettingsStore::Type::Int, 1, "", 1, 1, false},
         {"hotkey_code", SettingsStore::Type::Int, 165, "", 0, 255, false},
@@ -47,10 +50,46 @@ const std::vector<SettingsStore::SchemaEntry>& BuildSchema() {
         {"min_hold_ms", SettingsStore::Type::Int, 250, "", 50, 5000, false},
         {"max_recording_ms", SettingsStore::Type::Int, 30000, "", 1000, 120000, false},
         {"hands_free_silence_ms", SettingsStore::Type::Int, 1500, "", 0, 10000, false},
+        // Issue #25: milliseconds the mic stays hot after a push-to-talk
+        // release before the engine stops the capture and transcribes, so
+        // in-flight frames and the utterance tail land in the recording
+        // instead of clipping the last syllable (0 = immediate stop, the
+        // pre-fix behavior). A second press inside the tail window is consumed
+        // by the ongoing session (HandlePress only starts from IDLE) - no
+        // double-start. hot_apply false: the Linux daemon builds
+        // EngineSettings at startup only and the SIGHUP reload does not push
+        // engine settings into the running engine - same restart-only class
+        // as min_hold_ms. The Windows GUI applies it live through its own
+        // ApplySettings -> SetSettings rebuild.
+        {"release_hangover_ms", SettingsStore::Type::Int, 200, "", 0, 500, false},
+        // Issue #47: opt-in pre-roll buffer - when on, the engine keeps the
+        // capture device open BETWEEN dictations (rolling capture) and
+        // prepends the last preroll_ms of pre-press audio to the next
+        // session's STT input so speech that starts as the key goes down
+        // survives. Off by default (the classic flow stops the mic at each
+        // session end); the mic-stays-open indicator rides the engine's
+        // status line. hot_apply false - same restart-only class as the other
+        // EngineSettings keys (the Linux daemon builds EngineSettings at
+        // startup only; the SIGHUP reload does not push engine settings into
+        // the running engine, while the Windows GUI applies them live through
+        // its own ApplySettings -> SetSettings rebuild).
+        {"preroll_enabled", SettingsStore::Type::Bool, 0, "", 0, 0, false},
+        // Issue #47: the pre-roll window in milliseconds (350 default; 0..1000).
+        // 0 disables the window - no ring is kept and the mic is never held
+        // open - even with preroll_enabled on. The ring lives only in engine
+        // memory: pre-roll audio is never written to disk and never
+        // VAD-scored (it only feeds STT; it cannot arm the FSM).
+        {"preroll_ms", SettingsStore::Type::Int, 350, "", 0, 1000, false},
         {"avoid_altgr_conflict", SettingsStore::Type::Bool, 1, "", 0, 0, false},
         {"whisper_model_path", SettingsStore::Type::String, 0, "ggml-base.en.bin", 0, 0, false},
         {"whisper_language", SettingsStore::Type::String, 0, "auto", 0, 0, false},
-        {"vad_threshold", SettingsStore::Type::Double, 0.6, "", 0.0, 1.0, false},
+        // Issue #49: vad_threshold is hot-applied live now - the daemon's
+        // SIGHUP reload block pushes the reloaded value into the running
+        // engine (DictationEngine::SetVadThreshold -> IVadProvider::
+        // SetThreshold), which is what makes the one-click calibration's
+        // write apply without a restart. hot_apply stays false for the
+        // provider-less keys (model paths) that truly rebuild at startup.
+        {"vad_threshold", SettingsStore::Type::Double, 0.6, "", 0.0, 1.0, true},
         {"llm_model_path", SettingsStore::Type::String, 0, "", 0, 0, false},
         {"cleanup_enabled", SettingsStore::Type::Bool, 1, "", 0, 0, true},
         {"cleanup_min_words", SettingsStore::Type::Int, 4, "", 1, 100, false},
@@ -68,10 +107,32 @@ const std::vector<SettingsStore::SchemaEntry>& BuildSchema() {
         {"streaming_pause_ms", SettingsStore::Type::Int, 700, "", 300, 5000, false},
         {"stt_provider", SettingsStore::Type::String, 0, "local", 0, 0, false},
         {"stt_consent_accepted", SettingsStore::Type::Bool, 0, "", 0, 0, false},
+        // Issue #40: opt-out for attaching personal-dictionary terms to cloud
+        // STT requests (Gnani/ElevenLabs "keyterms", Muse "keywords"). The
+        // default false = the pre-#40 behavior (terms ride along) and that is
+        // a documented choice: an unreadable (absent/corrupt/wrong-typed)
+        // value resolves to this default, and the additive-only contract must
+        // not change existing installs' request shape on upgrade - the
+        // honesty half lives in the consent copy, which now names the
+        // dictionary everywhere it used to claim recordings-only. hot_apply
+        // is false: the cloud provider pins its term list at construction
+        // (startup), so a toggle applies after restart; the payload decision
+        // itself is CloudDictionaryKeyterms (core/CloudKeyterms.h). Inert on
+        // the Linux daemon until a cloud provider lands there.
+        {"stt_cloud_dictionary_off", SettingsStore::Type::Bool, 0, "", 0, 0, false},
         {"stt_language", SettingsStore::Type::String, 0, "indic-auto", 0, 0, false},
         {"stt_timeout_ms", SettingsStore::Type::Int, 15000, "", 1000, 60000, false},
         {"stt_max_clips", SettingsStore::Type::Int, 40, "", 1, 200, false},
-        {"mic_device", SettingsStore::Type::String, 0, "", 0, 0, false},
+        // #48 (mic picker): hot_apply TRUE now - the Linux daemon's SIGHUP
+        // reload applies a changed mic_device live on FULL builds (the
+        // engine re-opens the capture before the next dictation, see
+        // DictationEngine::SetMicDevice), so the TUI's [applies now] label
+        // and MarkSaved's restart list tell the truth. Light builds have no
+        // capture at all (the key is inert there - neither reload nor
+        // restart does anything), and the E-10 null-capture degrade path
+        // stays restart-only; the TUI picker only exists where
+        // enumeration does, i.e. FULL builds.
+        {"mic_device", SettingsStore::Type::String, 0, "", 0, 0, true},
         {"sound_enabled", SettingsStore::Type::Bool, 1, "", 0, 0, false},
         {"sound_volume", SettingsStore::Type::Double, 0.3, "", 0.0, 1.0, false},
         {"reduce_motion", SettingsStore::Type::Bool, 0, "", 0, 0, false},
@@ -103,6 +164,44 @@ const std::vector<SettingsStore::SchemaEntry>& BuildSchema() {
         // its own ApplySettings -> SetSettings path, which does not read
         // this flag.
         {"quiet_speech_boost", SettingsStore::Type::Bool, 0, "", 0, 0, false},
+        // Issue #51: opt-in trim of leading/trailing silence from the
+        // STT-bound audio, sliced at the recorded VAD speech span with
+        // head/tail padding (less audio -> less latency and fewer
+        // silence-fed hallucinations; the too-short gates and the
+        // quiet-speech ratio keep running on the raw recording). Default
+        // false mirrors the EngineTypes default (opt-in like the issue's
+        // spirit). hot_apply false: the Linux daemon builds EngineSettings
+        // at startup only and the SIGHUP reload does not push engine
+        // settings into the running engine - the same restart-only class as
+        // min_hold_ms / release_hangover_ms. The Windows GUI applies it
+        // live through its own ApplySettings -> SetSettings rebuild.
+        {"silence_trim_enabled", SettingsStore::Type::Bool, 0, "", 0, 0, false},
+        // Issue #51: the head/tail padding kept around the speech span, in
+        // milliseconds (default 150, clamp 0-500). Restart-only for the same
+        // reason as silence_trim_enabled above.
+        {"silence_trim_pad_ms", SettingsStore::Type::Int, 150, "", 0, 500, false},
+        // Issue #50: opt-in local noise suppression (spectral subtraction on
+        // the capture stream, before VAD and STT - src/audio/Dsp.h). Off by
+        // default per the issue's "benchmarked before enabling" ask; the
+        // measurements live in bench/lwf_dsp_bench.cpp + docs/BENCHMARKS.md.
+        // hot_apply false: the Linux daemon builds EngineSettings at
+        // startup only (the SIGHUP reload does not push engine settings),
+        // same restart-only class as silence_trim_enabled; the engine
+        // applies the flag per session, so the Windows GUI's SetSettings
+        // path picks it up at the next dictation.
+        {"noise_suppression_enabled", SettingsStore::Type::Bool, 0, "", 0, 0, false},
+        // Issue #50: suppression strength 0-100 (the overestimation factor
+        // and the spectral gain floor derive from it, Dsp.h). Default and
+        // clamp range are the EngineTypes defaults (ClampNoiseStrength
+        // mirrors this row).
+        {"noise_suppression_strength", SettingsStore::Type::Int, 60, "", 0, 100, false},
+        // Issue #50: opt-in automatic gain control - slow bounded
+        // amplification of quiet speech (gain in [1, 8], never attenuates,
+        // silence-safe, clip-clamped). Distinct from quiet_speech_boost,
+        // which normalizes the finished STT buffer post-hoc; this one acts
+        // on the live capture stream, so the VAD and the null-VAD energy
+        // heuristic hear the amplified audio too.
+        {"agc_enabled", SettingsStore::Type::Bool, 0, "", 0, 0, false},
     };
     return schema;
 }

@@ -7,6 +7,11 @@ upload, no account.
 
 - Your audio: captured and transcribed locally by whisper. Never written to
   disk by the audio path (enforced by a CI gate, `check_no_network.sh`).
+  When both speech providers fail, the engine keeps that recording in
+  memory (RAM only, never a file, never logged, bounded to one clip of at
+  most `max_recording_ms`) so `--trigger retry` can recover it; the clip
+  vanishes on a successful retry, on the next failed dictation, or when
+  the engine stops.
 - Your text: history, dictionary, snippets, stats - all files live under
   `%APPDATA%\LocalWisperFlow` on your machine. Deleting them removes every trace
   (the uninstaller asks).
@@ -18,7 +23,7 @@ upload, no account.
 
 | Feature | What is sent | Where | How to enable |
 |---|---|---|---|
-| Cloud speech-to-text (Gnani / ElevenLabs / Muse) | the recorded audio clip, language hint, your API key | the provider you chose | Settings > Cloud: accept the consent notice AND set the provider's key in the environment (`GNANI_API_KEY` / `ELEVENLABS_API_KEY` / `META_MODEL_API_KEY` - the app never stores keys) |
+| Cloud speech-to-text (Gnani / ElevenLabs / Muse) | the recorded audio clip, the words in your personal dictionary (up to 200, sent as recognition hints - set `stt_cloud_dictionary_off` to send audio only), language hint, your API key | the provider you chose | Settings > Cloud: accept the consent notice AND set the provider's key in the environment (`GNANI_API_KEY` / `ELEVENLABS_API_KEY` / `META_MODEL_API_KEY` - the app never stores keys) |
 | LLM cleanup via OpenRouter | the dictated text (not audio), your API key | openrouter.ai | Settings > Cleanup: choose OpenRouter, accept consent, set `OPENROUTER_API_KEY` in the environment (never stored) |
 
 Both paths are OFF by default, require two explicit actions (consent + key),

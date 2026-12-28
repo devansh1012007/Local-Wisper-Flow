@@ -2,7 +2,6 @@
 
 #include "ui/theme/ThemePalette.h"
 #include "ui/theme/ThemeStyle.h"
-#include "ui/widgets/Widgets.h"
 
 #include "imgui.h"
 
@@ -17,11 +16,10 @@ namespace {
 using lwf::ui::Color;
 using lwf::ui::Pack;
 
-constexpr float kSheetWidth = 440.0f;
+// Control design width (the kSearchWidth hoist mirrors DictionaryPage.cpp;
+// not a spacing token).
+constexpr float kSearchWidth = 240.0f;
 constexpr float kRowTextPadding = 16.0f;
-constexpr float kRowButtonGap = 8.0f;
-constexpr float kRowActionReserve =
-    kRowButtonGap * 2.0f + studio_metrics::hit_size * 2.0f + kRowTextPadding;
 
 std::string TruncateToWidth(const std::string& text, float max_width, float scale) {
     if (max_width <= 0.0f) {
@@ -71,42 +69,13 @@ std::string TruncateToWidth(const std::string& text, float max_width, float scal
     return text.substr(0, best_bytes) + "...";
 }
 
-}
-
-bool SnippetsPage::DeleteEdit() {
-    if (!IsEditing() || editing_id_.empty()) {
-        return false;
-    }
-    if (!RequestDelete(store_, state_, editing_id_, ImGui::GetTime())) {
-        return false;
-    }
-    toast_.Show(std::string("Deleted \"") + state_.pending_entry.trigger + "\"",
-                kSnippetsUndoAction);
-    CloseEditor();
-    return true;
-}
+}  // namespace
 
 void SnippetsPage::Draw(float scale, const lwf::ui::Palette& palette) {
-    if (state_.pending_delete) {
-        if (toast_.TakeAction()) {
-            std::string undo_error;
-            if (!UndoPendingDelete(store_, state_, &undo_error)) {
-                // Surface the failure instead of silently losing the
-                // restore (the entry stays deleted); the toast carries the
-                // reason.
-                if (undo_error.empty()) {
-                    undo_error = "the snippet could not be restored";
-                }
-                toast_.Show("Could not undo: " + undo_error, "");
-            }
-        } else if (!toast_.IsVisible()) {
-            (void)CommitExpiredPending(state_, ImGui::GetTime());
-        }
-    }
     DrawHeader(scale, palette);
+    DrawToolbar(scale, palette);
+    DrawWarnings(scale, palette);
     DrawRows(scale, palette);
-    DrawSheet(scale, palette);
-    toast_.Draw(scale, palette);
 }
 
 void SnippetsPage::DrawHeader(float scale, const lwf::ui::Palette& palette) {
@@ -114,14 +83,56 @@ void SnippetsPage::DrawHeader(float scale, const lwf::ui::Palette& palette) {
     ImGui::TextUnformatted("Snippets");
     ImGui::PopFont();
     ImGui::SameLine(0.0f, studio_metrics::gap_block * scale);
-    if (widgets::LightButton("snippets_add_new", kSnippetsAddLabel, scale, palette)) {
-        OpenAdd();
+    // KINK-10 port: where the "Add new snippet" button (and the per-row
+    // edit/delete buttons) were — editing left the core, so the honest note
+    // names where snippets are managed now.
+    ImGui::PushFont(nullptr, studio_metrics::font_helper_px);
+    ImGui::TextColored(Color(palette.muted), "%s", kSnippetsManagedCopy);
+    ImGui::PopFont();
+    ImGui::Dummy(ImVec2(0.0f, studio_metrics::gap_section * scale));
+}
+
+void SnippetsPage::DrawToolbar(float scale, const lwf::ui::Palette& palette) {
+    if (ImGui::Shortcut(ImGuiMod_Ctrl | ImGuiKey_F)) {
+        search_focus_pending_ = true;
     }
+    if (search_focus_pending_) {
+        ImGui::SetKeyboardFocusHere();
+        search_focus_pending_ = false;
+    }
+    ImGui::SetNextItemWidth(kSearchWidth * scale);
+    ImGui::InputTextWithHint("##snippets_search", "Search", search_buffer_,
+                             sizeof(search_buffer_));
+    ImGui::SameLine(0.0f, studio_metrics::gap_inline * scale);
+    // KINK-10 port: where a match-mode control would be — the store has no
+    // mode getter and SetMode has no persistence, so the note points at the
+    // snippet_mode setting the wiring applies when the store loads.
+    ImGui::PushFont(nullptr, studio_metrics::font_helper_px);
+    ImGui::TextColored(Color(palette.muted), "%s", kSnippetsModeCopy);
+    ImGui::PopFont();
+    ImGui::Dummy(ImVec2(0.0f, studio_metrics::gap_section * scale));
+}
+
+void SnippetsPage::DrawWarnings(float scale, const lwf::ui::Palette& palette) {
+    if (store_.Warnings().empty()) {
+        return;
+    }
+    // The store's load-time diagnostics (skipped entries, over-limit
+    // expansions, corrupt-file quarantine) — the page is the read-only
+    // surface for them.
+    ImGui::PushFont(nullptr, studio_metrics::font_helper_px);
+    ImGui::PushTextWrapPos(ImGui::GetWindowWidth() - 24.0f * scale);
+    for (const std::string& warning : store_.Warnings()) {
+        ImGui::TextColored(Color(palette.warn), "%s", warning.c_str());
+    }
+    ImGui::PopTextWrapPos();
+    ImGui::PopFont();
     ImGui::Dummy(ImVec2(0.0f, studio_metrics::gap_section * scale));
 }
 
 void SnippetsPage::DrawRows(float scale, const lwf::ui::Palette& palette) {
-    const std::vector<SnippetStore::Entry> rows = VisibleEntries(store_, state_);
+    const std::string search(search_buffer_);
+    const std::vector<SnippetStore::Entry> rows = VisibleEntries(store_, search);
     // T10b ruled rows: the list sits on the window background and rows are
     // separated by 1 px hairlines (current palette border); the scrollable
     // BeginChild stays because the list exceeds the window height.
@@ -133,13 +144,18 @@ void SnippetsPage::DrawRows(float scale, const lwf::ui::Palette& palette) {
     ImGui::PopStyleVar(2);
     ImGui::PopStyleColor();
     if (rows.empty()) {
+        // Mirrors DictionaryPage/HistoryPage: the list always says WHY it is
+        // empty — not loaded, nothing on file yet, or a search with no match.
         ImGui::PushFont(nullptr, studio_metrics::font_card_title_px);
         const ImVec2 pos = ImGui::GetCursorScreenPos();
         ImDrawList& draw = *ImGui::GetWindowDrawList();
-        const ImVec2 text_size = ImGui::CalcTextSize(kSnippetsEmptyCopy);
+        const char* empty_text =
+            !store_.Loaded() ? kSnippetsNotLoadedCopy
+                            : (search.empty() ? kSnippetsEmptyCopy : kSnippetsNoMatchCopy);
+        const ImVec2 text_size = ImGui::CalcTextSize(empty_text);
         draw.AddText(ImVec2(pos.x + kRowTextPadding * scale,
                             pos.y + (studio_metrics::row_height * scale - text_size.y) * 0.5f),
-                     Pack(palette.muted), kSnippetsEmptyCopy);
+                     Pack(palette.muted), empty_text);
         ImGui::Dummy(ImVec2(0.0f, studio_metrics::row_height * scale));
         ImGui::PopFont();
     } else {
@@ -153,137 +169,34 @@ void SnippetsPage::DrawRows(float scale, const lwf::ui::Palette& palette) {
                              Pack(palette.border), 1.0f * scale);
             }
             const float row_h = studio_metrics::row_height * scale;
-            const std::string row_id = std::string("##snippets_row_") + entry.id;
-            const bool pressed = ImGui::InvisibleButton(
-                row_id.c_str(), ImVec2(0.0f, row_h),
-                ImGuiButtonFlags_EnableNav | ImGuiButtonFlags_AllowOverlap);
+            // KINK-10 port: rows key by index (Entry::id left the core with
+            // the editing API). The press does nothing — the row keeps its
+            // hover/focus chrome for read-only browsing.
+            const std::string row_id = std::string("##snippets_row_") + std::to_string(i);
+            ImGui::InvisibleButton(row_id.c_str(), ImVec2(0.0f, row_h),
+                                   ImGuiButtonFlags_EnableNav | ImGuiButtonFlags_AllowOverlap);
             const ImVec2 row_min = ImGui::GetItemRectMin();
             const ImVec2 row_max = ImGui::GetItemRectMax();
-            const bool hovered = ImGui::IsItemHovered();
-            const bool focused = ImGui::IsItemFocused();
-            if (pressed) {
-                OpenEdit(entry.id);
-            }
-            if (hovered) {
+            if (ImGui::IsItemHovered()) {
                 draw.AddRectFilled(row_min, row_max, Pack(palette.border, 0.35f),
                                    studio_metrics::radius_row * scale);
             }
-            if (focused) {
+            if (ImGui::IsItemFocused()) {
                 draw.AddRect(ImVec2(row_min.x - 2.0f * scale, row_min.y - 2.0f * scale),
                              ImVec2(row_max.x + 2.0f * scale, row_max.y + 2.0f * scale),
                              Pack(palette.accent), 4.0f * scale, 0, 2.0f * scale);
             }
             ImGui::PushFont(nullptr, studio_metrics::font_card_title_px);
             ImDrawList& row_draw = *ImGui::GetWindowDrawList();
-            const std::string shown = TruncateToWidth(RowText(entry), width - kRowActionReserve * scale,
-                                                      scale);
+            const std::string shown = TruncateToWidth(RowText(entry),
+                                                      width - kRowTextPadding * scale, scale);
             row_draw.AddText(ImVec2(row_min.x + kRowTextPadding * scale,
                                     row_min.y + (row_h - ImGui::CalcTextSize(shown.c_str()).y) * 0.5f),
                              Pack(palette.text), shown.c_str());
             ImGui::PopFont();
-            if (!hovered && !focused) {
-                continue;
-            }
-            const float hit = studio_metrics::hit_size * scale;
-            const ImVec2 saved_cursor = ImGui::GetCursorScreenPos();
-            ImGui::SetCursorScreenPos(ImVec2(row_max.x - hit * 2.0f - kRowButtonGap * scale - 12.0f * scale,
-                                             row_min.y + (row_h - hit) * 0.5f));
-            const std::string edit_id = std::string("snippets_edit_") + entry.id;
-            if (widgets::IconButton(edit_id.c_str(), "✎", scale, palette)) {
-                OpenEdit(entry.id);
-            }
-            ImGui::SameLine(0.0f, kRowButtonGap * scale);
-            const std::string delete_id = std::string("snippets_delete_") + entry.id;
-            if (widgets::IconButton(delete_id.c_str(), "x", scale, palette)) {
-                if (RequestDelete(store_, state_, entry.id, ImGui::GetTime())) {
-                    toast_.Show(std::string("Deleted \"") + entry.trigger + "\"",
-                                kSnippetsUndoAction);
-                }
-            }
-            ImGui::SetCursorScreenPos(ImVec2(saved_cursor.x, saved_cursor.y - ImGui::GetStyle().ItemSpacing.y));
-            ImGui::Dummy(ImVec2(0.0f, 0.0f));
         }
     }
     ImGui::EndChild();
-}
-
-void SnippetsPage::DrawSheet(float scale, const lwf::ui::Palette& palette) {
-    if (!editing_) {
-        editor_sheet_.Close();
-        return;
-    }
-    if (!editor_sheet_.IsOpen()) {
-        editor_sheet_.Open();
-    }
-    const char* title = editing_id_.empty() ? kSnippetsEditorAddTitle : kSnippetsEditorEditTitle;
-    if (editor_sheet_.Begin(title, kSheetWidth, scale)) {
-        ImGui::PushFont(nullptr, studio_metrics::font_card_title_px);
-        ImGui::TextUnformatted(title);
-        ImGui::PopFont();
-        ImGui::Dummy(ImVec2(0.0f, studio_metrics::gap_inline * scale));
-        ImGui::PushFont(nullptr, studio_metrics::font_card_title_px);
-        ImGui::TextUnformatted("Trigger");
-        ImGui::PopFont();
-        ImGui::PushItemWidth(ImGui::GetContentRegionAvail().x);
-        const bool trigger_enter =
-            ImGui::InputTextWithHint("##snippets_trigger", "What to say", trigger_buffer_,
-                                     sizeof(trigger_buffer_),
-                                     ImGuiInputTextFlags_EnterReturnsTrue);
-        ImGui::PopItemWidth();
-        RefreshFromBuffers();
-        ImGui::Dummy(ImVec2(0.0f, studio_metrics::gap_inline * scale));
-        ImGui::PushFont(nullptr, studio_metrics::font_card_title_px);
-        ImGui::TextUnformatted("Expansion");
-        ImGui::PopFont();
-        ImGui::PushFont(nullptr, studio_metrics::font_card_title_px);
-        const float line_height = ImGui::GetTextLineHeight();
-        ImGui::PopFont();
-        ImGui::InputTextMultiline("##snippets_expansion", expansion_buffer_,
-                                  sizeof(expansion_buffer_),
-                                  ImVec2(ImGui::GetContentRegionAvail().x,
-                                         line_height * static_cast<float>(kSnippetsEditorVisibleLines)),
-                                  ImGuiInputTextFlags_None);
-        RefreshFromBuffers();
-        ImGui::PushFont(nullptr, studio_metrics::font_helper_px);
-        const std::string counter =
-            std::to_string(CountCodePoints(edit_expansion_)) + " / " +
-            std::to_string(SnippetStore::kMaxExpansionChars);
-        ImGui::TextColored(Color(palette.muted), "%s", counter.c_str());
-        ImGui::PopFont();
-        if (!edit_error_.empty()) {
-            ImGui::Dummy(ImVec2(0.0f, studio_metrics::gap_inline * scale));
-            ImGui::PushFont(nullptr, studio_metrics::font_card_title_px);
-            ImGui::PushTextWrapPos(ImGui::GetWindowWidth() - 24.0f * scale);
-            ImGui::TextColored(Color(palette.err), "%s", edit_error_.c_str());
-            ImGui::PopTextWrapPos();
-            ImGui::PopFont();
-        }
-        ImGui::Dummy(ImVec2(0.0f, studio_metrics::gap_section * scale));
-        if (widgets::LightButton("snippets_cancel", "Cancel", scale, palette)) {
-            CloseEditor();
-        }
-        ImGui::SameLine(0.0f, studio_metrics::gap_inline * scale);
-        if (!editing_id_.empty()) {
-            if (widgets::LightButton("snippets_sheet_delete", "Delete", scale, palette)) {
-                DeleteEdit();
-            }
-            ImGui::SameLine(0.0f, studio_metrics::gap_inline * scale);
-        }
-        if (widgets::PrimaryButton("snippets_save", "Save", scale, palette)) {
-            if (SaveEdit()) {
-                toast_.Show("Saved", "");
-            }
-        }
-        if (trigger_enter) {
-            if (SaveEdit()) {
-                toast_.Show("Saved", "");
-            }
-        }
-        editor_sheet_.End();
-    }
-    if (editing_ && !editor_sheet_.IsOpen()) {
-        CloseEditor();
-    }
 }
 
 }

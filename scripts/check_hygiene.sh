@@ -44,6 +44,12 @@ for f in $(grep -rln 'windows\.h' src 2>/dev/null); do
         # MSVC drift (was previously pulled in transitively via GLFW).
         src/ui/Overlay.cpp) ;;
         src/ui/MainWindow.cpp) ;;
+        # KINK-10 revival (2026-12-28): same class - main.cpp's _WIN32 branch
+        # IS the GUI app entry (LWF_GUI-coupled, its windows.h region never
+        # compiled on Linux); the include is explicit for ShellExecuteA +
+        # SW_SHOWNORMAL (the OpenLogsFolder command), pulled transitively via
+        # the GLFW headers before the drift.
+        src/main.cpp) ;;
         *) report "windows.h outside src/os/ and the cloud HTTP client: $f" ;;
     esac
 done

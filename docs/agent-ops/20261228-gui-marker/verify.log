@@ -1,0 +1,40 @@
+
+> local-wisperflow-gui@0.1.0 verify
+> npm run check && npm run build && npm run themes:check
+
+
+> local-wisperflow-gui@0.1.0 check
+> tsc -p tsconfig.json --noEmit
+
+
+> local-wisperflow-gui@0.1.0 build
+> tsc -p tsconfig.json
+
+
+> local-wisperflow-gui@0.1.0 themes:check
+> node dist/check-themes.js
+
+THEME             MODE  RESULT ONACCENT/HOVER  GHOST    WORST TEXT (>= 4.5)       WORST NON-TEXT (>= 3)
+-------------------------------------------------------------------------------------------------------
+ocean-depths      dark  PASS   6.11:1          3.40:1   4.71:1 onAccent/accent    3.29:1 border/surface
+sunset-boulevard  light PASS   4.98:1          3.10:1   4.97:1 onAccent/accent    3.10:1 accent/ghostHover
+forest-canopy     dark  PASS   7.30:1          4.47:1   4.72:1 onErr/errFill      3.28:1 border/surface
+modern-minimalist light PASS   7.71:1          8.13:1   4.89:1 muted/bg           3.31:1 border/bg
+golden-hour       light PASS   6.05:1          3.90:1   4.92:1 onAccent/accent    3.34:1 border/bg
+arctic-frost      light PASS   5.03:1          3.08:1   4.89:1 onAccent/accent    3.08:1 accent/ghostHover
+desert-rose       light PASS   5.02:1          3.10:1   4.80:1 onAccent/accent    3.10:1 accent/ghostHover
+tech-innovation   dark  PASS   6.68:1          4.60:1   4.62:1 onErr/errFill      3.35:1 border/surface
+botanical-garden  light PASS   5.24:1          3.29:1   4.68:1 onAccent/accent    3.27:1 border/bg
+midnight-galaxy   dark  PASS   8.06:1          4.45:1   4.94:1 onErr/errFill      3.30:1 border/surface
+slate-noir        dark  PASS   14.30:1         9.61:1   4.77:1 onErr/errFill      3.29:1 border/surface
+paper-white       light PASS   5.25:1          5.14:1   4.99:1 muted/bg           3.36:1 border/bg
+aurora-borealis   dark  PASS   10.96:1         7.70:1   4.80:1 onErr/errFill      3.32:1 border/surface
+cyber-neon        dark  PASS   6.94:1          5.34:1   4.69:1 onErr/errFill      3.33:1 border/surface
+rose-quartz       light PASS   4.87:1          3.01:1   4.69:1 onAccent/accent    3.01:1 accent/ghostHover
+solar-flare       dark  PASS   10.51:1         7.30:1   4.64:1 onErr/errFill      3.27:1 border/surface
+tokyo-dusk        dark  PASS   8.81:1          5.89:1   4.92:1 onErr/errFill      3.34:1 border/surface
+vapor-wave        dark  PASS   8.22:1          6.05:1   4.68:1 onErr/errFill      3.26:1 border/surface
+clay-terracotta   light PASS   6.33:1          3.79:1   4.95:1 onAccent/accent    3.29:1 border/bg
+deep-emerald      dark  PASS   10.26:1         6.99:1   4.68:1 onErr/errFill      3.38:1 border/surface
+-------------------------------------------------------------------------------------------------------
+20/20 themes pass the contrast policy.
