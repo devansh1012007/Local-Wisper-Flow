@@ -395,16 +395,11 @@ void DictationEngine::ProcessAudioChunk(const float* samples, std::size_t frame_
         FeedPreRoll(feed, feed_count);
         return;
     }
-    // #32: remember whether ANY chunk of this session carried energy above
-    // the shared amplitude floor (the null-VAD heuristic bar). A release
-    // while ARMED with no VAD speech consults this to tell a too-quiet
-    // recording from actual silence. #47: gated on the open session so
-    // between-session (ring) energy cannot rescue a silent hold as
-    // "transcribing audio anyway".
-    if (peak > kVadAmplitudeFloor) {
-        audio_energy_.store(true, std::memory_order_relaxed);
-    }
-
+    // #140: the quiet-speech rescue is decided from sustained, calibrated
+    // VAD-negative sample windows in ScoreVadWindows(), not from one chunk's
+    // peak. This remains gated on an open session so between-session pre-roll
+    // noise cannot contribute.
+    
     const State state = CurrentState(fsm_);
     if (state != State::ARMED && state != State::CAPTURING) {
         return;
@@ -573,17 +568,47 @@ bool DictationEngine::ScoreVadWindows(const float* samples, std::size_t frame_co
         // counts - it was consumed and classified.
         vad_window_count_.fetch_add(1, std::memory_order_relaxed);
         bool window_speech = false;
+        bool provider_ok = true;
         try {
             window_speech = vad_->IsSpeech(window);
         } catch (const std::exception&) {
             // R06-2/R20-1: a provider error must never escape the audio
             // callback (std::terminate through the C boundary). Score the
-            // window as silence and keep capturing.
+            // window as silence and keep capturing, but do not let a failed
+            // provider fall through into the quiet-speech rescue path.
             window_speech = false;
+            provider_ok = false;
         }
-        if (!window_speech) {
+        if (!provider_ok) {
+            quiet_energy_samples_ = 0;
             continue;
         }
+        if (!window_speech) {
+            // #140: only a sustained run of windows with meaningful RMS
+            // energy may rescue a VAD-negative recording. This is a
+            // conservative low-voice fallback, not a generic "any sound"
+            // detector: isolated clicks, keyboard noise and low-level room
+            // ambience do not accumulate enough qualifying sample time.
+            if (HasCalibratedQuietSpeechEnergy(window)) {
+                quiet_energy_samples_ += static_cast<std::int64_t>(window.size());
+                int sample_rate = capture_.SampleRate();
+                if (sample_rate <= 0) {
+                    sample_rate = 16000;
+                }
+                const std::int64_t required_samples =
+                    (static_cast<std::int64_t>(sample_rate) *
+                         kQuietSpeechMinimumDurationMs +
+                     999) /
+                    1000;
+                if (quiet_energy_samples_ >= required_samples) {
+                    audio_energy_.store(true, std::memory_order_relaxed);
+                }
+            } else {
+                quiet_energy_samples_ = 0;
+            }
+            continue;
+        }
+        quiet_energy_samples_ = 0;
         speech = true;
         speech_window_count_.fetch_add(1, std::memory_order_relaxed);
         last_speech_ms_.store(clock_.NowMs(), std::memory_order_relaxed);
@@ -1473,15 +1498,14 @@ void DictationEngine::HandleRelease(const EngineEvent& event) {
     if (state == State::ARMED) {
         const bool too_short = (now_ms - press_ms_) < SettingsSnapshot().min_hold_ms;
         SetHandsFree(false);
-        // #32: a quiet voice or weak mic that never crosses the VAD threshold
-        // used to lose the whole recording here as "no speech detected" -
-        // quiet_speech_boost cannot help because it runs after this gate. A
-        // real hold over audio that carries energy above the shared amplitude
-        // floor is far more likely a too-quiet mic than silence: transcribe the
-        // buffered audio through the normal path and say so. The VAD_SPEECH
-        // trigger moves ARMED to CAPTURING so StopAndTranscribe() takes its
-        // usual release path (min_tap_samples, min_hold_ms and cleanup all
-        // still apply). Silence (no energy) keeps the existing discard.
+        // #32/#140: a quiet voice or weak mic that never crosses VAD may
+        // still be rescued, but ONLY after ScoreVadWindows has observed
+        // consecutive VAD-negative windows above the calibrated RMS floor
+        // for at least kQuietSpeechMinimumDurationMs. A single noise peak,
+        // click or low-level room tone cannot set this evidence flag.
+        // The VAD_SPEECH trigger moves ARMED to CAPTURING so the ordinary
+        // min_tap_samples, min_hold_ms, cleanup and injection gates still
+        // apply. Missing/throwing VAD scores do not count as quiet speech.
         if (!too_short && audio_energy_.load(std::memory_order_relaxed)) {
             sink_.OnStatus("no vad speech; transcribing audio anyway");
             speech_started_.store(true);
@@ -1508,6 +1532,7 @@ void DictationEngine::BeginCapture(std::int64_t now_ms) {
     // #32: per-session energy marker - a stale true would rescue the next
     // silent hold as "transcribing audio anyway".
     audio_energy_.store(false, std::memory_order_relaxed);
+    quiet_energy_samples_ = 0;
     cancel_requested_.store(false);
     // IB-33 (#33): reset the session tone window before the device can
     // deliver audio; it is (re)armed below before the capture starts so
