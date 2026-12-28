@@ -425,9 +425,12 @@ bool X11SelectionOwner::Own(const std::string& text) {
     // its timed readback-and-compare, is the honest answer. (A clear that
     // lands after this check is caught by the injector, which falls back to
     // that same timed restore when the owner reports the selection lost.)
+    // held is also cleared when the event loop stops (a failed poll or a
+    // dead connection, see EventLoop()), so a cleared held flag alone does
+    // not mean another client took the selection: the message names both.
     if (!impl_->held.load()) {
-        lwf::Log::Info("x11 clipboard owner: another client took the selection during the "
-                       "grace window; using xclip");
+        lwf::Log::Info("x11 clipboard owner: selection ownership was lost or the event loop "
+                       "stopped during the grace window; using xclip");
         impl_->Release();
         return false;
     }

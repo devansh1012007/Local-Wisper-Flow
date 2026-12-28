@@ -72,8 +72,9 @@ struct LinuxSelectionOwner {
     // they nor anything their windows ask later count as the paste
     // (x11sel::PasteRequestTracker). Returns false when the selection cannot
     // be owned in-process (no display, X error, text above the server's serve
-    // cap, x11sel::ServeCapBytes - at most x11sel::kMaxServedBytes) - the
-    // caller then falls back to xclip.
+    // cap, x11sel::ServeCapBytes - at most x11sel::kMaxServedBytes) or when
+    // it was lost again inside the grace window (another client took it, or
+    // the owner's event loop stopped) - the caller then falls back to xclip.
     virtual bool Own(const std::string& text) = 0;
 
     // Stops serving and releases the X resources; idempotent. If the owner
@@ -82,7 +83,8 @@ struct LinuxSelectionOwner {
 
     virtual RequestStats RequestsServed() const = 0;
     // False once a SelectionClear arrived for the clipboard (another client
-    // took the selection) or the owner was released.
+    // took the selection), the owner's event loop stopped, or the owner was
+    // released.
     virtual bool OwnershipHeld() const = 0;
     // True when the selection was taken away by another client (a copy made
     // elsewhere), as opposed to lost by releasing the owner.
