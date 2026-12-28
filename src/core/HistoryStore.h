@@ -7,7 +7,7 @@
 #include <vector>
 
 struct HistoryEntry {
-    std::int64_t timestamp = 0;
+    std::int64_t timestamp = 0;  // Unix epoch seconds, never a monotonic clock value.
     std::string raw;
     std::string text;
     std::string app_profile;
@@ -43,4 +43,6 @@ private:
     int max_age_days_;
     std::vector<HistoryEntry> entries_;
     std::size_t appends_since_compaction_ = 0;
+    // Set while rows migrated in memory have not been written back to disk.
+    bool needs_rewrite_ = false;
 };

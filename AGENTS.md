@@ -1,10 +1,51 @@
 # AGENTS.md — rules for agents working on Local WisperFlow
 
-Local WisperFlow is local-first voice dictation for Windows (press-to-talk,
+Local WisperFlow is local-first voice dictation for Windows and Ubuntu (press-to-talk,
 VAD gating, whisper STT, optional local LLM cleanup, text injection) with an
 opt-in cloud STT path behind a consent gate. Reconstructed rule sheet: the
 original was lost with the dev-environment reset; the paragraphs below are
 recovered verbatim from the S9 documentation patch where noted.
+
+## Two platforms, one core (read before changing anything)
+
+One repository, one `main`, no per-OS branches or forks of `src/core`.
+
+**Status.** Ubuntu 24.04 is the production target. The Windows app is the
+Dear ImGui tree (`src/ui/`), revived 2026-12-28 behind `LWF_GUI` (KINK-10:
+it compiles under MSVC in CI and the pages are wired into MainWindow, but
+runtime/visual verification is still unclaimed - G-W). The earlier web GUI
+experiment (`gui/`) is **untested on Windows** and has no C++ WebView2 host
+in `src/`. CI compiling or passing tests is not proof that the Windows app
+runs. Never write "works on Windows" without a recorded manual run
+(docs/MANUAL_TEST_WINDOWS.md). The repo-topology decision record is
+docs/PLATFORM_REPO_STRATEGY.md (one repository, five required CI legs).
+
+**Core is the union.** `src/core` may hold more than any one OS uses: it serves
+the union of what Windows and Ubuntu need.
+- Do not remove, rename or change the signature of a core API because one OS
+  does not use it. Search both OS layers and the tests first.
+- A platform may leave a core feature unused. That is not dead code.
+- Union does not mean speculative: add to core only what a platform needs now.
+
+**Core is change-averse.** Default to solving the task in the OS layer
+(`src/os/`, the platform UI, the platform entry code). Change `src/core` only if:
+1. the behavior is wrong on both platforms because of core; or
+2. the task cannot be done outside core through an existing interface; or
+3. the only alternative is copying the same logic into both OS layers.
+
+"Cleaner", "simpler" and "while I am here" are not reasons.
+
+When a core change is needed:
+- State in the PR and docs/PROGRESS.md which condition (1-3) applies.
+- Prefer additive changes (new method, new optional field with a default) over
+  changing existing behavior.
+- Write the test first. Keep OS headers and `_WIN32` / `__linux__` branches out
+  of new core code; put the difference behind an interface.
+- All Linux and Windows CI jobs must pass before merge.
+- If it changes behavior on the other OS, say so explicitly.
+
+**OS tasks stay in their lane.** A Ubuntu task does not edit Windows files, and
+the reverse, unless a needed core change forces it.
 
 ## Build and gates
 
@@ -25,7 +66,8 @@ ctest --test-dir build
   src/stt/cloud/CurlHttpClient.* — the gRPC inference client allowlist entry went
   with the removed client, issue #42; file-write APIs banned in
   src/audio|stt|vad|llm and most of core; cloud endpoint names only in
-  src/stt/cloud/*). CI (.github/workflows/ci.yml) runs three legs:
+  src/stt/cloud/*). CI (.github/workflows/ci.yml) legs include (see the file for the full list,
+  which also has ubuntu-26.04 and a windows-2022 `LWF_GUI=ON` compile job):
   ubuntu-24.04 core + linux-port (G1 warning gate, G2 ctest, G4 hygiene,
   privacy, smoke + daemon headless smoke, then the full two-phase
   LWF_BUILD_FULL build - phase 1 llama_ext bootstrap with the expected
