@@ -1,0 +1,12 @@
+issue #67 - evdev cumulative device-open budget never replenished
+date: 2026-12-28T14:50:33Z
+
+fix: the budget is now OUTSTANDING opens, not lifetime opens:
+  - StepResult::closed_dead counts every fd closed as dead (POLLERR/POLLHUP/POLLNVAL)
+  - RunLoop replenishes via EvdevReplenishCumulativeOpens(cumulative, closed_dead) - floor 0
+  - replug cycles (open -> dies -> closed -> replug) are budget-neutral; only never-closing opens consume (failed open, live fd)
+
+tests: 'evdev poll step counts every closed dead fd for budget replenishment' (2 dead + 1 live pipe: closed_dead==2, live survives)
+       'evdev replenishment arithmetic returns closed slots and floors at zero' (pure pins incl. the budget-neutral cycle)
+evdev subset: 18 cases / 414 assertions passed
+light-gates ALL GREEN; le-tsan GREEN 0 reports

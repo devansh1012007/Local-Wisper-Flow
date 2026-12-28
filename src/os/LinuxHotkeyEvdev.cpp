@@ -408,6 +408,10 @@ EvdevDevicePoller::StepResult EvdevDevicePoller::StepOnce() {
                               "dropping it");
             ::close(pfd.fd);
             result.dropped_dead = true;
+            // Issue #67: each closed fd returns one cumulative-budget slot
+            // (see EvdevReplenishCumulativeOpens) so replug cycles stay
+            // budget-neutral.
+            ++result.closed_dead;
             continue;
         }
         alive.push_back(devices_[i]);
@@ -579,6 +583,16 @@ void LinuxHotkeyEvdev::RunLoop(std::vector<EvdevDevicePoller::Device> devices) {
 
     while (!impl_->stop.load()) {
         const EvdevDevicePoller::StepResult step = poller.StepOnce();
+        // Issue #67 (2026-12-28): replenish the cumulative device-open
+        // budget with every fd closed as dead this step - the bound is now
+        // outstanding unreplenished opens, not lifetime opens. A replug
+        // cycle (open -> dies -> closed -> replug -> open) is budget-neutral
+        // from here on; only opens that never close (a failed open(), or a
+        // live fd) keep their slot. The worker thread is the sole writer of
+        // cumulative_device_opens between Start and Stop (see the Impl
+        // thread-safety note), so this decrement races nothing.
+        impl_->cumulative_device_opens = EvdevReplenishCumulativeOpens(
+            impl_->cumulative_device_opens, step.closed_dead);
         for (const int fd : step.readable) {
             // Drain the device; sync events flush the batch.
             for (;;) {

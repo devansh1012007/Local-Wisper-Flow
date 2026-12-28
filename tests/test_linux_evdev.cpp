@@ -136,6 +136,55 @@ TEST_CASE("evdev poll step drops an invalid fd") {
     CHECK(result.empty);
 }
 
+// Issue #67 (2026-12-28): every fd closed as dead must be reported in
+// StepResult::closed_dead so RunLoop can return its cumulative-budget
+// slot - the replenishment that keeps replug cycles budget-neutral.
+TEST_CASE("evdev poll step counts every closed dead fd for budget replenishment") {
+    int dead_a[2];
+    int dead_b[2];
+    int live[2];
+    REQUIRE(::pipe(dead_a) == 0);
+    REQUIRE(::pipe(dead_b) == 0);
+    REQUIRE(::pipe(live) == 0);
+    ::close(dead_a[1]);  // writer gone -> POLLHUP on dead_a[0]
+    ::close(dead_b[1]);
+    // The live pipe stays fully open: its read end polls with no events and
+    // survives the step (both descriptors kept by the poller, closed by the
+    // destructor).
+
+    std::vector<EvdevDevicePoller::Device> devices;
+    devices.push_back(EvdevDevice{dead_a[0], "/dev/input/event-dead-a"});
+    devices.push_back(EvdevDevice{dead_b[0], "/dev/input/event-dead-b"});
+    devices.push_back(EvdevDevice{live[0], "/dev/input/event-live"});
+    EvdevDevicePoller poller(
+        std::move(devices),
+        [](const std::set<std::string>&) {
+            return std::vector<EvdevDevicePoller::Device>{};
+        },
+        0);  // periodic rescan disabled: this step is only about the drops
+    const EvdevDevicePoller::StepResult step = poller.StepOnce();
+    CHECK(step.dropped_dead);
+    CHECK(step.closed_dead == 2);
+    CHECK_FALSE(step.empty);  // the live pipe survived
+}
+
+TEST_CASE("evdev replenishment arithmetic returns closed slots and floors at zero") {
+    // Pure pins for EvdevReplenishCumulativeOpens (Issue #67): a closed fd
+    // returns its slot; the floor is 0.
+    CHECK(EvdevReplenishCumulativeOpens(256, 1) == 255);
+    CHECK(EvdevReplenishCumulativeOpens(255, 1) == 254);
+    CHECK(EvdevReplenishCumulativeOpens(4, 3) == 1);
+    // More closes than outstanding budget (a Stop/Start reset raced dying
+    // devices): clamped, never wrapped.
+    CHECK(EvdevReplenishCumulativeOpens(2, 5) == 0);
+    CHECK(EvdevReplenishCumulativeOpens(0, 0) == 0);
+    // The replug cycle is budget-neutral: 1 open then 1 close.
+    std::size_t budget = 0;
+    budget += 1;  // an accepted new device (its open then succeeded)
+    budget = EvdevReplenishCumulativeOpens(budget, 1);  // the fd later dies
+    CHECK(budget == 0);
+}
+
 TEST_CASE("evdev poll step rescans devices after the set emptied") {
     int pipefds[2];
     REQUIRE(::pipe(pipefds) == 0);
