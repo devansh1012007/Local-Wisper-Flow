@@ -219,7 +219,8 @@ TEST_CASE("menu renders the status row disabled and the pause row as a check ite
     CHECK(menu[2].enabled);
     CHECK_FALSE(menu[2].checkable);
 
-    const std::vector<lwf::tray::TrayMenuItem> live = MakeMenu(MakeTrayView(TrayState::Listening, true));
+    const TrayView listening = MakeTrayView(TrayState::Listening, true);
+    const std::vector<lwf::tray::TrayMenuItem> live = MakeMenu(listening);
     REQUIRE(live.size() == 3);
     CHECK(live[0].label == "Status: listening");
     CHECK(live[1].label == "Pause dictation");
