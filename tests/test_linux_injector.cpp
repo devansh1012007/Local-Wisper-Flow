@@ -84,6 +84,40 @@ private:
 
 }  // namespace
 
+TEST_CASE("multiline transcripts use clipboard paste rather than Return key typing") {
+    CHECK(LinuxTextInjector::RequiresClipboardPaste("first line\nsecond line"));
+    CHECK(LinuxTextInjector::RequiresClipboardPaste("first line\r\nsecond line"));
+    CHECK(LinuxTextInjector::RequiresClipboardPaste("one line\r"));
+    CHECK_FALSE(LinuxTextInjector::RequiresClipboardPaste("one line"));
+}
+
+TEST_CASE("terminal WM_CLASS detection covers common Linux terminals") {
+    // Iterate the const char* initializer list by pointer, not by
+    // std::string reference: binding a reference to a temporary per
+    // element trips -Wrange-loop-construct under the zero-warning gate.
+    for (const char* const name : {
+             "XTerm", "org.gnome.Terminal", "konsole", "Alacritty",
+             "kitty", "org.wezfurlong.wezterm", "xfce4-terminal", "foot"}) {
+        CAPTURE(std::string(name));
+        CHECK(LinuxTextInjector::IsTerminalWindowClass(name));
+    }
+    CHECK_FALSE(LinuxTextInjector::IsTerminalWindowClass("firefox"));
+    CHECK_FALSE(LinuxTextInjector::IsTerminalWindowClass("Code"));
+}
+
+TEST_CASE("clipboard restore delay is configurable and bounded") {
+    LinuxTextInjector injector;
+    CHECK(injector.ClipboardRestoreDelayMs() == 1500);
+    injector.SetClipboardRestoreDelayMs(250);
+    CHECK(injector.ClipboardRestoreDelayMs() == 250);
+    injector.SetClipboardRestoreDelayMs(4000);
+    CHECK(injector.ClipboardRestoreDelayMs() == 4000);
+    injector.SetClipboardRestoreDelayMs(1);
+    CHECK(injector.ClipboardRestoreDelayMs() == 250);
+    injector.SetClipboardRestoreDelayMs(20000);
+    CHECK(injector.ClipboardRestoreDelayMs() == 10000);
+}
+
 TEST_CASE("session detection honors the override and the desktop variables") {
     {
         EnvOverride mode("LWF_INJECT_MODE", "x11");
@@ -211,15 +245,19 @@ TEST_CASE("inject throws on headless and falls back to clipboard on wayland") {
     {
         EnvOverride mode("LWF_INJECT_MODE", "wayland");
         FakePath path;
-        path.Plant("wl-copy");  // chosen tool; the fake runner intercepts exec
+        path.Plant("wl-copy");   // chosen tool; the fake runner intercepts exec
+        path.Plant("wl-paste");  // the format inspection runs before any copy
         injector.InjectText("hello wayland");
-        // wl-paste is not on PATH, so the readback is skipped: exactly one
-        // copy call carrying the payload through stdin, never through argv.
-        REQUIRE(calls.size() == 1);
-        CHECK(calls[0].stdin_data == "hello wayland");
-        CHECK(calls[0].command.executable == "wl-copy");
+        // The inspection reports an empty target list (no previous text to
+        // save), so exactly one copy follows it - carrying the payload
+        // through stdin, never through argv.
+        REQUIRE(calls.size() == 2);
+        CHECK(calls[0].command.executable == "wl-paste");
+        CHECK(calls[0].stdin_data.empty());
+        CHECK(calls[1].stdin_data == "hello wayland");
+        CHECK(calls[1].command.executable == "wl-copy");
         bool payload_in_argv = false;
-        for (const std::string& arg : calls[0].command.args) {
+        for (const std::string& arg : calls[1].command.args) {
             if (arg == "hello wayland") {
                 payload_in_argv = true;
             }
@@ -242,6 +280,9 @@ struct ClipboardHarness {
     std::mutex mutex;
     std::vector<std::string> copy_stdins;  // stdin payload of every copy call
     std::string content = "user's old text";
+    std::string targets = "TARGETS\nTIMESTAMP\nMULTIPLE\nUTF8_STRING\ntext/plain;charset=utf-8";
+    bool empty_clipboard = false;
+    std::string empty_diagnostic = "No selection";
     std::string user_copy_during_window;  // non-empty: user copies after us
 
     bool saw_copy_of(const std::string& payload) {
@@ -256,11 +297,20 @@ struct ClipboardHarness {
             RunResult result;
             result.launched = true;
             result.exit_code = 0;
+            bool is_target_list = false;
             bool is_readback = false;
             for (const std::string& arg : command.args) {
+                is_target_list |= arg == "--list-types" || arg == "TARGETS";
                 is_readback |= arg == "-o" || arg == "--output" || arg == "--no-newline";
             }
-            if (is_readback) {
+            if (is_target_list) {
+                if (empty_clipboard) {
+                    result.exit_code = 1;
+                    result.output = empty_diagnostic;
+                } else {
+                    result.output = targets;
+                }
+            } else if (is_readback) {
                 result.output = content;
             } else {
                 copy_stdins.push_back(stdin_data);
@@ -312,11 +362,99 @@ private:
 
 }  // namespace
 
+TEST_CASE("empty X11 and Wayland clipboards still accept a dictation") {
+    {
+        ClipboardHarness clip;
+        clip.empty_clipboard = true;
+        clip.empty_diagnostic = "Error: target TARGETS not available";
+        LinuxTextInjector injector;
+        injector.SetRunner(clip.runner());
+
+        EnvOverride mode("LWF_INJECT_MODE", "x11");
+        FakePath path;
+        path.Plant("xclip");
+
+        injector.InjectText("dictated text");
+        CHECK(clip.saw_copy_of("dictated text"));
+    }
+    {
+        ClipboardHarness clip;
+        clip.empty_clipboard = true;
+        clip.empty_diagnostic = "Nothing is copied";
+        LinuxTextInjector injector;
+        injector.SetRunner(clip.runner());
+
+        EnvOverride mode("LWF_INJECT_MODE", "wayland");
+        FakePath path;
+        path.Plant("wl-copy");
+        path.Plant("wl-paste");
+
+        injector.InjectText("dictated text");
+        CHECK(clip.saw_copy_of("dictated text"));
+    }
+}
+
+TEST_CASE("xsel-only systems fail closed when clipboard formats cannot be inspected") {
+    ClipboardHarness clip;
+    LinuxTextInjector injector;
+    injector.SetRunner(clip.runner());
+
+    EnvOverride mode("LWF_INJECT_MODE", "x11");
+    FakePath path;
+    path.Plant("xsel");
+
+    bool threw = false;
+    try {
+        injector.InjectText("dictated text");
+    } catch (const InjectionException& error) {
+        threw = true;
+        CHECK(error.Code() == ErrorCode::ClipboardBusy);
+    }
+    CHECK(threw);
+    CHECK(clip.copy_stdins.empty());
+}
+
+TEST_CASE("clipboard target classification permits plain text and rejects rich content") {
+    const std::string plain =
+        "TARGETS\nTIMESTAMP\nMULTIPLE\nUTF8_STRING\ntext/plain;charset=utf-8";
+    CHECK_FALSE(LinuxTextInjector::HasNonTextClipboardTargets(plain));
+    CHECK(LinuxTextInjector::HasPlainTextClipboardTarget(plain));
+    CHECK_FALSE(LinuxTextInjector::HasNonTextClipboardTargets(""));
+
+    CHECK(LinuxTextInjector::HasNonTextClipboardTargets(
+        "TARGETS\nTIMESTAMP\nimage/png\nUTF8_STRING"));
+    CHECK(LinuxTextInjector::HasNonTextClipboardTargets("text/html"));
+    CHECK(LinuxTextInjector::HasNonTextClipboardTargets("text/uri-list"));
+}
+
+TEST_CASE("non-text clipboard is preserved by refusing the dictation copy") {
+    ClipboardHarness clip;
+    clip.targets = "TARGETS\nTIMESTAMP\nimage/png\n";
+
+    LinuxTextInjector injector;
+    injector.SetRunner(clip.runner());
+
+    EnvOverride mode("LWF_INJECT_MODE", "x11");
+    FakePath path;
+    path.Plant("xclip");
+
+    bool threw = false;
+    try {
+        injector.InjectText("dictated text");
+    } catch (const InjectionException& error) {
+        threw = true;
+        CHECK(error.Code() == ErrorCode::ClipboardBusy);
+    }
+    CHECK(threw);
+    CHECK(clip.copy_stdins.empty());
+    CHECK(clip.content == "user's old text");
+}
+
 TEST_CASE("clipboard restore leaves a fresh user copy alone (P1-6)") {
     // FR-11: "when the daemon restores a previous clipboard, it does so only
-    // if the clipboard still holds the injected text." At HEAD the restore
-    // fires unconditionally ~150ms after the injection, so a fresh user copy
-    // made in that window is clobbered with the stale previous content.
+    // if the clipboard still holds the injected text." Restore is deferred for the configured settling window and only runs when
+    // the clipboard still contains our dictation. A fresh user copy made in that
+    // window must survive.
     ClipboardHarness clip;
     clip.user_copy_during_window = "user's fresh copy";
 
@@ -331,7 +469,7 @@ TEST_CASE("clipboard restore leaves a fresh user copy alone (P1-6)") {
 
     // The unconditional restore (if it exists) fires ~150ms in; give it a
     // 10x window to show up, then require that the user's copy survived.
-    clip.wait_for_copy("user's old text", 1500);
+    clip.wait_for_copy("user's old text", 2200);
     CHECK_FALSE(clip.saw_copy_of("user's old text"));
     // ... and the injection copy itself did happen.
     CHECK(clip.saw_copy_of("dictated text"));
@@ -344,6 +482,7 @@ TEST_CASE("clipboard restore puts the previous content back when the clipboard s
 
     LinuxTextInjector injector;
     injector.SetRunner(clip.runner());
+    injector.SetClipboardRestoreDelayMs(250);  // keep the async test bounded
 
     EnvOverride mode("LWF_INJECT_MODE", "x11");
     FakePath path;
@@ -382,7 +521,23 @@ TEST_CASE("wayland keeps the dictation on the clipboard instead of restoring (P1
     CHECK_FALSE(clip.saw_copy_of("user's old text"));  // no restore on Wayland
     CHECK(clip.saw_copy_of("dictated text"));         // the dictation stays
     // Two toasts: the Ctrl+V hint and the "previous clipboard left in place"
-    // notice (FR-11 wording).
+    // notice (FR-11 wording). The notice is sent by the restore thread after
+    // the 1500 ms settling delay, and WaitUntilIdleFor only observes toasts
+    // that are already queued - so wait for the notice itself (bounded)
+    // before settling the worker, otherwise an idle notifier lets the check
+    // run before the restore thread has enqueued anything.
+    bool notice_seen = false;
+    for (int waited = 0; waited < 3000 && !notice_seen; waited += 25) {
+        for (const Command& call : recorder.calls()) {
+            for (const std::string& arg : call.args) {
+                notice_seen |= arg.find("left in place") != std::string::npos;
+            }
+        }
+        if (!notice_seen) {
+            std::this_thread::sleep_for(std::chrono::milliseconds(25));
+        }
+    }
+    REQUIRE(notice_seen);
     REQUIRE(notifier.WaitUntilIdleFor(3000));
     std::vector<Command> notifier_calls = recorder.calls();
     int body_hits = 0;
@@ -552,6 +707,7 @@ TEST_CASE("focus guard refuses other-user windows but cannot identify same-user 
     EnvOverride mode("LWF_INJECT_MODE", "wayland");
     FakePath path;
     path.Plant("wl-copy");
+    path.Plant("wl-paste");  // the format inspection runs before any copy
 
     // Root-owned focused window: refuse before any subprocess runs.
     injector.SetFocusedWindowProbe([] { return FocusedWindowOwner::OtherUser; });
@@ -564,12 +720,13 @@ TEST_CASE("focus guard refuses other-user windows but cannot identify same-user 
     CHECK(refused);
     CHECK(runner_calls == 0);
 
-    // Same-user focused window: the clipboard path proceeds. This also
-    // models a terminal window displaying sudo's password prompt; the
-    // current UID probe cannot distinguish that state from ordinary use.
+    // Same-user focused window: the clipboard path proceeds (format
+    // inspection + copy). This also models a terminal window displaying
+    // sudo's password prompt; the current UID probe cannot distinguish that
+    // state from ordinary use.
     injector.SetFocusedWindowProbe([] { return FocusedWindowOwner::SameUser; });
     injector.InjectText("dictated");
-    CHECK(runner_calls == 1);
+    CHECK(runner_calls == 2);
 
     // Default (never-set) probe: best-effort proceed. The test build has no
     // X11, so the real resolver answers Unknown.
@@ -583,7 +740,7 @@ TEST_CASE("focus guard refuses other-user windows but cannot identify same-user 
         return result;
     });
     fresh.InjectText("dictated");
-    CHECK(fresh_calls == 1);
+    CHECK(fresh_calls == 2);
 }
 
 TEST_CASE("proc status uid parsing takes the real uid (P1-3)") {

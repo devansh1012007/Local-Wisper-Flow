@@ -109,6 +109,15 @@ Known limits: Ubuntu 24.04 amd64 only; on Wayland the default path is the
 opt-in evdev backend (input group); single-language dictation English-first
 (see docs/UBUNTU_PROD_SPEC.md section 9).
 
+**Install and upgrade.** `sudo apt install ./local-wisper-flow_<version>_amd64.deb`
+installs the daemon, the CLI/TUI and a per-user systemd unit (enable it with
+`local-wisper-flow autostart enable`). Upgrading the package restarts a daemon
+that is running under that unit automatically whenever the user's systemd
+manager is reachable from the package's postinst; otherwise the daemon keeps
+the previous build until you run `systemctl --user restart
+localwisperflow.service` (the daemon also logs that hint in `lwf.log` on its
+next reload).
+
 ## Windows build notes (integrated desktop release is not yet available)
 
 The Windows GUI host and installer are currently parked while GUI integration
@@ -211,6 +220,7 @@ unknown keys are preserved on save. The important rows:
 | `stt_timeout_ms` | 15000 | per-request cloud timeout (failures fall back to local) |
 | `stt_max_clips` | 40 | cloud request budget per dictation (30 s clips, Gnani/ElevenLabs; Muse uses one request up to 10 min); audio past the budget fails over to local instead of returning truncated text |
 | `inject_delay_ms` | 0 | extra delay before paste for slow apps |
+| `clipboard_restore_delay_ms` | 1500 | how long X11 waits before restoring the previous text clipboard; 250-10000 ms |
 | `streaming_stt` | true | commit long dictations in segments at pauses |
 | `streaming_min_segment_ms` | 3000 | minimum audio before a segment may commit |
 | `streaming_pause_ms` | 700 | pause length that commits a segment |

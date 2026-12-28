@@ -5,14 +5,18 @@
 #include "os/LinuxNotifier.h"
 
 #include <cstdlib>
+#include <algorithm>
+#include <cctype>
 #include <memory>
 #include <thread>
+#include <sstream>
 #include <unistd.h>
 
 #ifdef LWF_HAVE_XTST
 #include <X11/XKBlib.h>
 #include <X11/Xlib.h>
 #include <X11/keysym.h>
+#include <X11/Xutil.h>
 #include <X11/extensions/XKB.h>  // XkbUseCoreKbd (W04-2)
 #include <X11/extensions/XTest.h>
 #endif
@@ -25,6 +29,51 @@
 namespace {
 
 constexpr int kToolTimeoutMs = 2000;
+
+#ifdef LWF_HAVE_XTST
+bool FocusedWindowIsTerminal(Display* display) {
+    Window focused = None;
+    int revert_to = 0;
+    if (XGetInputFocus(display, &focused, &revert_to) == 0 ||
+        focused == None || focused == PointerRoot) {
+        return false;
+    }
+    const Window root = DefaultRootWindow(display);
+    for (int depth = 0; depth < 12 && focused != None && focused != root; ++depth) {
+        XClassHint hint{};
+        if (XGetClassHint(display, focused, &hint)) {
+            std::string names;
+            if (hint.res_name != nullptr) {
+                names += hint.res_name;
+            }
+            if (hint.res_class != nullptr) {
+                if (!names.empty()) names += " ";
+                names += hint.res_class;
+            }
+            if (hint.res_name != nullptr) XFree(hint.res_name);
+            if (hint.res_class != nullptr) XFree(hint.res_class);
+            if (LinuxTextInjector::IsTerminalWindowClass(names)) {
+                return true;
+            }
+        }
+
+        Window query_root = None;
+        Window parent = None;
+        Window* children = nullptr;
+        unsigned int child_count = 0;
+        if (!XQueryTree(display, focused, &query_root, &parent, &children, &child_count)) {
+            if (children != nullptr) XFree(children);
+            break;
+        }
+        if (children != nullptr) XFree(children);
+        if (parent == None || parent == focused || parent == root) {
+            break;
+        }
+        focused = parent;
+    }
+    return false;
+}
+#endif
 
 // [[maybe_unused]]: only called from the LWF_HAVE_XTST injection path - the
 // non-XTST build would otherwise flag it unused (analyzer sweep 2026-12-20).
@@ -59,11 +108,12 @@ constexpr int kToolTimeoutMs = 2000;
 
 // Readback command for the clipboard tool: wl-copy pairs with wl-paste on
 // Wayland (xclip otherwise), xclip/xsel read back themselves.
-lwf::process::Command ClipboardReadbackCommand(const std::string& tool,
-                                               LinuxTextInjector::Session session) {
+lwf::process::Command ClipboardReadbackCommand(const std::string& tool) {
     lwf::process::Command command;
     if (tool == "wl-copy") {
-        command.executable = session == LinuxTextInjector::Session::Wayland ? "wl-paste" : "xclip";
+        // wl-copy and wl-paste are a pair regardless of the detected desktop
+        // session (wl-copy may be the last-resort tool on X11 too).
+        command.executable = "wl-paste";
     } else {
         command.executable = tool;
     }
@@ -73,6 +123,21 @@ lwf::process::Command ClipboardReadbackCommand(const std::string& tool,
         command.args = {"-selection", "clipboard", "-o"};
     } else if (command.executable == "xsel") {
         command.args = {"--clipboard", "--output"};
+    }
+    return command;
+}
+
+// Enumerate offered data formats BEFORE replacing a clipboard. xsel cannot
+// reliably expose TARGETS, so the injector refuses that path rather than risk
+// overwriting an image, file list or rich-text payload.
+lwf::process::Command ClipboardTargetsCommand(const std::string& tool) {
+    lwf::process::Command command;
+    if (tool == "wl-copy") {
+        command.executable = "wl-paste";
+        command.args = {"--list-types"};
+    } else if (tool == "xclip") {
+        command.executable = "xclip";
+        command.args = {"-selection", "clipboard", "-o", "-t", "TARGETS"};
     }
     return command;
 }
@@ -215,6 +280,83 @@ std::uint32_t LinuxTextInjector::CharToKeysym(std::uint32_t codepoint) {
     return 0x01000000u | codepoint;  // Unicode keysym range
 }
 
+bool LinuxTextInjector::HasNonTextClipboardTargets(const std::string& targets) {
+    std::istringstream lines(targets);
+    std::string target;
+    while (std::getline(lines, target)) {
+        const auto first = target.find_first_not_of(" \t\r");
+        if (first == std::string::npos) {
+            continue;
+        }
+        target = target.substr(first);
+        const auto last = target.find_last_not_of(" \t\r");
+        target.resize(last + 1);
+        std::transform(target.begin(), target.end(), target.begin(),
+                       [](unsigned char c) { return static_cast<char>(std::tolower(c)); });
+
+        // X11 protocol bookkeeping targets are not user payloads.
+        if (target == "targets" || target == "timestamp" || target == "multiple" ||
+            target == "save_targets" || target == "atom" || target == "integer") {
+            continue;
+        }
+        if (target == "utf8_string" || target == "string" || target == "text" ||
+            target == "compound_text" || target.rfind("text/plain", 0) == 0) {
+            continue;
+        }
+        // Includes image/*, text/html, text/uri-list (copied files/URLs),
+        // application/* and vendor-specific clipboard formats.
+        return true;
+    }
+    return false;
+}
+
+bool LinuxTextInjector::HasPlainTextClipboardTarget(const std::string& targets) {
+    std::istringstream lines(targets);
+    std::string target;
+    while (std::getline(lines, target)) {
+        const auto first = target.find_first_not_of(" \t\r");
+        if (first == std::string::npos) {
+            continue;
+        }
+        target = target.substr(first);
+        const auto last = target.find_last_not_of(" \t\r");
+        target.resize(last + 1);
+        std::transform(target.begin(), target.end(), target.begin(),
+                       [](unsigned char c) { return static_cast<char>(std::tolower(c)); });
+        if (target == "utf8_string" || target == "string" || target == "text" ||
+            target == "compound_text" || target.rfind("text/plain", 0) == 0) {
+            return true;
+        }
+    }
+    return false;
+}
+
+bool LinuxTextInjector::RequiresClipboardPaste(const std::string& text) {
+    return text.find_first_of("\r\n") != std::string::npos;
+}
+
+bool LinuxTextInjector::IsTerminalWindowClass(const std::string& window_class) {
+    std::string lowered = window_class;
+    std::transform(lowered.begin(), lowered.end(), lowered.begin(),
+                   [](unsigned char c) { return static_cast<char>(std::tolower(c)); });
+    static const char* const terminal_classes[] = {
+        // "org.gnome.terminal" is the dotted WM_CLASS instance GNOME
+        // Terminal reports on X11 (res_name "gnome-terminal-server",
+        // res_class "Gnome-terminal") - the hyphenated entry alone never
+        // matched it, so the multiline-paste fallback never engaged there.
+        "xterm", "urxvt", "rxvt", "gnome-terminal", "org.gnome.terminal",
+        "konsole", "xfce4-terminal", "tilix", "terminator", "alacritty",
+        "kitty", "wezterm", "foot", "sakura", "mate-terminal",
+        "deepin-terminal", "qterminal", "lxterminal", "st-256color", "stterm"
+    };
+    for (const char* name : terminal_classes) {
+        if (lowered.find(name) != std::string::npos) {
+            return true;
+        }
+    }
+    return false;
+}
+
 std::string LinuxTextInjector::ChooseClipboardTool(Session session) {
     const char* wayland_tools[] = {"wl-copy", "xclip", "xsel"};
     const char* x11_tools[] = {"xclip", "xsel", "wl-copy"};
@@ -289,6 +431,15 @@ bool LinuxTextInjector::InjectViaTyping(const std::string& text) {
         }
     }
 
+    // A literal newline must be inserted as document text, not as a Return
+    // key event (which can submit chat messages or execute terminal lines).
+    // DECISION: evaluated after the modifier guard so the synthetic paste
+    // chord the clipboard path sends (Ctrl+V / Ctrl+Shift+V) is never
+    // synthesized while a modifier is held or the XKB state is untrusted
+    // (#60) - the same ordering as the group/untypable fallbacks below.
+    if (RequiresClipboardPaste(text)) {
+        return false;
+    }
     if (xkb_state.group != 0) {
         lwf::Log::Info("active keyboard group is not the base group; using the "
                       "clipboard path so the injected text is layout-independent");
@@ -346,6 +497,7 @@ bool LinuxTextInjector::InjectViaTyping(const std::string& text) {
 
 void LinuxTextInjector::InjectViaClipboard(const std::string& text) {
     const Session session = DetectSession();
+    last_paste_target_terminal_ = false;
     const std::string tool = ChooseClipboardTool(session);
     if (tool.empty()) {
         throw InjectionException(
@@ -353,15 +505,70 @@ void LinuxTextInjector::InjectViaClipboard(const std::string& text) {
             "no clipboard helper found (install wl-clipboard or xclip)");
     }
 
-    const lwf::process::Command readback = ClipboardReadbackCommand(tool, session);
+    const lwf::process::Command targets_command = ClipboardTargetsCommand(tool);
+    if (targets_command.executable.empty() ||
+        !lwf::process::Exists(targets_command.executable)) {
+        throw InjectionException(
+            ErrorCode::ClipboardBusy,
+            "cannot inspect clipboard formats safely (install xclip or wl-clipboard); "
+            "refusing to overwrite existing clipboard contents");
+    }
+    const lwf::process::RunResult targets =
+        runner_(targets_command, "", kToolTimeoutMs);
+    if (!targets.launched) {
+        throw InjectionException(
+            ErrorCode::ClipboardBusy,
+            "could not launch clipboard format inspection; refusing to overwrite clipboard");
+    }
+    // wl-paste reports an empty Wayland clipboard as exit 1 with one of these
+    // explicit diagnostics. Treat only those known-empty results as an empty
+    // target list; every other non-zero exit is an inspection failure.
+    std::string target_diagnostic = targets.output;
+    std::transform(target_diagnostic.begin(), target_diagnostic.end(),
+                   target_diagnostic.begin(),
+                   [](unsigned char ch) { return static_cast<char>(std::tolower(ch)); });
+    const bool empty_wayland_clipboard =
+        tool == "wl-copy" && targets.exit_code == 1 &&
+        (target_diagnostic.find("no selection") != std::string::npos ||
+         target_diagnostic.find("nothing is copied") != std::string::npos);
+    const bool empty_x11_clipboard =
+        tool == "xclip" && targets.exit_code == 1 &&
+        (target_diagnostic.find("target targets not available") != std::string::npos ||
+         target_diagnostic.find("no owner for the clipboard selection") !=
+             std::string::npos);
+    if (targets.exit_code != 0 &&
+        !empty_wayland_clipboard && !empty_x11_clipboard) {
+        throw InjectionException(
+            ErrorCode::ClipboardBusy,
+            "could not inspect existing clipboard formats; refusing to overwrite clipboard");
+    }
+    const std::string available_targets =
+        (empty_wayland_clipboard || empty_x11_clipboard) ? std::string() : targets.output;
+    if (HasNonTextClipboardTargets(available_targets)) {
+        throw InjectionException(
+            ErrorCode::ClipboardBusy,
+            "clipboard contains non-plain-text data (for example an image or copied file); "
+            "clear it before dictating so its contents are preserved");
+    }
+
+    const bool has_previous_text = HasPlainTextClipboardTarget(available_targets);
+    const lwf::process::Command readback = ClipboardReadbackCommand(tool);
     std::string previous;
     bool had_previous = false;
-    if (!readback.executable.empty() && lwf::process::Exists(readback.executable)) {
-        const lwf::process::RunResult saved = runner_(readback, "", kToolTimeoutMs);
-        if (saved.launched && saved.exit_code == 0) {
-            previous = saved.output;
-            had_previous = true;
+    if (has_previous_text) {
+        if (readback.executable.empty() || !lwf::process::Exists(readback.executable)) {
+            throw InjectionException(
+                ErrorCode::ClipboardBusy,
+                "cannot preserve the current text clipboard; refusing to replace it");
         }
+        const lwf::process::RunResult saved = runner_(readback, "", kToolTimeoutMs);
+        if (!saved.launched || saved.exit_code != 0) {
+            throw InjectionException(
+                ErrorCode::ClipboardBusy,
+                "could not save the current text clipboard; refusing to replace it");
+        }
+        previous = saved.output;
+        had_previous = true;
     }
 
     const lwf::process::Command copy = ClipboardCopyCommand(tool);
@@ -393,7 +600,10 @@ void LinuxTextInjector::InjectViaClipboard(const std::string& text) {
     // needs to paste manually; this is not a delivered dictation.
     last_outcome_.store(InjectionOutcome::ClipboardOnly);
     if (notifier_ != nullptr) {
-        notifier_->Notify("Dictation ready", "Press Ctrl+V to paste", 5000);
+        notifier_->Notify("Dictation ready",
+                          last_paste_target_terminal_ ? "Press Ctrl+Shift+V to paste"
+                                                      : "Press Ctrl+V to paste",
+                          5000);
     }
     if (had_previous) {
         RestoreClipboardLater(previous, text);
@@ -406,13 +616,21 @@ bool LinuxTextInjector::PasteViaXTest() {
     if (display == nullptr) {
         return false;
     }
+    last_paste_target_terminal_ = FocusedWindowIsTerminal(display);
     const KeyCode control = XKeysymToKeycode(display, XK_Control_L);
+    const KeyCode shift = XKeysymToKeycode(display, XK_Shift_L);
     const KeyCode v = XKeysymToKeycode(display, XK_v);
-    if (control == 0 || v == 0) {
+    if (control == 0 || v == 0 || (last_paste_target_terminal_ && shift == 0)) {
         return false;
     }
     XTestFakeKeyEvent(display, control, True, CurrentTime);
+    if (last_paste_target_terminal_) {
+        XTestFakeKeyEvent(display, shift, True, CurrentTime);
+    }
     impl_->TapKey(v);
+    if (last_paste_target_terminal_) {
+        XTestFakeKeyEvent(display, shift, False, CurrentTime);
+    }
     XTestFakeKeyEvent(display, control, False, CurrentTime);
     XSync(display, False);
     return true;
@@ -437,12 +655,13 @@ void LinuxTextInjector::RestoreClipboardLater(const std::string& saved,
     }
     if (!restore_async_) {
         // Test seam: run the restore decision inline so it is deterministic.
-        // The 150ms settling delay exists only for the real async path.
+        // The configurable settling delay exists only for the real async path.
         RestoreClipboardIfOurs(saved, injected);
         return;
     }
     restore_thread_ = std::thread([this, saved, injected]() {
-        std::this_thread::sleep_for(std::chrono::milliseconds(150));
+        std::this_thread::sleep_for(
+            std::chrono::milliseconds(restore_delay_ms_.load()));
         RestoreClipboardIfOurs(saved, injected);
     });
 }
@@ -471,7 +690,7 @@ bool LinuxTextInjector::RestoreClipboardIfOurs(const std::string& saved,
         lwf::Log::Info("no clipboard helper; cannot restore the previous clipboard");
         return false;
     }
-    const lwf::process::Command readback = ClipboardReadbackCommand(tool, session);
+    const lwf::process::Command readback = ClipboardReadbackCommand(tool);
     if (readback.executable.empty() || !lwf::process::Exists(readback.executable)) {
         lwf::Log::Info("clipboard readback unavailable; cannot verify, restore skipped");
         return false;
