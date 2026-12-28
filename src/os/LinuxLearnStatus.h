@@ -18,12 +18,14 @@
 //
 // `captured` carries the chord's label - HotkeyBinding::Serialize output,
 // the same text the daemon logs - and nothing else about the chord.
-// `ignored` carries a fixed reason (built without X11, no X11 backend, the
-// worker is gone): the request never started a session. `ended` means the
-// session ran and finished without a chord; the daemon writes it on the
-// first loop pass after the listener reports its session over
-// (LinuxHotkeyListener::LearnActive), so an Escape ends the TUI's wait
-// within ~50 ms. `cancelled` and `timeout` are the listener's own two exits
+// `ignored` carries a fixed reason - built without X11, no X11 backend, the
+// worker is gone (the request never started a session), or a chord that was
+// captured but could not be saved to config.json - and means the TUI must
+// not report a chord as set. `ended` means the session ran and finished
+// without a chord; the daemon writes it on the first loop pass after the
+// listener reports its session over (LinuxHotkeyListener::LearnBusy), so an
+// Escape ends the TUI's wait within ~50 ms. `cancelled` and `timeout` are
+// the listener's own two exits
 // (Escape / budget); the listener does not say WHICH exit ended the session
 // (it only logs it), so this daemon writes `ended` for both and a listener
 // that exposes the reason can write the precise one without a format change.
@@ -61,7 +63,7 @@ enum class LearnOutcome {
     Cancelled, // the listener's Escape exit (reserved: see above)
     TimedOut,  // the listener's budget exit (reserved: see above)
     Ended,     // the session finished without a chord (Escape or budget)
-    Ignored,   // no session started; detail is the reason
+    Ignored,   // no chord to report as set: no session started, or the save failed; detail is the reason
 };
 
 struct LearnStatus {
@@ -146,12 +148,13 @@ public:
     // One daemon-loop pass. `took_binding` says TryTakeLearnedBinding
     // returned a chord on this pass - that is the capture, whatever the
     // clock says, and it ends the session. `listener_busy` says the
-    // listener still owes an outcome: it has not picked the request up yet
-    // (LearnRequestPending) or its learn session is active (LearnActive).
-    // Without a chord, a pending session ends as soon as the listener is no
-    // longer busy (Escape, the listener's own budget, a keyboard grab that
-    // was refused) - and, as the fallback for a listener that never reports
-    // (a worker that lost its X connection), once
+    // listener still owes an outcome (LinuxHotkeyListener::LearnBusy: it
+    // has not picked the request up yet, or its learn session is active);
+    // the caller samples it BEFORE the take, so "not busy" means the take
+    // is final. Without a chord, a pending session ends as soon as the
+    // listener is no longer busy (Escape, the listener's own budget, a
+    // keyboard grab that was refused) - and, as the fallback for a listener
+    // that never reports (a worker that lost its X connection), once
     // requested_at_ms + kLearnModeTimeoutMs + kLearnSettleMs has passed.
     // Returns the status to publish (detail empty: the caller adds the
     // label or reason), or nullopt when there is nothing to publish.

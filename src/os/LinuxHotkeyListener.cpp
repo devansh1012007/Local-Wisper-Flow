@@ -209,7 +209,12 @@ struct LinuxHotkeyListener::Impl {
 
     std::atomic<bool> stop{false};
     std::atomic<bool> hook_installed{false};
-    std::atomic<bool> learn_requested{false};
+    // IB-81 (round 4): the one cross-thread learn state (LearnPhaseState):
+    // requested by the daemon thread (BeginLearnMode), taken to Active by
+    // the worker BEFORE it grabs the keyboard, back to Idle once the
+    // session's exit is complete. The daemon reads it through LearnBusy()
+    // and ends its learn session on the first pass that finds it Idle.
+    LearnPhaseState learn_phase;
     std::atomic<bool> regrab_requested{false};
     std::atomic<bool> worker_running{false};
     // Issue #81: set once the worker's X connection is open, cleared on
@@ -240,11 +245,17 @@ struct LinuxHotkeyListener::Impl {
     bool startup_done = false;
     std::string start_error;
 
-    // Worker-side state, read from the daemon thread through LearnActive():
-    // the worker flips it false only AFTER the session's exit is complete
-    // (the chord, if any, is published and the keyboard released), so a
-    // loop pass that sees the session over can also take its chord.
-    std::atomic<bool> learn_active{false};
+    // Worker-side state (IB-81 round 4: worker-private - the daemon thread
+    // reads learn_phase through LearnBusy(), never this): the keyboard grab
+    // of the learn session is held. Set once the phase is Active and before
+    // the grab; cleared on every session exit BEFORE the phase goes Idle,
+    // so the chord, if any, is published and the keyboard released first.
+    // Events are routed to the learn path and the loop tick runs on this
+    // flag, not on the phase: a Requested phase does not say whether the
+    // grab is held (a first request: no; a restart request during a live
+    // session: yes), and a tick against a stale deadline would cancel the
+    // waiting request.
+    bool learn_active = false;
     // UP-N2 (learn-mode lockup): the absolute steady-clock deadline of the
     // active learn session (set when the keyboard grab succeeds); the loop
     // and the event path feed it to EvaluateLearnEvent so an abandoned
@@ -394,7 +405,7 @@ void LinuxHotkeyListener::SetTrackerOptions(const HotkeyTracker::Options& option
 }
 
 void LinuxHotkeyListener::BeginLearnMode() {
-    impl_->learn_requested.store(true);
+    impl_->learn_phase.Request();
 }
 
 bool LinuxHotkeyListener::TryTakeLearnedBinding(std::string& out) {
@@ -415,12 +426,8 @@ bool LinuxHotkeyListener::WorkerAlive() const {
     return impl_ != nullptr && impl_->worker_alive.load();
 }
 
-bool LinuxHotkeyListener::LearnRequestPending() const {
-    return impl_ != nullptr && impl_->learn_requested.load();
-}
-
-bool LinuxHotkeyListener::LearnActive() const {
-    return impl_ != nullptr && impl_->learn_active.load();
+bool LinuxHotkeyListener::LearnBusy() const {
+    return impl_ != nullptr && impl_->learn_phase.Busy();
 }
 
 void LinuxHotkeyListener::RunLoop() {
@@ -431,8 +438,11 @@ void LinuxHotkeyListener::RunLoop() {
     // IB-81: likewise a fresh learn state. A Stop() during a learn session
     // leaves learn_active and its candidate set on the Impl; a restart would
     // otherwise resume in learn mode on a keyboard it never grabbed, with a
-    // candidate that could capture on its first tick.
+    // candidate that could capture on its first tick. The phase ends with
+    // it (a stale Active would keep the daemon's session waiting); a
+    // request still waiting for a worker is kept for this fresh one.
     impl_->learn_active = false;
+    impl_->learn_phase.End();
     impl_->learn.Reset();
 
     Display* display = XOpenDisplay(nullptr);
@@ -596,12 +606,19 @@ void LinuxHotkeyListener::RunLoop() {
             }
         }
 
-        if (impl_->learn_requested.exchange(false)) {
+        // IB-81 (round 4): the phase becomes Active BEFORE the grab, so a
+        // daemon pass inside the XGrabKeyboard round-trip finds the
+        // listener busy. The daemon ends its learn session on the first
+        // pass that finds it Idle, and the two flags this replaces were
+        // both false while this thread sat in that round-trip: 10/10
+        // spurious `ended` for a session that then ran to its own exits
+        // while the TUI had already reported it over.
+        if (impl_->learn_phase.Begin()) {
+            impl_->learn_active = true;
             const int grab_result =
                 XGrabKeyboard(display, impl_->root, False, GrabModeAsync, GrabModeAsync,
                               CurrentTime);
             if (grab_result == GrabSuccess) {
-                impl_->learn_active = true;
                 // IB-81: a fresh session starts with no lone-modifier
                 // candidate (a leftover from an earlier session would
                 // capture on the first tick).
@@ -618,6 +635,12 @@ void LinuxHotkeyListener::RunLoop() {
                                " ms to bind it by itself (Escape cancels; auto-cancels "
                                "after 10 s)");
             } else {
+                // No session: the grab flag and the phase go back together,
+                // so the tick below never runs against a stale deadline. A
+                // request that arrived during the refused grab stays
+                // Requested (End fails) and the grab is retried next pass.
+                impl_->learn_active = false;
+                impl_->learn_phase.End();
                 lwf::Log::Warning("learn mode: could not grab the keyboard");
             }
         }
@@ -845,7 +868,11 @@ void LinuxHotkeyListener::CaptureLearnedBinding(void* display_ptr,
         impl_->learned_binding = binding.label;
         impl_->has_learned = true;
     }
-    impl_->learn_active.store(false);  // last: the chord is published (Impl)
+    // Last: the chord is published and the keyboard released before the
+    // phase goes Idle, so a daemon pass that samples "not busy" first finds
+    // the chord in the take that follows (Impl).
+    impl_->learn_active = false;
+    impl_->learn_phase.End();
     lwf::Log::Info("learn mode: captured " + binding.label);
 }
 
@@ -874,7 +901,9 @@ void LinuxHotkeyListener::CancelLearnMode(void* display_ptr, const char* log_lin
     XSync(display, False);
     impl_->synthesis.OnChordReset();
     impl_->learn.Reset();  // IB-81: a cancelled session leaves no candidate behind
-    impl_->learn_active.store(false);  // last: the keyboard is back (Impl)
+    // Last: the keyboard is back before the phase goes Idle (Impl).
+    impl_->learn_active = false;
+    impl_->learn_phase.End();
     lwf::Log::Info(log_line);
 }
 

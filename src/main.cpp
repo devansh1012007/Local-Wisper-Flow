@@ -1259,14 +1259,20 @@ void TakeLearnedHotkey(IHotkeyListener& hotkey, ConfigManager& config,
         return;
     }
     const std::int64_t now = lwf::linuxplatform::SteadyNowMs();
+    // The listener still owes an outcome while its learn phase is not Idle
+    // (LinuxHotkeyListener::LearnBusy: the request is waiting for the
+    // worker, or its session is active); a worker that lost its X
+    // connection owes nothing. Escape therefore reaches the status file one
+    // pass (~50 ms) after the listener handled it, not at the budget's
+    // deadline.
+    // INVARIANT: sampled BEFORE the take. The listener publishes the chord
+    // and releases the keyboard, and only then leaves the active phase, so
+    // "not busy" read first means the take below is final - taken the other
+    // way round, a capture landing between the take and this sample read as
+    // `ended` with the chord left behind for the next pass.
+    const bool listener_busy = x11->WorkerAlive() && x11->LearnBusy();
     std::string learned;
     const bool took_binding = x11->TryTakeLearnedBinding(learned);
-    // The listener still owes an outcome while it has not picked the request
-    // up or its session is active; a worker that lost its X connection owes
-    // nothing. Escape therefore reaches the status file one pass (~50 ms)
-    // after the listener handled it, not at the budget's deadline.
-    const bool listener_busy =
-        x11->WorkerAlive() && (x11->LearnRequestPending() || x11->LearnActive());
     std::optional<lwf::linuxplatform::LearnStatus> outcome =
         session.Poll(now, took_binding, listener_busy);
     if (!took_binding) {
@@ -1303,17 +1309,26 @@ void TakeLearnedHotkey(IHotkeyListener& hotkey, ConfigManager& config,
                         "the reloaded defaults (or backup) plus the chord were saved");
     }
     config.Store().SetString("hotkey_ptt", label);
-    if (!config.Save()) {
+    const bool saved = config.Save();
+    if (!saved) {
         // The chord is applied below regardless: it works until the next
         // SIGHUP reload re-reads the file it could not be written to.
         lwf::Log::Error("hotkey learned: config.json could not be saved - the chord "
                         "applies now but will not survive a reload");
+        // Issue #81 (round 4): `captured` would make the TUI report "Hotkey
+        // set to <chord>" and re-read a config.json that does not hold it
+        // (a stale row). `ignored` carries the reason instead, and the TUI
+        // shows the failure and keeps its row.
+        outcome->outcome = lwf::linuxplatform::LearnOutcome::Ignored;
+        outcome->detail = "the chord was captured but could not be saved to config.json";
     }
     lwf::Log::Info("hotkey learned: " + label);
     ApplyHotkeyBindings(hotkey, config);
     // Published after the save: a TUI that reads "captured" finds the
     // chord in config.json on its next reload.
-    outcome->detail = label;
+    if (saved) {
+        outcome->detail = label;
+    }
     PublishLearnStatus(status_path, *outcome);
 }
 #else

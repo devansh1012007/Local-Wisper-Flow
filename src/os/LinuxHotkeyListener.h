@@ -662,6 +662,58 @@ private:
     std::int64_t held_since_ms_ = 0;
 };
 
+// IB-81 (round 4): the ONE cross-thread state of learn mode. The daemon
+// loop ends its learn session on the first pass that finds the listener not
+// busy (LearnBusy feeds LearnSession::Poll), so "busy" must hold without a
+// gap from the request until the session's exit is complete. Two flags
+// could not: the worker consumed learn_requested, then blocked in the
+// XGrabKeyboard round-trip, and only then set learn_active - a daemon pass
+// inside that window read both false and published `ended` for a session
+// that was starting (reproduced 10/10 with a 200 ms grab).
+// INVARIANT: Request() is the only unconditional store; every other
+// transition is a compare-exchange from its exact predecessor. The phase
+// is therefore never read Idle between a request and the session's exit,
+// and a request that arrives DURING an exit (a second learn-hotkey
+// restarts the session) is not overwritten: End() leaves it Requested for
+// the worker's next pass.
+// DECISION: one phase over the two-atomic ordering ("set learn_active
+// before the grab"). That ordering closes the grab window but is correct
+// only if the store lands before the request is consumed (a load-then-
+// exchange peek) - an ordering discipline a later edit can break, whereas
+// the single variable makes the guarantee a property of the type.
+class LearnPhaseState {
+public:
+    enum class Phase { Idle, Requested, Active };
+
+    // The requester (daemon thread, BeginLearnMode): a learn request is
+    // waiting for the worker. A request during a live session restarts it.
+    void Request() { phase_.store(Phase::Requested); }
+
+    // The worker, once per loop pass: takes the waiting request as the
+    // session it is about to start (the caller then grabs the keyboard).
+    // False when there was no request to take.
+    bool Begin() {
+        Phase expected = Phase::Requested;
+        return phase_.compare_exchange_strong(expected, Phase::Active);
+    }
+
+    // The session's exit is complete (capture, cancel, a refused grab, or a
+    // worker restart that cuts a session): back to Idle. False when a new
+    // request arrived meanwhile - it stays Requested for the next pass.
+    bool End() {
+        Phase expected = Phase::Active;
+        return phase_.compare_exchange_strong(expected, Phase::Idle);
+    }
+
+    // True while the listener still owes an outcome: a request is waiting
+    // for the worker or its session is active.
+    bool Busy() const { return phase_.load() != Phase::Idle; }
+    Phase phase() const { return phase_.load(); }
+
+private:
+    std::atomic<Phase> phase_{Phase::Idle};
+};
+
 class LinuxHotkeyListener final : public IHotkeyListener {
 public:
     LinuxHotkeyListener(std::vector<Binding> bindings, HotkeyTracker::Options options);
@@ -694,13 +746,14 @@ public:
     // exits (a lost connection, a failed restart). Learn mode needs this,
     // not HookInstalled: the keyboard grab works with zero chord grabs.
     bool WorkerAlive() const;
-    // True while a learn request is still waiting for the worker to pick it
-    // up, and while the worker's learn session is active. The daemon ends its
-    // learn session on the first pass that sees both false (and takes a
-    // chord first). LearnActive turns false only AFTER the session's exit is
-    // complete - the chord, if any, is published and the keyboard released.
-    bool LearnRequestPending() const;
-    bool LearnActive() const;
+    // True from a learn request until its session's exit is complete (the
+    // chord, if any, is published and the keyboard released). The daemon
+    // ends its learn session on the first pass that sees this false (and
+    // takes a chord first - sampled BEFORE the take, so "not busy" means
+    // the take is final). One atomic phase (LearnPhaseState) is behind it:
+    // the two flags it replaced were both false while the worker sat in
+    // the XGrabKeyboard round-trip.
+    bool LearnBusy() const;
 
     // True when an X server is reachable (DISPLAY set and connects).
     static bool DisplayAvailable();

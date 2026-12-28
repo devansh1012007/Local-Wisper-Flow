@@ -1342,3 +1342,101 @@ TEST_CASE("any-grab-installed is true only for a plan with a resolvable keycode 
     CHECK_FALSE(LinuxHotkeyListener::AnyGrabInstalled(std::vector<X11KeyGrab>{{0, 0}}));
     CHECK(LinuxHotkeyListener::AnyGrabInstalled(std::vector<X11KeyGrab>{{0, 0}, {37, 4}}));
 }
+
+// IB-81 (round 4): the daemon ends its learn session on the first loop pass
+// that finds the listener not busy, so the phase the daemon reads must stay
+// non-Idle from the request until the session's exit is complete - the two
+// flags this type replaced were both false while the worker sat in the
+// XGrabKeyboard round-trip (10/10 spurious `ended` with a 200 ms grab).
+
+TEST_CASE("learn phase: a request is busy until the worker takes it and its session ends (#81)") {
+    using Phase = LearnPhaseState::Phase;
+    LearnPhaseState phase;
+    CHECK(phase.phase() == Phase::Idle);
+    CHECK_FALSE(phase.Busy());
+
+    phase.Request();  // BeginLearnMode, on the daemon thread
+    CHECK(phase.phase() == Phase::Requested);
+    CHECK(phase.Busy());
+
+    CHECK(phase.Begin());  // the worker's pass, before it grabs the keyboard
+    CHECK(phase.phase() == Phase::Active);
+    CHECK(phase.Busy());   // busy through the grab round-trip and the session
+
+    CHECK(phase.End());    // the exit is complete: chord published, keyboard released
+    CHECK(phase.phase() == Phase::Idle);
+    CHECK_FALSE(phase.Busy());
+}
+
+TEST_CASE("learn phase: begin and end act only from their exact predecessor (#81)") {
+    using Phase = LearnPhaseState::Phase;
+    LearnPhaseState idle;
+    CHECK_FALSE(idle.Begin());  // nothing to take
+    CHECK_FALSE(idle.End());    // no session to end
+    CHECK(idle.phase() == Phase::Idle);
+
+    LearnPhaseState waiting;
+    waiting.Request();
+    CHECK_FALSE(waiting.End());  // a waiting request is not a session: an exit never drops it
+    CHECK(waiting.phase() == Phase::Requested);
+    CHECK(waiting.Busy());
+
+    LearnPhaseState active;
+    active.Request();
+    REQUIRE(active.Begin());
+    CHECK_FALSE(active.Begin());  // taken already
+    CHECK(active.phase() == Phase::Active);
+}
+
+TEST_CASE("learn phase: a request made during a session's exit restarts it instead of being lost (#81)") {
+    using Phase = LearnPhaseState::Phase;
+    LearnPhaseState phase;
+    phase.Request();
+    REQUIRE(phase.Begin());
+    phase.Request();          // a second learn-hotkey while the first session is ending
+    CHECK_FALSE(phase.End()); // the exit must not overwrite the restart
+    CHECK(phase.phase() == Phase::Requested);
+    CHECK(phase.Busy());      // the daemon keeps waiting instead of publishing `ended`
+    CHECK(phase.Begin());     // the worker's next pass picks the restart up
+    CHECK(phase.End());
+    CHECK_FALSE(phase.Busy());
+}
+
+TEST_CASE("learn phase: a worker restart forgets a stale session but keeps a waiting request (#81)") {
+    using Phase = LearnPhaseState::Phase;
+    LearnPhaseState stale;
+    stale.Request();
+    REQUIRE(stale.Begin());
+    CHECK(stale.End());  // the fresh worker inherits no session
+    CHECK(stale.phase() == Phase::Idle);
+
+    LearnPhaseState waiting;
+    waiting.Request();
+    CHECK_FALSE(waiting.End());  // the request outlives the worker it was made to
+    CHECK(waiting.phase() == Phase::Requested);
+    CHECK(waiting.Begin());
+}
+
+TEST_CASE("learn phase: request, begin and end agree under two threads (#81)") {
+    using Phase = LearnPhaseState::Phase;
+    LearnPhaseState phase;
+    constexpr int kIterations = 2000;
+    std::thread requester([&] {
+        for (int i = 0; i < kIterations; ++i) {
+            phase.Request();
+        }
+    });
+    std::thread worker([&] {
+        for (int i = 0; i < kIterations; ++i) {
+            phase.Begin();
+            phase.End();
+        }
+    });
+    requester.join();
+    worker.join();
+    // Every request was taken or is still waiting, and the worker's last
+    // act was an exit: the phase is never left Active, and Busy agrees with
+    // it.
+    CHECK(phase.phase() != Phase::Active);
+    CHECK(phase.Busy() == (phase.phase() == Phase::Requested));
+}

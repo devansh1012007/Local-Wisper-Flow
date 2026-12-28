@@ -124,6 +124,11 @@ own outcome:
   pressed within 10 s, or the keyboard grab failed - the TUI shows
   `Hotkey capture failed: capture ended without a chord` (the daemon cannot
   tell those three apart; the daemon log says which).
+- When the chord was captured but `config.json` could not be written (a
+  read-only data directory, a full disk), the TUI shows
+  `Hotkey capture failed: the chord was captured but could not be saved to
+  config.json` and keeps the row as it is; the chord still works until the
+  daemon reloads (its log says `config.json could not be saved`).
 - `Esc` that reaches the TUI itself (outside the grab) ends the wait with
   `Hotkey capture failed: cancelled`.
 - A daemon older than this command answers `err: unknown command`; the TUI
