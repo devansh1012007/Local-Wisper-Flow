@@ -4,6 +4,7 @@
 #include "core/HotkeyBinding.h"
 
 #include <cstdint>
+#include <limits>
 #include <set>
 #include <vector>
 
@@ -30,6 +31,20 @@ struct TrackerResult {
 
 class HotkeyTracker {
 public:
+    // The tracker must not synthesize a release before the engine's own
+    // max_recording_ms timeout. Keep a bounded grace period for delayed
+    // audio/device shutdown and scheduler jitter.
+    static int StuckKeyGuardMsForRecording(int max_recording_ms) noexcept {
+        constexpr int kMinimumRecordingMs = 1000;
+        constexpr int kReleaseGraceMs = 5000;
+        const int duration = max_recording_ms < kMinimumRecordingMs
+                                 ? kMinimumRecordingMs
+                                 : max_recording_ms;
+        return duration > std::numeric_limits<int>::max() - kReleaseGraceMs
+                   ? std::numeric_limits<int>::max()
+                   : duration + kReleaseGraceMs;
+    }
+
     struct Options {
         int double_tap_window_ms = 400;
         int stuck_key_guard_ms = 35000;

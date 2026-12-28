@@ -471,6 +471,14 @@ TEST_CASE("altgr right alt with ctrl is not ptt when avoidance is on") {
     }
 }
 
+TEST_CASE("stuck-key guard always outlives the configured recording cap") {
+    CHECK(HotkeyTracker::StuckKeyGuardMsForRecording(30000) == 35000);
+    CHECK(HotkeyTracker::StuckKeyGuardMsForRecording(120000) == 125000);
+    CHECK(HotkeyTracker::StuckKeyGuardMsForRecording(0) == 6000);
+    CHECK(HotkeyTracker::StuckKeyGuardMsForRecording(
+              std::numeric_limits<int>::max()) == std::numeric_limits<int>::max());
+}
+
 TEST_CASE("escape is swallowed only while cancel is armed") {
     HotkeyTracker tracker = MakeTracker();
 
