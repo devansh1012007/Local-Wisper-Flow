@@ -25,6 +25,7 @@
 #include <functional>
 #include <limits>
 #include <memory>
+#include <map>
 #include <mutex>
 #include <set>
 #include <string>
@@ -43,6 +44,86 @@
 // among them (path dedupe: a second open of the same node would duplicate
 // every key event), so tests inject pipes and the daemon injects the
 // /dev/input scan.
+// EV_SYN report codes pinned from linux/input-event-codes.h.
+constexpr std::uint16_t kEvdevSynReportCode = 0x00;
+constexpr std::uint16_t kEvdevSynDroppedCode = 0x03;
+
+enum class EvdevSyncAction { Process, BeginDrop, Discard, EndDrop };
+
+class EvdevKeyState {
+public:
+    // Returns true when this is the first device to report the key down.
+    bool KeyDown(int fd, std::uint32_t vk) {
+        const bool new_for_device = keys_by_device_[fd].insert(vk).second;
+        return new_for_device && pressed_.insert(vk).second;
+    }
+
+    // Returns true when no device still holds the key and the tracker should
+    // receive its release.
+    bool KeyUp(int fd, std::uint32_t vk) {
+        const auto found = keys_by_device_.find(fd);
+        if (found == keys_by_device_.end() || found->second.erase(vk) == 0) {
+            return false;
+        }
+        if (found->second.empty()) {
+            keys_by_device_.erase(found);
+        }
+        for (const auto& device : keys_by_device_) {
+            if (device.second.count(vk) != 0) {
+                return false;
+            }
+        }
+        return pressed_.erase(vk) != 0;
+    }
+
+    // Returns keys that become globally released when a device disappears or
+    // its event stream is resynchronized after SYN_DROPPED.
+    std::vector<std::uint32_t> ReleaseDevice(int fd) {
+        std::vector<std::uint32_t> released;
+        const auto found = keys_by_device_.find(fd);
+        if (found == keys_by_device_.end()) {
+            return released;
+        }
+        for (const std::uint32_t vk : found->second) {
+            bool held_elsewhere = false;
+            for (const auto& device : keys_by_device_) {
+                if (device.first != fd && device.second.count(vk) != 0) {
+                    held_elsewhere = true;
+                    break;
+                }
+            }
+            if (!held_elsewhere && pressed_.erase(vk) != 0) {
+                released.push_back(vk);
+            }
+        }
+        keys_by_device_.erase(found);
+        return released;
+    }
+
+    bool IsDown(std::uint32_t vk) const { return pressed_.count(vk) != 0; }
+
+private:
+    std::map<int, std::set<std::uint32_t>> keys_by_device_;
+    std::set<std::uint32_t> pressed_;
+};
+
+
+// After SYN_DROPPED the kernel requires consumers to ignore input until the
+// next SYN_REPORT. EndDrop tells the worker to synthesize releases for keys
+// attributed to that device before accepting another key event.
+inline EvdevSyncAction EvdevSyncActionForEvent(bool currently_dropping,
+                                                bool is_sync_event,
+                                                std::uint16_t sync_code) {
+    if (!currently_dropping) {
+        return is_sync_event && sync_code == kEvdevSynDroppedCode
+                   ? EvdevSyncAction::BeginDrop
+                   : EvdevSyncAction::Process;
+    }
+    return is_sync_event && sync_code == kEvdevSynReportCode
+               ? EvdevSyncAction::EndDrop
+               : EvdevSyncAction::Discard;
+}
+
 class EvdevDevicePoller {
 public:
     // R10-3: one open device - its fd plus the /dev/input path it was opened
@@ -62,6 +143,7 @@ public:
 
     struct StepResult {
         std::vector<int> readable;  // fds with data ready to drain
+        std::vector<Device> dropped_devices;  // closed fds, including their path
         bool dropped_dead = false;   // at least one dead fd was dropped
         bool empty = false;          // the fd set is empty after this step
     };
@@ -105,22 +187,12 @@ private:
 // burn slots because non-key devices are filtered before the cap).
 constexpr std::size_t kEvdevMaxDevices = 16;
 
-// N-1 (review 2026-12-21): cumulative bound on device-fd opens per listener
-// session. The per-scan cap above bounds SIMULTANEOUS devices, but the
-// periodic hot-add rescan (kPeriodicRescanMs, R10-3) re-runs the selection
-// forever, so the per-scan cap alone does not bound how many NEW device fds
-// a long-running daemon may open over its uptime (pathological hot-add and
-// flapping churn). 16x the simultaneous cap = 256 opens: far above any
-// legitimate replug pattern (a replug usually gets a fresh /dev/input/eventN
-// node and costs exactly one open; a reused minor is equally safe - it is
-// absent from open_paths once its fd dropped, so it just consumes one slot),
-// while hard-bounding the churn. The counter counts accepted candidates that
-// would open a new fd (conservative: a failed open still consumed its slot)
-// and is reset at each Start() - see LinuxHotkeyEvdev::Start for why the
-// bound is per listening session rather than forever. The one user-visible
-// degradation: with the budget exhausted AND every device unplugged, the
-// session stays silent until Stop->Start, which resets the budget.
-constexpr std::size_t kEvdevMaxCumulativeDeviceOpens = kEvdevMaxDevices * 16;
+// N-1 follow-up (issue #67): this is an ACTIVE descriptor ceiling, not a
+// lifetime-open budget. OpenEventDevices increments it only for successful
+// opens and the poller reports each closed/dead descriptor so the worker can
+// decrement it. Replugging a keyboard therefore frees/reuses capacity rather
+// than exhausting the listener over time.
+constexpr std::size_t kEvdevMaxActiveDeviceOpens = kEvdevMaxDevices;
 
 // P1-4: capability probe for one /dev/input path. Returns true for devices
 // that emit keyboard keys; on false, exclude_reason receives a short human
@@ -135,10 +207,9 @@ using EvdevCapabilityProbe =
 struct EvdevDeviceSelection {
     std::vector<std::string> accepted;
     std::vector<std::string> excluded;  // "<path>: <reason>"
-    // N-1 (review 2026-12-21): how many of the accepted devices would open a
-    // NEW fd (path not in the selection's open_paths input). The caller adds
-    // this to its cumulative open counter after each scan; it is the
-    // counter's per-scan delta.
+    // How many accepted paths are not already open. The scanner uses this
+    // as an upper bound for one pass; the live counter advances only after
+    // each actual successful open.
     std::size_t new_devices = 0;
 };
 
@@ -152,24 +223,17 @@ struct EvdevDeviceSelection {
 // counted after filtering, and (4) every excluded device is reported with
 // its reason (cap-reached devices are excluded without probing).
 //
-// N-1 (review 2026-12-21): the selection also enforces the CUMULATIVE
-// device-open bound across rescans. cumulative_opens is the caller's
-// running count of accepted new-device opens for the current listening
-// session (precondition: <= max_cumulative_opens); a candidate whose path
-// is NOT in open_paths is excluded with an explicit cumulative reason once
-// that budget is spent, checked before the probe (like the cap) so an
-// exhausted budget also stops the per-rescan probe churn. Candidates
-// already in open_paths never consume cumulative budget (their fd is
-// already open; re-listing them opens nothing) and keep being accepted, so
-// already-open devices keep working when the bound is hit. The defaults
-// preserve the pre-N-1 behavior exactly (no cumulative bound, per-scan cap
-// only); the daemon passes kEvdevMaxCumulativeDeviceOpens as the bound.
+// N-1 follow-up (issue #67): the optional second bound is an ACTIVE
+// descriptor ceiling. The caller supplies its currently open fd count and
+// reclaims one slot for every fd the poller closes. A fresh eventN node after
+// an unplug is therefore eligible again; the counter never grows with daemon
+// uptime. Already-open paths continue to be accepted without consuming slots.
 EvdevDeviceSelection SelectEvdevDevices(
     std::vector<std::string> paths,
     const EvdevCapabilityProbe& is_keyboard,
     std::size_t max_devices,
-    std::size_t cumulative_opens = 0,
-    std::size_t max_cumulative_opens = std::numeric_limits<std::size_t>::max(),
+    std::size_t active_opens = 0,
+    std::size_t max_active_opens = std::numeric_limits<std::size_t>::max(),
     const std::set<std::string>& open_paths = {});
 
 // P1-4: true when a device's EV_KEY bitmap contains at least one code in

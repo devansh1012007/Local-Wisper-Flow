@@ -35,6 +35,7 @@ RUN pip install --no-cache-dir -r server/requirements.txt
 
 COPY server/inference.proto /app/server/inference.proto
 COPY server/server.py /app/server/server.py
+COPY server/text_processing.py /app/server/text_processing.py
 
 # Generate the Python stubs at image build time so the container needs
 # no grpcio-tools at runtime.
