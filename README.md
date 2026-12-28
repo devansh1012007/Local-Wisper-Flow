@@ -285,8 +285,12 @@ transcript. Dictionary contents are never written to logs.
   set `mic_device` — empty = system default — in Settings > Speech: the Linux
   daemon applies the change at the next dictation; the Windows app reads the
   capture device once at startup, so it needs a restart.
-- **Admin (elevated) apps ignore injection**: UIPI blocks synthetic input into
-  higher-integrity windows. Run the app elevated to dictate into elevated apps.
+- **Admin (elevated) apps ignore injection on Windows**: UIPI blocks synthetic
+  input into higher-integrity windows. Run the app elevated to dictate there.
+- **Linux focus protection is UID-based**: it blocks injection into windows
+  owned by another user, but cannot identify a `sudo` password prompt inside
+  a terminal owned by your current user. Cancel/leave the password prompt
+  before dictating; do not rely on the focus guard to protect that case.
 - **Slow STT**: pick a smaller whisper model; keep `cleanup` off on weak
   machines; check `debug_log_transcripts` stays off.
 - **AltGr characters**: enable `avoid_altgr_conflict` so the dictation hotkey
