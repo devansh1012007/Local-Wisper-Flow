@@ -6,9 +6,11 @@
 
 #include <fcntl.h>
 #include <poll.h>
+#include <pthread.h>
 #include <signal.h>
 #include <sys/types.h>
 #include <sys/wait.h>
+#include <time.h>
 #include <unistd.h>
 
 #include <cerrno>
@@ -134,8 +136,8 @@ public:
     explicit Child(pid_t pid) : pid_(pid) {}
     ~Child() {
         if (pid_ > 0) {
+            Kill();
             int status = 0;
-            ::kill(pid_, SIGKILL);
             ::waitpid(pid_, &status, 0);
         }
     }
@@ -151,9 +153,39 @@ public:
         return status;
     }
 
+    // SIGKILLs the child if it is still owned. Called before Wait() on a
+    // failure path: a child that is alive but stuck (or never reached its
+    // read) would otherwise turn Wait() into a hang.
+    void Kill() {
+        if (pid_ > 0) {
+            ::kill(pid_, SIGKILL);
+        }
+    }
+
 private:
     pid_t pid_;
 };
+
+// Writes one byte with SIGPIPE blocked, so a child that died since it last
+// signalled makes the write fail (EPIPE) instead of killing the test binary
+// with SIGPIPE. Same pattern as WriteAllWithDeadline (src/os/LinuxProcess.cpp):
+// the blocked signal stays pending and is drained while still blocked.
+// Returns false when the byte was not delivered.
+bool WriteByteWithSigpipeBlocked(int fd, char byte) {
+    sigset_t pipemask;
+    sigset_t oldmask;
+    ::sigemptyset(&pipemask);
+    ::sigaddset(&pipemask, SIGPIPE);
+    ::pthread_sigmask(SIG_BLOCK, &pipemask, &oldmask);
+    ssize_t wrote = 0;
+    do {
+        wrote = ::write(fd, &byte, 1);
+    } while (wrote < 0 && errno == EINTR);
+    struct timespec immediately = {0, 0};
+    ::sigtimedwait(&pipemask, nullptr, &immediately);  // drain pending SIGPIPE
+    ::pthread_sigmask(SIG_SETMASK, &oldmask, nullptr);
+    return wrote == 1;
+}
 
 }  // namespace
 
@@ -253,7 +285,12 @@ TEST_CASE("an executable renamed over while running is reported as replaced") {
     REQUIRE(std::filesystem::copy_file(source, copy));
     std::filesystem::permissions(copy, std::filesystem::perms::owner_exec,
                                  std::filesystem::perm_options::add);
-    REQUIRE(::access(copy.c_str(), X_OK) == 0);
+    // The copy must be executable where it lies: a temp dir mounted noexec
+    // (a common hardening) rejects exactly this check, and the child below
+    // could then never start.
+    REQUIRE_MESSAGE(::access(copy.c_str(), X_OK) == 0,
+                    "the copy of the test binary is not executable in " << dir.string()
+                        << " (is the temp dir mounted noexec?)");
 
     Pipe ready;
     Pipe go;
@@ -298,14 +335,27 @@ TEST_CASE("an executable renamed over while running is reported as replaced") {
     ready_poll.fd = ready.read_end.Get();
     ready_poll.events = POLLIN;
     const int polled = ::poll(&ready_poll, 1, 30000);
+    // Only a positive poll result means the byte is there. After a timeout
+    // (0) or an error (-1) the child may well be alive, and a read would
+    // then block on it - defeating the bound above.
     char signalled = 0;
-    const ssize_t received = ::read(ready.read_end.Get(), &signalled, 1);
-    const int read_errno = errno;
+    ssize_t received = 0;
+    std::string read_error;  // set only when the read itself failed
+    if (polled > 0) {
+        received = ::read(ready.read_end.Get(), &signalled, 1);
+        if (received < 0) {
+            // std::string: doctest streams a bare char* as a pointer.
+            read_error = std::string(" errno=") + std::strerror(errno);
+        }
+    }
     ready.read_end.Reset();
     if (polled <= 0 || received != 1) {
+        // The copy may still be running (slow start, stuck execve): kill it
+        // first, so Wait() cannot block on a live child.
+        child.Kill();
         const int status = child.Wait();
         FAIL("the copy of the test binary never reported running: poll=" << polled
-              << " read=" << received << " errno=" << std::strerror(read_errno)
+              << " read=" << received << read_error
               << " wait status=" << status << " (is the temp dir noexec?)");
     }
 
@@ -315,7 +365,8 @@ TEST_CASE("an executable renamed over while running is reported as replaced") {
     REQUIRE(::rename(replacement.c_str(), copy.c_str()) == 0);
     const std::string child_exe_after_rename = ReadLink("/proc/" + std::to_string(pid) + "/exe");
 
-    REQUIRE(::write(go.write_end.Get(), "g", 1) == 1);
+    // SIGPIPE blocked: the child may have died since it signalled.
+    REQUIRE(WriteByteWithSigpipeBlocked(go.write_end.Get(), 'g'));
     go.write_end.Reset();
 
     const int status = child.Wait();
