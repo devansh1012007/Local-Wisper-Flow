@@ -74,6 +74,28 @@ long ClockTicksPerSecond() {
 // injectable fd set and scanner, and these cases drive it with real pipes:
 // closing the write end must drop the read end from the set (closed, not
 // re-polled) and must not busy-loop.
+TEST_CASE("evdev key state synthesizes releases for a removed device") {
+    EvdevKeyState state;
+    constexpr std::uint32_t kCtrl = 0x11;
+
+    CHECK(state.KeyDown(10, kCtrl));
+    CHECK(state.IsDown(kCtrl));
+    const auto lost = state.ReleaseDevice(10);
+    REQUIRE(lost.size() == 1);
+    CHECK(lost.front() == kCtrl);
+    CHECK_FALSE(state.IsDown(kCtrl));
+
+    // If two devices report the same key, removing one does not release it
+    // while the other still physically holds it.
+    CHECK(state.KeyDown(10, kCtrl));
+    CHECK_FALSE(state.KeyDown(11, kCtrl));
+    CHECK(state.ReleaseDevice(10).empty());
+    CHECK(state.IsDown(kCtrl));
+    CHECK(state.KeyUp(11, kCtrl));
+    CHECK_FALSE(state.IsDown(kCtrl));
+    CHECK_FALSE(state.KeyUp(11, kCtrl));
+}
+
 TEST_CASE("evdev SYN_DROPPED discards until SYN_REPORT then releases tracked keys") {
     using Action = EvdevSyncAction;
     CHECK(EvdevSyncActionForEvent(false, false, kEvdevSynDroppedCode) == Action::Process);
