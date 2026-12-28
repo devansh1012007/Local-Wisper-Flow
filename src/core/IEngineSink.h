@@ -20,6 +20,9 @@ public:
     // the target app, so counters can distinguish delivered from failed.
     // Default no-op keeps existing sinks compiling.
     virtual void OnDictationInjected() {}
+    // The text was placed on the clipboard but not delivered to the focused
+    // application yet. Sinks must not count this as a successful delivery.
+    virtual void OnDictationCopied() {}
     // Issue #52 (live partial transcript): fired from the streaming path
     // each time a committed segment's transcription lands, carrying the
     // accumulated text of the session's COMMITTED segments only (never the

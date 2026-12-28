@@ -157,6 +157,42 @@ TEST_CASE("#54: status renders the last-engine row from the record") {
     }
 }
 
+TEST_CASE("status distinguishes evdev availability from the opt-in setting") {
+    lwf::cli::StatusSnapshot snapshot;
+    snapshot.version = "0.1.0";
+    snapshot.session = "wayland";
+    snapshot.caps.evdev_hotkey = true;
+    snapshot.evdev_enabled = false;
+    auto lines = lwf::cli::FormatStatus(snapshot);
+    bool saw_available_disabled = false;
+    for (const std::string& line : lines) {
+        if (line.find("hotkey:   evdev available (disabled)") == 0) {
+            saw_available_disabled = true;
+        }
+    }
+    CHECK(saw_available_disabled);
+
+    snapshot.evdev_enabled = true;
+    lines = lwf::cli::FormatStatus(snapshot);
+    bool saw_enabled = false;
+    for (const std::string& line : lines) {
+        if (line.find("hotkey:   evdev (enabled)") == 0) {
+            saw_enabled = true;
+        }
+    }
+    CHECK(saw_enabled);
+
+    snapshot.caps.evdev_hotkey = false;
+    lines = lwf::cli::FormatStatus(snapshot);
+    bool saw_unavailable = false;
+    for (const std::string& line : lines) {
+        if (line.find("hotkey:   evdev enabled (unavailable") == 0) {
+            saw_unavailable = true;
+        }
+    }
+    CHECK(saw_unavailable);
+}
+
 TEST_CASE("#54: status says no dictation yet when no engine record exists") {
     lwf::cli::StatusSnapshot s = BaseSnapshot();
     s.last_engine.clear();
