@@ -1671,7 +1671,16 @@ int RunDaemon() {
             // ungated - and a pause landing mid-session cancels the capture
             // in the engine like the cancel hotkey instead of leaving the mic
             // running until max_recording_ms.
-            engine.SetDictationEnabled(config.Store().GetBool("dictation_enabled"));
+            // Privacy switches apply live: disabling history stops subsequent
+            // writes, and disabling pre-roll stops the rolling capture between
+            // sessions and drops the retained in-memory ring. Keep the local
+            // startup snapshot in sync before using SetSettings so a reload
+            // cannot overwrite the dictation pause state with a stale value.
+            history.SetEnabled(config.Store().GetBool("history_enabled"));
+            settings.dictation_enabled = config.Store().GetBool("dictation_enabled");
+            settings.preroll_enabled = config.Store().GetBool("preroll_enabled");
+            settings.preroll_ms = config.Store().GetInt("preroll_ms");
+            engine.SetSettings(settings);
 #ifdef LWF_BUILD_FULL
             // #48 (mic picker): a CHANGED mic_device applies without a
             // restart on the live-capture path - pushed into the engine,
