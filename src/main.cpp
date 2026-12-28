@@ -1730,8 +1730,10 @@ int RunDaemon() {
         // daemon transcribe": a light build, a full build none of whose
         // providers initialized, or a live provider. No build ifdef - the
         // same exhaustive switch compiles in every build shape, and a fourth
-        // readiness state fails it until it gets a vocabulary token.
-        std::string_view engine_token;
+        // readiness state fails it until it gets a vocabulary token. Like
+        // the other tokens below it starts at the safe "cannot dictate"
+        // value; every case of the switch assigns it.
+        std::string_view engine_token = kEngineUnavailable;
         switch (speech_readiness) {
             case SpeechRuntimeReadiness::BuildUnavailable:
                 engine_token = kEngineUnavailable;
