@@ -10,12 +10,15 @@ recovered verbatim from the S9 documentation patch where noted.
 
 One repository, one `main`, no per-OS branches or forks of `src/core`.
 
-**Status.** Ubuntu 24.04 is the production target. The Windows version worked
-before the GUI switch. The new web GUI (`gui/`) is **untested on Windows**, and
-no C++ WebView2 host for it exists in `src/` yet. The Dear ImGui tree
-(`src/ui/`) is frozen. CI compiling or passing tests is not proof that the
-Windows app runs. Never write "works on Windows" without a recorded manual run
-(docs/MANUAL_TEST_WINDOWS.md).
+**Status.** Ubuntu 24.04 is the production target. The Windows app is the
+Dear ImGui tree (`src/ui/`), revived 2026-12-28 behind `LWF_GUI` (KINK-10:
+it compiles under MSVC in CI and the pages are wired into MainWindow, but
+runtime/visual verification is still unclaimed - G-W). The earlier web GUI
+experiment (`gui/`) is **untested on Windows** and has no C++ WebView2 host
+in `src/`. CI compiling or passing tests is not proof that the Windows app
+runs. Never write "works on Windows" without a recorded manual run
+(docs/MANUAL_TEST_WINDOWS.md). The repo-topology decision record is
+docs/PLATFORM_REPO_STRATEGY.md (one repository, five required CI legs).
 
 **Core is the union.** `src/core` may hold more than any one OS uses: it serves
 the union of what Windows and Ubuntu need.
