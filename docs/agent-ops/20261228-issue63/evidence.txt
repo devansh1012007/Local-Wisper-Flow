@@ -36,7 +36,7 @@ review-driven changes (independent review requested changes; 2026-12-28T19:03:28
 
 live verification (Xvfb :99, reviewer's probe + src/os/X11SelectionOwner.cpp + src/core/Log.cpp, g++ 14.2 -O1 -DLWF_HAVE_X11, -fsanitize=thread for the TSan build; the probe copy was extended: S2 pastes from a window other than the grace-window watcher's and checks that the watcher's later request is served but not counted; S3 asserts the STRING property type and expects text/plain;charset=UTF-8 refused; S5 asserts dead requestors are not counted; S8 derives the cap from ServeCapBytes; S13 stamps the request time BEFORE Own() (the reviewer's version read it after, which is not a stale request) and asserts the refusal):
   unfixed source (before the fixes), 3 runs each: native below-handler=2 (one run leaked 2), TSan below-handler=2 (one run leaked 2); leaked errors: code=3 (BadWindow) major=18 (X_ChangeProperty) and major=25 (X_SendEvent) on the OWNER connection
-  final source (fc1660c), 3 runs each: native below-handler=0 io=0 tsan-warnings=0, failures=0 in every run; TSan below-handler=0 io=0 tsan-warnings=0, failures=0 in every run (and 5 of 5 TSan runs at the phase-5 build)
+  final source (7bc857d), 3 runs each: native below-handler=0 io=0 tsan-warnings=0, failures=0 in every run; TSan below-handler=0 io=0 tsan-warnings=0, failures=0 in every run (and 5 of 5 TSan runs at the phase-5 build)
   key lines (final native run 1):
     Own() -> 1 in 60 ms; held=1 lost=0 served=0 (watcher fired 2 requests, 2 answered, inside Own(): yes)
     served after one post-grace request from a new window: 1 (last=set)
@@ -53,7 +53,7 @@ live verification (Xvfb :99, reviewer's probe + src/os/X11SelectionOwner.cpp + s
 
 gates after the review changes (scripts/lwf-local-gates.sh <worktree> /tmp/build-63 all, Release, sysroot X11+Xtst, 2026-12-28):
   G1 build: 0 warnings
-  G2 ctest: 1/1 Test #1: lwf-tests .... Passed 22.58 sec - 100% tests passed out of 1 (doctest: 985 test cases, 48951 assertions, 0 failed)
+  G2 ctest: 1/1 Test #1: lwf-tests .... Passed 25.27 sec - 100% tests passed out of 1 (doctest: 985 test cases, 48951 assertions, 0 failed)
   hygiene: OK
   no-network: OK
   GATES_RC=0
