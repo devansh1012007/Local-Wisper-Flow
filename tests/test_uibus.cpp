@@ -2,7 +2,9 @@
 
 #include <doctest/doctest.h>
 #include <atomic>
+#include <cstddef>
 #include <cstdio>
+#include <cstring>
 #include <mutex>
 #include <string>
 #include <thread>
@@ -214,9 +216,13 @@ TEST_CASE("#54: snapshot reads are never torn while the engine line is republish
 // snapshot mixing two publications is caught whichever field moved. The
 // writer alternates engine_valid so the flag/line pair is republished
 // through both transitions. x86's total store order hides the bug this
-// guards (a data store visible before the odd "writing" marker); the arm64
-// CI leg is the proof that the test passes for the right reason, and the
-// recorded witness names the mixed fields if it ever fails there.
+// guards (a data store visible before the odd "writing" marker), so this
+// case cannot fail on an x86_64 runner. The arm64 CI leg is defined in
+// PR #199 (feat/issue-89-arm64-package), not in this branch's ci.yml, so
+// until that leg is on main the ordering is established by the
+// memory-model argument in src/core/UiBus.cpp; this case is the witness
+// that can only fail on arm64 without the fix, and it names the mixed
+// fields if it does.
 TEST_CASE("#200: a snapshot read through every field is never torn while a writer publishes") {
     StatusSnapshot snapshot;
     std::atomic<bool> stop{false};
@@ -302,4 +308,36 @@ TEST_CASE("#200: a snapshot read through every field is never torn while a write
     CHECK(final_value.error_counter == 20000);
     CHECK(std::string(final_value.error_message) == "error-20000");
     CHECK(std::string(final_value.engine_line) == "engine-20000");
+}
+
+// Issue #200: the status lines cross the snapshot as per-byte atomics and
+// are copied back into plain char arrays at the API boundary. The copy keeps
+// every character but the last and always terminates, so a caller that builds
+// a std::string from the buffer never runs past it - even when the published
+// buffer is full to its last byte (a state snprintf cannot produce, so the
+// arrays are filled directly here).
+TEST_CASE("#200: a full status line is terminated at the API boundary") {
+    constexpr std::size_t kContent = sizeof(StatusSnapshotValue::error_message) - 1;
+
+    StatusSnapshot snapshot;
+    StatusSnapshotValue full;
+    std::memset(full.error_message, 'm', sizeof(full.error_message));
+    std::memset(full.engine_line, 'e', sizeof(full.engine_line));
+    full.engine_valid = true;
+    snapshot.Publish(full);
+
+    const StatusSnapshotValue read = snapshot.Read();
+    CHECK(read.error_message[kContent] == '\0');
+    CHECK(std::string(read.error_message) == std::string(kContent, 'm'));
+    CHECK(read.engine_line[kContent] == '\0');
+    CHECK(std::string(read.engine_line) == std::string(kContent, 'e'));
+
+    // A line that fits exactly (kContent characters plus the terminator)
+    // round-trips whole.
+    StatusSnapshotValue exact;
+    std::snprintf(exact.error_message, sizeof(exact.error_message), "%s",
+                  std::string(kContent, 'x').c_str());
+    snapshot.Publish(exact);
+    const StatusSnapshotValue exact_read = snapshot.Read();
+    CHECK(std::string(exact_read.error_message) == std::string(kContent, 'x'));
 }
