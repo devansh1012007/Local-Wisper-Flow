@@ -23,8 +23,9 @@
 // focused window is resolved (_NET_ACTIVE_WINDOW/XGetInputFocus ->
 // _NET_WM_PID -> /proc/<pid>/status uid) and injection is refused with
 // ErrorCode::InjectBlockedElevated when that window belongs to a different
-// uid (e.g. a root sudo prompt). Unresolvable windows are logged once and
-// injection proceeds (best effort, documented FR-09 limit).
+// uid (for example a root-owned editor). This UID-only check does not
+// identify a sudo password prompt inside a terminal owned by the current
+// user. Unresolvable windows are logged once and injection proceeds.
 
 #include "core/ITextInjector.h"
 #include "os/ActiveWindow.h"
