@@ -236,7 +236,13 @@ struct LinuxHotkeyListener::Impl {
     bool startup_done = false;
     std::string start_error;
 
-    bool learn_active = false;  // worker-side learn state
+    std::atomic<bool> learn_active{false};  // worker-side learn state, visible to BeginLearnMode
+    // Modifier keycodes pressed during the active learn session. We wait for
+    // the last held modifier to be released before deciding this was a
+    // modifier-only binding; a following non-modifier press still captures
+    // the usual chord immediately.
+    std::set<std::uint32_t> learn_pressed_modifier_keycodes;
+    std::set<std::uint32_t> learn_modifier_vks;
     // UP-N2 (learn-mode lockup): the absolute steady-clock deadline of the
     // active learn session (set when the keyboard grab succeeds); the loop
     // and the event path feed it to EvaluateLearnEvent so an abandoned
@@ -379,8 +385,12 @@ void LinuxHotkeyListener::SetTrackerOptions(const HotkeyTracker::Options& option
     impl_->tracker.SetOptions(options);
 }
 
-void LinuxHotkeyListener::BeginLearnMode() {
-    impl_->learn_requested.store(true);
+bool LinuxHotkeyListener::BeginLearnMode() {
+    if (!impl_->worker_running.load() || impl_->learn_active.load()) {
+        return false;
+    }
+    bool expected = false;
+    return impl_->learn_requested.compare_exchange_strong(expected, true);
 }
 
 bool LinuxHotkeyListener::TryTakeLearnedBinding(std::string& out) {
@@ -565,7 +575,9 @@ void LinuxHotkeyListener::RunLoop() {
                 XGrabKeyboard(display, impl_->root, False, GrabModeAsync, GrabModeAsync,
                               CurrentTime);
             if (grab_result == GrabSuccess) {
-                impl_->learn_active = true;
+                impl_->learn_pressed_modifier_keycodes.clear();
+                impl_->learn_modifier_vks.clear();
+                impl_->learn_active.store(true);
                 // UP-N2 (learn-mode lockup): the deadline auto-cancels a
                 // session the user abandoned, and the hint makes the Escape
                 // exit discoverable instead of a surprise capture.
@@ -573,6 +585,9 @@ void LinuxHotkeyListener::RunLoop() {
                 lwf::Log::Info("learn mode: press the new hotkey (Escape cancels; "
                                "auto-cancels after 10 s)");
             } else {
+                impl_->learn_active.store(false);
+                impl_->learn_pressed_modifier_keycodes.clear();
+                impl_->learn_modifier_vks.clear();
                 lwf::Log::Warning("learn mode: could not grab the keyboard");
             }
         }
@@ -722,38 +737,79 @@ void LinuxHotkeyListener::HandleLearnEvent(void* display_ptr, const void* event_
                                            std::uint32_t keysym) {
     Display* display = static_cast<Display*>(display_ptr);
     const XEvent& event = *static_cast<const XEvent*>(event_ptr);
-    // UP-N2 (learn-mode lockup): the pure decision table decides whether
-    // this event captures, cancels (Escape) or keeps learning; the timeout
-    // also cancels through the loop-side deadline check when nothing is
-    // pressed at all. Before this, the ONLY exit was a non-modifier
-    // KeyPress - so Escape was captured as the new binding and a hesitant
-    // user had every keystroke swallowed system-wide with no way out.
+    const bool is_press = event.type == KeyPress;
+    const bool is_modifier = lwf::linuxkeys::IsModifierKeysym(keysym);
     const bool is_escape = keysym == kLearnEscapeKeysym;
-    const LearnExit decision = EvaluateLearnEvent(
-        event.type == KeyPress, lwf::linuxkeys::IsModifierKeysym(keysym), is_escape,
-        NowMs(), impl_->learn_deadline_ms);
+    bool modifier_only_capture = false;
+    LearnExit decision = LearnExit::Ignore;
+
+    if (is_modifier) {
+        const std::uint32_t vk = KeysymToCoreVk(keysym);
+        if (is_press) {
+            if (vk != 0) {
+                impl_->learn_modifier_vks.insert(vk);
+            }
+            impl_->learn_pressed_modifier_keycodes.insert(
+                static_cast<std::uint32_t>(event.xkey.keycode));
+            decision = EvaluateLearnEvent(true, true, false, NowMs(),
+                                          impl_->learn_deadline_ms);
+        } else {
+            // A release is eligible only if the matching press happened
+            // inside this learn session. This prevents a modifier held
+            // before learning began from becoming a false captured chord.
+            const std::size_t erased = impl_->learn_pressed_modifier_keycodes.erase(
+                static_cast<std::uint32_t>(event.xkey.keycode));
+            if (erased != 0 && vk != 0) {
+                impl_->learn_modifier_vks.insert(vk);
+                modifier_only_capture =
+                    impl_->learn_pressed_modifier_keycodes.empty() &&
+                    !impl_->learn_modifier_vks.empty();
+            }
+            decision = EvaluateLearnEvent(false, true, false, NowMs(),
+                                          impl_->learn_deadline_ms,
+                                          modifier_only_capture);
+        }
+    } else {
+        decision = EvaluateLearnEvent(is_press, false, is_escape, NowMs(),
+                                      impl_->learn_deadline_ms);
+    }
+
     if (decision == LearnExit::Ignore) {
-        return;  // releases and modifier-only presses do not finish learning
+        return;  // continue learning; ordinary modifiers are still part of a chord
     }
     if (decision == LearnExit::Cancel) {
         CancelLearnMode(display, is_escape ? "learn mode: cancelled by Escape"
-                                          : "learn mode: timed out after 10 s; cancelled");
+                                           : "learn mode: timed out after 10 s; cancelled");
         return;
     }
-    impl_->learn_active = false;
+
+    impl_->learn_active.store(false);
     XUngrabKeyboard(display, CurrentTime);
-    // P1-1: learn mode consumed the whole keyboard; the state masks of the
-    // events it swallowed were never observed, so the synthesis must
-    // re-derive every modifier from the next event's state.
+    XSync(display, False);
+    // The keyboard was grabbed while learning, so the synthesis state must
+    // be re-derived from the next normal event.
     impl_->synthesis.OnChordReset();
 
-    std::set<std::uint32_t> pressed;
-    AddStateModifiers(event.xkey.state, pressed);
-    std::vector<std::uint32_t> keys(pressed.begin(), pressed.end());
-    const std::uint32_t vk = KeysymToCoreVk(keysym);
-    if (vk != 0) {
-        keys.push_back(vk);
+    std::vector<std::uint32_t> keys;
+    if (modifier_only_capture) {
+        keys.assign(impl_->learn_modifier_vks.begin(), impl_->learn_modifier_vks.end());
+    } else {
+        std::set<std::uint32_t> pressed;
+        AddStateModifiers(event.xkey.state, pressed);
+        keys.assign(pressed.begin(), pressed.end());
+        const std::uint32_t vk = KeysymToCoreVk(keysym);
+        if (vk != 0) {
+            keys.push_back(vk);
+        }
     }
+
+    impl_->learn_pressed_modifier_keycodes.clear();
+    impl_->learn_modifier_vks.clear();
+    if (keys.empty()) {
+        lwf::Log::Warning("learn mode: captured key has no supported core key mapping");
+        return;
+    }
+
     Binding binding;
     binding.role = BindingRole::PushToTalk;
     binding.keys = keys;
@@ -779,7 +835,9 @@ void LinuxHotkeyListener::HandleLearnEvent(void* display_ptr, const void* event_
 // the notifier.
 void LinuxHotkeyListener::CancelLearnMode(void* display_ptr, const char* log_line) {
     Display* display = static_cast<Display*>(display_ptr);
-    impl_->learn_active = false;
+    impl_->learn_active.store(false);
+    impl_->learn_pressed_modifier_keycodes.clear();
+    impl_->learn_modifier_vks.clear();
     XUngrabKeyboard(display, CurrentTime);
     // UP-N2: Xlib does not flush a request that needs no reply, and the
     // poll(2) below waits for input only - without this XSync the ungrab
