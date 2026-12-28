@@ -17,6 +17,7 @@
 #include <X11/extensions/XTest.h>
 #endif
 
+#include <cctype>
 #include <chrono>
 #include <cstdint>
 #include <utility>
@@ -115,6 +116,50 @@ lwf::process::Command ClipboardCopyCommand(const std::string& tool) {
         return codepoint - 0x20;
     }
     return codepoint;
+}
+
+std::string ToLowerAscii(const std::string& input) {
+    std::string out = input;
+    for (char& ch : out) {
+        ch = static_cast<char>(std::tolower(static_cast<unsigned char>(ch)));
+    }
+    return out;
+}
+
+// SECURITY: D-Bus object paths returned from external tool output must stay
+// strictly within the RemoteDesktop portal session namespace and contain only
+// valid object-path characters before being passed back into gdbus argv.
+bool IsSafePortalSessionPath(const std::string& path) {
+    constexpr const char* kPrefix = "/org/freedesktop/portal/desktop/session/";
+    const std::size_t prefix_len = std::char_traits<char>::length(kPrefix);
+    if (path.size() <= prefix_len || path.compare(0, prefix_len, kPrefix) != 0) {
+        return false;
+    }
+    if (path.back() == '/') {
+        return false;
+    }
+    for (std::size_t i = prefix_len; i < path.size(); ++i) {
+        const unsigned char c = static_cast<unsigned char>(path[i]);
+        const bool ok = (c >= 'A' && c <= 'Z') || (c >= 'a' && c <= 'z') ||
+                        (c >= '0' && c <= '9') || c == '_' || c == '/';
+        if (!ok) {
+            return false;
+        }
+        if (c == '/' && path[i - 1] == '/') {
+            return false;
+        }
+    }
+    return true;
+}
+
+lwf::process::Command PortalCallBase(const std::string& method) {
+    lwf::process::Command cmd;
+    cmd.executable = "gdbus";
+    cmd.args = {"call", "--session",
+                "--dest", "org.freedesktop.portal.Desktop",
+                "--object-path", "/org/freedesktop/portal/desktop",
+                "--method", "org.freedesktop.portal.RemoteDesktop." + method};
+    return cmd;
 }
 
 }  // namespace
@@ -228,6 +273,113 @@ std::string LinuxTextInjector::ChooseClipboardTool(Session session) {
         }
     }
     return std::string();
+}
+
+bool LinuxTextInjector::ParseWaylandAutoPasteEnv(const char* value) {
+    if (value == nullptr || value[0] == '\0') {
+        return false;
+    }
+    const std::string lower = ToLowerAscii(value);
+    return lower == "1" || lower == "true" || lower == "yes" || lower == "on";
+}
+
+bool LinuxTextInjector::WaylandAutoPasteEnabled() const {
+    const int override_value = wayland_auto_paste_.load();
+    if (override_value >= 0) {
+        return override_value == 1;
+    }
+    return ParseWaylandAutoPasteEnv(std::getenv("LWF_WAYLAND_AUTO_PASTE"));
+}
+
+LinuxTextInjector::WaylandPasteBackend LinuxTextInjector::ChooseWaylandPasteBackend(
+    bool gdbus_available, bool ydotool_available) {
+    if (gdbus_available) {
+        return WaylandPasteBackend::RemoteDesktopPortal;
+    }
+    if (ydotool_available) {
+        return WaylandPasteBackend::Ydotool;
+    }
+    return WaylandPasteBackend::ClipboardOnly;
+}
+
+std::string LinuxTextInjector::ParsePortalSessionHandle(const std::string& gdbus_output) {
+    constexpr const char* kPrefix = "/org/freedesktop/portal/desktop/session/";
+    const std::size_t start = gdbus_output.find(kPrefix);
+    if (start == std::string::npos) {
+        return std::string();
+    }
+    std::size_t end = start;
+    while (end < gdbus_output.size()) {
+        const unsigned char c = static_cast<unsigned char>(gdbus_output[end]);
+        const bool is_delimiter = c == '\'' || c == '"' || c == ')' || c == ',' ||
+                                  c == '}' || c == '>' || std::isspace(c) != 0;
+        if (is_delimiter) {
+            break;
+        }
+        ++end;
+    }
+    const std::string candidate = gdbus_output.substr(start, end - start);
+    return IsSafePortalSessionPath(candidate) ? candidate : std::string();
+}
+
+lwf::process::Command LinuxTextInjector::BuildPortalCreateSessionCommand(
+    const std::string& handle_token, const std::string& session_token) {
+    lwf::process::Command cmd = PortalCallBase("CreateSession");
+    cmd.args.push_back("{'handle_token': <'" + handle_token + "'>, "
+                       "'session_handle_token': <'" + session_token + "'>}");
+    return cmd;
+}
+
+lwf::process::Command LinuxTextInjector::BuildPortalSelectDevicesCommand(
+    const std::string& session_handle, const std::string& handle_token) {
+    lwf::process::Command cmd = PortalCallBase("SelectDevices");
+    cmd.args.push_back(session_handle);
+    // types: <uint32 1> requests keyboard input only (no pointer/touchscreen).
+    cmd.args.push_back("{'handle_token': <'" + handle_token + "'>, 'types': <uint32 1>}");
+    return cmd;
+}
+
+lwf::process::Command LinuxTextInjector::BuildPortalStartCommand(
+    const std::string& session_handle, const std::string& handle_token) {
+    lwf::process::Command cmd = PortalCallBase("Start");
+    cmd.args.push_back(session_handle);
+    cmd.args.push_back("");  // parent_window: daemon has no top-level window
+    cmd.args.push_back("{'handle_token': <'" + handle_token + "'>}");
+    return cmd;
+}
+
+lwf::process::Command LinuxTextInjector::BuildPortalKeyCommand(
+    const std::string& session_handle, int keycode, bool pressed) {
+    lwf::process::Command cmd = PortalCallBase("NotifyKeyboardKeycode");
+    cmd.args.push_back(session_handle);
+    cmd.args.push_back("{}");
+    cmd.args.push_back(std::to_string(keycode));
+    cmd.args.push_back(pressed ? "1" : "0");
+    return cmd;
+}
+
+lwf::process::Command LinuxTextInjector::BuildYdotoolPasteCommand() {
+    lwf::process::Command cmd;
+    cmd.executable = "ydotool";
+    cmd.args = {"key",
+                std::to_string(kEvdevLeftCtrl) + ":1",
+                std::to_string(kEvdevKeyV) + ":1",
+                std::to_string(kEvdevKeyV) + ":0",
+                std::to_string(kEvdevLeftCtrl) + ":0"};
+    return cmd;
+}
+
+bool LinuxTextInjector::IsPortalPermissionDenied(const lwf::process::RunResult& result) {
+    if (result.launched && result.exit_code == 0) {
+        return false;
+    }
+    const std::string combined = ToLowerAscii(result.output + "\n" + result.error);
+    return combined.find("accessdenied") != std::string::npos ||
+           combined.find("notallowed") != std::string::npos ||
+           combined.find("permission denied") != std::string::npos ||
+           combined.find("permissiondenied") != std::string::npos ||
+           combined.find("cancelled") != std::string::npos ||
+           combined.find("canceled") != std::string::npos;
 }
 
 bool LinuxTextInjector::HasUnsafeModifiersDown(std::uint32_t depressed_mods) {
@@ -389,7 +541,28 @@ void LinuxTextInjector::InjectViaClipboard(const std::string& text) {
 #else
     (void)0;
 #endif
-    // Wayland (or X11 without a usable XTest chord): the user still
+    if (session == Session::Wayland && WaylandAutoPasteEnabled()) {
+        const WaylandPasteResult paste = PasteOnWayland();
+        if (paste.pasted) {
+            lwf::Log::Info("wayland auto-paste: " + paste.detail);
+            last_outcome_.store(InjectionOutcome::Delivered);
+            return;
+        }
+        if (!paste.detail.empty()) {
+            lwf::Log::Warning("wayland auto-paste unavailable: " + paste.detail);
+        }
+        last_outcome_.store(InjectionOutcome::ClipboardOnly);
+        if (notifier_ != nullptr) {
+            notifier_->Notify("Dictation ready",
+                              "Press Ctrl+V to paste (auto-paste unavailable)", 5000);
+        }
+        if (had_previous) {
+            RestoreClipboardLater(previous, text);
+        }
+        return;
+    }
+
+    // Wayland (opted out) or X11 without a usable XTest chord: the user still
     // needs to paste manually; this is not a delivered dictation.
     last_outcome_.store(InjectionOutcome::ClipboardOnly);
     if (notifier_ != nullptr) {
@@ -398,6 +571,138 @@ void LinuxTextInjector::InjectViaClipboard(const std::string& text) {
     if (had_previous) {
         RestoreClipboardLater(previous, text);
     }
+}
+
+LinuxTextInjector::WaylandPasteResult LinuxTextInjector::PasteViaRemoteDesktopPortal() {
+    WaylandPasteResult result;
+    static std::atomic<std::uint64_t> counter{0};
+    const std::string seq = std::to_string(++counter);
+    const std::string create_token = "lwf_create_" + seq;
+    const std::string session_token = "lwf_session_" + seq;
+
+    const lwf::process::RunResult created =
+        runner_(BuildPortalCreateSessionCommand(create_token, session_token), "", kToolTimeoutMs);
+    if (!created.launched || created.exit_code != 0) {
+        result.portal_denied = IsPortalPermissionDenied(created);
+        result.detail = result.portal_denied
+                            ? "XDG RemoteDesktop portal denied CreateSession"
+                            : "XDG RemoteDesktop portal CreateSession failed";
+        return result;
+    }
+
+    const std::string session_handle = ParsePortalSessionHandle(created.output);
+    if (session_handle.empty()) {
+        result.detail = "XDG RemoteDesktop portal did not return a valid session handle";
+        return result;
+    }
+
+    const lwf::process::RunResult selected = runner_(
+        BuildPortalSelectDevicesCommand(session_handle, "lwf_select_" + seq), "", kToolTimeoutMs);
+    if (!selected.launched || selected.exit_code != 0) {
+        result.portal_denied = IsPortalPermissionDenied(selected);
+        result.detail = result.portal_denied
+                            ? "XDG RemoteDesktop portal denied keyboard access in SelectDevices"
+                            : "XDG RemoteDesktop portal SelectDevices failed";
+        return result;
+    }
+
+    const lwf::process::RunResult started = runner_(
+        BuildPortalStartCommand(session_handle, "lwf_start_" + seq), "", kToolTimeoutMs);
+    if (!started.launched || started.exit_code != 0) {
+        result.portal_denied = IsPortalPermissionDenied(started);
+        result.detail = result.portal_denied
+                            ? "XDG RemoteDesktop portal session was denied or cancelled"
+                            : "XDG RemoteDesktop portal Start failed";
+        return result;
+    }
+
+    // Send Ctrl+V via evdev keycodes. Track pressed state so a mid-chord
+    // failure always attempts best-effort releases (never leave Ctrl stuck).
+    const lwf::process::RunResult ctrl_down =
+        runner_(BuildPortalKeyCommand(session_handle, kEvdevLeftCtrl, true), "", kToolTimeoutMs);
+    if (!ctrl_down.launched || ctrl_down.exit_code != 0) {
+        result.portal_denied = IsPortalPermissionDenied(ctrl_down);
+        result.detail = "XDG RemoteDesktop portal rejected Ctrl key-down";
+        return result;
+    }
+
+    const lwf::process::RunResult v_down =
+        runner_(BuildPortalKeyCommand(session_handle, kEvdevKeyV, true), "", kToolTimeoutMs);
+    if (!v_down.launched || v_down.exit_code != 0) {
+        result.portal_denied = IsPortalPermissionDenied(v_down);
+        (void)runner_(BuildPortalKeyCommand(session_handle, kEvdevLeftCtrl, false), "",
+                      kToolTimeoutMs);
+        result.detail = "XDG RemoteDesktop portal rejected V key-down";
+        return result;
+    }
+
+    const lwf::process::RunResult v_up =
+        runner_(BuildPortalKeyCommand(session_handle, kEvdevKeyV, false), "", kToolTimeoutMs);
+    const lwf::process::RunResult ctrl_up =
+        runner_(BuildPortalKeyCommand(session_handle, kEvdevLeftCtrl, false), "", kToolTimeoutMs);
+    if (!v_up.launched || v_up.exit_code != 0 || !ctrl_up.launched || ctrl_up.exit_code != 0) {
+        result.detail = "XDG RemoteDesktop portal failed while releasing Ctrl+V";
+        return result;
+    }
+
+    result.pasted = true;
+    result.backend = WaylandPasteBackend::RemoteDesktopPortal;
+    result.detail = "pasted via XDG RemoteDesktop portal";
+    return result;
+}
+
+LinuxTextInjector::WaylandPasteResult LinuxTextInjector::PasteViaYdotool() {
+    WaylandPasteResult result;
+    const lwf::process::RunResult run = runner_(BuildYdotoolPasteCommand(), "", kToolTimeoutMs);
+    if (!run.launched || run.exit_code != 0) {
+        result.detail = run.error.empty()
+                            ? ("ydotool failed (exit " + std::to_string(run.exit_code) +
+                               "; ensure ydotoold is running and /dev/uinput is accessible)")
+                            : ("ydotool failed: " + run.error);
+        return result;
+    }
+    result.pasted = true;
+    result.backend = WaylandPasteBackend::Ydotool;
+    result.detail = "pasted via ydotool fallback";
+    return result;
+}
+
+LinuxTextInjector::WaylandPasteResult LinuxTextInjector::PasteOnWayland() {
+    const bool has_gdbus = lwf::process::Exists("gdbus");
+    const bool has_ydotool = lwf::process::Exists("ydotool");
+    const WaylandPasteBackend primary = ChooseWaylandPasteBackend(has_gdbus, has_ydotool);
+    if (primary == WaylandPasteBackend::ClipboardOnly) {
+        return WaylandPasteResult{
+            false, WaylandPasteBackend::ClipboardOnly, false,
+            "neither gdbus (XDG RemoteDesktop portal) nor ydotool is available on PATH; "
+            "install libglib2.0-bin or ydotool, or press Ctrl+V manually"};
+    }
+
+    bool portal_denied = false;
+    std::string portal_error;
+    if (has_gdbus) {
+        const WaylandPasteResult portal = PasteViaRemoteDesktopPortal();
+        if (portal.pasted) {
+            return portal;
+        }
+        portal_denied = portal.portal_denied;
+        portal_error = portal.detail;
+    }
+
+    if (has_ydotool) {
+        WaylandPasteResult ydotool = PasteViaYdotool();
+        ydotool.portal_denied = portal_denied;
+        if (ydotool.pasted) {
+            return ydotool;
+        }
+        std::string combined = portal_error.empty() ? ydotool.detail
+                                                    : (portal_error + "; " + ydotool.detail);
+        return WaylandPasteResult{false, WaylandPasteBackend::ClipboardOnly, portal_denied, combined};
+    }
+
+    return WaylandPasteResult{
+        false, WaylandPasteBackend::ClipboardOnly, portal_denied,
+        portal_error + " (install ydotool as a fallback or press Ctrl+V manually)"};
 }
 
 bool LinuxTextInjector::PasteViaXTest() {

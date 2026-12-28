@@ -7,17 +7,22 @@
 //             XTestFakeKeyEvent), which lands in the focused window; if a
 //             character has no keycode on the current layout the whole text
 //             falls back to the clipboard path.
-//   Wayland - no injection API exists for unfocused apps: the text is placed
-//             on the clipboard (wl-copy, xclip, xsel — first available) and
-//             a notify-send toast asks the user to press Ctrl+V.
+//   Wayland - places the text on the clipboard (wl-copy, xclip, xsel — first
+//             available). When automatic paste is opted in (SetWaylandAutoPaste
+//             or LWF_WAYLAND_AUTO_PASTE=1), tries the XDG Desktop Portal
+//             org.freedesktop.portal.RemoteDesktop backend first, then falls
+//             back to ydotool. When opted out, unavailable, or denied, leaves
+//             the text on the clipboard and sends a notify-send toast asking
+//             the user to press Ctrl+V.
 //
 // On X11 the clipboard path additionally synthesizes Ctrl+V via XTest, so
 // the user-visible result is the same as direct typing. Like the Windows
 // adapter, the previous clipboard content is restored best-effort shortly
 // after the paste - but only after reading the clipboard back and
 // confirming it still holds the injected text (FR-11); on Wayland the
-// restore is skipped entirely (the user pastes at an unknown moment) and
-// the notification says the previous clipboard was left in place.
+// restore is skipped entirely so the dictation stays on the clipboard
+// until consumed, and the notification says the previous clipboard was left
+// in place.
 //
 // FR-09 focus guard (P1-3): before either path runs, the owner of the
 // focused window is resolved (_NET_ACTIVE_WINDOW/XGetInputFocus ->
@@ -42,6 +47,14 @@ class LinuxNotifier;
 class LinuxTextInjector final : public ITextInjector {
 public:
     enum class Session { X11, Wayland, Headless };
+    enum class WaylandPasteBackend { ClipboardOnly, RemoteDesktopPortal, Ydotool };
+
+    struct WaylandPasteResult {
+        bool pasted = false;
+        WaylandPasteBackend backend = WaylandPasteBackend::ClipboardOnly;
+        bool portal_denied = false;
+        std::string detail;
+    };
 
     LinuxTextInjector();
     ~LinuxTextInjector() override;
@@ -54,6 +67,11 @@ public:
 
     void SetInjectDelayMs(int delay_ms) { inject_delay_ms_ = delay_ms; }
     void SetNotifier(LinuxNotifier* notifier) { notifier_ = notifier; }
+
+    // Opt-in automatic Ctrl+V on Wayland (issue #82). When never set, reads
+    // LWF_WAYLAND_AUTO_PASTE from the environment (default: disabled).
+    void SetWaylandAutoPaste(bool enabled) { wayland_auto_paste_.store(enabled ? 1 : 0); }
+    bool WaylandAutoPasteEnabled() const;
 
     // Subprocess indirection for tests; defaults to the real runner.
     void SetRunner(lwf::process::Runner runner);
@@ -81,6 +99,27 @@ public:
     // First available clipboard helper for the session, or nullptr-name.
     static std::string ChooseClipboardTool(Session session);
 
+    // Pure seams for Wayland automatic paste (issue #82):
+    //   1. XDG Desktop Portal org.freedesktop.portal.RemoteDesktop (via gdbus)
+    //   2. ydotool fallback (evdev KEY_LEFTCTRL=29, KEY_V=47)
+    //   3. None (clipboard-only with diagnostic guidance)
+    static constexpr int kEvdevLeftCtrl = 29;
+    static constexpr int kEvdevKeyV = 47;
+    static bool ParseWaylandAutoPasteEnv(const char* value);
+    static WaylandPasteBackend ChooseWaylandPasteBackend(bool gdbus_available,
+                                                         bool ydotool_available);
+    static std::string ParsePortalSessionHandle(const std::string& gdbus_output);
+    static lwf::process::Command BuildPortalCreateSessionCommand(const std::string& handle_token,
+                                                                 const std::string& session_token);
+    static lwf::process::Command BuildPortalSelectDevicesCommand(const std::string& session_handle,
+                                                                 const std::string& handle_token);
+    static lwf::process::Command BuildPortalStartCommand(const std::string& session_handle,
+                                                         const std::string& handle_token);
+    static lwf::process::Command BuildPortalKeyCommand(const std::string& session_handle,
+                                                       int keycode, bool pressed);
+    static lwf::process::Command BuildYdotoolPasteCommand();
+    static bool IsPortalPermissionDenied(const lwf::process::RunResult& result);
+
     // XKB core modifier bits which can turn ordinary text into shortcuts.
     // Shift is included because a still-held Shift also changes typed text;
     // LockMask/Mod2 (Caps/Num lock) are intentionally excluded.
@@ -92,6 +131,9 @@ public:
 private:
     bool InjectViaTyping(const std::string& text);
     void InjectViaClipboard(const std::string& text);
+    WaylandPasteResult PasteOnWayland();
+    WaylandPasteResult PasteViaRemoteDesktopPortal();
+    WaylandPasteResult PasteViaYdotool();
     bool PasteViaXTest();
     void RestoreClipboardLater(const std::string& saved, const std::string& injected);
     bool RestoreClipboardIfOurs(const std::string& saved, const std::string& injected);
@@ -106,6 +148,7 @@ private:
     // while the engine thread's Inject path reads it - atomic so the
     // reload never tears the read.
     std::atomic<int> inject_delay_ms_{0};
+    std::atomic<int> wayland_auto_paste_{-1};  // -1: consult LWF_WAYLAND_AUTO_PASTE
     std::atomic<InjectionOutcome> last_outcome_{InjectionOutcome::Delivered};
     bool restore_async_ = true;
     bool focus_unknown_logged_ = false;
