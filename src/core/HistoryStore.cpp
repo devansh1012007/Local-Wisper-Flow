@@ -89,6 +89,7 @@ void HistoryStore::LoadAllLocked() {
         }
     }
 
+    needs_rewrite_ = !legacy_indices.empty();
     if (legacy_indices.empty()) {
         return;
     }
@@ -207,6 +208,7 @@ void HistoryStore::CompactLocked(std::int64_t now_seconds) {
                           "': " + ec.message());
         return;
     }
+    needs_rewrite_ = false;
     (void)lwf::SyncParentDirectory(path_);
 }
 
@@ -217,7 +219,7 @@ void HistoryStore::Append(const HistoryEntry& entry) {
     }
     entries_.push_back(entry);
     ++appends_since_compaction_;
-    if (appends_since_compaction_ >= 100) {
+    if (appends_since_compaction_ >= 100 || needs_rewrite_) {
         appends_since_compaction_ = 0;
         CompactLocked(NowSeconds());
         return;

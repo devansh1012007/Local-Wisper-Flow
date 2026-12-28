@@ -43,4 +43,6 @@ private:
     int max_age_days_;
     std::vector<HistoryEntry> entries_;
     std::size_t appends_since_compaction_ = 0;
+    // Set while rows migrated in memory have not been written back to disk.
+    bool needs_rewrite_ = false;
 };

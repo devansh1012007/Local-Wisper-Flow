@@ -256,3 +256,22 @@ TEST_CASE("compaction write failure keeps the existing history file") {
     std::filesystem::remove_all(dir);
 }
 #endif
+
+TEST_CASE("legacy rows are rewritten on the first append after history is enabled") {
+    const std::string path = TempPath("legacy_enable");
+    std::filesystem::remove(path);
+    {
+        std::ofstream file(path, std::ios::trunc);
+        file << "{\"ts\":5000,\"text\":\"legacy transcript\"}\n";
+    }
+    HistoryStore history(path, false, false, 50, 90);
+    CHECK(ReadAll(path).find("ts_unit") == std::string::npos);
+
+    history.SetEnabled(true);
+    history.Append(MakeEntry(NowSeconds(), "new transcript"));
+
+    const std::string text = ReadAll(path);
+    const std::size_t legacy_end = text.find('\n');
+    REQUIRE(legacy_end != std::string::npos);
+    CHECK(text.substr(0, legacy_end).find("\"ts_unit\":\"unix_seconds\"") != std::string::npos);
+}
