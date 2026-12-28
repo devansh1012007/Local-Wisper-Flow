@@ -243,6 +243,12 @@ struct LinuxHotkeyListener::Impl {
     // session auto-cancels even when nothing is pressed at all.
     std::int64_t learn_deadline_ms = 0;
 
+    // IB-81: the lone-modifier candidate of the active learn session
+    // (worker-side, like learn_active). A modifier press only starts a
+    // candidate; the loop tick captures it once it has been held alone for
+    // kModifierOnlyHoldMs, or the next event captures the chord instead.
+    LearnModifierTracker learn;
+
     // P1-1 (audit H1, +UP-N1/N16): worker-side chord synthesis state. X11
     // delivers only the grabbed key's events; this machine reconstructs the
     // other chord participants from the state-mask delta between events.
@@ -566,26 +572,38 @@ void LinuxHotkeyListener::RunLoop() {
                               CurrentTime);
             if (grab_result == GrabSuccess) {
                 impl_->learn_active = true;
+                // IB-81: a fresh session starts with no lone-modifier
+                // candidate (a leftover from an earlier session would
+                // capture on the first tick).
+                impl_->learn.Reset();
                 // UP-N2 (learn-mode lockup): the deadline auto-cancels a
                 // session the user abandoned, and the hint makes the Escape
                 // exit discoverable instead of a surprise capture.
                 impl_->learn_deadline_ms = NowMs() + kLearnModeTimeoutMs;
-                lwf::Log::Info("learn mode: press the new hotkey (Escape cancels; "
-                               "auto-cancels after 10 s)");
+                lwf::Log::Info("learn mode: press the new hotkey, or hold a modifier alone "
+                               "for 0.6 s to bind it by itself (Escape cancels; auto-cancels "
+                               "after 10 s)");
             } else {
                 lwf::Log::Warning("learn mode: could not grab the keyboard");
             }
         }
 
         // UP-N2 (learn-mode lockup): a hesitant user pressing nothing must
-        // not keep the whole keyboard swallowed forever. The poll above
-        // sleeps at most 100 ms, so the deadline is honored within ~100 ms;
-        // feeding "nothing pressed" to the same predicate the event path
-        // uses keeps one decision table (the timeout wins over capture).
-        if (impl_->learn_active &&
-            EvaluateLearnEvent(false, false, false, NowMs(), impl_->learn_deadline_ms) ==
-                LearnExit::Cancel) {
-            CancelLearnMode(display, "learn mode: timed out after 10 s; cancelled");
+        // not keep the whole keyboard swallowed forever. IB-81: the same
+        // pass is the learn tick - the poll below sleeps at most 100 ms,
+        // so the deadline is honored within ~100 ms and a lone modifier is
+        // captured within ~100 ms of its hold window elapsing; feeding the
+        // same state machine the event path uses keeps one decision table
+        // (the timeout wins over a capture).
+        if (impl_->learn_active) {
+            const LearnExit tick = impl_->learn.OnTick(NowMs(), impl_->learn_deadline_ms);
+            if (tick == LearnExit::Cancel) {
+                CancelLearnMode(display, "learn mode: timed out after 10 s; cancelled");
+            } else if (tick == LearnExit::Capture) {
+                // Modifier-only capture: no event carries the held keys, the
+                // candidate does.
+                CaptureLearnedBinding(display, impl_->learn.HeldModifierVks());
+            }
         }
 
         // Poll the X socket with a timeout so stop/regrab/learn flags are
@@ -728,25 +746,26 @@ void LinuxHotkeyListener::HandleLearnEvent(void* display_ptr, const void* event_
     // pressed at all. Before this, the ONLY exit was a non-modifier
     // KeyPress - so Escape was captured as the new binding and a hesitant
     // user had every keystroke swallowed system-wide with no way out.
+    // IB-81: the decision runs through the learn state machine, which also
+    // carries the lone-modifier candidate between events (a modifier press
+    // starts it, a modifier held alone for kModifierOnlyHoldMs captures).
     const bool is_escape = keysym == kLearnEscapeKeysym;
-    const LearnExit decision = EvaluateLearnEvent(
-        event.type == KeyPress, lwf::linuxkeys::IsModifierKeysym(keysym), is_escape,
+    const LearnExit decision = impl_->learn.OnEvent(
+        event.type == KeyPress, lwf::linuxkeys::IsModifierKeysym(keysym), is_escape, keysym,
         NowMs(), impl_->learn_deadline_ms);
     if (decision == LearnExit::Ignore) {
         return;  // releases and modifier-only presses do not finish learning
     }
     if (decision == LearnExit::Cancel) {
         CancelLearnMode(display, is_escape ? "learn mode: cancelled by Escape"
-                                          : "learn mode: timed out after 10 s; cancelled");
+                                           : "learn mode: timed out after 10 s; cancelled");
         return;
     }
-    impl_->learn_active = false;
-    XUngrabKeyboard(display, CurrentTime);
-    // P1-1: learn mode consumed the whole keyboard; the state masks of the
-    // events it swallowed were never observed, so the synthesis must
-    // re-derive every modifier from the next event's state.
-    impl_->synthesis.OnChordReset();
-
+    if (impl_->learn.ModifierOnlyPending()) {
+        // IB-81: the modifiers held alone past the hold window are the chord.
+        CaptureLearnedBinding(display, impl_->learn.HeldModifierVks());
+        return;
+    }
     std::set<std::uint32_t> pressed;
     AddStateModifiers(event.xkey.state, pressed);
     std::vector<std::uint32_t> keys(pressed.begin(), pressed.end());
@@ -754,9 +773,36 @@ void LinuxHotkeyListener::HandleLearnEvent(void* display_ptr, const void* event_
     if (vk != 0) {
         keys.push_back(vk);
     }
+    CaptureLearnedBinding(display, std::move(keys));
+}
+
+// IB-81: the capture exit of learn mode for both capture kinds - the chord
+// that ends on the event's key, and the lone modifiers held past
+// kModifierOnlyHoldMs (whose keys the candidate carries, since no event
+// reports them). The learned binding is published exactly as before.
+void LinuxHotkeyListener::CaptureLearnedBinding(void* display_ptr,
+                                                std::vector<std::uint32_t> keys) {
+    Display* display = static_cast<Display*>(display_ptr);
+    impl_->learn_active = false;
+    XUngrabKeyboard(display, CurrentTime);
+    // Same flush as the cancel path below (UP-N2): Xlib does not flush a
+    // request that needs no reply, so without the XSync the ungrab sits in
+    // the output buffer until the next event forces a flush. A
+    // modifier-only capture happens while the modifier is still HELD, so
+    // its repeat presses and its release would still be routed to the
+    // learn-mode grab and reach the normal event path as phantom presses of
+    // the key that was just bound. XSync flushes AND confirms, so the
+    // keyboard is really back when this returns.
+    XSync(display, False);
+    // P1-1: learn mode consumed the whole keyboard; the state masks of the
+    // events it swallowed were never observed, so the synthesis must
+    // re-derive every modifier from the next event's state.
+    impl_->synthesis.OnChordReset();
+    impl_->learn.Reset();
+
     Binding binding;
     binding.role = BindingRole::PushToTalk;
-    binding.keys = keys;
+    binding.keys = std::move(keys);
     binding.label = HotkeyBinding::Serialize(binding);
     {
         std::lock_guard<std::mutex> lock(impl_->queue_mutex);
@@ -791,6 +837,7 @@ void LinuxHotkeyListener::CancelLearnMode(void* display_ptr, const char* log_lin
     // confirms, so the keyboard is really back when this returns.
     XSync(display, False);
     impl_->synthesis.OnChordReset();
+    impl_->learn.Reset();  // IB-81: a cancelled session leaves no candidate behind
     lwf::Log::Info(log_line);
 }
 

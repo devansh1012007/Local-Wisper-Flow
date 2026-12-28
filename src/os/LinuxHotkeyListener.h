@@ -427,12 +427,15 @@ inline std::vector<X11KeyGrab> PlanX11Grabs(const std::vector<Binding>& bindings
 //     timeout winning over a capture press; the worker loop feeds the same
 //     predicate "nothing pressed" so the deadline fires between events too;
 //   - a non-modifier KeyPress before the deadline captures (unchanged);
-//   - modifiers alone never exit (unchanged).
+//   - a modifier press never captures by itself (unchanged for this
+//     single-event table): IB-81 moved the modifier-only case into
+//     LearnModifierTracker below, which captures a modifier held alone
+//     for kModifierOnlyHoldMs between events.
 // (Ignore, not None: X11's X.h defines None as a macro, and this header is
 // compiled into the Xlib TU.)
 enum class LearnExit {
-    Ignore,   // keep learning: releases and modifier-only presses
-    Capture,  // the event's key completes the new binding
+    Ignore,   // keep learning: releases, and modifier presses (they only start a candidate)
+    Capture,  // the event's key - or the lone held modifier - completes the new binding
     Cancel,   // release the keyboard without learning anything
 };
 
@@ -440,6 +443,18 @@ enum class LearnExit {
 // than any deliberate chord needs and short enough that a swallowed
 // keyboard is a nuisance, not a lockup.
 inline constexpr std::int64_t kLearnModeTimeoutMs = 10'000;
+
+// IB-81: how long a modifier must be held alone - no other key pressed -
+// before learn mode captures it as a modifier-only chord ("Ctrl" by
+// itself). A modifier press cannot capture at once: the user may be
+// starting a chord (Ctrl+K), so the press only starts a candidate and this
+// window is what tells "Ctrl" apart from "Ctrl+K". 600 ms is several times
+// the natural gap between the keys of a chord and a fraction of the 10 s
+// session budget. A server without detectable auto-repeat (W04-4: every
+// release is honored) emits a synthetic release at its repeat delay; one
+// that lands after this window still captures (maturity is checked first),
+// so only a repeat delay shorter than the window can cancel the candidate.
+inline constexpr std::int64_t kModifierOnlyHoldMs = 600;
 
 inline LearnExit EvaluateLearnEvent(bool is_press, bool is_modifier, bool is_escape,
                                     std::int64_t now_ms, std::int64_t deadline_ms) {
@@ -454,6 +469,134 @@ inline LearnExit EvaluateLearnEvent(bool is_press, bool is_modifier, bool is_esc
     }
     return LearnExit::Capture;
 }
+
+// IB-81: the generic core VK of a modifier keysym (0 for anything else) -
+// exactly the set IsModifierKeysym covers. A modifier-only chord learned on
+// X11 is stored with the generic VK the binding parser and the grab plan
+// use for each modifier family, so either physical key of the family
+// satisfies it and the learned label ("Ctrl", "Alt", "Ctrl+Win") round-trips
+// through HotkeyBinding::Serialize/Parse.
+inline std::uint32_t GenericModifierVkForKeysym(std::uint32_t keysym) {
+    switch (keysym) {
+        case lwf::linuxkeys::XK_Control_L:
+        case lwf::linuxkeys::XK_Control_R:
+            return lwf::linuxkeys::kVkCtrl;
+        case lwf::linuxkeys::XK_Shift_L:
+        case lwf::linuxkeys::XK_Shift_R:
+            return lwf::linuxkeys::kVkShift;
+        case lwf::linuxkeys::XK_Alt_L:
+        case lwf::linuxkeys::XK_Alt_R:
+        case lwf::linuxkeys::XK_ISO_Level3_Shift:
+            return lwf::linuxkeys::kVkAlt;
+        case lwf::linuxkeys::XK_Super_L:
+        case lwf::linuxkeys::XK_Super_R:
+            return lwf::linuxkeys::kVkWin;
+        default:
+            return 0;
+    }
+}
+
+// IB-81 (learn-mode modifier-only chords): the pure, Xlib-free state of
+// one learn session. EvaluateLearnEvent sees one event at a time, so a
+// modifier press - which must not capture at once, the user may be starting
+// a chord (Ctrl+K) - could never become a binding and a modifier-only
+// hotkey was unlearnable on X11. This tracker carries the lone-modifier
+// candidate between events:
+//   - a modifier press starts the candidate, and a further modifier press
+//     extends it (Ctrl, then Win) and restarts the hold window, so the
+//     captured chord is every modifier held; a repeat press of a modifier
+//     already held changes nothing (held keys auto-repeat);
+//   - the candidate is captured once the held modifiers have stayed alone
+//     for kModifierOnlyHoldMs: OnTick reports it between events, and an
+//     event arriving after the window reports it too, so a release after
+//     the window captures instead of losing the hold to tick timing;
+//   - a non-modifier KeyPress inside the window captures the chord on that
+//     key (today's behaviour, decided by EvaluateLearnEvent) and drops the
+//     candidate;
+//   - a modifier release inside the window cancels the candidate: nothing
+//     is captured and the session stays active until the deadline;
+//   - Escape and the deadline cancel exactly as before, a matured candidate
+//     notwithstanding.
+// After a Capture decision ModifierOnlyPending() says which binding was
+// captured: true - the lone held modifiers (HeldModifierVks()); false - the
+// event's own key plus its state mask. The caller resets the tracker when
+// the session ends.
+class LearnModifierTracker {
+public:
+    LearnExit OnEvent(bool is_press, bool is_modifier, bool is_escape, std::uint32_t keysym,
+                      std::int64_t now_ms, std::int64_t deadline_ms) {
+        const LearnExit immediate =
+            EvaluateLearnEvent(is_press, is_modifier, is_escape, now_ms, deadline_ms);
+        if (immediate == LearnExit::Cancel) {
+            Reset();
+            return immediate;
+        }
+        if (HeldAloneFor(now_ms, kModifierOnlyHoldMs)) {
+            return LearnExit::Capture;  // held alone long enough: the modifiers ARE the chord
+        }
+        if (is_modifier) {
+            if (is_press) {
+                Hold(GenericModifierVkForKeysym(keysym), now_ms);
+            } else {
+                Reset();  // released inside the window: nothing captured, keep learning
+            }
+            return LearnExit::Ignore;
+        }
+        if (immediate == LearnExit::Capture) {
+            Reset();  // the chord ends on this key: not a modifier-only capture
+        }
+        return immediate;
+    }
+
+    // Between events: the deadline cancels (the worker loop's "nothing
+    // pressed" check), a matured candidate captures, otherwise keep learning.
+    LearnExit OnTick(std::int64_t now_ms, std::int64_t deadline_ms) {
+        if (EvaluateLearnEvent(false, false, false, now_ms, deadline_ms) == LearnExit::Cancel) {
+            Reset();
+            return LearnExit::Cancel;
+        }
+        return HeldAloneFor(now_ms, kModifierOnlyHoldMs) ? LearnExit::Capture : LearnExit::Ignore;
+    }
+
+    // True while a lone-modifier candidate is pending, and after a
+    // modifier-only Capture (until Reset) - see the class comment.
+    bool ModifierOnlyPending() const { return pending_; }
+
+    // The generic core VKs of the pending candidate's held modifiers,
+    // ascending (the key order HotkeyBinding::Serialize expects).
+    std::vector<std::uint32_t> HeldModifierVks() const {
+        return std::vector<std::uint32_t>(held_.begin(), held_.end());
+    }
+
+    void Reset() {
+        pending_ = false;
+        held_.clear();
+        held_since_ms_ = 0;
+    }
+
+private:
+    bool HeldAloneFor(std::int64_t now_ms, std::int64_t hold_ms) const {
+        return pending_ && now_ms - held_since_ms_ >= hold_ms;
+    }
+
+    void Hold(std::uint32_t modifier_vk, std::int64_t now_ms) {
+        if (modifier_vk == 0) {
+            return;  // not a modifier the binding vocabulary knows
+        }
+        if (!pending_) {
+            pending_ = true;
+            held_.clear();
+        } else if (held_.count(modifier_vk) != 0) {
+            return;  // auto-repeat of a held key: the window keeps running
+        }
+        held_.insert(modifier_vk);
+        held_since_ms_ = now_ms;  // a new key restarts the window
+    }
+
+    bool pending_ = false;
+    std::set<std::uint32_t> held_;  // generic core VKs of the held modifiers
+    std::int64_t held_since_ms_ = 0;
+};
 
 class LinuxHotkeyListener final : public IHotkeyListener {
 public:
@@ -486,6 +629,10 @@ private:
     void RunLoop();
     void HandlePendingEvents(void* display);
     void HandleLearnEvent(void* display, const void* event, std::uint32_t keysym);
+    // IB-81: the capture exit shared by the chord path (the event's key) and
+    // the modifier-only path (the lone held modifiers) - ungrab + synthesis
+    // reset + publish the learned binding.
+    void CaptureLearnedBinding(void* display, std::vector<std::uint32_t> keys);
     // UP-N2: the cancel exit (Escape/timeout) - ungrab + synthesis reset + log.
     void CancelLearnMode(void* display, const char* log_line);
     void PushEvents(const std::vector<EngineEvent>& events);
