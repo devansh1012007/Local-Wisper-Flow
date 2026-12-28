@@ -26,6 +26,7 @@
 // and the daemon/doctor glue stays thin.
 
 #include <array>
+#include <cstdint>
 #include <optional>
 #include <string>
 #include <string_view>
@@ -119,6 +120,22 @@ inline std::string FormatDaemonStatus(const DaemonStatus& s) {
 
 namespace detail {
 
+// One bit per status field, in wire order. The parser ORs a field's bit in
+// when it accepts the field and requires All at the end, so every field is
+// present exactly once or the line is refused. A new field takes the next
+// bit and joins All; the per-field "missing" checks in
+// tests/test_trigger_socket.cpp fail if it does not, because a stale All
+// would accept a line that lacks the new field.
+enum StatusField : std::uint32_t {
+    Engine = 1u << 0,
+    Vad = 1u << 1,
+    Hotkey = 1u << 2,
+    Injection = 1u << 3,
+    State = 1u << 4,
+    Dictation = 1u << 5,
+    All = Engine | Vad | Hotkey | Injection | State | Dictation,
+};
+
 template <std::size_t N>
 bool MatchVocabulary(std::string_view token, const std::array<std::string_view, N>& allowed,
                      std::string_view& out) {
@@ -149,15 +166,15 @@ inline std::optional<DaemonStatus> ParseDaemonStatus(const std::string& reply) {
     line.remove_prefix(kOkPrefix.size());
 
     DaemonStatus s;
-    int seen = 0;  // bit per field, in wire order
+    std::uint32_t seen = 0;  // detail::StatusField bits of the fields accepted so far
     // One value per key: a duplicate or a value outside the key's
     // vocabulary fails the whole line.
-    const auto accept = [&s, &seen](int mask, const auto& allowed, std::string_view value,
-                                    std::string_view& out) {
-        if ((seen & mask) != 0 || !detail::MatchVocabulary(value, allowed, out)) {
+    const auto accept = [&s, &seen](detail::StatusField field, const auto& allowed,
+                                    std::string_view value, std::string_view& out) {
+        if ((seen & field) != 0 || !detail::MatchVocabulary(value, allowed, out)) {
             return false;
         }
-        seen |= mask;
+        seen |= field;
         return true;
     };
     while (!line.empty()) {
@@ -171,27 +188,32 @@ inline std::optional<DaemonStatus> ParseDaemonStatus(const std::string& reply) {
         const std::string_view value = token.substr(eq + 1);
         bool ok = true;
         if (key == kStatusKeyEngine) {
-            ok = accept(1, std::array{status::kEngineReady, status::kEngineModelLoadFailed,
-                                      status::kEngineUnavailable},
+            ok = accept(detail::Engine,
+                        std::array{status::kEngineReady, status::kEngineModelLoadFailed,
+                                   status::kEngineUnavailable},
                         value, s.engine);
         } else if (key == kStatusKeyVad) {
-            ok = accept(2, std::array{status::kVadActive, status::kVadOff, status::kVadUnavailable},
+            ok = accept(detail::Vad,
+                        std::array{status::kVadActive, status::kVadOff, status::kVadUnavailable},
                         value, s.vad);
         } else if (key == kStatusKeyHotkey) {
-            ok = accept(4, std::array{status::kHotkeyX11, status::kHotkeyX11Ungrabbed,
-                                      status::kHotkeyEvdev, status::kHotkeyNone},
+            ok = accept(detail::Hotkey, std::array{status::kHotkeyX11, status::kHotkeyX11Ungrabbed,
+                                                   status::kHotkeyEvdev, status::kHotkeyNone},
                         value, s.hotkey);
         } else if (key == kStatusKeyInjection) {
-            ok = accept(8, std::array{status::kInjectionXtest, status::kInjectionClipboard,
-                                      status::kInjectionWaylandManual, status::kInjectionNone},
+            ok = accept(detail::Injection,
+                        std::array{status::kInjectionXtest, status::kInjectionClipboard,
+                                   status::kInjectionWaylandManual, status::kInjectionNone},
                         value, s.injection);
         } else if (key == kStatusKeyState) {
-            ok = accept(16, std::array{status::kStateIdle, status::kStateArmed,
-                                       status::kStateCapturing, status::kStateTranscribing,
-                                       status::kStatePostprocessing, status::kStateEmitting},
+            ok = accept(detail::State,
+                        std::array{status::kStateIdle, status::kStateArmed, status::kStateCapturing,
+                                   status::kStateTranscribing, status::kStatePostprocessing,
+                                   status::kStateEmitting},
                         value, s.state);
         } else if (key == kStatusKeyDictation) {
-            ok = accept(32, std::array{status::kDictationEnabled, status::kDictationPaused}, value,
+            ok = accept(detail::Dictation,
+                        std::array{status::kDictationEnabled, status::kDictationPaused}, value,
                         s.dictation);
         }
         // Any other key is ignored (forward compatibility).
@@ -206,7 +228,7 @@ inline std::optional<DaemonStatus> ParseDaemonStatus(const std::string& reply) {
         }
         line.remove_prefix(space + 1);
     }
-    if (seen != 63) {
+    if (seen != detail::All) {
         return std::nullopt;  // a field is missing
     }
     return s;
