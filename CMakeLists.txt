@@ -238,9 +238,17 @@ if(CMAKE_SYSTEM_NAME STREQUAL "Linux")
         src/os/LinuxProcess.cpp
         src/os/LinuxNotifier.cpp
         src/os/LinuxPlatform.cpp
+        src/os/LinuxSelectionCapture.cpp
+        # Issue #141: the SIGHUP reload-scope log line, derived from the
+        # schema's hot_apply flags (Xlib-free; tested in the Linux test block).
+        src/os/LinuxReloadScope.cpp
         src/os/LinuxHotkeyEvdev.cpp
         src/os/LinuxTextInjector.cpp
         src/os/SingleInstance.cpp
+        # Issue #78: the Xlib-free "binary replaced on disk" probe behind the
+        # daemon's upgrade restart hint (packaging/debian/postinst is the
+        # other half).
+        src/os/LinuxDaemonUpgrade.cpp
         src/ui/tui/SettingsMenuModel.cpp
     )
 
@@ -258,6 +266,11 @@ if(CMAKE_SYSTEM_NAME STREQUAL "Linux")
     find_package(X11 QUIET)
     if(X11_FOUND)
         list(APPEND LWF_LINUX_SOURCES src/os/LinuxHotkeyListener.cpp)
+        # Issue #63: the in-process X11 CLIPBOARD owner (Xlib glue around the
+        # portable decisions in src/os/X11SelectionPolicy.h). App only: the
+        # tests pin the policy header and drive the injector through the
+        # LinuxSelectionOwner seam instead.
+        list(APPEND LWF_LINUX_SOURCES src/os/X11SelectionOwner.cpp)
     else()
         message(STATUS "X11 not found: global hotkey (X11) and XTest injection are disabled")
     endif()
@@ -381,6 +394,7 @@ add_executable(lwf_tests
     tests/test_openrouter.cpp
     tests/test_crash.cpp
     tests/test_engine.cpp
+    tests/test_speech_runtime_readiness.cpp
     # Issue #53: engine-level pins for the last-recording holder and the
     # Retry event (holder lifecycle, bounded clip, current-provider re-route
     # through a real SttRouter with fakes).
@@ -469,6 +483,10 @@ add_executable(lwf_tests
     # (the IInferenceProvider default silently dropped the streaming
     # prompt). Compiles the header directly against tests/Fakes.h.
     tests/local_provider_stack_test.cpp
+    # Issue #63: the Xlib-free decisions of the in-process X11 CLIPBOARD
+    # owner (target negotiation, text encoding, restore-after-paste policy).
+    # Portable by design so lwf_tests pins them without an X server.
+    tests/test_x11_selection_policy.cpp
 )
 target_include_directories(lwf_tests PRIVATE "${CMAKE_CURRENT_SOURCE_DIR}/src" "${CMAKE_CURRENT_SOURCE_DIR}")
 target_compile_definitions(lwf_tests PRIVATE LWF_SOURCE_DIR="${CMAKE_CURRENT_SOURCE_DIR}")
@@ -532,6 +550,8 @@ if(CMAKE_SYSTEM_NAME STREQUAL "Linux")
         src/os/LinuxHotkeyEvdev.cpp
         src/os/LinuxTextInjector.cpp
         src/os/SingleInstance.cpp
+        # Issue #141: the reload-scope formatter (pure, Xlib-free).
+        src/os/LinuxReloadScope.cpp
         # D-11/D-1 (review 2026-12-21): downloader helpers compiled into the
         # tests WITHOUT LWF_HAVE_CURL - see the block comment above.
         src/os/LinuxDownloader.cpp
@@ -543,8 +563,16 @@ if(CMAKE_SYSTEM_NAME STREQUAL "Linux")
         src/ui/tui/SettingsMenuModel.cpp
         tests/test_linux_platform.cpp
         tests/test_linux_keysym.cpp
+        src/os/LinuxSelectionCapture.cpp
+        tests/test_linux_selection_capture.cpp
         tests/test_linux_hotkey_bindings.cpp
         tests/test_linux_process.cpp
+        # Issue #78: the Xlib-free "binary replaced on disk" probe behind the
+        # daemon's upgrade restart hint plus its predicate pins, and the
+        # postinst harness (fake /run/user tree + recording fake systemctl).
+        src/os/LinuxDaemonUpgrade.cpp
+        tests/test_linux_daemon_upgrade.cpp
+        tests/test_postinst.cpp
         tests/test_linux_evdev.cpp
         tests/test_linux_hotkey_x11.cpp
         tests/test_linux_injector.cpp
@@ -552,6 +580,9 @@ if(CMAKE_SYSTEM_NAME STREQUAL "Linux")
         tests/test_linux_downloader.cpp
         tests/test_datadir_permissions.cpp
         tests/test_singleinstance.cpp
+        # Issue #141: the daemon's reload-scope line follows the schema's
+        # hot_apply flags (privacy switches reported live).
+        tests/test_linux_reload_scope.cpp
         tests/test_tui_model.cpp
         # Issue #89: the architecture selection of the ONNX Runtime installer
         # (dry-run flags + a fake uname on PATH) and the Debian package
@@ -766,6 +797,7 @@ if(LWF_BUILD_FULL)
                 # their only app-side consumers, so they ride the LWF_GUI
                 # registration here (InsightsPage -> InsightsModel,
                 # TransformsPage -> TransformStore + TextDiff).
+                src/audio/CaptureDevices.cpp
                 src/core/InsightsModel.cpp
                 src/core/TextDiff.cpp
                 src/core/TransformStore.cpp
@@ -934,11 +966,14 @@ endif()
 # Layout decision: the binary lives in a private lib dir (/usr/lib/
 # local-wisper-flow) next to the packaged defaults (config.json, models.json,
 # transforms.json) so GetExeDir() - the app's only asset-lookup rule - finds
-# them; /usr/bin/local-wisper-flow is a tiny exec wrapper. No maintainer
-# scripts run anything as root beyond placing files: CPack DEB generates no
-# postinst, the user unit is merely INSTALLED (activation is `local-wisper-flow
-# autostart enable`, a user-level systemctl call), and the desktop entry is a
-# plain file (FR-01). Build the package from a FULL tree: cmake -DLWF_BUILD_
+# them; /usr/bin/local-wisper-flow is a tiny exec wrapper. The only
+# maintainer script is packaging/debian/postinst (issue #78): a best-effort,
+# never-failing restart of a user daemon that is already running after an
+# upgrade - it runs systemctl as root towards user managers that already
+# run and nothing else. The user unit is merely INSTALLED (activation is
+# `local-wisper-flow autostart enable`, a user-level systemctl call), and
+# the desktop entry is a plain file (FR-01, amended by issue #78). Build
+# the package from a FULL tree: cmake -DLWF_BUILD_
 # FULL=ON ... && cpack -G DEB (D-1: the package ships the speech engine).
 if(CMAKE_SYSTEM_NAME STREQUAL "Linux")
     # All our install rules carry COMPONENT lwf and the CPack config below
@@ -1027,5 +1062,10 @@ if(CMAKE_SYSTEM_NAME STREQUAL "Linux")
     # Install ONLY our lwf component (see the COMPONENT note above): keeps
     # the FetchContent subprojects' install rules out of the package.
     set(CPACK_INSTALL_CMAKE_PROJECTS "${CMAKE_BINARY_DIR};${CMAKE_PROJECT_NAME};lwf;/")
+    # Issue #78: ship packaging/debian/postinst (best-effort restart of a
+    # running user daemon on upgrade; never fails the install). Must precede
+    # include(CPack), which snapshots the CPACK_* variables.
+    set(CPACK_DEBIAN_PACKAGE_CONTROL_EXTRA
+        "${CMAKE_CURRENT_SOURCE_DIR}/packaging/debian/postinst")
     include(CPack)
 endif()

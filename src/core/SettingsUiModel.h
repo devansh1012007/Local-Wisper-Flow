@@ -20,6 +20,11 @@ std::string ValidateInt(const std::string& key, int value, int min_value, int ma
 std::string ValidateModelPath(const std::string& path);
 std::string ValidateLanguage(const std::string& code);
 
+// Returns the 0-based combo index for the mic picker ("System default" at
+// index 0, followed by `devices` at 1..N). Empty or unmatched names map to 0.
+int MatchMicDeviceIndex(const std::vector<std::string>& devices,
+                        const std::string& configured_name);
+
 class DictionaryEditorModel {
 public:
     struct Word {

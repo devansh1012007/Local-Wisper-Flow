@@ -8,7 +8,10 @@
 #include "core/ToneGenerator.h"
 
 #include <doctest/doctest.h>
+#include <chrono>
+#include <condition_variable>
 #include <fstream>
+#include <mutex>
 #include <sstream>
 #include <string>
 #include <vector>
@@ -1567,4 +1570,94 @@ TEST_CASE("paste last during transcription drains after the session and is harml
     CHECK(h.fsm.GetCurrentState() == State::IDLE);
     CHECK(h.stt.transcribe_count == 1);
     CHECK_FALSE(engine->ProcessOne(0));
+}
+
+namespace {
+
+class CancellableBlockingStt final : public IInferenceProvider {
+public:
+    std::string Transcribe(const std::vector<float>&) override {
+        std::unique_lock<std::mutex> lock(mutex_);
+        started_ = true;
+        cv_.notify_all();
+        const bool cancelled = cv_.wait_for(lock, std::chrono::seconds(10),
+                                            [this] { return cancel_requested_; });
+        returned_on_cancel_ = cancelled;
+        return cancelled ? std::string{} : std::string("should not inject");
+    }
+
+    std::string ProcessText(const std::string& text, const std::string&) override { return text; }
+
+    void RequestCancel() override {
+        {
+            std::lock_guard<std::mutex> lock(mutex_);
+            cancel_requested_ = true;
+        }
+        cv_.notify_all();
+    }
+
+    bool WaitUntilStarted(std::chrono::milliseconds timeout) {
+        std::unique_lock<std::mutex> lock(mutex_);
+        return cv_.wait_for(lock, timeout, [this] { return started_; });
+    }
+
+    bool CancelRequested() const {
+        std::lock_guard<std::mutex> lock(mutex_);
+        return cancel_requested_;
+    }
+
+    bool ReturnedOnCancel() const {
+        std::lock_guard<std::mutex> lock(mutex_);
+        return returned_on_cancel_;
+    }
+
+private:
+    mutable std::mutex mutex_;
+    std::condition_variable cv_;
+    bool started_ = false;
+    bool cancel_requested_ = false;
+    bool returned_on_cancel_ = false;
+};
+
+}  // namespace
+
+TEST_CASE("IB-103: Stop cancels an in-flight transcription and returns promptly") {
+    Harness h;
+    h.settings.release_hangover_ms = 0;
+    CancellableBlockingStt stt;
+    DictationCleanup cleanup(&h.llm);
+    TextPipeline pipeline(cleanup);
+    DictationEngine engine(h.capture, &h.vad, stt, pipeline, h.injector, h.fsm, h.clock, h.sink,
+                           h.settings);
+
+    engine.Start();
+    engine.PostEvent(EngineEventType::PttPress);
+
+    const auto arm_deadline = std::chrono::steady_clock::now() + std::chrono::seconds(2);
+    while (h.fsm.GetCurrentState() != State::ARMED &&
+           std::chrono::steady_clock::now() < arm_deadline) {
+        std::this_thread::sleep_for(std::chrono::milliseconds(1));
+    }
+    REQUIRE(h.fsm.GetCurrentState() == State::ARMED);
+
+    h.Speak(4);
+    const auto capture_deadline = std::chrono::steady_clock::now() + std::chrono::seconds(2);
+    while (h.fsm.GetCurrentState() != State::CAPTURING &&
+           std::chrono::steady_clock::now() < capture_deadline) {
+        std::this_thread::sleep_for(std::chrono::milliseconds(1));
+    }
+    REQUIRE(h.fsm.GetCurrentState() == State::CAPTURING);
+    engine.PostEvent(EngineEventType::PttRelease);
+
+    REQUIRE(stt.WaitUntilStarted(std::chrono::seconds(2)));
+
+    const auto stop_start = std::chrono::steady_clock::now();
+    engine.Stop();
+    const auto stop_elapsed = std::chrono::duration_cast<std::chrono::milliseconds>(
+        std::chrono::steady_clock::now() - stop_start);
+
+    CHECK(stt.CancelRequested());
+    CHECK(stt.ReturnedOnCancel());
+    CHECK(stop_elapsed < std::chrono::seconds(2));
+    CHECK(h.injector.injected.empty());
 }
