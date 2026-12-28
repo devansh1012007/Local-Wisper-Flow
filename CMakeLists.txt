@@ -237,6 +237,7 @@ if(CMAKE_SYSTEM_NAME STREQUAL "Linux")
         src/os/LinuxPlatform.cpp
         src/os/LinuxHotkeyEvdev.cpp
         src/os/LinuxTextInjector.cpp
+        src/os/LinuxTray.cpp
         src/os/SingleInstance.cpp
         src/ui/tui/SettingsMenuModel.cpp
     )
@@ -303,6 +304,20 @@ if(CMAKE_SYSTEM_NAME STREQUAL "Linux")
         target_include_directories(local-wisper-flow PRIVATE ${CURSES_INCLUDE_DIRS})
         target_compile_definitions(local-wisper-flow PRIVATE LWF_HAVE_CURSES)
         target_link_libraries(local-wisper-flow PRIVATE ${CURSES_LIBRARIES})
+    endif()
+
+    find_package(PkgConfig QUIET)
+    if(PKG_CONFIG_FOUND)
+        pkg_check_modules(DBUS QUIET dbus-1)
+    endif()
+    if(DBUS_FOUND)
+        message(STATUS "libdbus-1 found: StatusNotifierItem tray indicator enabled")
+        target_include_directories(local-wisper-flow PRIVATE ${DBUS_INCLUDE_DIRS})
+        target_compile_definitions(local-wisper-flow PRIVATE LWF_HAVE_DBUS)
+        target_link_libraries(local-wisper-flow PRIVATE ${DBUS_LIBRARIES})
+    else()
+        message(STATUS "libdbus-1 not found: StatusNotifierItem tray indicator disabled "
+                       "(install libdbus-1-dev and rebuild to enable)")
     endif()
 endif()
 
@@ -524,6 +539,7 @@ if(CMAKE_SYSTEM_NAME STREQUAL "Linux")
         src/os/LinuxNotifier.cpp
         src/os/LinuxHotkeyEvdev.cpp
         src/os/LinuxTextInjector.cpp
+        src/os/LinuxTray.cpp
         src/os/SingleInstance.cpp
         # D-11/D-1 (review 2026-12-21): downloader helpers compiled into the
         # tests WITHOUT LWF_HAVE_CURL - see the block comment above.
@@ -542,6 +558,7 @@ if(CMAKE_SYSTEM_NAME STREQUAL "Linux")
         tests/test_linux_hotkey_x11.cpp
         tests/test_linux_injector.cpp
         tests/test_linux_notifier.cpp
+        tests/test_linux_tray.cpp
         tests/test_linux_downloader.cpp
         tests/test_datadir_permissions.cpp
         tests/test_singleinstance.cpp

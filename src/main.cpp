@@ -975,6 +975,7 @@ int main() {
 #include "os/LinuxNotifier.h"
 #include "os/LinuxPlatform.h"
 #include "os/LinuxTextInjector.h"
+#include "os/LinuxTray.h"
 #include "os/SingleInstance.h"
 #include "cli/Autostart.h"
 #include "cli/CalibrateCommand.h"
@@ -1006,6 +1007,7 @@ int main() {
 #include <stdexcept>
 #include <string>
 #include <sys/stat.h>
+#include <sys/wait.h>
 #include <thread>
 #include <vector>
 
@@ -1095,6 +1097,11 @@ public:
     void OnError(ErrorCode code, const std::string& detail) override {
         lwf::Log::Error(std::string(ToString(code)) + ": " + detail);
         notifier_.NotifyError(code, detail);
+        {
+            std::lock_guard<std::mutex> lock(tray_error_mutex_);
+            tray_error_detail_ = ToString(code);
+        }
+        tray_error_.store(true, std::memory_order_release);
         // P2-4 (FR-14): an injection failure right after a reported result
         // counts as a failed delivery, with the reason. OnDictationResult
         // runs on this same engine thread, so the pending flag is sound.
@@ -1129,6 +1136,7 @@ public:
     void OnDictationInjected() override {
         stats_.RecordDelivery(0);
         result_pending_ = false;
+        ClearTrayError();
         notifier_.Notify("Done", "text was delivered to the focused app", 2000,
                          LinuxNotifier::Urgency::Low);
     }
@@ -1137,6 +1145,7 @@ public:
         // The Linux injector has already shown the actionable paste hint.
         // A clipboard copy is not delivery and must not increment the counter.
         result_pending_ = false;
+        ClearTrayError();
         lwf::Log::Info("dictation copied to clipboard; manual paste still required");
     }
 
@@ -1155,11 +1164,26 @@ public:
         }
     }
 
+    // Issue #84: status-only error projection for the tray indicator.
+    bool HasTrayError() const { return tray_error_.load(std::memory_order_acquire); }
+    std::string TrayErrorDetail() const {
+        std::lock_guard<std::mutex> lock(tray_error_mutex_);
+        return tray_error_detail_;
+    }
+    void ClearTrayError() {
+        tray_error_.store(false, std::memory_order_release);
+        std::lock_guard<std::mutex> lock(tray_error_mutex_);
+        tray_error_detail_.clear();
+    }
+
 private:
     LinuxNotifier& notifier_;
     HistoryStore& history_;
     StatsStore& stats_;
     bool result_pending_ = false;
+    std::atomic<bool> tray_error_{false};
+    mutable std::mutex tray_error_mutex_;
+    std::string tray_error_detail_;
 };
 
 void PrintBanner(ConfigManager& config) {
@@ -1611,6 +1635,12 @@ int RunDaemon() {
     lwf::cli::trigger::Server trigger_server;
     trigger_server.Start();
 
+    // Issue #84: optional StatusNotifierItem tray indicator. Silently degrades
+    // when libdbus-1, DBUS_SESSION_BUS_ADDRESS, or StatusNotifierWatcher is
+    // absent (headless/CI stays unaffected).
+    lwf::linuxtray::LinuxTray tray;
+    tray.Start();
+
     // P0-1 (audit L3 + UP-N5, FR-12): honest readiness. The daemon may say
     // "ready" only when a hotkey backend exists AND the speech engine is
     // available; otherwise it reports the first missing piece and never
@@ -1890,6 +1920,76 @@ int RunDaemon() {
             }
         }
 
+        // Issue #84: drain tray menu actions on the daemon thread so pause/
+        // resume shares the exact engine.SetSettings authority as SIGHUP.
+        lwf::linuxtray::LinuxTrayAction tray_action = lwf::linuxtray::LinuxTrayAction::None;
+        while (tray.PollAction(tray_action)) {
+            switch (tray_action) {
+                case lwf::linuxtray::LinuxTrayAction::TogglePause: {
+                    const bool next_enabled = !settings.dictation_enabled;
+                    config.Store().SetBool("dictation_enabled", next_enabled);
+                    if (!config.Save()) {
+                        lwf::Log::Warning("tray: failed to save config after pause toggle");
+                    }
+                    settings.dictation_enabled = next_enabled;
+                    engine.SetSettings(settings);
+                    lwf::Log::Info(next_enabled ? "tray: dictation resumed"
+                                                : "tray: dictation paused");
+                    break;
+                }
+                case lwf::linuxtray::LinuxTrayAction::OpenSettings: {
+                    // Launch the TUI in a terminal emulator using a double-fork
+                    // so the grandchild is reparented to init and never leaves a
+                    // zombie process when closed; reap the immediate child now.
+                    const auto spawn_detached = [](const char* term) {
+                        const pid_t pid = ::fork();
+                        if (pid < 0) {
+                            return false;
+                        }
+                        if (pid == 0) {
+                            const pid_t grand = ::fork();
+                            if (grand == 0) {
+                                ::execlp(term, term, "-e", "local-wisper-flow", nullptr);
+                                ::_exit(127);
+                            }
+                            ::_exit(grand < 0 ? 1 : 0);
+                        }
+                        int status = 0;
+                        ::waitpid(pid, &status, 0);
+                        return WIFEXITED(status) && WEXITSTATUS(status) == 0;
+                    };
+                    const char* terminal = std::getenv("TERMINAL");
+                    const char* chosen = nullptr;
+                    if (terminal != nullptr && terminal[0] != '\0' &&
+                        lwf::process::Exists(terminal)) {
+                        chosen = terminal;
+                    } else if (lwf::process::Exists("x-terminal-emulator")) {
+                        chosen = "x-terminal-emulator";
+                    }
+                    if (chosen != nullptr) {
+                        if (spawn_detached(chosen)) {
+                            lwf::Log::Info(std::string("tray: launched settings UI via ") + chosen);
+                        } else {
+                            lwf::Log::Warning(std::string("tray: failed to launch settings UI via ") +
+                                              chosen);
+                        }
+                    } else {
+                        notifier.Notify("Local WisperFlow",
+                                        "run 'local-wisper-flow' in a terminal to open settings",
+                                        4000, LinuxNotifier::Urgency::Low);
+                        lwf::Log::Info("tray: open settings requested (no terminal found)");
+                    }
+                    break;
+                }
+                case lwf::linuxtray::LinuxTrayAction::Quit:
+                    lwf::Log::Info("tray: quit requested");
+                    g_quit_requested = 1;
+                    break;
+                case lwf::linuxtray::LinuxTrayAction::None:
+                    break;
+            }
+        }
+
         const State state = fsm.GetCurrentState();
         if (hotkey != nullptr) {
             // Issue #105: same fix on the live-daemon path - ARMED is
@@ -1901,7 +2001,13 @@ int RunDaemon() {
             // Start cue: at most one per 2 s (P1-13, spec 3.6).
             notifier.NotifyStartCue("Listening...", "release the hotkey to transcribe", 2000,
                                     LinuxNotifier::Urgency::Low);
+            bridge.ClearTrayError();
         }
+        const lwf::linuxtray::LinuxTrayState tray_state =
+            lwf::linuxtray::MapFsmStateToTrayState(state, settings.dictation_enabled,
+                                                   bridge.HasTrayError());
+        tray.UpdateState(tray_state, settings.dictation_enabled,
+                         bridge.HasTrayError() ? bridge.TrayErrorDetail() : std::string{});
         previous_state = state;
 
         std::this_thread::sleep_for(std::chrono::milliseconds(50));
@@ -1932,6 +2038,7 @@ int RunDaemon() {
     if (hotkey != nullptr) {
         hotkey->Stop();
     }
+    tray.Stop();
     trigger_server.Stop();
     lwf::Log::Info("shutdown complete");
     return 0;
