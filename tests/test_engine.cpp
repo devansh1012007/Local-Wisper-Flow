@@ -409,10 +409,9 @@ TEST_CASE("mic lost during the armed hangover keeps the partial and skips the ta
 
 
 TEST_CASE("null-vad amplitude floor stays pinned at the historical value") {
-    // #32: the floor is shared by the engine's push-to-talk release
-    // fallback and the null-VAD quiet-speech window scoring; a deliberate
-    // change (calibration work) must update this pin consciously, not drift
-    // it.
+    // #22: this floor applies to null-VAD window scoring only. The
+    // VAD-negative release rescue uses its own calibrated RMS + duration
+    // criteria (#140), so changing one cannot silently change the other.
     CHECK(kVadAmplitudeFloor == 0.002f);
 }
 
