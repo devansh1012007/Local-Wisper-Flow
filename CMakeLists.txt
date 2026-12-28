@@ -958,8 +958,15 @@ if(CMAKE_SYSTEM_NAME STREQUAL "Linux")
     install(FILES packaging/local-wisper-flow.png
             DESTINATION share/icons/hicolor/48x48/apps
             COMPONENT lwf)
-    install(FILES README.md PRIVACY.md SECURITY.md LICENSE docs/UBUNTU_DEPS.md
-                  docs/UBUNTU_TEST_MATRIX.md
+    # Issue #77 (2026-12-28): NOTICE.md carries the third-party
+    # attribution table (whisper.cpp, llama.cpp, miniaudio, imgui, glfw,
+    # nlohmann/json, ONNX Runtime - version, license, source for each)
+    # and the binary statically includes that code, so the package must
+    # ship it alongside LICENSE; the license texts themselves are
+    # referenced from NOTICE.md (MIT/Apache-2.0/BSD-3-Clause/zlib, all
+    # standard, no local copies needed).
+    install(FILES README.md PRIVACY.md SECURITY.md LICENSE NOTICE.md
+                  docs/UBUNTU_DEPS.md docs/UBUNTU_TEST_MATRIX.md
             DESTINATION share/doc/local-wisper-flow
             COMPONENT lwf)
 
