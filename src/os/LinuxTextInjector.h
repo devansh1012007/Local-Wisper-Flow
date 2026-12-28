@@ -51,6 +51,10 @@ public:
     void InjectText(const std::string& text) override;
 
     void SetInjectDelayMs(int delay_ms) { inject_delay_ms_ = delay_ms; }
+    void SetClipboardRestoreDelayMs(int delay_ms) {
+        restore_delay_ms_.store(delay_ms < 250 ? 250 : (delay_ms > 10000 ? 10000 : delay_ms));
+    }
+    int ClipboardRestoreDelayMs() const { return restore_delay_ms_.load(); }
     void SetNotifier(LinuxNotifier* notifier) { notifier_ = notifier; }
 
     // Subprocess indirection for tests; defaults to the real runner.
@@ -76,6 +80,10 @@ public:
     // through, everything else becomes the 0x01000000|cp keysym.
     static std::uint32_t CharToKeysym(std::uint32_t codepoint);
 
+    // Newlines must be pasted as text, never emitted as Return key presses.
+    static bool RequiresClipboardPaste(const std::string& text);
+    static bool IsTerminalWindowClass(const std::string& window_class);
+
     // First available clipboard helper for the session, or nullptr-name.
     static std::string ChooseClipboardTool(Session session);
 
@@ -96,6 +104,8 @@ private:
     // while the engine thread's Inject path reads it - atomic so the
     // reload never tears the read.
     std::atomic<int> inject_delay_ms_{0};
+    std::atomic<int> restore_delay_ms_{1500};
     bool restore_async_ = true;
     bool focus_unknown_logged_ = false;
+    bool last_paste_target_terminal_ = false;
 };
