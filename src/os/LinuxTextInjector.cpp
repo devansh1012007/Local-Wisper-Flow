@@ -5,6 +5,8 @@
 #include "os/LinuxNotifier.h"
 
 #include <cstdlib>
+#include <algorithm>
+#include <cctype>
 #include <memory>
 #include <thread>
 #include <unistd.h>
@@ -262,7 +264,7 @@ std::uint32_t LinuxTextInjector::CharToKeysym(std::uint32_t codepoint) {
 }
 
 bool LinuxTextInjector::RequiresClipboardPaste(const std::string& text) {
-    return text.find_first_of("\\r\\n") != std::string::npos;
+    return text.find_first_of("\r\n") != std::string::npos;
 }
 
 bool LinuxTextInjector::IsTerminalWindowClass(const std::string& window_class) {
@@ -392,6 +394,7 @@ bool LinuxTextInjector::InjectViaTyping(const std::string& text) {
 
 void LinuxTextInjector::InjectViaClipboard(const std::string& text) {
     const Session session = DetectSession();
+    last_paste_target_terminal_ = false;
     const std::string tool = ChooseClipboardTool(session);
     if (tool.empty()) {
         throw InjectionException(
@@ -436,7 +439,10 @@ void LinuxTextInjector::InjectViaClipboard(const std::string& text) {
 #endif
     // Wayland (or X11 without XTest): the user pastes manually.
     if (notifier_ != nullptr) {
-        notifier_->Notify("Dictation ready", "Press Ctrl+V to paste", 5000);
+        notifier_->Notify("Dictation ready",
+                          last_paste_target_terminal_ ? "Press Ctrl+Shift+V to paste"
+                                                      : "Press Ctrl+V to paste",
+                          5000);
     }
     if (had_previous) {
         RestoreClipboardLater(previous, text);
