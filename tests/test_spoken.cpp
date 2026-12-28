@@ -1,10 +1,15 @@
 #include "Fakes.h"
 
 #include "core/DictationCleanup.h"
+#include "core/PersonalDictionary.h"
+#include "core/SnippetStore.h"
 #include "core/SpokenCommandProcessor.h"
 #include "core/TextPipeline.h"
 
 #include <doctest/doctest.h>
+#include <atomic>
+#include <memory>
+#include <thread>
 #include <string>
 
 namespace {
