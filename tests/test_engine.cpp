@@ -86,6 +86,20 @@ int CountThreads() {
 
 }
 
+TEST_CASE("clipboard-only injection is not counted as delivered") {
+    Harness h;
+    h.injector.outcome = InjectionOutcome::ClipboardOnly;
+    auto engine = MakeEngine(h);
+
+    PressAndSpeak(h, *engine);
+
+    REQUIRE(h.injector.injected.size() == 1);
+    CHECK(h.injector.injected[0] == "hello world");
+    CHECK(h.sink.injected_count == 0);
+    CHECK(h.sink.copied_count == 1);
+    CHECK(HasStatus(h.sink.statuses, "copied to clipboard; manual paste required"));
+}
+
 TEST_CASE("press and release dictates and injects cleaned text") {
     Harness h;
     auto engine = MakeEngine(h);
@@ -97,6 +111,23 @@ TEST_CASE("press and release dictates and injects cleaned text") {
     CHECK(engine->LastText() == "hello world");
     CHECK(h.stt.transcribe_count == 1);
     CHECK(HasStatus(h.sink.statuses, "injected"));
+    CHECK(h.sink.injected_count == 1);
+    CHECK(h.sink.copied_count == 0);
+}
+
+TEST_CASE("paste-last uses clipboard-only outcome without counting delivery") {
+    Harness h;
+    auto engine = MakeEngine(h);
+    PressAndSpeak(h, *engine);
+    REQUIRE(h.sink.injected_count == 1);
+
+    h.injector.outcome = InjectionOutcome::ClipboardOnly;
+    engine->PostEvent(EngineEventType::PasteLast);
+    engine->ProcessOne(0);
+
+    CHECK(h.sink.injected_count == 1);
+    CHECK(h.sink.copied_count == 1);
+    CHECK(HasStatus(h.sink.statuses, "last transcript copied; manual paste required"));
 }
 
 TEST_CASE("dictation history timestamps use wall time while durations use monotonic time") {
@@ -864,7 +895,10 @@ TEST_CASE("paste last re-injects the last cleaned text") {
     engine->ProcessOne(0);
     REQUIRE(h.injector.injected.size() == 2);
     CHECK(h.injector.injected[1] == first);
-    CHECK(HasStatus(h.sink.statuses, "pasted last transcript"));
+    // The accurate-delivery rework (issue #104): the default Injected
+    // outcome path reports through OnDictationInjected + the outcome-named
+    // status ("last transcript delivered"), not the old blanket string.
+    CHECK(HasStatus(h.sink.statuses, "last transcript delivered"));
 }
 
 TEST_CASE("paste last with empty history reports nothing to paste") {

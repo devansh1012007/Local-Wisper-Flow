@@ -2207,8 +2207,13 @@ bool DictationEngine::ReportAndInject(const std::string& raw, const std::string&
     }
     // P2-4 (FR-14): the delivery outcome is a structured signal, not a
     // status string to parse - the daemon's counters ride on it.
-    sink_.OnDictationInjected();
-    sink_.OnStatus("injected: text ready");
+    if (injector_.LastOutcome() == InjectionOutcome::ClipboardOnly) {
+        sink_.OnDictationCopied();
+        sink_.OnStatus("copied to clipboard; manual paste required");
+    } else {
+        sink_.OnDictationInjected();
+        sink_.OnStatus("injected: text ready");
+    }
     return true;
 }
 
@@ -2264,7 +2269,13 @@ void DictationEngine::HandlePasteLast() {
     }
     try {
         injector_.InjectText(text);
-        sink_.OnStatus("pasted last transcript");
+        if (injector_.LastOutcome() == InjectionOutcome::ClipboardOnly) {
+            sink_.OnDictationCopied();
+            sink_.OnStatus("last transcript copied; manual paste required");
+        } else {
+            sink_.OnDictationInjected();
+            sink_.OnStatus("last transcript delivered");
+        }
     } catch (const std::exception& e) {
         sink_.OnError(ErrorCode::InjectFailed, e.what());
     }

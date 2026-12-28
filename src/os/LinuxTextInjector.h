@@ -50,6 +50,7 @@ public:
     LinuxTextInjector& operator=(const LinuxTextInjector&) = delete;
 
     void InjectText(const std::string& text) override;
+    InjectionOutcome LastOutcome() const override { return last_outcome_.load(); }
 
     void SetInjectDelayMs(int delay_ms) { inject_delay_ms_ = delay_ms; }
     void SetNotifier(LinuxNotifier* notifier) { notifier_ = notifier; }
@@ -105,6 +106,7 @@ private:
     // while the engine thread's Inject path reads it - atomic so the
     // reload never tears the read.
     std::atomic<int> inject_delay_ms_{0};
+    std::atomic<InjectionOutcome> last_outcome_{InjectionOutcome::Delivered};
     bool restore_async_ = true;
     bool focus_unknown_logged_ = false;
 };

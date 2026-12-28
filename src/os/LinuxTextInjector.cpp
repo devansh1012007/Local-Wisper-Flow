@@ -380,6 +380,7 @@ void LinuxTextInjector::InjectViaClipboard(const std::string& text) {
 
 #ifdef LWF_HAVE_XTST
     if (session == Session::X11 && PasteViaXTest()) {
+        last_outcome_.store(InjectionOutcome::Delivered);
         if (had_previous) {
             RestoreClipboardLater(previous, text);
         }
@@ -388,7 +389,9 @@ void LinuxTextInjector::InjectViaClipboard(const std::string& text) {
 #else
     (void)0;
 #endif
-    // Wayland (or X11 without XTest): the user pastes manually.
+    // Wayland (or X11 without a usable XTest chord): the user still
+    // needs to paste manually; this is not a delivered dictation.
+    last_outcome_.store(InjectionOutcome::ClipboardOnly);
     if (notifier_ != nullptr) {
         notifier_->Notify("Dictation ready", "Press Ctrl+V to paste", 5000);
     }
@@ -498,8 +501,10 @@ bool LinuxTextInjector::RestoreClipboardIfOurs(const std::string& saved,
 
 void LinuxTextInjector::InjectText(const std::string& text) {
     if (text.empty()) {
+        last_outcome_.store(InjectionOutcome::Delivered);
         return;
     }
+    last_outcome_.store(InjectionOutcome::Delivered);
     // FR-09 focus guard (P1-3, audit H5): refuse before any typing or
     // clipboard write when the focused X11 window belongs to a different
     // uid (for example, a root-owned editor or administrator application).
@@ -532,6 +537,7 @@ void LinuxTextInjector::InjectText(const std::string& text) {
 
 #ifdef LWF_HAVE_XTST
     if (session == Session::X11 && InjectViaTyping(text)) {
+        last_outcome_.store(InjectionOutcome::Delivered);
         return;
     }
     lwf::Log::Debug(session == Session::X11
