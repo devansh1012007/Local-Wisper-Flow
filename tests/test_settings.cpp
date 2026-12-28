@@ -114,6 +114,17 @@ TEST_CASE("out of range values are clamped and reported") {
     CHECK(std::find(clamped.begin(), clamped.end(), "min_hold_ms") != clamped.end());
 }
 
+TEST_CASE("history and pre-roll privacy switches are live settings") {
+    const std::string dir = TempDir("liveprivacy");
+    const std::string cfg = (std::filesystem::path(dir) / "config.json").string();
+    SettingsStore store(cfg);
+
+    CHECK(store.IsHotApply("history_enabled"));
+    CHECK(store.IsHotApply("preroll_enabled"));
+    CHECK(store.IsHotApply("preroll_ms"));
+    CHECK_FALSE(store.IsHotApply("history_max_entries"));
+}
+
 TEST_CASE("corrupt config is renamed to .bad and defaults load") {
     const std::string dir = TempDir("corrupt");
     const std::string cfg = (std::filesystem::path(dir) / "config.json").string();
@@ -155,6 +166,13 @@ TEST_CASE("corrupt config is restored from its .bak when one parses") {
     CHECK(restored.CorruptOnLastLoad());
     CHECK(std::filesystem::exists(cfg + ".bad"));
     CHECK(restored.GetInt("min_hold_ms") == 333);
+
+    // Recovery is written back, not merely kept in memory: a fresh process
+    // must load the same settings without needing the .bak again.
+    CHECK(std::filesystem::is_regular_file(cfg));
+    SettingsStore recovered_again(cfg);
+    CHECK_FALSE(recovered_again.CorruptOnLastLoad());
+    CHECK(recovered_again.GetInt("min_hold_ms") == 333);
 }
 
 TEST_CASE("corrupt config that cannot be renamed aside still loads defaults") {
@@ -269,10 +287,10 @@ TEST_CASE("preroll_enabled and preroll_ms are persisted schema rows with clamps"
     // Issue #47: shape first - an opt-in Bool row (default false: the mic
     // stays closed between dictations until the user asks for the pre-roll)
     // and an Int row defaulting to 350 with the 0..1000 clamp range that
-    // EngineSettings.preroll_ms / ClampPrerollMs mirror. Both restart-only
-    // on Linux (hot_apply false: the daemon builds EngineSettings at
-    // startup only, the SIGHUP reload does not push engine settings into
-    // the running engine - same class as release_hangover_ms).
+    // EngineSettings.preroll_ms / ClampPrerollMs mirror. Live on Linux
+    // since the #141 privacy wave (hot_apply true: the SIGHUP reload calls
+    // engine.SetSettings with the fresh snapshot, which rebuilds the
+    // pre-roll ring and closes rolling capture when disabled).
     bool found_enabled = false;
     bool found_ms = false;
     for (const SettingsStore::SchemaEntry& entry : SettingsStore::Schema()) {
@@ -280,7 +298,7 @@ TEST_CASE("preroll_enabled and preroll_ms are persisted schema rows with clamps"
             found_enabled = true;
             CHECK(entry.type == SettingsStore::Type::Bool);
             CHECK(entry.default_value == 0.0);
-            CHECK(entry.hot_apply == false);
+            CHECK(entry.hot_apply == true);
         }
         if (std::string(entry.key) == "preroll_ms") {
             found_ms = true;
@@ -288,7 +306,7 @@ TEST_CASE("preroll_enabled and preroll_ms are persisted schema rows with clamps"
             CHECK(entry.default_value == 350.0);
             CHECK(entry.min_value == 0.0);
             CHECK(entry.max_value == 1000.0);
-            CHECK(entry.hot_apply == false);
+            CHECK(entry.hot_apply == true);
         }
     }
     REQUIRE(found_enabled);

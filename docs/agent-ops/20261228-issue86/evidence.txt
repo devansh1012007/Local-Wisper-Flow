@@ -1,0 +1,11 @@
+issue #86 - dictionary/snippet/history CLI (no more hand-edited JSON)
+date: 2026-12-28T15:16:17Z
+
+new: src/cli/LibraryCommand.{h,cpp} + tests/test_library_command.cpp + main.cpp dispatch (dictionary|snippet|history)
+dictionary rides DictionaryStore (the editable front; v2 shape - PersonalDictionary parses it, W02-6 lockstep)
+snippets write the exact array shape SnippetStore::Load parses (WriteAtomic)
+history rides HistoryStore (list=Search newest-first, clear=Clear, copy-out=Export)
+mutations print 'applies on the next daemon start or SIGHUP reload'
+
+tests: 3 cases / 85 assertions (add/list/remove/clear + query filter + duplicate/oversize refusals + usage exit 2 + the daemon-reader cross-pins + fresh-timestamp history + export)
+light-gates ALL GREEN; le-tsan GREEN 0 reports
