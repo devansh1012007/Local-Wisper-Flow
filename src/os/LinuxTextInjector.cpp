@@ -410,13 +410,12 @@ std::string LinuxTextInjector::ChooseClipboardTool(Session session) {
     return std::string();
 }
 
+bool LinuxTextInjector::HasUnsafeModifiersDown(std::uint32_t depressed_mods) {
+    return (depressed_mods & kTypingUnsafeModifierMask) != 0;
+}
+
 bool LinuxTextInjector::InjectViaTyping(const std::string& text) {
 #ifdef LWF_HAVE_XTST
-    // A literal newline must be inserted as document text, not as a Return
-    // key event (which can submit chat messages or execute terminal lines).
-    if (RequiresClipboardPaste(text)) {
-        return false;
-    }
     Display* display = impl_->Open();
     if (display == nullptr) {
         return false;
@@ -442,9 +441,41 @@ bool LinuxTextInjector::InjectViaTyping(const std::string& text) {
     // (or CapsLock compensated by InvertCaseForCapsLock).
     XkbStateRec xkb_state{};
     if (XkbGetState(display, XkbUseCoreKbd, &xkb_state) != Success) {
-        // No XKB (or the query failed): cannot verify the group; the
-        // clipboard path is the honest fallback rather than typing blind.
-        lwf::Log::Debug("xkb state unavailable; using the clipboard path");
+        // Without a reliable modifier snapshot, direct typing or a synthetic
+        // paste chord could become a shortcut. Refuse instead of guessing.
+        throw InjectionException(
+            ErrorCode::InjectFailed,
+            "cannot verify keyboard modifiers; release held keys and try again");
+    }
+
+    // The PTT chord may release its first key before the remaining modifiers.
+    // Do not inject into that window: Ctrl/Alt/Super can turn every character
+    // into a shortcut and Shift can silently change the text. Poll the live
+    // XKB depressed-modifier state for a bounded interval, then fail closed.
+    const auto modifier_deadline =
+        std::chrono::steady_clock::now() +
+        std::chrono::milliseconds(kModifierReleaseTimeoutMs);
+    while (HasUnsafeModifiersDown(xkb_state.base_mods)) {
+        if (std::chrono::steady_clock::now() >= modifier_deadline) {
+            throw InjectionException(
+                ErrorCode::InjectFailed,
+                "a modifier key is still held; release Shift, Ctrl, Alt or Super and retry");
+        }
+        std::this_thread::sleep_for(std::chrono::milliseconds(10));
+        if (XkbGetState(display, XkbUseCoreKbd, &xkb_state) != Success) {
+            throw InjectionException(
+                ErrorCode::InjectFailed,
+                "keyboard modifier state became unavailable; release held keys and retry");
+        }
+    }
+
+    // A literal newline must be inserted as document text, not as a Return
+    // key event (which can submit chat messages or execute terminal lines).
+    // DECISION: evaluated after the modifier guard so the synthetic paste
+    // chord the clipboard path sends (Ctrl+V / Ctrl+Shift+V) is never
+    // synthesized while a modifier is held or the XKB state is untrusted
+    // (#60) - the same ordering as the group/untypable fallbacks below.
+    if (RequiresClipboardPaste(text)) {
         return false;
     }
     if (xkb_state.group != 0) {
@@ -633,6 +664,7 @@ void LinuxTextInjector::InjectViaClipboard(const std::string& text) {
 
 #ifdef LWF_HAVE_XTST
     if (session == Session::X11 && PasteViaXTest()) {
+        last_outcome_.store(InjectionOutcome::Delivered);
         if (had_previous) {
             ScheduleRestore(owner, previous, text);
         }
@@ -641,7 +673,9 @@ void LinuxTextInjector::InjectViaClipboard(const std::string& text) {
 #else
     (void)0;
 #endif
-    // Wayland (or X11 without XTest): the user pastes manually.
+    // Wayland (or X11 without a usable XTest chord): the user still
+    // needs to paste manually; this is not a delivered dictation.
+    last_outcome_.store(InjectionOutcome::ClipboardOnly);
     if (notifier_ != nullptr) {
         notifier_->Notify("Dictation ready",
                           last_paste_target_terminal_ ? "Press Ctrl+Shift+V to paste"
@@ -875,8 +909,10 @@ bool LinuxTextInjector::RestoreClipboardIfOurs(const std::string& saved,
 
 void LinuxTextInjector::InjectText(const std::string& text) {
     if (text.empty()) {
+        last_outcome_.store(InjectionOutcome::Delivered);
         return;
     }
+    last_outcome_.store(InjectionOutcome::Delivered);
     // FR-09 focus guard (P1-3, audit H5): refuse before any typing or
     // clipboard write when the focused X11 window belongs to a different
     // uid (for example, a root-owned editor or administrator application).
@@ -909,6 +945,7 @@ void LinuxTextInjector::InjectText(const std::string& text) {
 
 #ifdef LWF_HAVE_XTST
     if (session == Session::X11 && InjectViaTyping(text)) {
+        last_outcome_.store(InjectionOutcome::Delivered);
         return;
     }
     lwf::Log::Debug(session == Session::X11

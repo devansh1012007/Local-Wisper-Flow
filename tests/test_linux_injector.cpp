@@ -171,6 +171,27 @@ TEST_CASE("char to keysym maps control characters and unicode") {
     CHECK(LinuxTextInjector::CharToKeysym(U'\U0001F600') == 0x0101F600); // emoji
 }
 
+TEST_CASE("direct typing waits for depressed shortcut modifiers to clear") {
+    const std::uint32_t unsafe[] = {
+        1u << 0,  // Shift
+        1u << 2,  // Control
+        1u << 3,  // Mod1 / common Alt
+        1u << 5,  // Mod3 / alternate Alt mapping
+        1u << 6,  // Mod4 / common Super
+        1u << 7,  // Mod5 / common AltGr
+    };
+    for (const std::uint32_t modifier : unsafe) {
+        CAPTURE(modifier);
+        CHECK(LinuxTextInjector::HasUnsafeModifiersDown(modifier));
+    }
+
+    // CapsLock and NumLock are locked state, not held shortcut modifiers.
+    CHECK_FALSE(LinuxTextInjector::HasUnsafeModifiersDown(1u << 1));
+    CHECK_FALSE(LinuxTextInjector::HasUnsafeModifiersDown(1u << 4));
+    CHECK_FALSE(LinuxTextInjector::HasUnsafeModifiersDown(0));
+    CHECK(LinuxTextInjector::kModifierReleaseTimeoutMs == 500);
+}
+
 TEST_CASE("clipboard tool choice follows session preference order") {
     FakePath path;
     {
@@ -516,6 +537,7 @@ TEST_CASE("wayland keeps the dictation on the clipboard instead of restoring (P1
     path.Plant("notify-send");
 
     injector.InjectText("dictated text");
+    CHECK(injector.LastOutcome() == InjectionOutcome::ClipboardOnly);
 
     clip.wait_for_copy("user's old text", 1500);
     CHECK_FALSE(clip.saw_copy_of("user's old text"));  // no restore on Wayland
