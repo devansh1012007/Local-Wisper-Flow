@@ -1405,7 +1405,7 @@ int RunDaemon() {
 
     // Linux command mode captures the active PRIMARY selection without
     // mutating CLIPBOARD. These dependencies outlive the engine worker.
-    LinuxSelectionCapture selection_capture;
+    LinuxSelectionCapture selection_capture(lwf::linuxplatform::DetectSession());
     CommandModeController command_controller(
         selection_capture, cleanup_llm_available ? llm : nullptr, *injector);
 
