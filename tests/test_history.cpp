@@ -1,4 +1,5 @@
 #include "core/HistoryStore.h"
+#include "core/IClock.h"
 #include "test_env.h"
 
 #include <doctest/doctest.h>
@@ -133,15 +134,65 @@ TEST_CASE("retention caps entries and age on startup") {
     CHECK(reloaded.Last()->text == "fresh text");
 }
 
+TEST_CASE("legacy steady-clock timestamps migrate and survive another restart") {
+    const std::string path = TempPath("legacy_clock");
+    std::filesystem::remove(path);
+    const std::int64_t before = NowSeconds();
+    const std::int64_t steady_ms =
+        std::chrono::duration_cast<std::chrono::milliseconds>(
+            std::chrono::steady_clock::now().time_since_epoch())
+            .count();
+    {
+        std::ofstream file(path, std::ios::trunc);
+        // Pre-fix history rows had no ts_unit and stored steady_clock ms.
+        file << "{\"ts\":" << (steady_ms - 5000)
+             << ",\"text\":\"legacy transcript\"}\n";
+    }
+
+    std::int64_t migrated_timestamp = 0;
+    {
+        HistoryStore history(path, true, false, 50, 90);
+        const auto migrated = history.Last();
+        REQUIRE(migrated.has_value());
+        CHECK(migrated->text == "legacy transcript");
+        CHECK(migrated->timestamp >= before - 5);
+        CHECK(migrated->timestamp <= before + 5);
+        migrated_timestamp = migrated->timestamp;
+        CHECK(ReadAll(path).find("\"ts_unit\":\"unix_seconds\"") !=
+              std::string::npos);
+    }
+
+    HistoryStore reopened(path, true, false, 50, 90);
+    REQUIRE(reopened.Last().has_value());
+    CHECK(reopened.Last()->timestamp == migrated_timestamp);
+}
+
+TEST_CASE("real-clock history timestamps survive restart and retention compaction") {
+    const std::string path = TempPath("real_clock");
+    std::filesystem::remove(path);
+    RealClock clock;
+    const std::int64_t timestamp = clock.NowEpochSeconds();
+    {
+        HistoryStore history(path, true, false, 50, 90);
+        history.Append(MakeEntry(timestamp, "wall-clock transcript"));
+    }
+
+    HistoryStore reopened(path, true, false, 50, 90);
+    const auto last = reopened.Last();
+    REQUIRE(last.has_value());
+    CHECK(last->text == "wall-clock transcript");
+    CHECK(last->timestamp == timestamp);
+}
+
 TEST_CASE("corrupt lines are skipped and appends continue") {
     const std::string path = TempPath("corrupt");
     std::filesystem::remove(path);
     {
         std::ofstream file(path);
-        file << "{\"ts\":" << (NowSeconds() - 50) << ",\"text\":\"good line\"}\n";
+        file << "{\"ts\":" << (NowSeconds() - 50) << ",\"ts_unit\":\"unix_seconds\",\"text\":\"good line\"}\n";
         file << "THIS IS NOT JSON\n";
         file << "\n";
-        file << "{\"ts\":" << (NowSeconds() - 40) << ",\"text\":\"another good\"}\n";
+        file << "{\"ts\":" << (NowSeconds() - 40) << ",\"ts_unit\":\"unix_seconds\",\"text\":\"another good\"}\n";
     }
     HistoryStore history(path, true, false, 50, 90);
     REQUIRE(history.Size() == 2);
@@ -190,8 +241,8 @@ TEST_CASE("compaction write failure keeps the existing history file") {
     const std::string path = dir + "/history.jsonl";
     {
         std::ofstream file(path, std::ios::trunc);
-        file << "{\"ts\":" << (NowSeconds() - 60) << ",\"text\":\"kept line one\"}\n";
-        file << "{\"ts\":" << (NowSeconds() - 30) << ",\"text\":\"kept line two\"}\n";
+        file << "{\"ts\":" << (NowSeconds() - 60) << ",\"ts_unit\":\"unix_seconds\",\"text\":\"kept line one\"}\n";
+        file << "{\"ts\":" << (NowSeconds() - 30) << ",\"ts_unit\":\"unix_seconds\",\"text\":\"kept line two\"}\n";
     }
 
     ::chmod(dir.c_str(), 0500);  // the compaction tmp cannot be created
@@ -205,3 +256,22 @@ TEST_CASE("compaction write failure keeps the existing history file") {
     std::filesystem::remove_all(dir);
 }
 #endif
+
+TEST_CASE("legacy rows are rewritten on the first append after history is enabled") {
+    const std::string path = TempPath("legacy_enable");
+    std::filesystem::remove(path);
+    {
+        std::ofstream file(path, std::ios::trunc);
+        file << "{\"ts\":5000,\"text\":\"legacy transcript\"}\n";
+    }
+    HistoryStore history(path, false, false, 50, 90);
+    CHECK(ReadAll(path).find("ts_unit") == std::string::npos);
+
+    history.SetEnabled(true);
+    history.Append(MakeEntry(NowSeconds(), "new transcript"));
+
+    const std::string text = ReadAll(path);
+    const std::size_t legacy_end = text.find('\n');
+    REQUIRE(legacy_end != std::string::npos);
+    CHECK(text.substr(0, legacy_end).find("\"ts_unit\":\"unix_seconds\"") != std::string::npos);
+}
