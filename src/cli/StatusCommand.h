@@ -27,6 +27,7 @@ struct StatusSnapshot {
     int daemon_pid = 0;  // 0 = not running
     std::string session;
     lwf::linuxplatform::Capabilities caps;
+    bool evdev_enabled = false;       // configured opt-in, distinct from device availability
     bool build_has_engine = false;
     std::string model_name;    // basename of the configured model
     std::string model_state;   // "present, sha256 verified" / "missing" / ...
