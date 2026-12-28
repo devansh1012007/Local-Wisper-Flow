@@ -72,8 +72,11 @@ ships the speech engine). Layout: the binary and its default json files live
 in `/usr/lib/local-wisper-flow/` (so `GetExeDir()` finds them),
 `/usr/bin/local-wisper-flow` is an exec wrapper, the user unit goes to
 `/usr/lib/systemd/user/localwisperflow.service` (activated per-user by
-`local-wisper-flow autostart enable` - no root actions beyond placing
-files, FR-01).
+`local-wisper-flow autostart enable`). `packaging/debian/postinst` (issue
+#78) is the one maintainer script: on upgrade it asks the user manager of
+every user that already runs a daemon to try-restart the unit
+(`systemctl --user --machine=<uid>@.host`), best-effort - it never fails the
+install and runs nothing on a fresh install (FR-01, amended by issue #78).
 
 ## Session behavior (decision D3/D4)
 

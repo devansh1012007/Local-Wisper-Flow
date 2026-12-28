@@ -1,0 +1,91 @@
+issue #78 - Linux: CLI reports the daemon as not running after a package upgrade
+date: 2026-12-28T17:26:48Z
+
+scope: this branch is the "restart the user service on upgrade" half of the fix the issue suggests.
+  The other half - stripping the " (deleted)" suffix in IsDaemonProcess/MatchesDaemonName
+  (src/os/LinuxPlatform.cpp, tests/test_linux_platform.cpp) - lands via PR #180
+  (origin/fix/linux-daemon-proc-exe-deleted-suffix) and is deliberately NOT touched here.
+
+root cause: dpkg replaces /usr/lib/local-wisper-flow/local-wisper-flow by renaming the new
+  file over the old one. A daemon running at that moment keeps the old inode mapped
+  (/proc/<pid>/exe ends in " (deleted)") and only picks up the new version after a restart.
+  Nothing restarted it: the unit is a systemd USER unit, dpkg knows nothing about it, and
+  the SIGHUP reload re-reads the config, not the executable.
+
+fix:
+  - packaging/debian/postinst (POSIX sh, set -e, 0755 in git): on `configure` with a
+    non-empty old version (deb-postinst(5): `postinst configure old-version`; dpkg
+    src/main/configure.c passes exactly that one argument - no $3 - and an empty string on
+    a fresh install) it iterates /run/user/<uid> and, for every numeric uid whose dir holds
+    the daemon lock (localwisperflow-daemon.lock = SingleInstance::LockFilePath) AND a user
+    manager socket (systemd/private), runs
+    `systemctl --user --no-ask-password --machine=<uid>@.host try-restart
+    localwisperflow.service || true`.
+    Form per systemctl(1) "-M, --machine=" ("...useful to connect to a specific user's user
+    bus: --user --machine=lennart@.host"); numeric uid accepted on the left of @ (systemd
+    src/libsystemd/sd-bus/sd-bus.c user_and_machine_valid: VALID_USER_ALLOW_NUMERIC;
+    get_user_creds parses numeric first) - verified in systemd v255 and main. systemctl
+    implements it as `systemd-run -M .host -PGq --wait -pUser=<uid> -pPAMName=login
+    systemd-stdio-bridge -punix:path=${XDG_RUNTIME_DIR}/bus` (bus_set_address_machine), so
+    the call is made only for users whose manager already runs, never to start one.
+    Best-effort: every call is `|| true`, output discarded unless LWF_POSTINST_DEBUG or
+    DPKG_DEBUG is set, abort-* actions do nothing, the script always exits 0.
+    Test seams (defaults = production): LWF_POSTINST_RUNUSER_DIR, LWF_POSTINST_SYSTEMCTL,
+    LWF_POSTINST_UNIT.
+  - CMakeLists.txt: CPACK_DEBIAN_PACKAGE_CONTROL_EXTRA registered before include(CPack)
+    (which snapshots CPACK_* variables); the packaging comment that claimed "CPack DEB
+    generates no postinst" is corrected.
+  - src/os/LinuxDaemonUpgrade.{h,cpp} (new, Xlib-free): HasDeletedSuffix (exact
+    " (deleted)" suffix), ExecutableReplacedOnDisk (readlink /proc/self/exe; false on
+    probe failure or truncation), UpgradeRestartNotice (the one-line hint).
+  - src/main.cpp (3 lines in the RunDaemon reload block + 1 include): on reload, log ONE
+    Warning when ExecutableReplacedOnDisk(): "daemon binary replaced on disk (package
+    upgrade); restart the daemon to run the new version: systemctl --user restart
+    localwisperflow.service". Covers the daemons the postinst cannot reach.
+  - tests/test_postinst.cpp (Linux block): drives the script under /bin/sh through the
+    LWF_POSTINST_* seams against a fake /run/user tree and a recording fake systemctl;
+    PATH holds only the fake bin dir so the script is pinned to shell builtins +
+    systemctl. 11 cases: upgrade -> exactly one try-restart for the right uid/unit (also
+    several users, in order); fresh install -> nothing; users without lock or without a
+    manager socket skipped; a plain file at systemd/private is not a manager; non-uid dir
+    names never reach systemctl; exit 0 when systemctl fails; output discarded unless
+    debug; systemctl/unit seams honoured; abort-* restart nothing; missing /run/user
+    tolerated; default unit == cli/Autostart.h kUnitName. The lock file is created at the
+    path SingleInstance::LockFilePath resolves, so the script's lock name cannot drift.
+  - tests/test_linux_daemon_upgrade.cpp (Linux block): 3 cases - exact-marker predicate
+    (with/without the suffix and near misses), the real probe reports false for the test
+    process, the notice names `systemctl --user restart ` + kUnitName and is one line.
+  - docs: README install/upgrade paragraph; FR-01 amended in docs/UBUNTU_PROD_SPEC.md
+    (one root systemctl call towards already-running user managers on upgrade, never
+    failing the install) + its P2-8 row; docs/UBUNTU_DEPS.md packaging paragraph;
+    docs/PROGRESS.md row IB-78.
+
+gates (scripts/lwf-local-gates.sh, light tree, Release):
+  G1 build: 0 new warnings (baseline 0)
+  G2 ctest: 100% tests passed (lwf-tests: 967 cases, 967 passed, 0 failed; baseline 953 + 14 new)
+  G4 scripts/check_hygiene.sh: hygiene: OK
+  scripts/check_no_network.sh: no-network: OK
+  light gates ALL GREEN
+
+additional verification:
+  - cpack -G DEB (local light tree): local-wisper-flow_0.1.0_amd64.deb; `dpkg-deb
+    --ctrl-tarfile | tar -tv` shows ./postinst as -rwxrwxr-x; sha256 of the extracted
+    postinst == sha256 of packaging/debian/postinst; the extracted copy run with
+    LWF_POSTINST_RUNUSER_DIR/DEBUG against the fake tree produced the expected argv.
+  - headless light-build daemon: started from a copied binary (LWF_HOME + XDG_RUNTIME_DIR
+    in /tmp); SIGHUP -> "config reloaded", no notice (control); a new copy renamed over
+    the running binary -> readlink /proc/<pid>/exe = ".../lwf-bin (deleted)"; SIGHUP ->
+    the notice logged exactly once; SIGTERM -> exit 0.
+  - mutation checks (mutant applied, lwf_tests -tc run, restored): predicate loosened to
+    a substring search -> 6 assertions fail; postinst without `|| true`, without the lock
+    check, without the manager-socket check, acting on fresh install, without
+    --no-ask-password, socket test -S -> -e, uid filter accepting anything -> each caught
+    by a failing case (7/7).
+
+not verified in this sandbox (no root, no dpkg, no systemd user session):
+  - the postinst was never run by a real `dpkg -i` / `apt upgrade`; only through the
+    fake-systemctl harness and by hand under dash with a fake /run/user tree.
+  - `systemctl --user --machine=<uid>@.host` against a real user manager, the
+    $XDG_RUNTIME_DIR/systemd/private precheck on a live login session, and behaviour on a
+    host without dbus-user-session (no user bus -> the call fails, the daemon hint covers
+    it). Real X11/Wayland session, Wayland, and Windows: not exercised.
