@@ -177,14 +177,10 @@ bool EvdevDeviceIsKeyboard(const std::string& path, std::string& exclude_reason)
 // per scan). R10-3: paths already listened on are skipped - a second open
 // of the same evdev node gives the new fd its own event queue, so every key
 // would fire twice; the skip set is the hot-add dedupe.
-// N-1 (review 2026-12-21): the same selection also enforces the cumulative
-// device-open bound (kEvdevMaxCumulativeDeviceOpens) - the per-scan cap
-// alone cannot bound lifetime opens because this step re-runs on every
-// periodic rescan. cumulative_opens is the caller's session counter and is
-// advanced by selection.new_devices (accepted candidates that would open a
-// new fd, counted even when the open itself then fails - conservative: a
-// failed open only tightens the bound). Start resets the counter per
-// listening session.
+// Issue #67: the selection also checks the active descriptor ceiling. Its
+// count is incremented only after open(2) succeeds and reclaimed when the
+// poller closes a dead descriptor; failed opens and replug cycles do not
+// consume a process-lifetime allowance.
 std::vector<EvdevDevicePoller::Device> OpenEventDevices(
     const std::set<std::string>& open_paths, std::size_t& active_opens,
     std::size_t max_active_opens) {
