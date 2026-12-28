@@ -8,7 +8,10 @@
 #include "core/ToneGenerator.h"
 
 #include <doctest/doctest.h>
+#include <chrono>
+#include <condition_variable>
 #include <fstream>
+#include <mutex>
 #include <sstream>
 #include <string>
 #include <vector>
@@ -86,6 +89,20 @@ int CountThreads() {
 
 }
 
+TEST_CASE("clipboard-only injection is not counted as delivered") {
+    Harness h;
+    h.injector.outcome = InjectionOutcome::ClipboardOnly;
+    auto engine = MakeEngine(h);
+
+    PressAndSpeak(h, *engine);
+
+    REQUIRE(h.injector.injected.size() == 1);
+    CHECK(h.injector.injected[0] == "hello world");
+    CHECK(h.sink.injected_count == 0);
+    CHECK(h.sink.copied_count == 1);
+    CHECK(HasStatus(h.sink.statuses, "copied to clipboard; manual paste required"));
+}
+
 TEST_CASE("press and release dictates and injects cleaned text") {
     Harness h;
     auto engine = MakeEngine(h);
@@ -97,6 +114,23 @@ TEST_CASE("press and release dictates and injects cleaned text") {
     CHECK(engine->LastText() == "hello world");
     CHECK(h.stt.transcribe_count == 1);
     CHECK(HasStatus(h.sink.statuses, "injected"));
+    CHECK(h.sink.injected_count == 1);
+    CHECK(h.sink.copied_count == 0);
+}
+
+TEST_CASE("paste-last uses clipboard-only outcome without counting delivery") {
+    Harness h;
+    auto engine = MakeEngine(h);
+    PressAndSpeak(h, *engine);
+    REQUIRE(h.sink.injected_count == 1);
+
+    h.injector.outcome = InjectionOutcome::ClipboardOnly;
+    engine->PostEvent(EngineEventType::PasteLast);
+    engine->ProcessOne(0);
+
+    CHECK(h.sink.injected_count == 1);
+    CHECK(h.sink.copied_count == 1);
+    CHECK(HasStatus(h.sink.statuses, "last transcript copied; manual paste required"));
 }
 
 TEST_CASE("dictation history timestamps use wall time while durations use monotonic time") {
@@ -864,7 +898,10 @@ TEST_CASE("paste last re-injects the last cleaned text") {
     engine->ProcessOne(0);
     REQUIRE(h.injector.injected.size() == 2);
     CHECK(h.injector.injected[1] == first);
-    CHECK(HasStatus(h.sink.statuses, "pasted last transcript"));
+    // The accurate-delivery rework (issue #104): the default Injected
+    // outcome path reports through OnDictationInjected + the outcome-named
+    // status ("last transcript delivered"), not the old blanket string.
+    CHECK(HasStatus(h.sink.statuses, "last transcript delivered"));
 }
 
 TEST_CASE("paste last with empty history reports nothing to paste") {
@@ -1336,9 +1373,12 @@ TEST_CASE("tone window is excluded from vad onset detection") {
 // Issue #27: a hotkey press during transcription loses the next dictation
 // ---------------------------------------------------------------------------
 
-TEST_CASE("press during transcription gets exactly one busy cue and starts no session") {
+TEST_CASE("press during transcription gets exactly one audible busy cue and starts no session") {
     Harness h;
     auto engine = MakeEngine(h);
+    RecordingTones tones;
+    engine->SetToneFeedback(&tones);
+
     // The production press shape: the hotkey poller calls PostEvent while
     // the worker is still inside StopAndTranscribe. The fake STT posts the
     // press from inside Transcribe - the same in-busy shape the cancel
@@ -1346,9 +1386,17 @@ TEST_CASE("press during transcription gets exactly one busy cue and starts no se
     DictatePostingDuringTranscription(h, *engine, {EngineEventType::PttPress});
     REQUIRE(h.injector.injected.size() == 1);
 
-    // The cue is visible at post time - while the engine is busy, not after
-    // it - and fires exactly once for the one press.
+    // The textual status is emitted at post time and the distinct busy tone
+    // is enqueued immediately as well (Start/Stop tones are separate presets).
     CHECK(CountStatusExact(h.sink.statuses, "busy during transcription, press ignored") == 1);
+    int busy_tones = 0;
+    for (const ToneGenerator::ToneSpec& spec : tones.specs) {
+        if (spec.frequency_hz == ToneGenerator::BusyTone().frequency_hz &&
+            spec.duration_ms == ToneGenerator::BusyTone().duration_ms) {
+            ++busy_tones;
+        }
+    }
+    CHECK(busy_tones == 1);
 
     // Drain the stale press: it must not start a delayed session over audio
     // that was never captured (pre-fix it began capture and the paired
@@ -1522,4 +1570,94 @@ TEST_CASE("paste last during transcription drains after the session and is harml
     CHECK(h.fsm.GetCurrentState() == State::IDLE);
     CHECK(h.stt.transcribe_count == 1);
     CHECK_FALSE(engine->ProcessOne(0));
+}
+
+namespace {
+
+class CancellableBlockingStt final : public IInferenceProvider {
+public:
+    std::string Transcribe(const std::vector<float>&) override {
+        std::unique_lock<std::mutex> lock(mutex_);
+        started_ = true;
+        cv_.notify_all();
+        const bool cancelled = cv_.wait_for(lock, std::chrono::seconds(10),
+                                            [this] { return cancel_requested_; });
+        returned_on_cancel_ = cancelled;
+        return cancelled ? std::string{} : std::string("should not inject");
+    }
+
+    std::string ProcessText(const std::string& text, const std::string&) override { return text; }
+
+    void RequestCancel() override {
+        {
+            std::lock_guard<std::mutex> lock(mutex_);
+            cancel_requested_ = true;
+        }
+        cv_.notify_all();
+    }
+
+    bool WaitUntilStarted(std::chrono::milliseconds timeout) {
+        std::unique_lock<std::mutex> lock(mutex_);
+        return cv_.wait_for(lock, timeout, [this] { return started_; });
+    }
+
+    bool CancelRequested() const {
+        std::lock_guard<std::mutex> lock(mutex_);
+        return cancel_requested_;
+    }
+
+    bool ReturnedOnCancel() const {
+        std::lock_guard<std::mutex> lock(mutex_);
+        return returned_on_cancel_;
+    }
+
+private:
+    mutable std::mutex mutex_;
+    std::condition_variable cv_;
+    bool started_ = false;
+    bool cancel_requested_ = false;
+    bool returned_on_cancel_ = false;
+};
+
+}  // namespace
+
+TEST_CASE("IB-103: Stop cancels an in-flight transcription and returns promptly") {
+    Harness h;
+    h.settings.release_hangover_ms = 0;
+    CancellableBlockingStt stt;
+    DictationCleanup cleanup(&h.llm);
+    TextPipeline pipeline(cleanup);
+    DictationEngine engine(h.capture, &h.vad, stt, pipeline, h.injector, h.fsm, h.clock, h.sink,
+                           h.settings);
+
+    engine.Start();
+    engine.PostEvent(EngineEventType::PttPress);
+
+    const auto arm_deadline = std::chrono::steady_clock::now() + std::chrono::seconds(2);
+    while (h.fsm.GetCurrentState() != State::ARMED &&
+           std::chrono::steady_clock::now() < arm_deadline) {
+        std::this_thread::sleep_for(std::chrono::milliseconds(1));
+    }
+    REQUIRE(h.fsm.GetCurrentState() == State::ARMED);
+
+    h.Speak(4);
+    const auto capture_deadline = std::chrono::steady_clock::now() + std::chrono::seconds(2);
+    while (h.fsm.GetCurrentState() != State::CAPTURING &&
+           std::chrono::steady_clock::now() < capture_deadline) {
+        std::this_thread::sleep_for(std::chrono::milliseconds(1));
+    }
+    REQUIRE(h.fsm.GetCurrentState() == State::CAPTURING);
+    engine.PostEvent(EngineEventType::PttRelease);
+
+    REQUIRE(stt.WaitUntilStarted(std::chrono::seconds(2)));
+
+    const auto stop_start = std::chrono::steady_clock::now();
+    engine.Stop();
+    const auto stop_elapsed = std::chrono::duration_cast<std::chrono::milliseconds>(
+        std::chrono::steady_clock::now() - stop_start);
+
+    CHECK(stt.CancelRequested());
+    CHECK(stt.ReturnedOnCancel());
+    CHECK(stop_elapsed < std::chrono::seconds(2));
+    CHECK(h.injector.injected.empty());
 }

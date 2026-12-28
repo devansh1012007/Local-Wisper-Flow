@@ -10,6 +10,28 @@
 #include <string>
 #include <vector>
 
+TEST_CASE("one X11 grab conflict does not disable unrelated successful variants") {
+    const std::vector<X11KeyGrab> candidates = {
+        {38, 0x00, "PushToTalk (Ctrl+Win)"},
+        {39, 0x04, "HandsFreeToggle (F8)"},
+        {40, 0x08, "Cancel (Escape)"},
+    };
+    const std::vector<X11KeyGrab> installed =
+        FilterSuccessfulX11Grabs(candidates, {true, false, true});
+    REQUIRE(installed.size() == 2);
+    CHECK(installed[0].keycode == 38);
+    CHECK(installed[0].modifiers == 0x00);
+    CHECK(installed[0].binding == "PushToTalk (Ctrl+Win)");
+    CHECK(installed[1].keycode == 40);
+    CHECK(installed[1].modifiers == 0x08);
+    CHECK(installed[1].binding == "Cancel (Escape)");
+
+    CHECK(FilterSuccessfulX11Grabs(candidates, {false, false, false}).empty());
+    CHECK(FilterSuccessfulX11Grabs({}, {}).empty());
+    CHECK(FilterSuccessfulX11Grabs(candidates, {true}).empty());
+    CHECK(FilterSuccessfulX11Grabs(candidates, {true, true, true, true}).empty());
+}
+
 // P0-7 (audit H6, +UP-N3/N4): fd-set hygiene for the X connection. The
 // listener's poll loop used to check only POLLIN, so POLLERR/POLLHUP on the
 // X socket meant an instant-return poll forever (100% CPU) and a lost X
@@ -385,9 +407,14 @@ TEST_CASE("grab plan holds the cancel key only while armed (D-6)") {
     }
 
     SUBCASE("armed: the cancel keycode is grabbed (all lock combos)") {
+        const std::string expected_cancel_name =
+            std::string(ToString(BindingRole::Cancel)) + " (" + HotkeyBinding::Serialize(*cancel) +
+            ")";
         int escape_grabs = 0;
         for (const X11KeyGrab& grab : armed) {
+            CHECK_FALSE(grab.binding.empty());
             if (grab.keycode == escape_keycode) {
+                CHECK(grab.binding == expected_cancel_name);
                 ++escape_grabs;
             }
         }

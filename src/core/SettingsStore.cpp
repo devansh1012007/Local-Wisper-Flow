@@ -56,11 +56,11 @@ const std::vector<SettingsStore::SchemaEntry>& BuildSchema() {
         // instead of clipping the last syllable (0 = immediate stop, the
         // pre-fix behavior). A second press inside the tail window is consumed
         // by the ongoing session (HandlePress only starts from IDLE) - no
-        // double-start. hot_apply false: the Linux daemon builds
-        // EngineSettings at startup only and the SIGHUP reload does not push
-        // engine settings into the running engine - same restart-only class
-        // as min_hold_ms. The Windows GUI applies it live through its own
-        // ApplySettings -> SetSettings rebuild.
+        // double-start. hot_apply false: the Linux daemon's SIGHUP reload
+        // pushes the startup snapshot without refreshing this field, so a
+        // restart is required - same restart-only class as min_hold_ms. The
+        // Windows GUI applies it live through its own ApplySettings ->
+        // SetSettings rebuild.
         {"release_hangover_ms", SettingsStore::Type::Int, 200, "", 0, 500, false},
         // Issue #47: opt-in pre-roll buffer - when on, the engine keeps the
         // capture device open BETWEEN dictations and prepends the last
@@ -154,13 +154,12 @@ const std::vector<SettingsStore::SchemaEntry>& BuildSchema() {
         // (DictationEngine's streaming-commit and tail/one-shot gain paths).
         // README's "keys are additive-only across releases" contract requires
         // it back; default false mirrors the EngineTypes default. hot_apply
-        // is false (orchestrator integration, 2026-12-21): the LINUX daemon
-        // builds EngineSettings only at startup and the SIGHUP reload block
-        // does not push it into the running engine (main.cpp reload scope
-        // log lists it restart-only), so the schema flag must not promise
-        // "[applies now]" in the TUI. The Windows GUI applies it live via
-        // its own ApplySettings -> SetSettings path, which does not read
-        // this flag.
+        // is false (orchestrator integration, 2026-12-21): the LINUX daemon's
+        // SIGHUP reload pushes the startup snapshot without refreshing this
+        // field, so a restart is required (the reload scope log counts it
+        // restart-only) and the schema flag must not promise "[applies now]"
+        // in the TUI. The Windows GUI applies it live via its own
+        // ApplySettings -> SetSettings path, which does not read this flag.
         {"quiet_speech_boost", SettingsStore::Type::Bool, 0, "", 0, 0, false},
         // Issue #51: opt-in trim of leading/trailing silence from the
         // STT-bound audio, sliced at the recorded VAD speech span with
@@ -168,11 +167,11 @@ const std::vector<SettingsStore::SchemaEntry>& BuildSchema() {
         // silence-fed hallucinations; the too-short gates and the
         // quiet-speech ratio keep running on the raw recording). Default
         // false mirrors the EngineTypes default (opt-in like the issue's
-        // spirit). hot_apply false: the Linux daemon builds EngineSettings
-        // at startup only and the SIGHUP reload does not push engine
-        // settings into the running engine - the same restart-only class as
-        // min_hold_ms / release_hangover_ms. The Windows GUI applies it
-        // live through its own ApplySettings -> SetSettings rebuild.
+        // spirit). hot_apply false: the Linux daemon's SIGHUP reload pushes
+        // the startup snapshot without refreshing this field, so a restart is
+        // required - the same restart-only class as min_hold_ms /
+        // release_hangover_ms. The Windows GUI applies it live through its
+        // own ApplySettings -> SetSettings rebuild.
         {"silence_trim_enabled", SettingsStore::Type::Bool, 0, "", 0, 0, false},
         // Issue #51: the head/tail padding kept around the speech span, in
         // milliseconds (default 150, clamp 0-500). Restart-only for the same
@@ -182,11 +181,11 @@ const std::vector<SettingsStore::SchemaEntry>& BuildSchema() {
         // the capture stream, before VAD and STT - src/audio/Dsp.h). Off by
         // default per the issue's "benchmarked before enabling" ask; the
         // measurements live in bench/lwf_dsp_bench.cpp + docs/BENCHMARKS.md.
-        // hot_apply false: the Linux daemon builds EngineSettings at
-        // startup only (the SIGHUP reload does not push engine settings),
-        // same restart-only class as silence_trim_enabled; the engine
-        // applies the flag per session, so the Windows GUI's SetSettings
-        // path picks it up at the next dictation.
+        // hot_apply false: the Linux daemon's SIGHUP reload pushes the
+        // startup snapshot without refreshing this field, so a restart is
+        // required - same restart-only class as silence_trim_enabled; the
+        // engine applies the flag per session, so the Windows GUI's
+        // SetSettings path picks it up at the next dictation.
         {"noise_suppression_enabled", SettingsStore::Type::Bool, 0, "", 0, 0, false},
         // Issue #50: suppression strength 0-100 (the overestimation factor
         // and the spectral gain floor derive from it, Dsp.h). Default and

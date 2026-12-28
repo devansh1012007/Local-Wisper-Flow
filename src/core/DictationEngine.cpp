@@ -128,6 +128,10 @@ void DictationEngine::Start() {
 void DictationEngine::Stop() {
     running_.store(false);
     queue_.Close();
+    // Issue #103: cancel any in-flight transcription before joining so
+    // shutdown finishes promptly instead of blocking behind a long STT call
+    // (past systemd's TimeoutStopSec=5 on Linux; same Stop() on Windows).
+    RequestCancel();
     // N-5: join on joinable, not on "was running" - a Quit event leaves a
     // finished worker behind (the worker cannot join itself) with running_
     // already false, and destroying a joinable thread object would call
@@ -275,7 +279,15 @@ void DictationEngine::PostEvent(EngineEventType type) {
         switch (type) {
             case EngineEventType::PttPress:
                 event.queued_while_busy = true;
+                // The text status is useful in logs but may not be visible
+                // while the user is holding a global hotkey in another app.
+                // A short, distinct cue makes the ignored press immediate
+                // and discoverable. TonePlayer::Play is thread-safe and
+                // non-blocking, so this is safe from the hotkey polling thread.
                 sink_.OnStatus("busy during transcription, press ignored");
+                if (SettingsSnapshot().sound_enabled) {
+                    PlayTone(ToneGenerator::BusyTone());
+                }
                 break;
             case EngineEventType::PttRelease:
                 // The release half of a busy pair stays silent: the press
@@ -2199,8 +2211,13 @@ bool DictationEngine::ReportAndInject(const std::string& raw, const std::string&
     }
     // P2-4 (FR-14): the delivery outcome is a structured signal, not a
     // status string to parse - the daemon's counters ride on it.
-    sink_.OnDictationInjected();
-    sink_.OnStatus("injected: text ready");
+    if (injector_.LastOutcome() == InjectionOutcome::ClipboardOnly) {
+        sink_.OnDictationCopied();
+        sink_.OnStatus("copied to clipboard; manual paste required");
+    } else {
+        sink_.OnDictationInjected();
+        sink_.OnStatus("injected: text ready");
+    }
     return true;
 }
 
@@ -2256,7 +2273,13 @@ void DictationEngine::HandlePasteLast() {
     }
     try {
         injector_.InjectText(text);
-        sink_.OnStatus("pasted last transcript");
+        if (injector_.LastOutcome() == InjectionOutcome::ClipboardOnly) {
+            sink_.OnDictationCopied();
+            sink_.OnStatus("last transcript copied; manual paste required");
+        } else {
+            sink_.OnDictationInjected();
+            sink_.OnStatus("last transcript delivered");
+        }
     } catch (const std::exception& e) {
         sink_.OnError(ErrorCode::InjectFailed, e.what());
     }

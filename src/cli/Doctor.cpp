@@ -142,17 +142,22 @@ std::vector<CheckResult> Diagnose(const DoctorInputs& in) {
                 break;
             case lwf::linuxplatform::Session::Wayland:
                 row.required = false;
-                if (in.caps.evdev_hotkey) {
-                    row.ok = true;
-                    row.detail = "evdev (opt-in)";
+                row.ok = in.evdev_enabled && in.caps.evdev_hotkey;
+                if (row.ok) {
+                    row.detail = "evdev enabled and /dev/input is readable";
+                } else if (!in.evdev_enabled && in.caps.evdev_hotkey) {
+                    row.detail = "evdev is available but disabled (opt-in is off)";
+                    row.fix = "enable hotkey_evdev_enabled in the Hotkeys settings";
+                    row.catalog_id = "E-05";
+                } else if (in.evdev_enabled) {
+                    row.detail = "evdev is enabled but /dev/input is not readable";
+                    row.fix = "join the input group: sudo usermod -aG input $USER, then sign in again";
+                    row.catalog_id = "E-06";
                 } else {
-                    row.ok = false;
-                    row.detail = "Wayland without evdev: use the --trigger "
+                    row.detail = "Wayland without an active hotkey backend: use the --trigger "
                                  "toggle fallback or a desktop shortcut";
-                    row.fix = "local-wisper-flow autostart + a desktop "
-                              "shortcut, or enable hotkey_evdev_enabled "
-                              "(needs the input group: sudo usermod -aG "
-                              "input $USER)";
+                    row.fix = "enable hotkey_evdev_enabled (needs the input group: "
+                              "sudo usermod -aG input $USER)";
                     row.catalog_id = "E-05";
                 }
                 break;

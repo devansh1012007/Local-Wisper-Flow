@@ -22,5 +22,6 @@ std::vector<float> Generate(int sample_rate, double frequency_hz, int duration_m
 ToneSpec StartTone();
 ToneSpec StopTone();
 ToneSpec ErrorTone();
+ToneSpec BusyTone();
 
 }
