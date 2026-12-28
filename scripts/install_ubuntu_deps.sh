@@ -7,7 +7,8 @@
 #   1. build tools + platform libs (X11/Xtst hotkey+injection, ncurses TUI,
 #      libnotify-bin for notify-send toasts, clipboard helpers)
 #   2. ONNX Runtime (prebuilt, never fetched by cmake) into
-#      third_party/onnxruntime for the Silero VAD - SHA-256 pinned below
+#      third_party/onnxruntime for the Silero VAD - SHA-256 pinned below, one
+#      pinned release per CPU architecture (x86_64 and aarch64, issue #89)
 #   3. silero_vad.onnx model into the user data dir - tag-pinned + SHA-256
 #
 # P1-7 (audit H11 + UP-N9): downloads go to a private mktemp dir (never a
@@ -15,22 +16,34 @@
 # against a pinned SHA-256 BEFORE extraction/copy, and a wrong hash aborts
 # with the partial download deleted. `--self-test` plants a wrong-hash file
 # and verifies the abort; run it after any change to this script.
+#
+# Dry-run (issue #89): `--print-onnx-url` / `--print-onnx-sha` print the
+# ONNX Runtime selection for this machine's architecture (no apt, no
+# download, no data dir) - the arch table is tested through them.
 
 set -eu
 
 # --- pins (P1-7): update together with the date + source ------------------
-# ONNXRUNTIME_SHA256 (RESOLVED 2026-12-19, QUESTIONS #10 closed): sha256 of
+# ONNX Runtime 1.20.1, one prebuilt release per architecture. The releases
+# API still has no v1.20.1 entry (no published checksum), so each artifact
+# hash IS the pin of record. Recompute to re-verify:
+#     curl -fSL <release URL> | sha256sum
+#
+# x86_64 (RESOLVED 2026-12-19, QUESTIONS #10 closed): sha256 of
 # onnxruntime-linux-x64-1.20.1.tgz, downloaded from the microsoft/onnxruntime
-# GitHub release URL below and hashed in this project's build sandbox on
+# GitHub release URL and hashed in this project's build sandbox on
 # 2026-12-19 (6,191,581 bytes; VERSION_NUMBER=1.20.1,
 # GIT_COMMIT_ID=5c1b7ccbff7e5141c1da7a9d963d660e5741c319;
 # lib/libonnxruntime.so.1.20.1 = 16,559,416 bytes, upstream mtime 2024-11-19).
-# Note: the releases API still has no v1.20.1 entry (no published checksum),
-# so this artifact hash IS the pin of record. Recompute to re-verify:
-#     curl -fSL "${ONNXRUNTIME_URL}" | sha256sum
 ONNXRUNTIME_VERSION=1.20.1
-ONNXRUNTIME_SHA256="67db4dc1561f1e3fd42e619575c82c601ef89849afc7ea85a003abbac1a1a105"
-ONNXRUNTIME_URL="https://github.com/microsoft/onnxruntime/releases/download/v${ONNXRUNTIME_VERSION}/onnxruntime-linux-x64-${ONNXRUNTIME_VERSION}.tgz"
+ONNXRUNTIME_SHA256_X64="67db4dc1561f1e3fd42e619575c82c601ef89849afc7ea85a003abbac1a1a105"
+# aarch64 (RESOLVED 2026-12-28, issue #89; re-verified 2026-12-29): sha256 of
+# onnxruntime-linux-aarch64-1.20.1.tgz from the same release, hashed on
+# 2026-12-28 (5,366,376 bytes; VERSION_NUMBER=1.20.1; GIT_COMMIT_ID
+# 5c1b7ccbff7e5141c1da7a9d963d660e5741c319 - the same commit as x64;
+# lib/libonnxruntime.so.1.20.1 = 13,648,152 bytes, upstream mtime 2024-11-19;
+# the same include/ + lib/ layout as x64, so the extraction below is shared).
+ONNXRUNTIME_SHA256_AARCH64="ae4fedbdc8c18d688c01306b4b50c63de3445cdf2dbd720e01a2fa3810b8106a"
 
 # silero_vad.onnx pinned to tag v6.3 - byte-identical to the mutable
 # master file this script used to fetch (git blob f3aa68d9, verified
@@ -104,6 +117,35 @@ if [ "${1:-}" = "--self-test" ]; then
     exit 0
 fi
 
+# --- architecture (issue #89) ----------------------------------------------
+# The ONNX Runtime release is architecture-specific: pick the pin by the
+# machine we install for (`uname -m`; x86_64 or aarch64 on the supported
+# Ubuntu targets). Anything else has no pinned release - refuse here instead
+# of silently installing a foreign-architecture library that would only fail
+# at link time, or at daemon start.
+host_arch="$(uname -m)"
+case "$host_arch" in
+    x86_64)
+        ONNXRUNTIME_ARCH="x64"
+        ONNXRUNTIME_SHA256="${ONNXRUNTIME_SHA256_X64}" ;;
+    aarch64)
+        ONNXRUNTIME_ARCH="aarch64"
+        ONNXRUNTIME_SHA256="${ONNXRUNTIME_SHA256_AARCH64}" ;;
+    *)
+        echo "unsupported architecture '${host_arch}': this script installs ONNX Runtime for x86_64 and aarch64 only (docs/UBUNTU_DEPS.md); the apt packages and silero_vad.onnx are architecture-neutral, see that page for a manual ONNX Runtime setup." >&2
+        exit 1 ;;
+esac
+ONNXRUNTIME_TARBALL="onnxruntime-linux-${ONNXRUNTIME_ARCH}-${ONNXRUNTIME_VERSION}.tgz"
+ONNXRUNTIME_URL="https://github.com/microsoft/onnxruntime/releases/download/v${ONNXRUNTIME_VERSION}/${ONNXRUNTIME_TARBALL}"
+
+# Dry-run (issue #89): print the selection for this machine and stop - no
+# apt, no sudo, no download, no data dir. One value per line, nothing else,
+# so tests/test_install_deps_arch.cpp can compare them exactly.
+case "${1:-}" in
+    --print-onnx-url) echo "${ONNXRUNTIME_URL}"; exit 0 ;;
+    --print-onnx-sha) echo "${ONNXRUNTIME_SHA256}"; exit 0 ;;
+esac
+
 NEED_SUDO=""
 if [ "$(id -u)" -ne 0 ]; then
     NEED_SUDO="sudo"
@@ -134,13 +176,12 @@ else
     fi
     dl="$(download_dir)"
     DL_TMP="$dl"
-    tarball="$dl/onnxruntime-linux-x64-${ONNXRUNTIME_VERSION}.tgz"
+    tarball="$dl/${ONNXRUNTIME_TARBALL}"
     echo "    downloading ${ONNXRUNTIME_URL}"
     # R26-6: --retry 5 --retry-all-errors rides out transient curl failures
     # instead of aborting the whole install run.
     curl -fSL --retry 5 --retry-all-errors "${ONNXRUNTIME_URL}" -o "${tarball}"
-    verify_sha256 "${tarball}" "${ONNXRUNTIME_SHA256}" \
-        "onnxruntime-linux-x64-${ONNXRUNTIME_VERSION}.tgz"
+    verify_sha256 "${tarball}" "${ONNXRUNTIME_SHA256}" "${ONNXRUNTIME_TARBALL}"
     mkdir -p "${ONNXRUNTIME_DIR}"
     tar -xzf "${tarball}" -C "${ONNXRUNTIME_DIR}" --strip-components=1
     rm -rf "${dl}"
