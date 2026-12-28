@@ -120,24 +120,26 @@ public:
         WriteFile(lock_path, "4242\n");
     }
 
-    // The user manager's private listening socket (a real AF_UNIX socket, as
-    // in production - the postinst tests for the socket file type).
+    // A running login session's runtime dir: the user manager's private
+    // listening socket AND the session bus, both real AF_UNIX sockets as in
+    // production (the postinst tests for the socket file type).
     void AddRunningManager(const std::string& uid) const {
+        AddManagerSocket(uid);
+        AddSessionBus(uid);
+    }
+
+    // $XDG_RUNTIME_DIR/systemd/private - the user manager's own socket.
+    void AddManagerSocket(const std::string& uid) const {
         const std::filesystem::path socket_dir = RunUser() / uid / "systemd";
         std::filesystem::create_directories(socket_dir);
-        const std::string path = (socket_dir / "private").string();
-        REQUIRE(path.size() < sizeof(sockaddr_un::sun_path));
-        const int fd = ::socket(AF_UNIX, SOCK_STREAM | SOCK_CLOEXEC, 0);
-        REQUIRE(fd >= 0);
-        sockaddr_un address {};
-        address.sun_family = AF_UNIX;
-        std::strncpy(address.sun_path, path.c_str(), sizeof(address.sun_path) - 1);
-        const int bound = ::bind(fd, reinterpret_cast<const sockaddr*>(&address), sizeof(address));
-        const int saved_errno = errno;
-        ::close(fd);
-        if (bound != 0) {
-            FAIL("bind(" << path << ") failed: " << std::strerror(saved_errno));
-        }
+        BindUnixSocket((socket_dir / "private").string());
+    }
+
+    // $XDG_RUNTIME_DIR/bus - the session bus the --machine transport goes
+    // through (systemd-stdio-bridge -punix:path=${XDG_RUNTIME_DIR}/bus).
+    void AddSessionBus(const std::string& uid) const {
+        std::filesystem::create_directories(RunUser() / uid);
+        BindUnixSocket((RunUser() / uid / "bus").string());
     }
 
     // `postinst configure <old-version>` - the upgrade call.
@@ -169,6 +171,23 @@ public:
     }
 
 private:
+    // Leaves a socket inode at path: a bound AF_UNIX socket survives the
+    // descriptor being closed, which is exactly what `-S` tests for.
+    static void BindUnixSocket(const std::string& path) {
+        REQUIRE(path.size() < sizeof(sockaddr_un::sun_path));
+        const int fd = ::socket(AF_UNIX, SOCK_STREAM | SOCK_CLOEXEC, 0);
+        REQUIRE(fd >= 0);
+        sockaddr_un address {};
+        address.sun_family = AF_UNIX;
+        std::strncpy(address.sun_path, path.c_str(), sizeof(address.sun_path) - 1);
+        const int bound = ::bind(fd, reinterpret_cast<const sockaddr*>(&address), sizeof(address));
+        const int saved_errno = errno;
+        ::close(fd);
+        if (bound != 0) {
+            FAIL("bind(" << path << ") failed: " << std::strerror(saved_errno));
+        }
+    }
+
     static std::string FakeSystemctl() {
         return "#!/bin/sh\n"
                "# Fake systemctl for tests/test_postinst.cpp: records $* and exits as asked.\n"
@@ -237,16 +256,46 @@ TEST_CASE("postinst skips users without a daemon lock or without a running user 
 }
 
 // A running manager is recognised by its listening SOCKET. A plain file at
-// the same path is not a manager and must not trigger a call.
+// the same path is not a manager and must not trigger a call; the same goes
+// for the session bus socket.
 TEST_CASE("postinst does not mistake a plain file for the user manager socket") {
     Harness h;
     h.AddDaemonLock("1000");
     std::filesystem::create_directories(h.RunUser() / "1000" / "systemd");
     WriteFile((h.RunUser() / "1000" / "systemd" / "private").string(), "not a socket\n");
+    h.AddSessionBus("1000");
 
     const RunResult result = h.RunUpgrade();
     REQUIRE(result.exit_code == 0);
     CHECK(h.Invocations().empty());
+}
+
+TEST_CASE("postinst does not mistake a plain file for the session bus socket") {
+    Harness h;
+    h.AddDaemonLock("1000");
+    h.AddManagerSocket("1000");
+    WriteFile((h.RunUser() / "1000" / "bus").string(), "not a socket\n");
+
+    const RunResult result = h.RunUpgrade();
+    REQUIRE(result.exit_code == 0);
+    CHECK(h.Invocations().empty());
+}
+
+// The --machine=<uid>@.host transport goes through the session bus
+// (systemd-stdio-bridge -punix:path=${XDG_RUNTIME_DIR}/bus). A runtime dir
+// without that socket - a host without dbus-user-session - cannot be
+// reached, so the call is skipped instead of made in vain.
+TEST_CASE("postinst skips a user without a session bus socket") {
+    Harness h;
+    h.AddDaemonLock("1000");
+    h.AddManagerSocket("1000");
+    // A user that has both is still restarted.
+    h.AddDaemonLock("1001");
+    h.AddRunningManager("1001");
+
+    const RunResult result = h.RunUpgrade();
+    REQUIRE(result.exit_code == 0);
+    CHECK(h.Invocations() == Harness::ExpectedTryRestart("1001", "localwisperflow.service"));
 }
 
 TEST_CASE("postinst never passes a non-uid directory name to systemctl") {

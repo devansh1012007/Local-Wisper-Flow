@@ -20,10 +20,12 @@
 #     --now localwisperflow.service`), so only that user's own manager may
 #     restart it, and that manager may not be running at all (no logind
 #     session, no linger).
-#   * the connection below needs systemd-stdio-bridge (systemd package) and
-#     the user's D-Bus session bus (dbus-user-session); either may be
-#     missing on a minimal system. Every systemctl call is therefore
-#     `|| true` and its output is discarded unless debugging.
+#   * the connection below needs the user's D-Bus session bus
+#     (dbus-user-session) and systemd-stdio-bridge (systemd package); either
+#     may be missing on a minimal system. A missing session bus is detected
+#     before the call (no $XDG_RUNTIME_DIR/bus socket), a missing bridge
+#     makes the call fail - and every systemctl call is `|| true` with its
+#     output discarded unless debugging.
 #   * a daemon that was started by hand (not through the unit) is not
 #     touched: try-restart acts on active units only. For that case the
 #     daemon itself logs the restart command on its next reload (RunDaemon
@@ -42,8 +44,9 @@
 #     systemd-stdio-bridge -punix:path=${XDG_RUNTIME_DIR}/bus
 # (bus_set_address_machine(), verified in systemd v255, v257 and current
 # main). It registers a short-lived PAM session for the user - which could
-# bring a user manager up - so the call is made ONLY for users whose manager
-# already runs (see below), never to start one.
+# bring a user manager up - so the call is made ONLY for users whose runtime
+# dir looks like a live session (see below); that keeps the script from
+# starting managers for users who have none.
 # --no-block (systemctl(1): "Do not synchronously wait for the requested
 # operation to finish. If this is not specified, the job will be verified,
 # enqueued and systemctl will wait until the unit's start-up is completed.
@@ -55,15 +58,20 @@
 # Which users. pam_systemd(8) creates /run/user/$UID as the user's
 # $XDG_RUNTIME_DIR. The daemon holds its single-instance lock at
 # $XDG_RUNTIME_DIR/localwisperflow-daemon.lock (SingleInstance::LockFilePath,
-# src/os/SingleInstance.cpp) and the user manager listens on
+# src/os/SingleInstance.cpp), the user manager listens on
 # $XDG_RUNTIME_DIR/systemd/private (bus_connect_user_systemd(), systemd
-# src/shared/bus-util.c). A user is a candidate only when BOTH exist. The
-# lock file alone is no proof of a running daemon (a crashed daemon leaves it
-# behind; the flock is the authority, not the file), so the real gate is
-# try-restart: "Stop and then start one or more units specified on the
-# command line if the units are running. This does nothing if units are not
-# running." (systemctl(1)). An inactive or failed unit is left alone and the
-# unit's Restart=on-failure policy is untouched.
+# src/shared/bus-util.c) and the session bus the transport above goes
+# through listens on $XDG_RUNTIME_DIR/bus (dbus-user-session). A user is a
+# candidate only when all three exist. The two sockets are a HEURISTIC for
+# "this user's manager runs", nothing more: a SIGKILLed manager or dbus
+# daemon leaves its socket file behind, so a candidate may still have no
+# reachable bus - the call then fails and is ignored. The lock file alone is
+# no proof of a running daemon either (a crashed daemon leaves it behind;
+# the flock is the authority, not the file). The real gate is try-restart:
+# "Stop and then start one or more units specified on the command line if
+# the units are running. This does nothing if units are not running."
+# (systemctl(1)): an inactive or failed unit is left alone and the unit's
+# Restart=on-failure policy is untouched.
 #
 # Known gap: when $XDG_RUNTIME_DIR is unset or not owned by the user, the
 # lock lives in the per-user data dir (~/.local/share/LocalWisperFlow)
@@ -97,6 +105,7 @@ systemctl="${LWF_POSTINST_SYSTEMCTL:-systemctl}"
 unit="${LWF_POSTINST_UNIT:-localwisperflow.service}"
 lock_name="localwisperflow-daemon.lock"
 manager_socket="systemd/private"
+session_bus_socket="bus"
 debug="${LWF_POSTINST_DEBUG:-${DPKG_DEBUG:-}}"
 
 # Runs argv with its output discarded unless debugging. The exit status is
@@ -137,6 +146,7 @@ restart_running_daemons() {
         [ "$uid" -le 4294967294 ] || continue
         [ -f "$dir/$lock_name" ] || continue
         [ -S "$dir/$manager_socket" ] || continue
+        [ -S "$dir/$session_bus_socket" ] || continue
         restart_daemon_of "$uid"
     done
 }
