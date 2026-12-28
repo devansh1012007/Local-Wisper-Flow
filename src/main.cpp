@@ -1397,6 +1397,8 @@ int RunDaemon() {
     auto injector = lwf::linuxplatform::CreateTextInjector();
     injector->SetNotifier(&notifier);
     injector->SetInjectDelayMs(config.Store().GetInt("inject_delay_ms"));
+    injector->SetClipboardRestoreDelayMs(
+        config.Store().GetInt("clipboard_restore_delay_ms"));
 
     // --- engine -------------------------------------------------------------
     HistoryStore history(data_dir + "/history.jsonl",
@@ -1605,6 +1607,8 @@ int RunDaemon() {
             // torn-read hazard).
             notifier.SetEnabled(config.Store().GetBool("daemon_toasts"));
             injector->SetInjectDelayMs(config.Store().GetInt("inject_delay_ms"));
+            injector->SetClipboardRestoreDelayMs(
+                config.Store().GetInt("clipboard_restore_delay_ms"));
             spoken.SetAggressive(config.Store().GetBool("spoken_commands_aggressive"));
             snippets.SetMode(config.Store().GetString("snippet_mode"));
             cleanup.SetEnabled(cleanup_llm_available &&
