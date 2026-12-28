@@ -95,18 +95,47 @@
 # Test seams (tests/test_postinst.cpp): LWF_POSTINST_RUNUSER_DIR,
 # LWF_POSTINST_SYSTEMCTL and LWF_POSTINST_UNIT let the harness point the
 # script at a fake tree; unset, they resolve to the production values
-# below. LWF_POSTINST_DEBUG (or DPKG_DEBUG, for `DPKG_DEBUG=1 dpkg -i ...`:
-# dpkg passes its environment through to maintainer scripts) keeps
-# systemctl output visible.
+# below. Debug output (systemctl's stdout/stderr kept instead of
+# discarded): LWF_POSTINST_DEBUG, when set (test seam, manual runs); else
+# what dpkg tells the script - dpkg exports DPKG_MAINTSCRIPT_DEBUG to every
+# maintainer script, "1" only when maintainer-script debugging was requested
+# (`dpkg --debug=2`, i.e. DPKG_DEBUG=2; dpkg(1), since 1.18.4) and "0"
+# otherwise; else a non-zero DPKG_DEBUG mask (dpkg(1): dpkg's octal debug
+# mask, since 1.21.10 - not an on/off switch, so 0 is no request) is taken
+# as a request as well.
 set -e
 
 runuser_dir="${LWF_POSTINST_RUNUSER_DIR:-/run/user}"
-systemctl="${LWF_POSTINST_SYSTEMCTL:-systemctl}"
+# DECISION: a root-level call must not depend on PATH. The seam wins when
+# set (a path, or a bare name for a PATH lookup). Without it the script
+# prefers the absolute path the systemd package installs (dpkg -L systemd:
+# /usr/bin/systemctl; on a merged-/usr system /bin/systemctl is the same
+# file); only hosts that keep it elsewhere fall back to a PATH lookup
+# (command -v), and to the bare name when even that finds nothing - the
+# call is `|| true` and cannot fail the install either way.
+if [ -n "${LWF_POSTINST_SYSTEMCTL:-}" ]; then
+    systemctl="$LWF_POSTINST_SYSTEMCTL"
+elif [ -x /usr/bin/systemctl ]; then
+    systemctl=/usr/bin/systemctl
+else
+    systemctl=$(command -v systemctl 2>/dev/null) || systemctl=systemctl
+fi
 unit="${LWF_POSTINST_UNIT:-localwisperflow.service}"
 lock_name="localwisperflow-daemon.lock"
 manager_socket="systemd/private"
 session_bus_socket="bus"
-debug="${LWF_POSTINST_DEBUG:-${DPKG_DEBUG:-}}"
+# Only dpkg's explicit "1" is a debug request: dpkg exports "0" on every
+# normal install, which must stay silent.
+debug="${LWF_POSTINST_DEBUG:-}"
+if [ -z "$debug" ]; then
+    if [ "${DPKG_MAINTSCRIPT_DEBUG:-0}" = "1" ]; then
+        debug=1
+    else
+        case "${DPKG_DEBUG:-}" in
+            *[1-9]*) debug=1 ;;
+        esac
+    fi
+fi
 
 # Runs argv with its output discarded unless debugging. The exit status is
 # passed through: the caller decides what a failure means.

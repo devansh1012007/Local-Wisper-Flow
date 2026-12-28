@@ -156,15 +156,24 @@ public:
         command.args = {"LWF_POSTINST_RUNUSER_DIR=" + RunUser().string(),
                         "PATH=" + Bin().string(),
                         "LWF_TEST_SYSTEMCTL_LOG=" + LogPath(),
-                        // The other seams and both debug switches are pinned
-                        // to EMPTY: an inherited value from the developer's
-                        // or CI's environment (DPKG_DEBUG=1, a stray
-                        // LWF_POSTINST_UNIT) must not change what a case
-                        // proves. `env` applies its assignments in order, so
-                        // extra_env below still overrides them.
-                        "LWF_POSTINST_SYSTEMCTL=",
+                        // The other seams and the debug switches are pinned
+                        // to values that cannot change what a case proves,
+                        // even when the developer's or CI's environment
+                        // carries them (DPKG_DEBUG=1, a stray
+                        // LWF_POSTINST_UNIT). `env` applies its assignments
+                        // in order, so extra_env below still overrides them.
+                        // The systemctl seam is pinned to the BARE name: the
+                        // script then resolves systemctl through PATH - here
+                        // the harness PATH, which holds only the fake. (Left
+                        // empty, the script would apply its production
+                        // default, the absolute /usr/bin/systemctl.)
+                        "LWF_POSTINST_SYSTEMCTL=systemctl",
                         "LWF_POSTINST_UNIT=",
                         "LWF_POSTINST_DEBUG=",
+                        // dpkg exports DPKG_MAINTSCRIPT_DEBUG on every run
+                        // ("0" unless maintainer-script debugging was asked
+                        // for); the harness keeps dpkg's default.
+                        "DPKG_MAINTSCRIPT_DEBUG=0",
                         "DPKG_DEBUG=",
         };
         command.args.insert(command.args.end(), extra_env.begin(), extra_env.end());
@@ -378,6 +387,62 @@ TEST_CASE("postinst discards systemctl output unless debugging is requested") {
     }
 }
 
+// dpkg exports DPKG_MAINTSCRIPT_DEBUG to every maintainer script, "1" only
+// when maintainer-script debugging was requested (dpkg(1): `--debug=2`,
+// i.e. DPKG_DEBUG=2) and "0" otherwise (since dpkg 1.18.4). The "0" is the
+// normal install and must stay silent; the "1" is honoured like the test
+// seam, and the seam still wins over it.
+TEST_CASE("postinst keeps systemctl output only when dpkg reports maintainer-script debugging") {
+    Harness h;
+    h.AddDaemonLock("1000");
+    h.AddRunningManager("1000");
+
+    SUBCASE("DPKG_MAINTSCRIPT_DEBUG=1 (dpkg --debug=2): output kept") {
+        const RunResult result = h.RunUpgrade({"DPKG_MAINTSCRIPT_DEBUG=1"});
+        REQUIRE(result.exit_code == 0);
+        CHECK(h.Invocations() == Harness::ExpectedTryRestart("1000", lwf::cli::autostart::kUnitName));
+        CHECK(result.output.find("fake systemctl wrote to stdout") != std::string::npos);
+        CHECK(result.output.find("fake systemctl wrote to stderr") != std::string::npos);
+    }
+
+    SUBCASE("DPKG_MAINTSCRIPT_DEBUG=0 (every normal install): silent") {
+        const RunResult result = h.RunUpgrade({"DPKG_MAINTSCRIPT_DEBUG=0"});
+        REQUIRE(result.exit_code == 0);
+        CHECK(h.Invocations() == Harness::ExpectedTryRestart("1000", lwf::cli::autostart::kUnitName));
+        CHECK(result.output.empty());
+    }
+
+    SUBCASE("LWF_POSTINST_DEBUG=1 wins over DPKG_MAINTSCRIPT_DEBUG=0") {
+        const RunResult result = h.RunUpgrade({"LWF_POSTINST_DEBUG=1", "DPKG_MAINTSCRIPT_DEBUG=0"});
+        REQUIRE(result.exit_code == 0);
+        CHECK(result.output.find("fake systemctl wrote to stdout") != std::string::npos);
+    }
+}
+
+// DPKG_DEBUG is dpkg's own octal debug mask (dpkg(1), since 1.21.10; its
+// flag 2 is the maintainer-script one), not an on/off switch: a zero mask
+// is no debug request, and a non-zero mask is honoured for this script's
+// output too.
+TEST_CASE("postinst treats DPKG_DEBUG as a debug mask, not an on/off switch") {
+    Harness h;
+    h.AddDaemonLock("1000");
+    h.AddRunningManager("1000");
+
+    SUBCASE("DPKG_DEBUG=0: silent") {
+        const RunResult result = h.RunUpgrade({"DPKG_DEBUG=0"});
+        REQUIRE(result.exit_code == 0);
+        CHECK(h.Invocations() == Harness::ExpectedTryRestart("1000", "localwisperflow.service"));
+        CHECK(result.output.empty());
+    }
+
+    SUBCASE("DPKG_DEBUG=2: output kept") {
+        const RunResult result = h.RunUpgrade({"DPKG_DEBUG=2"});
+        REQUIRE(result.exit_code == 0);
+        CHECK(result.output.find("fake systemctl wrote to stdout") != std::string::npos);
+        CHECK(result.output.find("fake systemctl wrote to stderr") != std::string::npos);
+    }
+}
+
 TEST_CASE("postinst honours the systemctl and unit test seams") {
     Harness h;
     h.AddDaemonLock("1000");
@@ -405,14 +470,16 @@ TEST_CASE("postinst harness is immune to inherited seams and debug switches") {
     h.AddRunningManager("1000");
     ScopedEnv debug("LWF_POSTINST_DEBUG", "1");
     ScopedEnv dpkg_debug("DPKG_DEBUG", "1");
+    ScopedEnv dpkg_maintscript_debug("DPKG_MAINTSCRIPT_DEBUG", "1");
     ScopedEnv systemctl_seam("LWF_POSTINST_SYSTEMCTL", "/nonexistent/systemctl");
     ScopedEnv unit_seam("LWF_POSTINST_UNIT", "other.service");
 
     const RunResult result = h.RunUpgrade();
     REQUIRE(result.launched);
     REQUIRE(result.exit_code == 0);
-    // The production defaults applied (fake systemctl on PATH, default
-    // unit) and the output was discarded despite both debug switches.
+    // The pinned values applied (bare-name systemctl seam -> the fake on the
+    // harness PATH, default unit, all three debug switches off) and the
+    // output was discarded.
     CHECK(h.Invocations() == Harness::ExpectedTryRestart("1000", "localwisperflow.service"));
     CHECK(result.output.empty());
 }
@@ -446,4 +513,27 @@ TEST_CASE("postinst default unit is the autostart unit") {
     CHECK(script.find(std::string("unit=\"${LWF_POSTINST_UNIT:-") + lwf::cli::autostart::kUnitName +
                      "}\"") != std::string::npos);
     CHECK(script.find("runuser_dir=\"${LWF_POSTINST_RUNUSER_DIR:-/run/user}\"") != std::string::npos);
+}
+
+// Without the seam the script must not depend on PATH for a root-level
+// call: it prefers the absolute path the systemd package installs
+// (dpkg -L systemd: /usr/bin/systemctl) and only falls back to a PATH
+// lookup when that file is not executable. The harness cannot run this
+// branch behaviourally on every host (where /usr/bin/systemctl exists the
+// real one would be called), so the resolution order is pinned textually,
+// like the defaults above; the PATH fallback itself is what every other
+// case exercises through the bare-name seam.
+TEST_CASE("postinst prefers the absolute systemctl path over PATH when the seam is unset") {
+    const std::string script = ReadFile(kScript);
+    REQUIRE_FALSE(script.empty());
+    const std::size_t seam = script.find("if [ -n \"${LWF_POSTINST_SYSTEMCTL:-}\" ]; then");
+    const std::size_t absolute = script.find("elif [ -x /usr/bin/systemctl ]; then");
+    const std::size_t lookup = script.find("command -v systemctl");
+    REQUIRE(seam != std::string::npos);
+    REQUIRE(absolute != std::string::npos);
+    REQUIRE(lookup != std::string::npos);
+    // Seam first, then the absolute default, then the PATH lookup.
+    CHECK(seam < absolute);
+    CHECK(absolute < lookup);
+    CHECK(script.find("systemctl=/usr/bin/systemctl") != std::string::npos);
 }
