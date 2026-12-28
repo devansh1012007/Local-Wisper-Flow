@@ -17,11 +17,17 @@
 //  - One private connection to the session bus, served by one dispatch thread
 //    (dbus_connection_read_write_dispatch with a bounded timeout). Method
 //    handlers run on that thread, one at a time, never concurrently.
-//  - Public members may be called from any thread except from inside a
-//    method handler of the SAME connection: handlers run on the dispatch
-//    thread, and the blocking members (Shutdown, UnexportObject, RequestName,
-//    CallMethod) would make that thread wait on itself. Those members detect
-//    the dispatch thread and refuse with a Warning instead of hanging.
+//  - Threading: the lifecycle members (Connect, RequestName, Shutdown and
+//    the destructor) belong to one owning thread and must not run
+//    concurrently with each other. The operational members (ExportObject,
+//    UnexportObject, EmitSignal, CallMethod, IsConnected) may be called from
+//    any other thread at any time.
+//  - No member may be called from inside a method handler of the SAME
+//    connection except ExportObject and EmitSignal: handlers run on the
+//    dispatch thread, and the blocking members (Shutdown, UnexportObject,
+//    RequestName, CallMethod) would make that thread wait on itself. Those
+//    members detect the dispatch thread and refuse with a Warning instead of
+//    hanging.
 //  - Shutdown is idempotent and safe on a never-connected or half-initialised
 //    object. Order: the owned name released (while the dispatch thread still
 //    completes calls), dispatch thread joined, objects unexported (so no
