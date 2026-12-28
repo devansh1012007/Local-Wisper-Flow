@@ -835,7 +835,7 @@ TEST_CASE("in-process clipboard path falls back to the tool when the selection c
 
     injector.InjectText("dictated text");
 
-    CHECK_FALSE(injector.OwnsClipboardInProcess());
+    CHECK_FALSE(owner->OwnershipHeld());
     // The xclip path ran unchanged: the dictation copy through the tool and
     // the timed readback-and-compare restore.
     CHECK(clip.saw_copy_of("dictated text"));
@@ -861,7 +861,7 @@ TEST_CASE("in-process clipboard path falls back to the tool when the owner throw
     injector.InjectText("dictated text");
 
     CHECK(owner->released);
-    CHECK_FALSE(injector.OwnsClipboardInProcess());
+    CHECK_FALSE(owner->OwnershipHeld());
     CHECK(clip.saw_copy_of("dictated text"));
     CHECK(clip.saw_copy_of("user's old text"));
 }
@@ -885,7 +885,7 @@ TEST_CASE("an injection with no previous clipboard keeps serving the dictation i
     // Nothing to restore: the owner keeps the dictation available for the
     // user's own paste and is not torn down.
     CHECK(owner->owned_text == "dictated text");
-    CHECK(injector.OwnsClipboardInProcess());
+    CHECK(owner->OwnershipHeld());
     CHECK_FALSE(owner->released);
     CHECK(clip.copy_stdins.empty());
 }

@@ -24,10 +24,13 @@ constexpr int kPollTimeoutMs = 50;
 // Bound on the server-timestamp round trip during Own().
 constexpr int kTimestampWaitMs = 500;
 
-// Set from the trap handler for this owner's connection. One owner is alive
-// at a time (see the header), so one flag serves the live owner; Own()
-// clears it before its first request and reads it after the XSync.
-std::atomic<bool> g_owner_error{false};
+// Set from the trap handler for this owner's connection: the serial of the
+// most recent request that failed, 0 when none has. One owner is alive at a
+// time (see the header), so one value serves the live owner. Own() clears it
+// before its first request and reads it after the XSync; ServeRequest
+// compares it with the serial range of its own property write, so a late
+// error of an earlier request is never mistaken for that write's.
+std::atomic<unsigned long> g_owner_error_serial{0};
 
 // Xlib reports request errors through the PROCESS-WIDE error handler, and
 // the default handler prints and exits. The common one here is BadWindow: a
@@ -36,7 +39,7 @@ std::atomic<bool> g_owner_error{false};
 // the shared trap chain (os/X11ErrorTrap.h) like the probe and the grab.
 int OwnerErrorHandler(Display* display, XErrorEvent* event) {
     if (lwf::x11trap::X11ErrorTrap::OwnsDisplay(&OwnerErrorHandler, display)) {
-        g_owner_error.store(true);
+        g_owner_error_serial.store(event->serial);
         return 0;
     }
     return lwf::x11trap::X11ErrorTrap::Delegate(&OwnerErrorHandler, display, event);
@@ -184,9 +187,24 @@ struct X11SelectionOwner::Impl {
             }
         }
         if (data != nullptr) {
+            const unsigned long first_serial = XNextRequest(display);
             XChangeProperty(display, request.requestor, property, type, format, PropModeReplace,
                             data, count);
-            reply.property = property;
+            const unsigned long last_serial = XNextRequest(display) - 1;
+            // The requestor must never be told of a property that was not
+            // written (it would wait for, or read, nothing). The write's
+            // error - BadWindow on a requestor that died meanwhile, BadAlloc
+            // on a server out of memory - is dispatched here and now, and
+            // the reply is refused when the failed serial is the write's.
+            XSync(display, False);
+            const unsigned long failed_serial = g_owner_error_serial.load();
+            if (failed_serial >= first_serial && failed_serial <= last_serial) {
+                lwf::Log::Info("x11 clipboard owner: the property write failed; refusing the "
+                               "request");
+                reply.property = None;
+            } else {
+                reply.property = property;
+            }
         }
         if (reply.property != None) {
             // Counted before the requestor is told: the SelectionNotify below
@@ -283,7 +301,7 @@ bool X11SelectionOwner::Own(const std::string& text) {
     // A reused object starts from a closed connection - also when this call
     // is refused below, so nothing of an earlier ownership stays held.
     impl_->Release();
-    g_owner_error.store(false);
+    g_owner_error_serial.store(0);
 
     impl_->display = XOpenDisplay(nullptr);
     Display* display = impl_->display;
@@ -358,7 +376,8 @@ bool X11SelectionOwner::Own(const std::string& text) {
     XSetSelectionOwner(display, impl_->clipboard, impl_->window, stamp);
     // Dispatch every error the requests above produced inside the trap.
     XSync(display, False);
-    if (g_owner_error.load() || XGetSelectionOwner(display, impl_->clipboard) != impl_->window) {
+    if (g_owner_error_serial.load() != 0 ||
+        XGetSelectionOwner(display, impl_->clipboard) != impl_->window) {
         lwf::Log::Info("x11 clipboard owner: could not take the clipboard selection; using xclip");
         impl_->Release();
         return false;

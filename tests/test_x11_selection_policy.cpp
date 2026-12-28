@@ -57,9 +57,25 @@ TEST_CASE("x11 selection owner serves every plain-text target it offers") {
     CHECK(ShouldServeTarget("text/plain;charset=utf-8", offered()));
     CHECK(ShouldServeTarget("TARGETS", offered()));
     CHECK(ShouldServeTarget("TIMESTAMP", offered()));
-    // The charset parameter is case-insensitive: the same data, another
-    // spelling of the atom must still be served.
-    CHECK(ShouldServeTarget("text/plain;charset=UTF-8", offered()));
+}
+
+TEST_CASE("x11 selection owner matches target atoms exactly") {
+    // Atom names are case-sensitive (ICCCM 2.6.2: targets are atoms), so
+    // another spelling of an offered target is a different atom and is
+    // refused. Matching loosely would also serve the wrong bytes: the
+    // encoding is chosen by the exact name, and a served "string" atom would
+    // carry UTF-8 where the requestor expects Latin-1.
+    CHECK_FALSE(ShouldServeTarget("text/plain;charset=UTF-8", offered()));
+    CHECK_FALSE(ShouldServeTarget("utf8_string", offered()));
+    CHECK_FALSE(ShouldServeTarget("string", offered()));
+    CHECK_FALSE(ShouldServeTarget("text", offered()));
+    CHECK_FALSE(ShouldServeTarget("Text/plain", offered()));
+    CHECK_FALSE(ShouldServeTarget("TARGETs", offered()));
+    CHECK_FALSE(ShouldServeTarget(" UTF8_STRING", offered()));
+    CHECK_FALSE(ShouldServeTarget("UTF8_STRING ", offered()));
+    // Only an offered atom is served, whatever the offered list looks like.
+    CHECK(ShouldServeTarget("string", std::vector<std::string>{"string"}));
+    CHECK_FALSE(ShouldServeTarget("STRING", std::vector<std::string>{"string"}));
 }
 
 TEST_CASE("x11 selection owner refuses targets it does not offer") {

@@ -31,33 +31,13 @@ inline std::vector<std::string> OfferedTargets() {
             "text/plain;charset=utf-8"};
 }
 
-// ASCII case folding (atom names are ASCII; non-ASCII bytes fold to
-// themselves, so two different non-ASCII atoms can never compare equal).
-inline char FoldAtomChar(char ch) {
-    return (ch >= 'A' && ch <= 'Z') ? static_cast<char>(ch - 'A' + 'a') : ch;
-}
-
+// Whether the owner serves <requested>, by exact atom name (atoms are
+// case-sensitive). The same exact name then selects the encoding
+// (EncodeSelectionText) and the property type (IsLatin1Target), so a served
+// request always gets the bytes its atom promises.
 inline bool ShouldServeTarget(const std::string& requested,
                               const std::vector<std::string>& offered) {
-    if (requested.empty()) {
-        return false;
-    }
-    for (const std::string& name : offered) {
-        if (name.size() != requested.size()) {
-            continue;
-        }
-        bool same = true;
-        for (std::size_t i = 0; i < name.size(); ++i) {
-            if (FoldAtomChar(name[i]) != FoldAtomChar(requested[i])) {
-                same = false;
-                break;
-            }
-        }
-        if (same) {
-            return true;
-        }
-    }
-    return false;
+    return std::find(offered.begin(), offered.end(), requested) != offered.end();
 }
 
 // Decodes one UTF-8 sequence at <index>; advances <index> past it. Returns
