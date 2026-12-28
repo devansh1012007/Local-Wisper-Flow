@@ -230,6 +230,10 @@ std::string LinuxTextInjector::ChooseClipboardTool(Session session) {
     return std::string();
 }
 
+bool LinuxTextInjector::HasUnsafeModifiersDown(std::uint32_t depressed_mods) {
+    return (depressed_mods & kTypingUnsafeModifierMask) != 0;
+}
+
 bool LinuxTextInjector::InjectViaTyping(const std::string& text) {
 #ifdef LWF_HAVE_XTST
     Display* display = impl_->Open();
@@ -257,11 +261,34 @@ bool LinuxTextInjector::InjectViaTyping(const std::string& text) {
     // (or CapsLock compensated by InvertCaseForCapsLock).
     XkbStateRec xkb_state{};
     if (XkbGetState(display, XkbUseCoreKbd, &xkb_state) != Success) {
-        // No XKB (or the query failed): cannot verify the group; the
-        // clipboard path is the honest fallback rather than typing blind.
-        lwf::Log::Debug("xkb state unavailable; using the clipboard path");
-        return false;
+        // Without a reliable modifier snapshot, direct typing or a synthetic
+        // paste chord could become a shortcut. Refuse instead of guessing.
+        throw InjectionException(
+            ErrorCode::InjectFailed,
+            "cannot verify keyboard modifiers; release held keys and try again");
     }
+
+    // The PTT chord may release its first key before the remaining modifiers.
+    // Do not inject into that window: Ctrl/Alt/Super can turn every character
+    // into a shortcut and Shift can silently change the text. Poll the live
+    // XKB depressed-modifier state for a bounded interval, then fail closed.
+    const auto modifier_deadline =
+        std::chrono::steady_clock::now() +
+        std::chrono::milliseconds(kModifierReleaseTimeoutMs);
+    while (HasUnsafeModifiersDown(xkb_state.base_mods)) {
+        if (std::chrono::steady_clock::now() >= modifier_deadline) {
+            throw InjectionException(
+                ErrorCode::InjectFailed,
+                "a modifier key is still held; release Shift, Ctrl, Alt or Super and retry");
+        }
+        std::this_thread::sleep_for(std::chrono::milliseconds(10));
+        if (XkbGetState(display, XkbUseCoreKbd, &xkb_state) != Success) {
+            throw InjectionException(
+                ErrorCode::InjectFailed,
+                "keyboard modifier state became unavailable; release held keys and retry");
+        }
+    }
+
     if (xkb_state.group != 0) {
         lwf::Log::Info("active keyboard group is not the base group; using the "
                       "clipboard path so the injected text is layout-independent");
