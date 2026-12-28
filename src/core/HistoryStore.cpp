@@ -56,6 +56,7 @@ std::int64_t HistoryStore::NowSeconds() const {
 
 void HistoryStore::LoadAllLocked() {
     entries_.clear();
+    std::vector<std::size_t> legacy_indices;
     std::ifstream file(path_);
     if (!file.is_open()) {
         return;
@@ -75,11 +76,58 @@ void HistoryStore::LoadAllLocked() {
             entry.duration_ms = json.value("dur", std::int64_t{0});
             entry.language = json.value("lang", std::string());
             if (!entry.text.empty()) {
+                // Before the timestamp fix, ts was steady_clock milliseconds.
+                // New rows carry an explicit unit so a future format change
+                // cannot silently reinterpret persisted dates.
+                if (json.value("ts_unit", std::string()) != "unix_seconds") {
+                    legacy_indices.push_back(entries_.size());
+                }
                 entries_.push_back(std::move(entry));
             }
         } catch (const nlohmann::json::exception&) {
             continue;
         }
+    }
+
+    needs_rewrite_ = !legacy_indices.empty();
+    if (legacy_indices.empty()) {
+        return;
+    }
+
+    // Migrate pre-fix rows. They contain steady_clock milliseconds, which
+    // cannot be compared directly with the wall-clock retention cutoff. The
+    // file modification time approximates the newest appended row and remains
+    // meaningful across OS reboots; use it as the anchor and retain the
+    // relative spacing between legacy rows.
+    const std::int64_t now_seconds = NowSeconds();
+    std::int64_t latest_legacy_ms =
+        entries_[legacy_indices.front()].timestamp;
+    for (const std::size_t index : legacy_indices) {
+        latest_legacy_ms = std::max(latest_legacy_ms, entries_[index].timestamp);
+    }
+
+    std::int64_t anchor_seconds = now_seconds;
+    std::error_code mtime_ec;
+    const auto file_mtime = std::filesystem::last_write_time(path_, mtime_ec);
+    if (!mtime_ec) {
+        const auto system_mtime =
+            std::chrono::time_point_cast<std::chrono::system_clock::duration>(
+                file_mtime - std::filesystem::file_time_type::clock::now() +
+                std::chrono::system_clock::now());
+        const std::int64_t file_mtime_seconds =
+            std::chrono::duration_cast<std::chrono::seconds>(
+                system_mtime.time_since_epoch())
+                .count();
+        if (file_mtime_seconds > 0 && file_mtime_seconds <= now_seconds + 60) {
+            anchor_seconds = std::min(file_mtime_seconds, now_seconds);
+        }
+    }
+
+    for (const std::size_t index : legacy_indices) {
+        const std::int64_t legacy_ms = entries_[index].timestamp;
+        const std::int64_t age_seconds =
+            std::max<std::int64_t>(0, latest_legacy_ms - legacy_ms) / 1000;
+        entries_[index].timestamp = anchor_seconds - age_seconds;
     }
 }
 
@@ -116,6 +164,7 @@ void HistoryStore::CompactLocked(std::int64_t now_seconds) {
         for (const HistoryEntry& entry : entries_) {
             nlohmann::json json;
             json["ts"] = entry.timestamp;
+            json["ts_unit"] = "unix_seconds";
             json["text"] = entry.text;
             if (keep_raw_ && !entry.raw.empty()) {
                 json["raw"] = entry.raw;
@@ -159,6 +208,7 @@ void HistoryStore::CompactLocked(std::int64_t now_seconds) {
                           "': " + ec.message());
         return;
     }
+    needs_rewrite_ = false;
     (void)lwf::SyncParentDirectory(path_);
 }
 
@@ -169,7 +219,7 @@ void HistoryStore::Append(const HistoryEntry& entry) {
     }
     entries_.push_back(entry);
     ++appends_since_compaction_;
-    if (appends_since_compaction_ >= 100) {
+    if (appends_since_compaction_ >= 100 || needs_rewrite_) {
         appends_since_compaction_ = 0;
         CompactLocked(NowSeconds());
         return;
@@ -183,6 +233,7 @@ void HistoryStore::Append(const HistoryEntry& entry) {
 #endif
     nlohmann::json json;
     json["ts"] = entry.timestamp;
+    json["ts_unit"] = "unix_seconds";
     json["text"] = entry.text;
     if (keep_raw_ && !entry.raw.empty()) {
         json["raw"] = entry.raw;
