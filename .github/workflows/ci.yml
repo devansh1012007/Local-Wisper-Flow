@@ -114,6 +114,23 @@ jobs:
           wait $pid
           echo "daemon headless smoke: OK"
 
+      # Issue #90: verify the CPack DEB payload installs cleanly, passes ldd /
+      # --smoke / doctor, retains LWF_HOME user data across upgrade, and removes
+      # cleanly without deleting user data. Runs on the fast light build so
+      # packaging regressions fail every PR without altering required job names.
+      - name: Package .deb and run install/upgrade/remove smoke (Issue #90)
+        shell: bash
+        run: |
+          set -euo pipefail
+          (cd build && cpack -G DEB)
+          shopt -s nullglob
+          debs=(build/local-wisper-flow_*_amd64.deb)
+          if [ "${#debs[@]}" -ne 1 ]; then
+            echo "::error::expected exactly one local-wisper-flow_*_amd64.deb in build, found ${#debs[@]}"
+            exit 1
+          fi
+          bash scripts/deb_install_smoke.sh --deb "${debs[0]}"
+
       - name: Configure full build (whisper/llama/miniaudio/grpc fetch)
         run: cmake -S . -B build-full -DCMAKE_BUILD_TYPE=Release -DLWF_BUILD_FULL=ON
 
