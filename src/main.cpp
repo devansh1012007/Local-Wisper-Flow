@@ -822,7 +822,12 @@ int main() {
             }
 
             const State state = fsm.GetCurrentState();
-            hotkey.SetCancelArmed(state == State::CAPTURING || state == State::TRANSCRIBING);
+            // Issue #105 (2026-12-28): ARMED joins the armed set - a
+            // hands-free session that has not yet heard speech must be
+            // cancellable with Escape too (the FSM has always had the
+            // ARMED + CANCEL -> IDLE transition; only this gate hid it).
+            hotkey.SetCancelArmed(state == State::ARMED || state == State::CAPTURING ||
+                                  state == State::TRANSCRIBING);
 
             StatusSnapshotValue status;
             status.state = static_cast<int>(state);
@@ -1849,7 +1854,10 @@ int RunDaemon() {
 
         const State state = fsm.GetCurrentState();
         if (hotkey != nullptr) {
-            hotkey->SetCancelArmed(state == State::CAPTURING || state == State::TRANSCRIBING);
+            // Issue #105: same fix on the live-daemon path - ARMED is
+            // armed (see the FSM note above).
+            hotkey->SetCancelArmed(state == State::ARMED || state == State::CAPTURING ||
+                                   state == State::TRANSCRIBING);
         }
         if (state == State::CAPTURING && previous_state != State::CAPTURING) {
             // Start cue: at most one per 2 s (P1-13, spec 3.6).
