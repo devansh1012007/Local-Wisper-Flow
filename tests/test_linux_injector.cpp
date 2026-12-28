@@ -273,6 +273,11 @@ struct ClipboardHarness {
                copy_stdins.end();
     }
 
+    void set_content(const std::string& value) {
+        std::lock_guard<std::mutex> lock(mutex);
+        content = value;
+    }
+
     lwf::process::Runner runner() {
         return [this](const Command& command, const std::string& stdin_data, int) {
             std::lock_guard<std::mutex> lock(mutex);
@@ -656,6 +661,9 @@ public:
     bool own_result = true;      // Own() fails when false
     bool own_throws = false;     // Own() throws (thread exhaustion)
     bool copy_elsewhere_on_own = false;  // the selection is lost right after Own()
+    // What the clipboard holds once Own() returned true: a clipboard manager
+    // that took the selection over serves the dictation it fetched.
+    std::function<void(const std::string&)> on_own;
     bool released = false;
     std::string owned_text;
     // Time source for the stamps; tests install the FakeClock's so the
@@ -676,6 +684,9 @@ public:
         if (copy_elsewhere_on_own) {
             held_ = false;
             lost_ = true;
+        }
+        if (on_own) {
+            on_own(text);
         }
         return true;
     }
@@ -800,24 +811,96 @@ TEST_CASE("in-process clipboard restore waits for the configured delay when noth
     CHECK(clip.saw_copy_of("user's old text"));
     CHECK(owner->released);
 }
+namespace {
+// Counts the "Clipboard changed; your copy was kept" toast in the recorded
+// notifier calls.
+int CopyWasKeptToasts(const std::vector<Command>& calls) {
+    int hits = 0;
+    for (const Command& call : calls) {
+        for (const std::string& arg : call.args) {
+            hits += arg.find("copy was kept") != std::string::npos ? 1 : 0;
+        }
+    }
+    return hits;
+}
+}  // namespace
+
 TEST_CASE("in-process clipboard restore keeps a copy made elsewhere (issue #63)") {
+    // The selection is lost right after Own() returned and the clipboard
+    // holds the user's new text: the timed fallback's readback sees the
+    // mismatch, the user's copy wins (FR-11) and the toast says so.
     ClipboardHarness clip;
+    FakeClock clock;
     const std::shared_ptr<FakeSelectionOwner> owner = std::make_shared<FakeSelectionOwner>();
     owner->copy_elsewhere_on_own = true;  // the user copies right after the dictation landed
+    owner->on_own = [&clip](const std::string&) { clip.set_content("user's fresh copy"); };
+    NotifierRecorder recorder;
+    LinuxNotifier notifier(recorder.runner());
     LinuxTextInjector injector;
     injector.SetRunner(HarnessWithTakeover(clip, owner));
     injector.SetSelectionOwnerFactory([owner] { return owner; });
     injector.SetRestoreAsync(false);
+    injector.SetRestoreClock(clock.Seam());
+    injector.SetNotifier(&notifier);
+    injector.SetClipboardRestoreDelayMs(1000);
 
     EnvOverride mode("LWF_INJECT_MODE", "x11");
     FakePath path;
     path.Plant("xclip");
+    path.Plant("notify-send");
 
     injector.InjectText("dictated text");
 
     CHECK(owner->owned_text == "dictated text");
     CHECK_FALSE(clip.saw_copy_of("user's old text"));  // the user's copy wins (FR-11)
     CHECK(owner->released);
+    // Two toasts: the Ctrl+V hint (no XTest in the test build) and the
+    // notice that the user's copy was kept, posted from the notifier worker.
+    REQUIRE(recorder.WaitForCalls(2, 3000));
+    REQUIRE(notifier.WaitUntilIdleFor(3000));
+    CHECK(CopyWasKeptToasts(recorder.calls()) == 1);
+    // Nothing is restored before the configured delay has passed.
+    CHECK(clock.elapsed_ms() == 1000);
+}
+
+TEST_CASE("in-process clipboard restore falls back to the timed restore when a clipboard manager takes the selection (issue #63)") {
+    // Klipper / CopyQ fetch the dictation from the new owner and set
+    // themselves as owner; the owner sees a SelectionClear just like the
+    // one a user copy causes. The clipboard still holds the dictation, so
+    // the previous text must go back after the configured delay and no
+    // "your copy was kept" toast may appear.
+    ClipboardHarness clip;
+    FakeClock clock;
+    const std::shared_ptr<FakeSelectionOwner> owner = std::make_shared<FakeSelectionOwner>();
+    owner->copy_elsewhere_on_own = true;  // lost right after Own() returned
+    owner->on_own = [&clip](const std::string& text) { clip.set_content(text); };
+    NotifierRecorder recorder;
+    LinuxNotifier notifier(recorder.runner());
+    LinuxTextInjector injector;
+    injector.SetRunner(HarnessWithTakeover(clip, owner));
+    injector.SetSelectionOwnerFactory([owner] { return owner; });
+    injector.SetRestoreAsync(false);
+    injector.SetRestoreClock(clock.Seam());
+    injector.SetNotifier(&notifier);
+    injector.SetClipboardRestoreDelayMs(1000);
+
+    EnvOverride mode("LWF_INJECT_MODE", "x11");
+    FakePath path;
+    path.Plant("xclip");
+    path.Plant("notify-send");
+
+    clock.At(999, [&] { CHECK_FALSE(clip.saw_copy_of("user's old text")); });
+    injector.InjectText("dictated text");
+
+    CHECK(owner->owned_text == "dictated text");
+    CHECK(clip.saw_copy_of("user's old text"));  // restored through the timed readback
+    CHECK(clock.elapsed_ms() == 1000);           // at the configured delay, not before
+    CHECK(owner->released);
+    // The only toast is the Ctrl+V hint (no XTest in the test build).
+    REQUIRE(recorder.WaitForCalls(1, 3000));
+    REQUIRE(notifier.WaitUntilIdleFor(3000));
+    CHECK(CopyWasKeptToasts(recorder.calls()) == 0);
+    CHECK(recorder.calls().size() == 1);
 }
 
 TEST_CASE("in-process clipboard path falls back to the tool when the selection cannot be owned (issue #63)") {

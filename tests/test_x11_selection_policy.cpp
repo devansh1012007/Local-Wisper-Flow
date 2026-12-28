@@ -392,6 +392,21 @@ TEST_CASE("x11 paste tracker bounds the windows it remembers") {
     CHECK(lwf::x11sel::kMaxWatchedRequestors >= 8);
 }
 
+TEST_CASE("x11 timed fallback after the owner lost the selection waits for the configured delay") {
+    // The manager scenario on the owner's first poll: the selection was
+    // taken before anything could be observed. The owner gives up; the
+    // injector then falls back to the timed readback-and-compare, which
+    // must not run before the configured delay (the paste is no longer
+    // observable, so the dictation stays as long as the xclip path keeps it).
+    CHECK(lwf::x11sel::DecideRestore(false, 0, 0, 1500, true, -1) == RestoreDecision::GiveUp);
+    CHECK(lwf::x11sel::TimedFallbackWaitMs(0, 1500) == 1500);
+    CHECK(lwf::x11sel::TimedFallbackWaitMs(1, 1500) == 1499);
+    CHECK(lwf::x11sel::TimedFallbackWaitMs(1499, 1500) == 1);
+    CHECK(lwf::x11sel::TimedFallbackWaitMs(1500, 1500) == 0);
+    CHECK(lwf::x11sel::TimedFallbackWaitMs(9000, 1500) == 0);
+    CHECK(lwf::x11sel::TimedFallbackWaitMs(10, 250) == 240);
+}
+
 TEST_CASE("x11 selection owner caps the text it serves by the server's request size") {
     using lwf::x11sel::ServeCapBytes;
     // The owner writes the whole dictation in one XChangeProperty request

@@ -180,8 +180,10 @@ private:
                          const std::string& saved, const std::string& injected);
     void RestoreClipboardLater(const std::string& saved, const std::string& injected);
     bool RestoreClipboardIfOurs(const std::string& saved, const std::string& injected);
+    // The paste-observed restore; when the owner reports the selection lost
+    // it waits for the configured delay and runs RestoreClipboardIfOurs.
     bool RestoreAfterPasteObserved(const std::shared_ptr<LinuxSelectionOwner>& owner,
-                                   const std::string& saved);
+                                   const std::string& saved, const std::string& injected);
 
     struct Impl;
     Impl* impl_;  // X11 state; opaque so this header stays X11-free

@@ -251,7 +251,13 @@ constexpr int kMinElapsedBeforePasteRestoreMs = 300;
 enum class RestoreDecision {
     Wait,     // keep the dictation on the clipboard and poll again
     Restore,  // put the previous text back
-    GiveUp,   // restore nothing: the clipboard is no longer ours to manage
+    // The owner lost the selection: it can neither observe the paste nor
+    // vouch for what the clipboard holds. The restore then leaves the owner
+    // and falls back to the timed readback-and-compare of the xclip path
+    // (LinuxTextInjector::RestoreClipboardIfOurs), which keeps a copy made
+    // elsewhere (FR-11). A SelectionClear alone cannot tell that copy from a
+    // clipboard manager that fetched the dictation and set itself as owner.
+    GiveUp,
 };
 
 // Restore decision for the in-process X11 clipboard path.
@@ -306,6 +312,15 @@ inline RestoreDecision DecideRestore(bool ownership_held, int requests_served, i
     // timestamp gets the paste-relative time, which can only be longer.
     const int quiet_ms = ms_since_last_request < 0 ? elapsed_ms : ms_since_last_request;
     return quiet_ms >= kSettleMs ? RestoreDecision::Restore : RestoreDecision::Wait;
+}
+
+// How long the timed fallback (after RestoreDecision::GiveUp) still waits
+// before it reads the clipboard back: until the configured delay has passed
+// since the paste, never less. The owner cannot observe the paste any more,
+// so the dictation stays available exactly as long as the xclip path keeps
+// it; restoring earlier could cut off the slow application of issue #63.
+inline int TimedFallbackWaitMs(int elapsed_ms, int delay_ms) {
+    return elapsed_ms >= delay_ms ? 0 : delay_ms - elapsed_ms;
 }
 
 }  // namespace x11sel

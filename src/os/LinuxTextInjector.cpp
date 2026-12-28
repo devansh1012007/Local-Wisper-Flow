@@ -694,15 +694,16 @@ void LinuxTextInjector::ScheduleRestore(const std::shared_ptr<LinuxSelectionOwne
     JoinPendingRestore();
     if (!restore_async_) {
         // Test seam: run the restore decision inline so it is deterministic.
-        RestoreAfterPasteObserved(owner, saved);
+        RestoreAfterPasteObserved(owner, saved, injected);
         return;
     }
     restore_thread_ = std::thread(
-        [this, owner, saved]() { RestoreAfterPasteObserved(owner, saved); });
+        [this, owner, saved, injected]() { RestoreAfterPasteObserved(owner, saved, injected); });
 }
 
 bool LinuxTextInjector::RestoreAfterPasteObserved(
-    const std::shared_ptr<LinuxSelectionOwner>& owner, const std::string& saved) {
+    const std::shared_ptr<LinuxSelectionOwner>& owner, const std::string& saved,
+    const std::string& injected) {
     // Issue #63: with the selection owned in-process the paste is
     // observable, so the restore follows it: as soon as the application has
     // requested the text, at the earliest after the policy's minimum elapsed
@@ -735,14 +736,28 @@ bool LinuxTextInjector::RestoreAfterPasteObserved(
     }
 
     if (decision == lwf::x11sel::RestoreDecision::GiveUp) {
-        // FR-11: the clipboard is no longer ours - the user copied something
-        // else, and their copy wins over our restore.
-        lwf::Log::Info("clipboard changed since injection; keeping the user's copy");
-        if (notifier_ != nullptr) {
-            notifier_->Notify("Dictation", "Clipboard changed; your copy was kept", 5000);
-        }
+        // The owner no longer holds the selection: it can neither observe
+        // the paste nor vouch for what the clipboard holds now. A
+        // SelectionClear cannot tell a clipboard manager that fetched the
+        // dictation and set itself as owner (Klipper, CopyQ) from a copy the
+        // user made elsewhere, so the restore degrades to the timed
+        // readback-and-compare of the xclip path: after the configured delay
+        // - the paste is not observable any more, so the dictation stays
+        // available exactly as long as it would have through xclip - the
+        // previous text goes back only if the clipboard still holds the
+        // dictation (FR-11); only a mismatch there is a copy made elsewhere.
+        lwf::Log::Info("x11 clipboard owner lost the selection; using the timed restore");
         owner->Release();
-        return false;
+        for (;;) {
+            const int elapsed_ms = static_cast<int>(std::chrono::duration_cast<
+                std::chrono::milliseconds>(restore_clock_.now() - paste_time).count());
+            const int wait_ms = lwf::x11sel::TimedFallbackWaitMs(elapsed_ms, delay_ms);
+            if (wait_ms == 0) {
+                break;
+            }
+            restore_clock_.sleep_for(std::chrono::milliseconds(wait_ms));
+        }
+        return RestoreClipboardIfOurs(saved, injected);
     }
 
     // Put the previous text back exactly like the timed path: through the
