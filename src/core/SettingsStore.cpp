@@ -102,6 +102,8 @@ const std::vector<SettingsStore::SchemaEntry>& BuildSchema() {
         {"use_remote", SettingsStore::Type::Bool, 0, "", 0, 0, false},
         {"remote_endpoint", SettingsStore::Type::String, 0, "localhost:50051", 0, 0, false},
         {"inject_delay_ms", SettingsStore::Type::Int, 0, "", 0, 500, true},
+        // Linux clipboard paste restore window; long enough for a busy target app to request clipboard data.
+        {"clipboard_restore_delay_ms", SettingsStore::Type::Int, 1500, "", 250, 10000, true},
         {"streaming_stt", SettingsStore::Type::Bool, 1, "", 0, 0, false},
         {"streaming_min_segment_ms", SettingsStore::Type::Int, 3000, "", 1000, 30000, false},
         {"streaming_pause_ms", SettingsStore::Type::Int, 700, "", 300, 5000, false},
