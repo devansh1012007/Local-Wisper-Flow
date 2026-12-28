@@ -504,7 +504,7 @@ void LinuxHotkeyListener::RunLoop() {
         }
         lwf::Log::Warning(
             "x11 hotkey: skipped conflicting grab variants for " + names +
-            "; all non-conflicting variants remain active" +
+            "; retaining every successfully installed variant" +
             (saw_bad_access ? " (another client owns one or more grabs)" : "") +
             (saw_bad_value ? " (the X server rejected one or more keycodes)" : ""));
     }
