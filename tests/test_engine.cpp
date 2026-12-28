@@ -1336,9 +1336,12 @@ TEST_CASE("tone window is excluded from vad onset detection") {
 // Issue #27: a hotkey press during transcription loses the next dictation
 // ---------------------------------------------------------------------------
 
-TEST_CASE("press during transcription gets exactly one busy cue and starts no session") {
+TEST_CASE("press during transcription gets exactly one audible busy cue and starts no session") {
     Harness h;
     auto engine = MakeEngine(h);
+    RecordingTones tones;
+    engine->SetToneFeedback(&tones);
+
     // The production press shape: the hotkey poller calls PostEvent while
     // the worker is still inside StopAndTranscribe. The fake STT posts the
     // press from inside Transcribe - the same in-busy shape the cancel
@@ -1346,9 +1349,17 @@ TEST_CASE("press during transcription gets exactly one busy cue and starts no se
     DictatePostingDuringTranscription(h, *engine, {EngineEventType::PttPress});
     REQUIRE(h.injector.injected.size() == 1);
 
-    // The cue is visible at post time - while the engine is busy, not after
-    // it - and fires exactly once for the one press.
+    // The textual status is emitted at post time and the distinct busy tone
+    // is enqueued immediately as well (Start/Stop tones are separate presets).
     CHECK(CountStatusExact(h.sink.statuses, "busy during transcription, press ignored") == 1);
+    int busy_tones = 0;
+    for (const ToneGenerator::ToneSpec& spec : tones.specs) {
+        if (spec.frequency_hz == ToneGenerator::BusyTone().frequency_hz &&
+            spec.duration_ms == ToneGenerator::BusyTone().duration_ms) {
+            ++busy_tones;
+        }
+    }
+    CHECK(busy_tones == 1);
 
     // Drain the stale press: it must not start a delayed session over audio
     // that was never captured (pre-fix it began capture and the paired
