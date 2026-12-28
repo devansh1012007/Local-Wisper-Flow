@@ -2123,7 +2123,7 @@ bool DictationEngine::ReportAndInject(const std::string& raw, const std::string&
     // delivered text, saved text, or a stated reason - never nothing).
     {
         HistoryEntry entry;
-        entry.timestamp = clock_.NowMs();
+        entry.timestamp = clock_.NowEpochSeconds();
         entry.raw = raw;
         entry.text = final_text;
         entry.duration_ms = duration_ms > 0 ? duration_ms : 0;
