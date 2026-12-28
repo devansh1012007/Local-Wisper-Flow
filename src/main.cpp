@@ -919,6 +919,7 @@ int main() {
 #include "cli/SttTest.h"
 #include "cli/TriggerSocket.h"
 #include "core/StatsStore.h"
+#include "core/SpeechRuntimeReadiness.h"
 #ifdef LWF_HAVE_CURSES
 #include "ui/tui/TuiApp.h"
 #endif
@@ -1551,18 +1552,20 @@ int RunDaemon() {
     // available; otherwise it reports the first missing piece and never
     // claims readiness. The old unconditional "daemon ready" made a light
     // build look healthy while it could never transcribe.
-    bool engine_built = false;
-    bool speech_provider_available = false;
+    bool full_speech_build = false;
 #ifdef LWF_BUILD_FULL
-    engine_built = true;
-    speech_provider_available = local_stt != nullptr || cloud_stt_available;
+    full_speech_build = true;
 #endif
-    if (!engine_built) {
+    const SpeechRuntimeReadiness speech_readiness =
+        EvaluateSpeechRuntimeReadiness(full_speech_build,
+                                       local_stt != nullptr,
+                                       cloud_stt_available);
+    if (speech_readiness == SpeechRuntimeReadiness::BuildUnavailable) {
         notifier.NotifyError(ErrorCode::EngineUnavailable, "");
         lwf::Log::Error("daemon degraded: no speech engine in this build (E-01); "
                         "dictation unavailable - install the full package or rebuild "
                         "with LWF_BUILD_FULL=ON (see docs/UBUNTU_DEPS.md)");
-    } else if (!speech_provider_available) {
+    } else if (speech_readiness == SpeechRuntimeReadiness::ProviderUnavailable) {
         // The binary has the full STT engine, but none of its configured
         // providers initialized. In the common local case this is E-02 (the
         // model is missing/invalid); it must never be mislabeled as E-01.
