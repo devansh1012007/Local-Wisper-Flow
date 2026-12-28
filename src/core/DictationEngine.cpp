@@ -128,6 +128,10 @@ void DictationEngine::Start() {
 void DictationEngine::Stop() {
     running_.store(false);
     queue_.Close();
+    // Issue #103: cancel any in-flight transcription before joining so
+    // shutdown finishes promptly instead of blocking behind a long STT call
+    // (past systemd's TimeoutStopSec=5 on Linux; same Stop() on Windows).
+    RequestCancel();
     // N-5: join on joinable, not on "was running" - a Quit event leaves a
     // finished worker behind (the worker cannot join itself) with running_
     // already false, and destroying a joinable thread object would call
