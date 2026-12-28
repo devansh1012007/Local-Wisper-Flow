@@ -88,8 +88,20 @@ microphone test and autostart. The command surface:
 | `local-wisper-flow model install\|list\|remove` | model management (consent + hash check) |
 | `local-wisper-flow autostart enable\|disable\|status` | systemd --user unit |
 | `local-wisper-flow --daemon` | run the daemon in the foreground |
-| `local-wisper-flow --trigger toggle\|cancel\|paste-last\|retry` | drive the running daemon (Wayland fallback; `retry` recovers the last failed dictation from memory - no re-speaking, no disk) |
+| `local-wisper-flow --trigger toggle\|cancel\|paste-last\|retry\|status` | drive the running daemon (Wayland fallback; `retry` recovers the last failed dictation from memory - no re-speaking, no disk; `status` prints the daemon's live backend line, see `doctor`) |
 | `local-wisper-flow` | the settings TUI (F2 saves + SIGHUPs the daemon) |
+
+`doctor` also carries a **daemon (live)** row (issue #88, part 1): instead of only
+checking that files exist, it asks the *running* daemon over the trigger socket
+(`--trigger status`) what its engine, VAD, hotkey and text injection are actually
+doing right now and prints one line per field plus the dictation state and pause
+switch. The row fails `doctor` only when the live backend cannot dictate (the
+daemon's model failed to load, the running daemon has no speech engine while this
+is a full install, or no hotkey works on an X11 session); a paused dictation is
+reported as an advisory. With no daemon, a daemon too old to answer, or one that
+is stalled, the row is informational and says which of these it is. The line
+uses a fixed vocabulary only - never a path or a transcript - so it is safe to
+paste into a bug report.
 
 Every setting shows `[applies now]` (live on daemon reload) or `[restart]`.
 Known limits: Ubuntu 24.04 amd64 only; on Wayland the default path is the

@@ -1,0 +1,21 @@
+issue #88 - doctor checks that test behaviour, not file presence (part 1 of 2: live daemon probe)
+date: 2026-12-28T22:40:06Z
+
+scope: coder A - the live daemon probe. coder B (separate branch) adds the model/VAD load checks and the guided end-to-end test.
+protocol: `status` on the trigger socket (SOCK_STREAM, 0600, SO_PEERCRED) - a query, never queued; the daemon answers on its main thread inside PollCommand
+  reply: ok: engine=<ready|model_load_failed|unavailable> vad=<active|off|unavailable> hotkey=<x11|x11-ungrabbed|evdev|none> injection=<xtest|clipboard|wayland-manual|none> state=<idle|armed|capturing|transcribing|postprocessing|emitting> dictation=<enabled|paused>
+  a daemon without the command answers "err: unknown command" -> doctor: running but too old to report status (restart it)
+  an unknown key from a newer daemon is ignored; any value outside the vocabulary, a duplicate, a missing field, a double or trailing space, or a missing "ok: " prefix -> no status
+
+fix: src/cli/DaemonStatus.h (new, Xlib-free, header only): vocabulary, FormatDaemonStatus, ParseDaemonStatus
+fix: src/cli/TriggerSocket.{h,cpp}: Command::Status, Server::SetStatusProvider (answered inline in PollCommand, never queued), ClientResult::connected, shared kErrUnknownCommand
+fix: src/main.cpp (Linux daemon): provider set after the readiness block, before the main loop - reads engine_available/model_load_failed, vad_provider, hotkey (dynamic_cast LinuxHotkeyEvdev / LinuxHotkeyListener + HookInstalled()), LinuxTextInjector::DetectSession(), fsm.CurrentState(), settings.dictation_enabled; the loop's command switch gets the never-queued Status case; --trigger usage/help list status
+fix: src/cli/Doctor.{h,cpp}: DoctorInputs::daemon_probe (outcome NotRun|Unreachable|NoStatus|Answered, error, optional status); new row "daemon (live)" appended after terminal (TERM)
+fix: src/cli/Mains.cpp DoctorMain: Send(Status, 1500 ms) after ReadDaemonPid
+fix: tests/test_trigger_socket.cpp (status parse, 1728-token round trip, rejection matrix, unknown-key tolerance, inline round trip on a real socket, live-per-call provider, no-provider = old daemon, never-polled = no reply, connected=false with no listener)
+fix: tests/test_doctor.cpp (row count 16 -> 17; healthy passes as required; model_load_failed fails; unavailable fails only a full install; no hotkey fails on X11 and is advisory on Wayland/headless; paused is advisory; not running / unreachable / too old / stalled / not probed / inconsistent input are informational)
+
+decisions: hotkey=x11-ungrabbed added to the example vocabulary (X11 listener up, no key grab - a different fix from "no backend"); state= covers all seven FSM states (the example listed three); injection=none for headless; "dictation=paused" is an advisory line inside a required row, per the task design
+not verifiable here: no real X11/Wayland desktop or running daemon in the sandbox - the daemon-side provider and the 1.5 s probe latency were exercised only through the unit tests' provider double
+
+light gates ALL GREEN: G1 0 warnings; G2 989 cases / 69560 assertions passed (ctest 1/1); hygiene OK; no-network OK
