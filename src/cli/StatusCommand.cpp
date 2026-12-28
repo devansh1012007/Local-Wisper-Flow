@@ -53,8 +53,12 @@ std::vector<std::string> FormatStatus(const StatusSnapshot& s) {
         std::string backend = "none";
         if (s.caps.x11_hotkey) {
             backend = "X11 grab";
+        } else if (s.evdev_enabled && s.caps.evdev_hotkey) {
+            backend = "evdev (enabled)";
+        } else if (s.evdev_enabled) {
+            backend = "evdev enabled (unavailable: /dev/input not readable)";
         } else if (s.caps.evdev_hotkey) {
-            backend = "evdev (opt-in)";
+            backend = "evdev available (disabled)";
         }
         lines.push_back("hotkey:   " + backend);
     }

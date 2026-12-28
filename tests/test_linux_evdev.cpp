@@ -74,6 +74,79 @@ long ClockTicksPerSecond() {
 // injectable fd set and scanner, and these cases drive it with real pipes:
 // closing the write end must drop the read end from the set (closed, not
 // re-polled) and must not busy-loop.
+TEST_CASE("evdev unplug synthesizes PTT release so a new device can trigger again") {
+    // 0x41 = the 'A' virtual key. A bare "A" is not a parseable binding
+    // token (the grammar accepts named modifiers, f-keys and hex codes),
+    // so the binding is expressed in its canonical hex form.
+    const auto binding =
+        HotkeyBinding::Parse("0x41", BindingRole::PushToTalk);
+    REQUIRE(binding.has_value());
+
+    HotkeyTracker tracker;
+    tracker.SetBindings({*binding});
+    EvdevKeyState key_state;
+    RawKeyEvent raw;
+    raw.vk = 0x41;
+    raw.injected = false;
+    raw.timestamp_ms = 1'000'000;
+
+    CHECK(key_state.KeyDown(10, raw.vk));
+    raw.is_down = true;
+    TrackerResult pressed = tracker.Feed(raw);
+    REQUIRE(pressed.events.size() == 1);
+    CHECK(pressed.events.front().type == EngineEventType::PttPress);
+
+    const auto released_keys = key_state.ReleaseDevice(10);
+    REQUIRE(released_keys.size() == 1);
+    raw.is_down = false;
+    TrackerResult released = tracker.Feed(raw);
+    REQUIRE(released.events.size() == 1);
+    CHECK(released.events.front().type == EngineEventType::PttRelease);
+
+    // The replacement keyboard can now press the same binding normally.
+    // The timestamp must move past the double-tap window first: pressing the
+    // same key again inside the window is a double-tap and the tracker
+    // deliberately answers that with a Toggle event, not a fresh PttPress.
+    CHECK(key_state.KeyDown(11, raw.vk));
+    raw.timestamp_ms += 5'000;
+    raw.is_down = true;
+    TrackerResult replacement_press = tracker.Feed(raw);
+    REQUIRE(replacement_press.events.size() == 1);
+    CHECK(replacement_press.events.front().type == EngineEventType::PttPress);
+}
+
+TEST_CASE("evdev key state synthesizes releases for a removed device") {
+    EvdevKeyState state;
+    constexpr std::uint32_t kCtrl = 0x11;
+
+    CHECK(state.KeyDown(10, kCtrl));
+    CHECK(state.IsDown(kCtrl));
+    const auto lost = state.ReleaseDevice(10);
+    REQUIRE(lost.size() == 1);
+    CHECK(lost.front() == kCtrl);
+    CHECK_FALSE(state.IsDown(kCtrl));
+
+    // If two devices report the same key, removing one does not release it
+    // while the other still physically holds it.
+    CHECK(state.KeyDown(10, kCtrl));
+    CHECK_FALSE(state.KeyDown(11, kCtrl));
+    CHECK(state.ReleaseDevice(10).empty());
+    CHECK(state.IsDown(kCtrl));
+    CHECK(state.KeyUp(11, kCtrl));
+    CHECK_FALSE(state.IsDown(kCtrl));
+    CHECK_FALSE(state.KeyUp(11, kCtrl));
+}
+
+TEST_CASE("evdev SYN_DROPPED discards until SYN_REPORT then releases tracked keys") {
+    using Action = EvdevSyncAction;
+    CHECK(EvdevSyncActionForEvent(false, false, kEvdevSynDroppedCode) == Action::Process);
+    CHECK(EvdevSyncActionForEvent(false, true, kEvdevSynDroppedCode) == Action::BeginDrop);
+    CHECK(EvdevSyncActionForEvent(true, false, 0x01) == Action::Discard);
+    CHECK(EvdevSyncActionForEvent(true, true, 0x01) == Action::Discard);
+    CHECK(EvdevSyncActionForEvent(true, true, kEvdevSynReportCode) == Action::EndDrop);
+    CHECK(EvdevSyncActionForEvent(false, true, kEvdevSynReportCode) == Action::Process);
+}
+
 TEST_CASE("evdev poll step drops a hung-up fd and does not spin") {
     int pipefds[2];
     REQUIRE(::pipe(pipefds) == 0);
@@ -91,6 +164,9 @@ TEST_CASE("evdev poll step drops a hung-up fd and does not spin") {
     // The first step must notice POLLHUP, close the fd and drop it.
     const EvdevDevicePoller::StepResult first = poller.StepOnce();
     CHECK(first.dropped_dead);
+    REQUIRE(first.dropped_devices.size() == 1);
+    CHECK(first.dropped_devices[0].fd == pipefds[0]);
+    CHECK(first.dropped_devices[0].path.empty());
     CHECK(first.empty);
 
     // Sample the loop for 2s of wall time. A healthy loop sleeps ~100 ms
@@ -133,6 +209,8 @@ TEST_CASE("evdev poll step drops an invalid fd") {
                              });
     const EvdevDevicePoller::StepResult result = poller.StepOnce();
     CHECK(result.dropped_dead);
+    REQUIRE(result.dropped_devices.size() == 1);
+    CHECK(result.dropped_devices[0].fd == read_end);
     CHECK(result.empty);
 }
 
@@ -447,141 +525,96 @@ TEST_CASE("evdev KEY bitmap test accepts KEY_* and rejects button-only devices")
     CHECK_FALSE(EvdevKeyBitsIndicateKeyboard(empty_bits, sizeof(empty_bits)));
 }
 
-// ---------------------------------------------------------------------------
-// N-1 (review 2026-12-21): the per-scan cap (P1-4) bounds SIMULTANEOUS
-// devices, but the R10-3 periodic rescan re-runs the selection forever, so
-// the cap alone does not bound lifetime device-open churn. The selection now
-// also carries a cumulative bound: the caller threads its running count of
-// accepted new-device opens (selection.new_devices is the per-scan delta it
-// applies) and the bound in, and new devices beyond the budget are excluded
-// with an explicit reason while already-open devices keep being accepted.
-// ---------------------------------------------------------------------------
-
-TEST_CASE("evdev selection consumes one cumulative slot per newly accepted device") {
-    // Counting probe: candidates excluded by the cumulative bound must not
-    // be probed (mirrors the cap, which also excludes without probing).
+// Issue #67: the optional selection bound represents LIVE descriptors,
+// and a slot becomes available again as soon as the poller closes an fd.
+TEST_CASE("evdev selection enforces live descriptor limit and accepts after a release") {
     int probes = 0;
     EvdevCapabilityProbe counting = [&probes](const std::string&, std::string&) {
         ++probes;
         return true;
     };
-    constexpr std::size_t kBound = 3;  // small injected bound for the math
+    constexpr std::size_t kLimit = 3;
     const std::vector<std::string> nodes = {
         "/dev/input/event0", "/dev/input/event1", "/dev/input/event2",
         "/dev/input/event3", "/dev/input/event4"};
 
     const EvdevDeviceSelection first =
-        SelectEvdevDevices(nodes, counting, kEvdevMaxDevices,
-                           /*cumulative_opens=*/0, kBound);
+        SelectEvdevDevices(nodes, counting, kEvdevMaxDevices, 0, kLimit);
     REQUIRE(first.accepted.size() == 3);
-    CHECK(first.accepted[0] == "/dev/input/event0");
-    CHECK(first.accepted[2] == "/dev/input/event2");
-    // selection.new_devices is the counter delta the caller applies (N-1):
-    // one slot per newly accepted device.
     CHECK(first.new_devices == 3);
     REQUIRE(first.excluded.size() == 2);
-    CHECK(first.excluded[0].find("/dev/input/event3") != std::string::npos);
-    CHECK(first.excluded[0].find(
-              "cumulative device-open bound reached (3 device opens per listener session)") !=
-          std::string::npos);
+    CHECK(first.excluded[0].find("active device-open limit reached") != std::string::npos);
+    CHECK(probes == 3);  // rejected nodes do not consume a capability probe
 
-    // Budget exhausted (the caller applied the delta 0 -> 3): nothing new is
-    // accepted and every candidate is excluded with the cumulative reason.
-    const EvdevDeviceSelection second =
-        SelectEvdevDevices(nodes, counting, kEvdevMaxDevices,
-                           /*cumulative_opens=*/kBound, kBound);
-    CHECK(second.accepted.empty());
-    CHECK(second.new_devices == 0);
-    REQUIRE(second.excluded.size() == 5);
-    CHECK(second.excluded.back().find("cumulative device-open bound") !=
-          std::string::npos);
-    // Exactly the three accepted devices of the first scan were probed: the
-    // budget-excluded candidates cost no probe (no per-rescan churn).
-    CHECK(probes == 3);
+    // The three already-open paths remain selected at the limit, while
+    // additional event nodes are excluded until one of those fds is closed.
+    const std::set<std::string> open_paths = {
+        "/dev/input/event0", "/dev/input/event1", "/dev/input/event2"};
+    const EvdevDeviceSelection full =
+        SelectEvdevDevices(nodes, counting, kEvdevMaxDevices, 3, kLimit, open_paths);
+    REQUIRE(full.accepted.size() == 3);
+    CHECK(full.new_devices == 0);
+
+    // Once event1 is unplugged and its fd is closed, the live count falls to
+    // two; event3 is eligible immediately on the next scan. The unplugged
+    // node is gone from the scan list - a rescan only sees the devices that
+    // still exist, so the candidates are event0, event2, event3, event4.
+    const EvdevDeviceSelection reclaimed =
+        SelectEvdevDevices({"/dev/input/event0", "/dev/input/event2",
+                             "/dev/input/event3", "/dev/input/event4"},
+                           counting, kEvdevMaxDevices, 2, kLimit,
+                           {"/dev/input/event0", "/dev/input/event2"});
+    REQUIRE(reclaimed.accepted.size() == 3);
+    CHECK(reclaimed.accepted[2] == "/dev/input/event3");
+    CHECK(reclaimed.new_devices == 1);
 }
 
-TEST_CASE("evdev selection at the cumulative bound keeps already-open devices listening") {
-    // Bound exhausted with two of the four listed nodes already listened on:
-    // the open devices keep being accepted (their fds are untouched, so they
-    // keep working) and consume no budget; only NEW nodes are excluded with
-    // the cumulative reason, distinct from the unchanged per-scan cap string.
-    const std::set<std::string> open_paths = {"/dev/input/event0", "/dev/input/event1"};
-    const EvdevDeviceSelection selection = SelectEvdevDevices(
-        {"/dev/input/event0", "/dev/input/event1", "/dev/input/event2",
-         "/dev/input/event3"},
-        AlwaysKeyboard, kEvdevMaxDevices,
-        /*cumulative_opens=*/kEvdevMaxCumulativeDeviceOpens,
-        kEvdevMaxCumulativeDeviceOpens, open_paths);
-    REQUIRE(selection.accepted.size() == 2);
-    CHECK(selection.accepted[0] == "/dev/input/event0");
-    CHECK(selection.accepted[1] == "/dev/input/event1");
-    CHECK(selection.new_devices == 0);
-    REQUIRE(selection.excluded.size() == 2);
-    CHECK(selection.excluded[0].find("/dev/input/event2") != std::string::npos);
-    CHECK(selection.excluded[0].find("cumulative device-open bound") != std::string::npos);
-    CHECK(selection.excluded[1].find("/dev/input/event3") != std::string::npos);
-}
-
-TEST_CASE("evdev replug cycles stay accepted within the cumulative budget") {
-    // Each physical replug shows up as a NEW /dev/input/eventN node and
-    // costs exactly one open. With a small injected bound (6), six replug
-    // cycles are accepted one after another; only the cycle AFTER the budget
-    // is spent is excluded. The real constant is 256 opens (16x the
-    // simultaneous cap), far above any legitimate replug pattern.
-    constexpr std::size_t kBound = 6;
-    std::size_t cumulative = 0;
-    for (std::size_t cycle = 0; cycle < kBound; ++cycle) {
+TEST_CASE("evdev replug cycles do not consume a lifetime open budget") {
+    constexpr std::size_t kLimit = 4;
+    std::size_t active_opens = 0;
+    for (std::size_t cycle = 0; cycle < 100; ++cycle) {
         const std::string node = "/dev/input/event" + std::to_string(cycle);
         const EvdevDeviceSelection selection =
             SelectEvdevDevices({node}, AlwaysKeyboard, kEvdevMaxDevices,
-                               cumulative, kBound);
+                               active_opens, kLimit);
         REQUIRE(selection.accepted.size() == 1);
         REQUIRE(selection.excluded.empty());
         CHECK(selection.new_devices == 1);
-        cumulative += selection.new_devices;  // the caller's accounting rule
+        ++active_opens;  // successful open
+        CHECK(active_opens <= kLimit);
+        --active_opens;  // poller closes it on unplug
     }
-    CHECK(cumulative == kBound);
-    const EvdevDeviceSelection locked =
-        SelectEvdevDevices({"/dev/input/event" + std::to_string(kBound)},
-                           AlwaysKeyboard, kEvdevMaxDevices, cumulative, kBound);
-    CHECK(locked.accepted.empty());
-    CHECK(locked.new_devices == 0);
-    REQUIRE(locked.excluded.size() == 1);
-    CHECK(locked.excluded[0].find("cumulative device-open bound") != std::string::npos);
-    CHECK(kEvdevMaxCumulativeDeviceOpens == 256);  // documented bound (16x the cap)
+    CHECK(active_opens == 0);
+    CHECK(kEvdevMaxActiveDeviceOpens == kEvdevMaxDevices);
 }
 
-// N-1: the daemon-side scanner stand-in. Same policy source as
-// OpenEventDevices (the production SelectEvdevDevices with the cumulative
-// bound) and the same accounting rule (cumulative += selection.new_devices);
-// only the fd-opening itself is faked with pipes, because CI has no
-// /dev/input. Keeping the accept/exclude policy in the production selection
-// is the point: the poller-level case below drives the REAL policy.
-struct BoundedScanHarness {
-    std::size_t cumulative_opens = 0;
-    std::size_t max_cumulative_opens = 0;
-    std::set<std::string> plugged;                      // nodes "present" right now
-    std::map<std::string, int> read_end_for_path;       // created on first hand-out
-    std::map<std::string, int> write_end_for_path;      // close one to simulate unplug
-    std::vector<std::string> cumulative_exclusions;     // observed exclusion lines
-    std::vector<std::set<std::string>> open_paths_seen; // one entry per scan
+// The scanner harness shares the production active-open selection policy;
+// pipes stand in for /dev/input descriptors so unplug/drop/replug can be
+// exercised on CI without access to a real input device.
+struct ActiveScanHarness {
+    std::size_t active_opens = 0;
+    std::size_t max_active_opens = 0;
+    std::set<std::string> plugged;
+    std::map<std::string, int> read_end_for_path;
+    std::map<std::string, int> write_end_for_path;
+    std::vector<std::string> active_exclusions;
+    std::vector<std::set<std::string>> open_paths_seen;
 
     std::vector<EvdevDevicePoller::Device> Scan(const std::set<std::string>& open_paths) {
         open_paths_seen.push_back(open_paths);
         const std::vector<std::string> paths(plugged.begin(), plugged.end());
         const EvdevDeviceSelection selection =
             SelectEvdevDevices(paths, AlwaysKeyboard, kEvdevMaxDevices,
-                               cumulative_opens, max_cumulative_opens, open_paths);
+                               active_opens, max_active_opens, open_paths);
         for (const std::string& line : selection.excluded) {
-            if (line.find("cumulative device-open bound") != std::string::npos) {
-                cumulative_exclusions.push_back(line);
+            if (line.find("active device-open limit") != std::string::npos) {
+                active_exclusions.push_back(line);
             }
         }
-        cumulative_opens += selection.new_devices;  // OpenEventDevices' rule (N-1)
         std::vector<EvdevDevicePoller::Device> devices;
         for (const std::string& path : selection.accepted) {
             if (open_paths.count(path) > 0) {
-                continue;  // already listening on this node
+                continue;
             }
             int read_end = -1;
             const auto existing = read_end_for_path.find(path);
@@ -597,11 +630,11 @@ struct BoundedScanHarness {
                 read_end = pipefds[0];
             }
             devices.push_back(EvdevDevice{read_end, path});
+            ++active_opens;  // only a successful pipe/fd open consumes capacity
         }
         return devices;
     }
 
-    // Simulate an unplug: the node disappears and the polled fd hangs up.
     void Unplug(const std::string& path) {
         plugged.erase(path);
         const auto write_end = write_end_for_path.find(path);
@@ -610,8 +643,14 @@ struct BoundedScanHarness {
         write_end_for_path.erase(write_end);
     }
 
-    // Close every write end still held (the poller destructor owns the read
-    // ends it was handed).
+    void Reclaim(const EvdevDevicePoller::StepResult& step) {
+        for (const auto& dropped : step.dropped_devices) {
+            (void)dropped;
+            REQUIRE(active_opens > 0);
+            --active_opens;
+        }
+    }
+
     void CloseWriteEnds() {
         for (const auto& entry : write_end_for_path) {
             ::close(entry.second);
@@ -620,141 +659,93 @@ struct BoundedScanHarness {
     }
 };
 
-// N-1 (review 2026-12-21): the whole replug/exhaustion flow through the real
-// poller seam, with the scanner delegating accept/exclude policy to the
-// production selection: a hot-added keyboard is accepted (the counter climbs
-// by one per accepted device), an unplugged device is dropped and its
-// REPLUG on a new node is accepted again (replug cycles within the bound
-// keep working), and once the budget is spent further new nodes are excluded
-// with the cumulative reason while the already-open devices keep surfacing
-// events and clean teardown still happens (the destructor closes the fds).
-TEST_CASE("evdev poller replug cycles work within the cumulative bound and an exhausted budget excludes only new nodes") {
-    BoundedScanHarness harness;
-    harness.max_cumulative_opens = 4;  // small injected bound for the math
+TEST_CASE("evdev hotplug scan reclaims capacity after unplug and keeps surviving devices active") {
+    ActiveScanHarness harness;
+    harness.max_active_opens = 4;
 
-    // The initial device mirrors Start's open pass: it consumed one slot
-    // before the poller exists (OpenEventDevices' accounting).
     int initial[2];
     REQUIRE(::pipe(initial) == 0);
     harness.plugged.insert("/dev/input/event0");
     harness.read_end_for_path["/dev/input/event0"] = initial[0];
     harness.write_end_for_path["/dev/input/event0"] = initial[1];
-    harness.cumulative_opens = 1;
+    harness.active_opens = 1;
 
-    std::vector<EvdevDevicePoller::Device> devices;
-    devices.push_back(EvdevDevice{initial[0], "/dev/input/event0"});
-    // Short periodic interval so the test steps over it quickly (the R10-3
-    // rescan is the mechanism whose churn the cumulative bound caps).
-    EvdevDevicePoller poller(std::move(devices),
-                             [&harness](const std::set<std::string>& open_paths) {
-                                 return harness.Scan(open_paths);
-                             },
-                             150);
+    std::vector<EvdevDevicePoller::Device> devices = {
+        EvdevDevice{initial[0], "/dev/input/event0"}};
+    EvdevDevicePoller poller(
+        std::move(devices),
+        [&harness](const std::set<std::string>& open_paths) {
+            return harness.Scan(open_paths);
+        },
+        150);
 
-    const char byte = 'x';
-    char drained = 0;
+    auto wait_for_seen_path = [&](const std::string& path) {
+        int steps = 0;
+        while (harness.open_paths_seen.empty() ||
+               harness.open_paths_seen.back().count(path) == 0) {
+            REQUIRE(steps++ < 50);
+            const auto step = poller.StepOnce();
+            CHECK_FALSE(step.dropped_dead);
+            harness.Reclaim(step);
+        }
+    };
+    auto drain_until_readable = [&](const std::string& path) {
+        const char byte = 'x';
+        REQUIRE(::write(harness.write_end_for_path[path], &byte, 1) == 1);
+        bool readable = false;
+        int steps = 0;
+        while (!readable) {
+            REQUIRE(steps++ < 50);
+            const auto step = poller.StepOnce();
+            harness.Reclaim(step);
+            for (const int fd : step.readable) {
+                readable = readable || fd == harness.read_end_for_path[path];
+            }
+        }
+        char drained = 0;
+        REQUIRE(::read(harness.read_end_for_path[path], &drained, 1) == 1);
+    };
 
-    // Accept cycle 1 - hot-add event1: accepted, the counter climbs to 2,
-    // and the node is polled (its byte surfaces).
+    // Three hot-added nodes fill the live-descriptor budget alongside event0.
     harness.plugged.insert("/dev/input/event1");
+    harness.plugged.insert("/dev/input/event2");
+    harness.plugged.insert("/dev/input/event3");
+    wait_for_seen_path("/dev/input/event1");
+    wait_for_seen_path("/dev/input/event2");
+    wait_for_seen_path("/dev/input/event3");
+    CHECK(harness.active_opens == 4);
+
+    // A fifth node is rejected while all four descriptors remain open.
+    harness.plugged.insert("/dev/input/event4");
     int steps = 0;
-    while (harness.open_paths_seen.empty() ||
-           harness.open_paths_seen.back().count("/dev/input/event1") == 0) {
+    while (harness.active_exclusions.empty()) {
         REQUIRE(steps++ < 50);
-        const EvdevDevicePoller::StepResult step = poller.StepOnce();
-        CHECK_FALSE(step.dropped_dead);
+        const auto step = poller.StepOnce();
+        harness.Reclaim(step);
     }
-    CHECK(harness.cumulative_opens == 2);
-    REQUIRE(::write(harness.write_end_for_path["/dev/input/event1"], &byte, 1) == 1);
-    bool event1_readable = false;
-    steps = 0;
-    while (!event1_readable) {
-        REQUIRE(steps++ < 50);
-        const EvdevDevicePoller::StepResult step = poller.StepOnce();
-        CHECK_FALSE(step.dropped_dead);
-        for (const int fd : step.readable) {
-            event1_readable =
-                event1_readable || fd == harness.read_end_for_path["/dev/input/event1"];
-        }
-    }
-    REQUIRE(::read(harness.read_end_for_path["/dev/input/event1"], &drained, 1) == 1);
+    CHECK(harness.active_exclusions.back().find("/dev/input/event4") !=
+          std::string::npos);
+    CHECK(harness.active_opens == 4);
 
-    // Unplug event1 (the dead fd is dropped on the next poll) and replug -
-    // usually on a fresh eventN node; a reused minor is equally safe (it is
-    // absent from open_paths and consumes one slot). This harness replugs
-    // on event5.
+    // Remove event1. The poller identifies and closes its fd; the harness
+    // reclaims the slot exactly at that point, and a later rescan can open a
+    // completely new event node without restarting the listener.
     harness.Unplug("/dev/input/event1");
-    const EvdevDevicePoller::StepResult after_unplug = poller.StepOnce();
-    CHECK(after_unplug.dropped_dead);  // event1's fd is gone from the set
-
-    // Accept cycle 2 - the replug on event5: accepted again (replug cycles
-    // within the bound keep working), counter climbs to 3, and the replugged
-    // device works end to end.
+    const auto unplugged = poller.StepOnce();
+    REQUIRE(unplugged.dropped_devices.size() == 1);
+    CHECK(unplugged.dropped_devices.front().path == "/dev/input/event1");
+    harness.Reclaim(unplugged);
+    CHECK(harness.active_opens == 3);
+    harness.plugged.erase("/dev/input/event4");  // it was never opened
     harness.plugged.insert("/dev/input/event5");
-    steps = 0;
-    while (harness.open_paths_seen.back().count("/dev/input/event5") == 0) {
-        REQUIRE(steps++ < 50);
-        (void)poller.StepOnce();
-    }
-    CHECK(harness.cumulative_opens == 3);
-    REQUIRE(::write(harness.write_end_for_path["/dev/input/event5"], &byte, 1) == 1);
-    bool event5_readable = false;
-    steps = 0;
-    while (!event5_readable) {
-        REQUIRE(steps++ < 50);
-        const EvdevDevicePoller::StepResult step = poller.StepOnce();
-        CHECK_FALSE(step.dropped_dead);
-        for (const int fd : step.readable) {
-            event5_readable =
-                event5_readable || fd == harness.read_end_for_path["/dev/input/event5"];
-        }
-    }
-    REQUIRE(::read(harness.read_end_for_path["/dev/input/event5"], &drained, 1) == 1);
+    wait_for_seen_path("/dev/input/event5");
+    CHECK(harness.active_opens == 4);
 
-    // Accept cycle 3 - event9: the last slot, counter reaches the bound.
-    harness.plugged.insert("/dev/input/event9");
-    steps = 0;
-    while (harness.open_paths_seen.back().count("/dev/input/event9") == 0) {
-        REQUIRE(steps++ < 50);
-        const EvdevDevicePoller::StepResult step = poller.StepOnce();
-        CHECK_FALSE(step.dropped_dead);
-    }
-    CHECK(harness.cumulative_opens == 4);
+    // Every surviving keyboard still produces readable data after the replug.
+    drain_until_readable("/dev/input/event0");
+    drain_until_readable("/dev/input/event2");
+    drain_until_readable("/dev/input/event3");
+    drain_until_readable("/dev/input/event5");
 
-    // Budget spent: a further new node is never handed out, the exclusion
-    // names the cumulative bound, the counter stops moving, and the three
-    // already-open devices keep being listened on.
-    harness.plugged.insert("/dev/input/event11");
-    const int scans_before = static_cast<int>(harness.open_paths_seen.size());
-    steps = 0;
-    do {
-        REQUIRE(steps++ < 50);
-        const EvdevDevicePoller::StepResult step = poller.StepOnce();
-        CHECK_FALSE(step.dropped_dead);
-    } while (static_cast<int>(harness.open_paths_seen.size()) < scans_before + 2);
-    CHECK(harness.cumulative_opens == 4);  // no further budget consumed
-    REQUIRE(harness.cumulative_exclusions.size() >= 1);
-    CHECK(harness.cumulative_exclusions.back().find("/dev/input/event11") !=
-          std::string::npos);
-    CHECK(harness.cumulative_exclusions.back().find("cumulative device-open bound") !=
-          std::string::npos);
-    CHECK(harness.open_paths_seen.back() ==
-          std::set<std::string>({"/dev/input/event0", "/dev/input/event5",
-                                 "/dev/input/event9"}));
-
-    // The original device still works after the lockout: write, poll, read.
-    REQUIRE(::write(initial[1], &byte, 1) == 1);
-    bool event0_readable = false;
-    steps = 0;
-    while (!event0_readable) {
-        REQUIRE(steps++ < 50);
-        const EvdevDevicePoller::StepResult step = poller.StepOnce();
-        CHECK_FALSE(step.dropped_dead);
-        for (const int fd : step.readable) {
-            event0_readable = event0_readable || fd == initial[0];
-        }
-    }
-    REQUIRE(::read(initial[0], &drained, 1) == 1);
-
-    harness.CloseWriteEnds();  // the poller destructor closes the polled read ends
+    harness.CloseWriteEnds();
 }
