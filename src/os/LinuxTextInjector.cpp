@@ -494,7 +494,7 @@ void LinuxTextInjector::RestoreClipboardLater(const std::string& saved,
     }
     if (!restore_async_) {
         // Test seam: run the restore decision inline so it is deterministic.
-        // The 150ms settling delay exists only for the real async path.
+        // The configurable settling delay exists only for the real async path.
         RestoreClipboardIfOurs(saved, injected);
         return;
     }
