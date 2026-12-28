@@ -3,6 +3,8 @@
 
 #include "core/SettingsStore.h"
 #include "ui/tui/SettingsMenuModel.h"
+// Issue #81: the daemon listener's learn budget pins the TUI capture window.
+#include "os/LinuxHotkeyListener.h"
 
 #include <cstdio>
 #include <fstream>
@@ -80,6 +82,14 @@ TEST_CASE("the model groups cover every schema key exactly once") {
         walker.Apply(SettingsMenuModel::Action::Enter);
         REQUIRE(walker.page() == SettingsMenuModel::Page::Items);
         for (const auto& row : walker.item_rows()) {
+            // Issue #81: action rows (the "Capture Hotkey" row) are not
+            // config keys and carry no key - the coverage walk is over
+            // schema keys, and the dedicated case below pins that an action
+            // row can never masquerade as one.
+            if (row.is_action) {
+                CHECK(row.key.empty());
+                continue;
+            }
             rows.insert(row.key);
         }
         walker.Apply(SettingsMenuModel::Action::Back);
@@ -135,6 +145,9 @@ TEST_CASE("per-key group membership is pinned (W09-1)") {
         walker.Apply(SettingsMenuModel::Action::Enter);
         REQUIRE(walker.page() == SettingsMenuModel::Page::Items);
         for (const auto& row : walker.item_rows()) {
+            if (row.is_action) {
+                continue;  // not a config key (issue #81; see the coverage case)
+            }
             INFO("key=", row.key, " group=", pinned_names[group]);
             REQUIRE(placed.count(row.key) == 0);  // exactly once (coverage case)
             placed[row.key] = pinned_names[group];
@@ -1087,5 +1100,452 @@ TEST_CASE("reload from disk asks before discarding unsaved edits (W06-5)") {
     CHECK(model.Apply(SettingsMenuModel::Action::Quit) == "confirm-quit");
     CHECK(model.Apply(SettingsMenuModel::Action::ReloadFromDisk) == "confirm-reload");
     CHECK(model.Apply(SettingsMenuModel::Action::Quit) == "confirm-quit");
+    std::remove(path.c_str());
+}
+
+// --- Issue #81: hotkey capture (daemon learn mode) ----------------------------
+//
+// The TUI cannot capture a chord itself: it asks the daemon over the trigger
+// socket and watches hotkey_ptt for the daemon's write. The sender and the
+// clock are injected, and the "daemon" in these cases is a second
+// SettingsStore on the same file - the model sees the write only through the
+// store's own Load(), exactly the path the frontend's ConfigManager::Reload
+// drives.
+
+namespace {
+
+// Seeds config.json with a non-empty starting chord so "changed" can be
+// told apart from "non-empty" (the factory default is empty).
+std::string SeedChord(const char* tag, const std::string& chord) {
+    const std::string path = TempConfigPath(tag);
+    std::remove(path.c_str());
+    SettingsStore store(path);
+    store.SetString("hotkey_ptt", chord);
+    REQUIRE(store.Save());
+    return path;
+}
+
+// A fake daemon: its chord write is the daemon's own (SetString + Save).
+class FakeDaemon {
+public:
+    explicit FakeDaemon(const std::string& path) : store_(path) { store_.Load(); }
+    void LearnChord(const std::string& label) {
+        store_.SetString("hotkey_ptt", label);
+        REQUIRE(store_.Save());
+    }
+
+private:
+    SettingsStore store_;
+};
+
+// A model wired for a capture: a fake sender that records its calls and
+// answers a scripted refusal ("" = accepted), and a fake clock the test
+// moves by hand. EnterOnCaptureRow drives the REAL actions (Down/Enter) to
+// the "Capture Hotkey" row and presses Enter there.
+class CaptureHarness {
+    SettingsStore& store_;  // declared first: `model` is built from it (-Wreorder)
+
+public:
+    explicit CaptureHarness(SettingsStore& store) : store_(store), model(store) {
+        model.SetLearnCommandSender([this] {
+            ++send_calls;
+            return refusal;
+        });
+        model.SetClock([this] { return now_ms; });
+    }
+    void EnterOnCaptureRow() {
+        ToGroups();
+        const int group = GroupOfActionRow();
+        REQUIRE(group >= 0);
+        for (int step = 0; step < group; ++step) {
+            model.Apply(SettingsMenuModel::Action::Down);
+        }
+        model.Apply(SettingsMenuModel::Action::Enter);
+        for (int item = 0; item < static_cast<int>(model.item_rows().size()); ++item) {
+            if (model.item_rows()[static_cast<std::size_t>(item)].is_action) {
+                for (int move = 0; move < item; ++move) {
+                    model.Apply(SettingsMenuModel::Action::Down);
+                }
+                model.Apply(SettingsMenuModel::Action::Enter);
+                return;
+            }
+        }
+        REQUIRE(false);  // the group has no action row
+    }
+    // Walk onto the row of a config key in its group (the same walk the
+    // editor tests inline) and return; the caller drives the edit.
+    void FocusKey(const std::string& key) {
+        ToGroups();
+        const int groups = static_cast<int>(model.group_names().size());
+        for (int group = 0; group < groups; ++group) {
+            SettingsMenuModel walker(store_);
+            for (int step = 0; step < group; ++step) {
+                walker.Apply(SettingsMenuModel::Action::Down);
+            }
+            walker.Apply(SettingsMenuModel::Action::Enter);
+            const auto& rows = walker.item_rows();
+            for (int item = 0; item < static_cast<int>(rows.size()); ++item) {
+                if (rows[static_cast<std::size_t>(item)].key == key) {
+                    for (int step = 0; step < group; ++step) {
+                        model.Apply(SettingsMenuModel::Action::Down);
+                    }
+                    model.Apply(SettingsMenuModel::Action::Enter);
+                    for (int move = 0; move < item; ++move) {
+                        model.Apply(SettingsMenuModel::Action::Down);
+                    }
+                    return;
+                }
+            }
+        }
+        REQUIRE(false);  // no group offers the key
+    }
+
+    SettingsMenuModel model;
+    int send_calls = 0;
+    std::string refusal;
+    std::int64_t now_ms = 5'000;
+
+private:
+    void ToGroups() {
+        while (model.page() != SettingsMenuModel::Page::Groups) {
+            model.Apply(SettingsMenuModel::Action::Back);
+        }
+    }
+    int GroupOfActionRow() const {
+        const int groups = static_cast<int>(model.group_names().size());
+        for (int group = 0; group < groups; ++group) {
+            SettingsMenuModel walker(store_);
+            for (int step = 0; step < group; ++step) {
+                walker.Apply(SettingsMenuModel::Action::Down);
+            }
+            walker.Apply(SettingsMenuModel::Action::Enter);
+            for (const auto& row : walker.item_rows()) {
+                if (row.is_action) {
+                    return group;
+                }
+            }
+        }
+        return -1;
+    }
+};
+
+}  // namespace
+
+TEST_CASE("the hotkey group offers a capture action row that is not a config key (#81)") {
+    const std::string path = TempConfigPath("capturerow");
+    std::remove(path.c_str());
+    SettingsStore store(path);
+    SettingsMenuModel model(store);
+
+    auto rows = std::make_unique<SettingsMenuModel>(store);
+    rows->Apply(SettingsMenuModel::Action::Enter);  // Hotkeys is the first group
+    REQUIRE(rows->page() == SettingsMenuModel::Page::Items);
+    const auto& items = rows->item_rows();
+    REQUIRE(items.size() >= 3);
+
+    // Directly under hotkey_ptt - the chord the action sets.
+    CHECK(items[0].key == "hotkey_ptt");
+    CHECK(items[1].is_action);
+    CHECK(items[1].key.empty());
+    CHECK(items[1].label == "Capture Hotkey");
+    CHECK(items[1].value == "press Enter, then the new chord");
+
+    // Exactly one action row in the whole menu.
+    int action_rows = 0;
+    for (int group = 0; group < static_cast<int>(model.group_names().size()); ++group) {
+        SettingsMenuModel walker(store);
+        for (int step = 0; step < group; ++step) {
+            walker.Apply(SettingsMenuModel::Action::Down);
+        }
+        walker.Apply(SettingsMenuModel::Action::Enter);
+        for (const auto& row : walker.item_rows()) {
+            action_rows += row.is_action ? 1 : 0;
+        }
+    }
+    CHECK(action_rows == 1);
+    std::remove(path.c_str());
+}
+
+TEST_CASE("an action row draws no apply-mode marker and fits the width (#81)") {
+    SettingsMenuModel::ItemRow row;
+    row.label = "Capture Hotkey";
+    row.value = "set to Ctrl+K";
+    row.is_action = true;
+    for (const int width : {80, 120}) {
+        const std::string line = SettingsMenuModel::ComposeItemRow(row, true, width);
+        CHECK(DisplayCols(line) <= static_cast<std::size_t>(width));
+        CHECK(line.find("[applies now]") == std::string::npos);
+        CHECK(line.find("[restart]") == std::string::npos);
+        CHECK(line.find("Capture Hotkey") != std::string::npos);
+        CHECK(line.find("set to Ctrl+K") != std::string::npos);
+    }
+    // A config row on the same width still carries its marker.
+    SettingsMenuModel::ItemRow config_row;
+    config_row.key = "hotkey_ptt";
+    config_row.label = "Hotkey Ptt";
+    config_row.value = "Ctrl+K";
+    config_row.linux_applies_now = true;
+    CHECK(SettingsMenuModel::ComposeItemRow(config_row, true, 80).find("[applies now]") !=
+          std::string::npos);
+}
+
+TEST_CASE("the capture window outlasts the daemon's learn budget (#81)") {
+    // The daemon's session ends at kLearnModeTimeoutMs; the TUI must still
+    // be waiting when a last-moment capture is written, or it would report
+    // "no chord captured" for a chord the daemon did learn.
+    CHECK(SettingsMenuModel::kHotkeyCaptureWindowMs > kLearnModeTimeoutMs);
+    // ... and not by so much that an abandoned capture hangs the TUI.
+    CHECK(SettingsMenuModel::kHotkeyCaptureWindowMs <= kLearnModeTimeoutMs + 2'000);
+}
+
+TEST_CASE("begin hotkey capture sends the learn command through the injected sender (#81)") {
+    const std::string path = TempConfigPath("capturebegin");
+    std::remove(path.c_str());
+    SettingsStore store(path);
+    CaptureHarness h(store);
+    using LS = SettingsMenuModel::LearnState;
+
+    CHECK(h.model.learn_state() == LS::Idle);
+    CHECK(h.model.LearnStatusLine().empty());
+    h.EnterOnCaptureRow();
+    CHECK(h.send_calls == 1);
+    CHECK(h.model.learn_state() == LS::Waiting);
+    CHECK(h.model.learn_detail().empty());
+    CHECK(h.model.LearnStatusLine().find("Press the new hotkey now") == 0);
+    CHECK(h.model.LearnStatusLine().find("Esc cancels") != std::string::npos);
+    // The row itself shows the live state.
+    const auto& items = h.model.item_rows();
+    REQUIRE(items.size() >= 2);
+    CHECK(items[1].is_action);
+    CHECK(items[1].value == "press the new hotkey now...");
+    // Waiting is not an edit: the model stays clean.
+    CHECK_FALSE(h.model.dirty());
+    std::remove(path.c_str());
+}
+
+TEST_CASE("a refused learn command fails the capture at once with the reason (#81)") {
+    const std::string path = TempConfigPath("capturerefused");
+    std::remove(path.c_str());
+    SettingsStore store(path);
+    CaptureHarness h(store);
+    h.refusal = "the running daemon is too old for hotkey capture (learn-hotkey) - "
+                "restart it after upgrading";
+    using LS = SettingsMenuModel::LearnState;
+
+    h.EnterOnCaptureRow();
+    CHECK(h.send_calls == 1);
+    CHECK(h.model.learn_state() == LS::Failed);
+    CHECK(h.model.learn_detail() == h.refusal);
+    CHECK(h.model.LearnStatusLine() == "Hotkey capture failed: " + h.refusal);
+    // A failed capture never polls into a result.
+    h.now_ms += SettingsMenuModel::kHotkeyCaptureWindowMs;
+    h.model.PollHotkeyCapture();
+    CHECK(h.model.learn_state() == LS::Failed);
+    std::remove(path.c_str());
+}
+
+TEST_CASE("hotkey capture is refused while settings are unsaved and never sends (#81)") {
+    const std::string path = TempConfigPath("capturedirty");
+    std::remove(path.c_str());
+    SettingsStore store(path);
+    CaptureHarness h(store);
+    using LS = SettingsMenuModel::LearnState;
+
+    // Dirty the model through its own edit path (hotkey_handsfree is a
+    // String key two rows below the action row).
+    h.FocusKey("hotkey_handsfree");
+    REQUIRE(h.model.item_rows()[static_cast<std::size_t>(h.model.item_cursor())].key ==
+            "hotkey_handsfree");
+    h.model.Apply(SettingsMenuModel::Action::Enter);
+    REQUIRE(h.model.page() == SettingsMenuModel::Page::Editor);
+    h.model.SetEditorText("Ctrl+H");
+    REQUIRE_FALSE(h.model.CommitEditor().has_value());
+    REQUIRE(h.model.dirty());
+
+    h.model.BeginHotkeyCapture();
+    CHECK(h.send_calls == 0);
+    CHECK(h.model.learn_state() == LS::Failed);
+    CHECK(h.model.learn_detail().find("unsaved") != std::string::npos);
+    // The unsaved edit is intact.
+    CHECK(store.GetString("hotkey_handsfree") == "Ctrl+H");
+    CHECK(h.model.dirty());
+    std::remove(path.c_str());
+}
+
+TEST_CASE("poll reports learned when hotkey_ptt changed on disk (#81)") {
+    const std::string path = SeedChord("capturelearned", "Ctrl+Win");
+    SettingsStore store(path);
+    store.Load();
+    FakeDaemon daemon(path);
+    CaptureHarness h(store);
+    using LS = SettingsMenuModel::LearnState;
+
+    h.EnterOnCaptureRow();
+    REQUIRE(h.model.learn_state() == LS::Waiting);
+    const std::string before = store.GetString("hotkey_ptt");
+    REQUIRE(before == "Ctrl+Win");
+
+    // A poll over an UNCHANGED non-empty chord is not a capture.
+    h.model.PollHotkeyCapture();
+    CHECK(h.model.learn_state() == LS::Waiting);
+
+    // The daemon captures a modifier-only chord and saves it; the TUI's
+    // reload path is what makes the write visible to the model.
+    daemon.LearnChord("Ctrl");
+    CHECK(store.GetString("hotkey_ptt") == before);  // not visible before the reload
+    h.model.PollHotkeyCapture();
+    CHECK(h.model.learn_state() == LS::Waiting);
+    store.Load();
+    h.model.PollHotkeyCapture();
+    CHECK(h.model.learn_state() == LS::Learned);
+    CHECK(h.model.learn_detail() == "Ctrl");
+    CHECK(h.model.LearnStatusLine() == "Hotkey set to Ctrl");
+    CHECK_FALSE(h.model.dirty());  // the store now matches the file
+
+    // The rows were rebuilt from the reloaded store: the chord row and the
+    // action row both show it.
+    const auto& items = h.model.item_rows();
+    REQUIRE(items.size() >= 2);
+    CHECK(items[0].key == "hotkey_ptt");
+    CHECK(items[0].value == "Ctrl");
+    CHECK(items[1].value == "set to Ctrl");
+
+    // Polling after a result is a no-op.
+    h.now_ms += SettingsMenuModel::kHotkeyCaptureWindowMs;
+    h.model.PollHotkeyCapture();
+    CHECK(h.model.learn_state() == LS::Learned);
+    std::remove(path.c_str());
+}
+
+TEST_CASE("poll fails the capture when the window passes without a change (#81)") {
+    // A non-empty chord that never changes is NOT a capture either.
+    const std::string path = SeedChord("capturetimeout", "Ctrl+Win");
+    SettingsStore store(path);
+    store.Load();
+    CaptureHarness h(store);
+    using LS = SettingsMenuModel::LearnState;
+
+    h.EnterOnCaptureRow();
+    REQUIRE(h.model.learn_state() == LS::Waiting);
+    const std::int64_t began = h.now_ms;
+
+    // Inside the window: still waiting, however many polls.
+    for (int i = 0; i < 20; ++i) {
+        h.now_ms = began + i * 500;
+        store.Load();
+        h.model.PollHotkeyCapture();
+    }
+    h.now_ms = began + SettingsMenuModel::kHotkeyCaptureWindowMs - 1;
+    h.model.PollHotkeyCapture();
+    CHECK(h.model.learn_state() == LS::Waiting);
+
+    h.now_ms = began + SettingsMenuModel::kHotkeyCaptureWindowMs;
+    h.model.PollHotkeyCapture();
+    CHECK(h.model.learn_state() == LS::Failed);
+    CHECK(h.model.learn_detail().find("no chord captured") == 0);
+    CHECK(h.model.LearnStatusLine() == "Hotkey capture failed: " + h.model.learn_detail());
+    CHECK(h.model.item_rows()[1].value == "failed: " + h.model.learn_detail());
+    std::remove(path.c_str());
+}
+
+TEST_CASE("a change at the deadline is still a capture and an empty value never is (#81)") {
+    const std::string path = TempConfigPath("captureedge");
+    std::remove(path.c_str());
+    SettingsStore store(path);
+    REQUIRE(store.Save());
+    FakeDaemon daemon(path);
+    CaptureHarness h(store);
+    using LS = SettingsMenuModel::LearnState;
+
+    // (a) The daemon's write lands on the poll that also reaches the
+    // deadline: the chord wins.
+    h.EnterOnCaptureRow();
+    REQUIRE(h.model.learn_state() == LS::Waiting);
+    daemon.LearnChord("Ctrl+Win");
+    store.Load();
+    h.now_ms += SettingsMenuModel::kHotkeyCaptureWindowMs;
+    h.model.PollHotkeyCapture();
+    CHECK(h.model.learn_state() == LS::Learned);
+    CHECK(h.model.learn_detail() == "Ctrl+Win");
+
+    // (b) A config that reverts hotkey_ptt to empty (corrupt file -> defaults
+    // on reload) is not a learned chord: the capture times out instead.
+    h.now_ms += 1;
+    h.EnterOnCaptureRow();
+    REQUIRE(h.model.learn_state() == LS::Waiting);
+    store.SetString("hotkey_ptt", "");
+    h.model.PollHotkeyCapture();
+    CHECK(h.model.learn_state() == LS::Waiting);
+    h.now_ms += SettingsMenuModel::kHotkeyCaptureWindowMs;
+    h.model.PollHotkeyCapture();
+    CHECK(h.model.learn_state() == LS::Failed);
+    CHECK(h.model.learn_detail().find("no chord captured") == 0);
+    std::remove(path.c_str());
+}
+
+TEST_CASE("escape cancels a waiting capture and other actions are swallowed (#81)") {
+    const std::string path = TempConfigPath("captureesc");
+    std::remove(path.c_str());
+    SettingsStore store(path);
+    CaptureHarness h(store);
+    using LS = SettingsMenuModel::LearnState;
+    using A = SettingsMenuModel::Action;
+
+    h.EnterOnCaptureRow();
+    REQUIRE(h.model.learn_state() == LS::Waiting);
+    REQUIRE(h.model.page() == SettingsMenuModel::Page::Items);
+    const int cursor = h.model.item_cursor();
+
+    // Navigation, Enter, Save and Quit do nothing while waiting - the menu
+    // must not move under a capture the user cannot see.
+    for (const A action : {A::Up, A::Down, A::PageUp, A::PageDown, A::Enter, A::Save,
+                           A::ReloadFromDisk, A::Quit}) {
+        const std::string reply = h.model.Apply(action);
+        CHECK(h.model.learn_state() == LS::Waiting);
+        CHECK(reply == h.model.LearnStatusLine());
+    }
+    CHECK(h.send_calls == 1);
+    CHECK(h.model.item_cursor() == cursor);
+    CHECK(h.model.page() == SettingsMenuModel::Page::Items);
+
+    // Esc (Back) ends the wait on the same page.
+    CHECK(h.model.Apply(A::Back) == "Hotkey capture failed: cancelled");
+    CHECK(h.model.learn_state() == LS::Failed);
+    CHECK(h.model.learn_detail() == "cancelled");
+    CHECK(h.model.page() == SettingsMenuModel::Page::Items);
+
+    // Cancelling when nothing waits is a no-op.
+    h.model.CancelHotkeyCapture();
+    CHECK(h.model.learn_state() == LS::Failed);
+    std::remove(path.c_str());
+}
+
+TEST_CASE("a capture result stays on the status line until the next action (#81)") {
+    const std::string path = TempConfigPath("capturereset");
+    std::remove(path.c_str());
+    SettingsStore store(path);
+    FakeDaemon daemon(path);
+    CaptureHarness h(store);
+    using LS = SettingsMenuModel::LearnState;
+
+    h.EnterOnCaptureRow();
+    REQUIRE(h.model.learn_state() == LS::Waiting);
+    daemon.LearnChord("F5");
+    store.Load();
+    h.model.PollHotkeyCapture();
+    REQUIRE(h.model.learn_state() == LS::Learned);
+    CHECK(h.model.LearnStatusLine() == "Hotkey set to F5");
+
+    // The next action clears the result (the chord itself stays in the store
+    // and on its row).
+    (void)h.model.Apply(SettingsMenuModel::Action::Down);
+    CHECK(h.model.learn_state() == LS::Idle);
+    CHECK(h.model.LearnStatusLine().empty());
+    CHECK(store.GetString("hotkey_ptt") == "F5");
+    CHECK(h.model.item_rows()[1].value == "press Enter, then the new chord");
+
+    // A new capture right after a result replaces it.
+    h.model.BeginHotkeyCapture();
+    CHECK(h.model.learn_state() == LS::Waiting);
     std::remove(path.c_str());
 }

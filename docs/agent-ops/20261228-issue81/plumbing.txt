@@ -1,0 +1,45 @@
+issue #81 - Linux: X11 learn mode is unreachable and cannot capture modifier-only chords (part 2: plumbing - trigger socket, daemon loop, TUI)
+date: 2026-12-28T18:09:33Z
+
+scope: part 2 of 2 - making learn mode REACHABLE (src/cli/TriggerSocket.{h,cpp}, the Linux daemon block of src/main.cpp, src/ui/tui/SettingsMenuModel.{h,cpp}, src/ui/tui/TuiApp.{h,cpp}, tests/test_trigger_socket.cpp, tests/test_tui_model.cpp, README.md).
+part 1 (listener semantics, the 600 ms modifier-only hold) is the branch fix/issue-81-learn-mode-modifier-chords; the two branches are merged into one PR by the orchestrator.
+
+root cause: nothing on Linux ever called LinuxHotkeyListener::BeginLearnMode (its only callers were the Windows loop). The TUI and the daemon are separate processes and only the daemon owns the X11 keyboard grab, so the TUI cannot capture a chord itself.
+
+fix:
+  - trigger socket: Command::LearnHotkey, wire token "learn-hotkey" (text line, appended). A daemon that does not know a token answers "err: unknown command" and queues nothing - that is how a pre-#81 daemon answers learn-hotkey and how this daemon answers a future client; neither side crashes or blocks. LearnHotkeyRefusalReason (pure) maps the old-daemon reply to "the running daemon is too old for hotkey capture (learn-hotkey) - restart it after upgrading"
+  - daemon loop (src/main.cpp, Linux block): learn-hotkey -> RequestHotkeyLearn: logs "hotkey learn mode requested", dynamic_cast to the concrete X11 listener (guarded by LWF_HAVE_X11 - the listener TU is X11-only) and BeginLearnMode; evdev / X11-less builds log why it is ignored. Every loop pass TakeLearnedHotkey: TryTakeLearnedBinding -> HotkeyBinding::Parse (an unparseable chord can never reach config.json) -> Store().SetString("hotkey_ptt", HotkeyBinding::Serialize(..)) -> ConfigManager::Save() -> log "hotkey learned: <label>" (label only) -> ApplyHotkeyBindings
+  - ApplyHotkeyBindings: the SIGHUP reload's hotkey step (LoadBindingsLinux + UpdateBindings) factored once; the reload block calls it, so a learned chord is applied through the same code path as a reload
+  - DECISION hotkey_keysym: left untouched. On this branch LoadBindingsLinux keeps BOTH a hotkey_ptt chord and a configured keysym active, so a learned chord has exactly the standing of a chord typed into the hotkey_ptt row (the legacy single key stays a second PTT trigger until PR fix/hotkey-chord-replaces-keysym - "an explicit chord wins outright" - lands). The strict mirror (clearing hotkey_keysym on learn) is a one-line change in TakeLearnedHotkey if the orchestrator prefers it independent of that PR
+  - --trigger learn-hotkey is usable from a terminal (the usage and help text list it)
+  - TUI model: an action row "Capture Hotkey" directly under hotkey_ptt in the Hotkeys group (ItemRow::is_action, empty key - not a schema key, so the kGroupSpecs coverage walk is unchanged in meaning and the row draws no apply-mode marker); learn_state Idle/Waiting/Learned/Failed with an injected sender and clock; BeginHotkeyCapture refuses a dirty model (every poll re-reads config.json, which would discard unsaved edits) and never sends then; PollHotkeyCapture: a changed non-empty hotkey_ptt is Learned even at the deadline, the deadline without a change is Failed("no chord captured (pressing the current hotkey again changes nothing)"); Esc (Back) cancels the wait and every other action is swallowed while Waiting; a result stays on the status line until the next action. kHotkeyCaptureWindowMs = 11 s = the listener's 10 s budget (kLearnModeTimeoutMs) + queue/save/poll margin
+  - TuiApp: the sender pre-checks ProbeCapabilities().x11_hotkey (Wayland-native / headless fails at once), sends learn-hotkey and maps refusals; PumpHotkeyCapture re-reads config.json at 5 Hz while Waiting (ConfigManager::Reload, no model rebuild, no blocking); keys are swallowed except Esc while Waiting; the status line shows the capture state; the sender is re-injected after the r-key model rebuild
+
+tests (tests/test_trigger_socket.cpp, +3 cases; tests/test_tui_model.cpp, +11 cases; 2 existing coverage walks skip is_action rows):
+  - "a learn-hotkey refusal names an old daemon as the reason (#81)"
+  - "a learn-hotkey command round-trips through the socket (#81)"
+  - "an unknown command from a newer client is refused cleanly (#81)"
+  - "the hotkey group offers a capture action row that is not a config key (#81)"
+  - "an action row draws no apply-mode marker and fits the width (#81)"
+  - "the capture window outlasts the daemon's learn budget (#81)"
+  - "begin hotkey capture sends the learn command through the injected sender (#81)"
+  - "a refused learn command fails the capture at once with the reason (#81)"
+  - "hotkey capture is refused while settings are unsaved and never sends (#81)"
+  - "poll reports learned when hotkey_ptt changed on disk (#81)"
+  - "poll fails the capture when the window passes without a change (#81)"
+  - "a change at the deadline is still a capture and an empty value never is (#81)"
+  - "escape cancels a waiting capture and other actions are swallowed (#81)"
+  - "a capture result stays on the status line until the next action (#81)"
+  - existing "the model groups cover every schema key exactly once" and "per-key group membership is pinned (W09-1)" still pass
+  src/core untouched (no AGENTS.md core condition applies); no Windows files touched; src/os/LinuxHotkeyListener.* untouched
+
+gates (scripts/lwf-local-gates.sh <worktree> /tmp/build-81b all):
+  - configure + build (-j2, Release, X11 + curses + curl found): exit 0; G1 0 compiler warnings (grep -c 'warning:' on the build log = 0)
+  - G2 ctest: 100% tests passed, 1/1 (lwf-tests); doctest 
+  - G4 scripts/check_hygiene.sh: hygiene: OK
+  - scripts/check_no_network.sh: no-network: OK
+
+not verified in this sandbox:
+  - the real end-to-end capture (TUI -> socket -> daemon -> XGrabKeyboard -> config.json -> TUI) and the ncurses rendering: no X server or desktop here; the model is covered headless through its injected sender/clock/store, the socket through a real Unix socket, and the daemon loop only compiles (main.cpp syntax-checked and built with the app flags, never run)
+  - the TUI's x11_hotkey pre-check reflects the TUI's own session: a TUI started without DISPLAY while the daemon has X11 is refused although the daemon could learn (rare; the daemon-side log says what happened in every case)
+  - the non-X11 build (LinuxHotkeyListener.cpp not compiled) was not built here; the dynamic_cast is behind LWF_HAVE_X11 for that reason

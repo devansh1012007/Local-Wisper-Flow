@@ -23,6 +23,7 @@
 
 #include "core/SttEngineStatus.h"
 
+#include <chrono>
 #include <memory>
 #include <optional>
 #include <string>
@@ -56,6 +57,11 @@ private:
     bool HandleOverlayKey(int key);
     bool SaveNow();
     void ShowOverlay(OverlayPage page);
+    // Issue #81: while a hotkey capture waits, re-read config.json at
+    // ~5 Hz and feed the model's poll (non-blocking; the loop's idle
+    // tick drives it). Waiting implies a clean model, so the reload
+    // cannot discard edits.
+    void PumpHotkeyCapture();
 
     // --- #48 (mic picker) ---------------------------------------------------
     // Refresh the model's device list from the enumeration seam right before
@@ -78,6 +84,8 @@ private:
     std::optional<SttEngineStatus> last_engine_;
     std::string status_flash_;
     bool quit_ = false;
+    // Issue #81: last config re-read of a waiting capture (5 Hz throttle).
+    std::chrono::steady_clock::time_point last_capture_poll_{};
 
     // --- #48 (mic picker) ---------------------------------------------------
     // The meter's preview (full builds only - MicPreview is portable but the

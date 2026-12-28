@@ -88,10 +88,25 @@ microphone test and autostart. The command surface:
 | `local-wisper-flow model install\|list\|remove` | model management (consent + hash check) |
 | `local-wisper-flow autostart enable\|disable\|status` | systemd --user unit |
 | `local-wisper-flow --daemon` | run the daemon in the foreground |
-| `local-wisper-flow --trigger toggle\|cancel\|paste-last\|retry` | drive the running daemon (Wayland fallback; `retry` recovers the last failed dictation from memory - no re-speaking, no disk) |
+| `local-wisper-flow --trigger toggle\|cancel\|paste-last\|retry\|learn-hotkey` | drive the running daemon (Wayland fallback; `retry` recovers the last failed dictation from memory - no re-speaking, no disk; `learn-hotkey` captures a new press-to-talk chord, see below) |
 | `local-wisper-flow` | the settings TUI (F2 saves + SIGHUPs the daemon) |
 
 Every setting shows `[applies now]` (live on daemon reload) or `[restart]`.
+
+**Capturing a hotkey (X11).** The TUI cannot watch the keyboard itself - only
+the daemon owns the X11 grab - so the *Hotkeys > Capture Hotkey* row asks the
+daemon to learn the chord: press Enter on it, then press the new chord within
+10 s (a modifier held alone for 0.6 s binds that modifier by itself, e.g.
+`Ctrl`; `Esc` cancels; nothing pressed cancels after 10 s). The daemon saves
+the chord as `hotkey_ptt`, applies it live and logs `hotkey learned: <chord>`;
+the TUI shows `Hotkey set to <chord>` once it re-reads the config (the row
+needs a clean settings state - save or reload unsaved edits first). The same
+capture is available from a terminal with
+`local-wisper-flow --trigger learn-hotkey`. It needs the daemon's X11 hotkey
+backend (an X11 or XWayland session); on Wayland-native, evdev or headless
+sessions the capture ends with `No chord captured`. A daemon older than this
+command answers `err: unknown command` - the TUI reports it as too old;
+restart the daemon after upgrading.
 Known limits: Ubuntu 24.04 amd64 only; on Wayland the default path is the
 `--trigger` toggle (bind a desktop shortcut to it) - hold-to-talk needs the
 opt-in evdev backend (input group); single-language dictation English-first

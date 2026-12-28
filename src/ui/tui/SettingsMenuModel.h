@@ -14,6 +14,8 @@
 
 #include "core/SettingsStore.h"
 
+#include <cstdint>
+#include <functional>
 #include <optional>
 #include <set>
 #include <string>
@@ -24,8 +26,8 @@ public:
     // Frontend intents; TuiApp maps ncurses keys onto these.
     enum class Action {
         Up, Down, PageUp, PageDown,
-        Enter,          // open group / begin editing / toggle bool
-        Back,           // leave group / cancel editor
+        Enter,          // open group / begin editing / toggle bool / run an action row
+        Back,           // leave group / cancel editor / cancel a waiting capture
         Save,           // persist + reload daemon
         ReloadFromDisk, // discard unsaved edits, re-read config.json
         Quit,
@@ -34,7 +36,7 @@ public:
     enum class Page { Groups, Items, Editor, Picker, Log, Status, Help };
 
     struct ItemRow {
-        std::string key;
+        std::string key;        // empty for an action row (it is not a config key)
         std::string label;
         std::string value;
         SettingsStore::Type type = SettingsStore::Type::String;
@@ -43,6 +45,10 @@ public:
         // comes from the schema's hot_apply flag (single source of truth,
         // matching the main.cpp reload block, P1-5/P1-8).
         bool linux_applies_now = false;
+        // Issue #81: a row that DOES something on Enter instead of editing a
+        // key (the "Capture Hotkey" row under hotkey_ptt). Never a schema
+        // key, so the group-coverage walk skips it and no marker is drawn.
+        bool is_action = false;
     };
 
     // #48 (mic picker): one selectable row of the microphone picker -
@@ -97,6 +103,55 @@ public:
 
     // Hint for keysym-valued int keys ("0xffe9 = RightAlt"), "" otherwise.
     std::string KeysymHint() const;
+
+    // --- Issue #81: hotkey capture (daemon learn mode) -----------------------
+    // The TUI cannot watch the keyboard - only the daemon owns the X11 grab -
+    // so a capture asks the daemon (trigger socket, learn-hotkey) to learn
+    // the chord and then watches hotkey_ptt for the daemon's write. The
+    // model owns the state; the frontend supplies the sender and the clock
+    // and re-reads config.json from disk before each poll.
+    enum class LearnState {
+        Idle,     // no capture in flight
+        Waiting,  // the daemon accepted the command; the chord is pending
+        Learned,  // hotkey_ptt changed on disk: learn_detail() is the chord
+        Failed,   // learn_detail() is the user-facing reason
+    };
+
+    // Returns "" when the daemon accepted the learn-hotkey command, else the
+    // user-facing reason it did not (trigger::LearnHotkeyRefusalReason).
+    using LearnCommandSender = std::function<std::string()>;
+    // Steady-clock milliseconds. The default is the real clock; tests
+    // inject a controllable one.
+    using Clock = std::function<std::int64_t()>;
+
+    // How long Waiting lasts without a change to hotkey_ptt. The daemon's
+    // learn session auto-cancels after 10 s (LinuxHotkeyListener's
+    // kLearnModeTimeoutMs); the margin covers the command queue, the
+    // daemon's save and the frontend's ~5 Hz poll. tests/test_tui_model.cpp
+    // pins the window above the listener's budget.
+    static constexpr std::int64_t kHotkeyCaptureWindowMs = 11'000;
+
+    void SetLearnCommandSender(LearnCommandSender sender);
+    void SetClock(Clock clock);
+
+    // Start a capture (Enter on the action row). Requires a sender and a
+    // CLEAN settings state: every poll re-reads config.json, which would
+    // discard unsaved edits - a dirty model answers Failed with that reason
+    // and never sends the command. A refusal from the daemon (not
+    // reachable, too old, no X11 backend) is Failed at once.
+    void BeginHotkeyCapture();
+    // Call at ~5 Hz while Waiting, AFTER the store was re-read from disk.
+    // A changed, non-empty hotkey_ptt is Learned (even at the deadline);
+    // the deadline without a change is Failed.
+    void PollHotkeyCapture();
+    // Esc while Waiting: Failed("cancelled"). No-op otherwise.
+    void CancelHotkeyCapture();
+
+    LearnState learn_state() const { return learn_state_; }
+    // The learned chord (Learned) or the reason (Failed); "" otherwise.
+    const std::string& learn_detail() const { return learn_detail_; }
+    // The status-line text for the active capture state ("" when Idle).
+    std::string LearnStatusLine() const;
 
     // --- W06-2/W06-4/W06-8 (post-fix wave 2026-12-21): display-fit helpers --
     // Pure text helpers so every ncurses pane truncates identically and the
@@ -199,4 +254,19 @@ private:
     std::vector<std::string> capture_devices_;
     std::vector<PickerRow> picker_rows_;
     int picker_cursor_ = 0;
+
+    // --- Issue #81 (hotkey capture) -------------------------------------------
+    // The action row's value text for the current state.
+    std::string LearnRowValue() const;
+    // Set the state and detail, then rebuild the rows (the action row shows
+    // the state and Learned refreshes hotkey_ptt's row from the store).
+    void SetLearnState(LearnState state, std::string detail);
+    std::int64_t ClockNow() const;
+
+    LearnCommandSender learn_sender_;
+    Clock clock_;
+    LearnState learn_state_ = LearnState::Idle;
+    std::string learn_detail_;
+    std::string hotkey_at_begin_;  // hotkey_ptt when the capture started
+    std::int64_t learn_deadline_ms_ = 0;
 };
