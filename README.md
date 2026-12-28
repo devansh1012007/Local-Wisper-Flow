@@ -98,15 +98,40 @@ the daemon owns the X11 grab - so the *Hotkeys > Capture Hotkey* row asks the
 daemon to learn the chord: press Enter on it, then press the new chord within
 10 s (a modifier held alone for 0.6 s binds that modifier by itself, e.g.
 `Ctrl`; `Esc` cancels; nothing pressed cancels after 10 s). The daemon saves
-the chord as `hotkey_ptt`, applies it live and logs `hotkey learned: <chord>`;
-the TUI shows `Hotkey set to <chord>` once it re-reads the config (the row
-needs a clean settings state - save or reload unsaved edits first). The same
+the chord as `hotkey_ptt`, applies it live, logs `hotkey learned: <chord>` and
+writes the outcome of the capture to `<data dir>/learn.status`, which the TUI
+polls while the capture waits. The status line then shows
+`Hotkey set to <chord>` - also when you pressed the current chord again, which
+leaves `hotkey_ptt` unchanged - or `Hotkey capture failed: <reason>`. The row
+needs a clean settings state - save or reload unsaved edits first. The same
 capture is available from a terminal with
-`local-wisper-flow --trigger learn-hotkey`. It needs the daemon's X11 hotkey
-backend (an X11 or XWayland session); on Wayland-native, evdev or headless
-sessions the capture ends with `No chord captured`. A daemon older than this
-command answers `err: unknown command` - the TUI reports it as too old;
-restart the daemon after upgrading.
+`local-wisper-flow --trigger learn-hotkey` (the outcome is in the daemon log).
+
+It needs the X11 hotkey backend on both sides, and each missing piece has its
+own outcome:
+
+- On a Wayland-native or headless session the TUI's own session has no X11
+  hotkey backend, so it refuses at once:
+  `Hotkey capture failed: hotkey capture needs the X11 hotkey backend (none in
+  this session)`.
+- When the TUI has a display but the daemon runs the evdev backend, or its X11
+  worker has lost the X connection, the daemon starts no learn session and
+  the TUI reports the daemon's reason within a poll:
+  `Hotkey capture failed: the X11 hotkey backend is not active (evdev session
+  or Wayland)` or `Hotkey capture failed: the X11 hotkey worker is not running`
+  (restart the daemon).
+- When a learn session did start but ended without a chord - `Esc`, nothing
+  pressed within 10 s, or the keyboard grab failed - the TUI shows
+  `Hotkey capture failed: capture ended without a chord` (the daemon cannot
+  tell those three apart; the daemon log says which).
+- `Esc` that reaches the TUI itself (outside the grab) ends the wait with
+  `Hotkey capture failed: cancelled`.
+- A daemon older than this command answers `err: unknown command`; the TUI
+  reports `Hotkey capture failed: the running daemon is too old for hotkey
+  capture (learn-hotkey) - restart it after upgrading`. Such a daemon also
+  writes no status file; a capture that watches only `hotkey_ptt` ends with
+  `Hotkey capture failed: no chord captured (pressing the current hotkey
+  again changes nothing)`.
 Known limits: Ubuntu 24.04 amd64 only; on Wayland the default path is the
 `--trigger` toggle (bind a desktop shortcut to it) - hold-to-talk needs the
 opt-in evdev backend (input group); single-language dictation English-first
