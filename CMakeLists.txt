@@ -553,7 +553,16 @@ if(CMAKE_SYSTEM_NAME STREQUAL "Linux")
         tests/test_datadir_permissions.cpp
         tests/test_singleinstance.cpp
         tests/test_tui_model.cpp
+        # Issue #89: the architecture selection of the ONNX Runtime installer
+        # (dry-run flags + a fake uname on PATH) and the Debian package
+        # architecture mapping (cmake/DebianPackageArch.cmake run through
+        # `cmake -P`) - both Linux packaging concerns.
+        tests/test_install_deps_arch.cpp
+        tests/test_deb_package_arch.cpp
     )
+    # The cmake that configured this build, for tests/test_deb_package_arch.cpp
+    # (resolved at build time, not through the test-time PATH).
+    target_compile_definitions(lwf_tests PRIVATE LWF_CMAKE_COMMAND="${CMAKE_COMMAND}")
 endif()
 
 add_executable(lwf-bench bench/lwf_bench.cpp)
