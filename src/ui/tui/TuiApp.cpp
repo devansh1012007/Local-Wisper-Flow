@@ -10,11 +10,12 @@
 #include "audio/MiniaudioCapture.h"
 #endif
 
-#include <ncurses.h>
+#include <ncursesw/ncurses.h>
 
 #include <algorithm>
 #include <cmath>
 #include <csignal>
+#include <clocale>
 #include <cstdint>
 #include <cstdio>
 #include <cstdlib>
@@ -139,6 +140,14 @@ bool TuiApp::SaveNow() {
 }
 
 int TuiApp::Run() {
+    // ncursesw uses the active C locale to decode/measure multibyte UTF-8
+    // text. Set it before initscr() so drawing, cursor placement and the
+    // menu's UTF-8 editing all share the user's configured terminal locale.
+    if (std::setlocale(LC_ALL, "") == nullptr) {
+        std::fprintf(stderr,
+                     "local-wisper-flow: could not activate the environment locale; "
+                     "Unicode TUI rendering may be limited\n");
+    }
     initscr();
     // R09-6: ncurses' default ESCDELAY is 1000ms, so every lone Esc (cancel
     // editor / go back) stalled the UI for a full second. 25ms still catches
