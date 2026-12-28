@@ -74,8 +74,11 @@ if [ ! -f "$DEB_PATH" ]; then
   exit 1
 fi
 
+UPGRADE_MODE="upgrade"
 if [ -z "$UPGRADE_DEB_PATH" ]; then
   UPGRADE_DEB_PATH="$DEB_PATH"
+  UPGRADE_MODE="reinstall"
+  echo "note: --upgrade-deb omitted; step 3 will run a reinstall (no --upgrade-deb provided)"
 elif [ ! -f "$UPGRADE_DEB_PATH" ]; then
   echo "::error::upgrade .deb file not found: $UPGRADE_DEB_PATH" >&2
   exit 1
@@ -119,7 +122,8 @@ verify_payload() {
     "./usr/share/icons/hicolor/48x48/apps/local-wisper-flow.png"
   )
   for rel in "${required_paths[@]}"; do
-    if ! printf '%s\n' "$contents" | grep -qF " $rel"; then
+    local escaped_rel="${rel//./\\.}"
+    if ! printf '%s\n' "$contents" | grep -qE "[[:space:]]${escaped_rel}$"; then
       echo "::error::missing required payload entry in $deb: $rel" >&2
       exit 1
     fi
@@ -130,12 +134,12 @@ verify_payload() {
 install_deb() {
   local deb="$1"
   echo "--- Installing $deb ---"
+  INSTALLED_BY_US=1
   if ! "${SUDO[@]}" dpkg -i "$deb"; then
     echo "dpkg -i reported missing dependencies; resolving via apt-get -f install"
     "${SUDO[@]}" apt-get update -qq
     "${SUDO[@]}" apt-get install -f -y --no-install-recommends
   fi
-  INSTALLED_BY_US=1
   local status
   status="$(dpkg-query -W -f='${Status}\n' "$PKG_NAME" 2>/dev/null || true)"
   if [ "$status" != "install ok installed" ]; then
@@ -201,7 +205,7 @@ verify_data_intact() {
 }
 
 verify_payload "$DEB_PATH"
-if [ "$UPGRADE_DEB_PATH" != "$DEB_PATH" ]; then
+if [ "$UPGRADE_MODE" = "upgrade" ]; then
   verify_payload "$UPGRADE_DEB_PATH"
 fi
 
@@ -230,10 +234,15 @@ printf '{"ts":"2026-12-28T00:00:00Z","text":"issue-90 smoke retention"}\n' > "$T
   sha256sum config.json dictionary.json history.jsonl > .smoke-checksums.sha256
 )
 
-# 3. Upgrade (or reinstall) + verify runtime + user data retention
+# 3. Upgrade or reinstall + verify runtime + user data retention
+if [ "$UPGRADE_MODE" = "reinstall" ]; then
+  echo "--- Step 3: reinstall (no --upgrade-deb provided) ---"
+else
+  echo "--- Step 3: upgrade ($DEB_PATH -> $UPGRADE_DEB_PATH) ---"
+fi
 install_deb "$UPGRADE_DEB_PATH"
-check_runtime "upgrade"
-verify_data_intact "after upgrade"
+check_runtime "$UPGRADE_MODE"
+verify_data_intact "after $UPGRADE_MODE"
 
 # 4. Remove + verify package files removed + user data still retained
 echo "--- Removing $PKG_NAME ---"
@@ -255,4 +264,4 @@ done
 echo "clean removal of installed files: OK"
 
 verify_data_intact "after remove"
-echo "deb install/upgrade/remove smoke test: PASSED"
+echo "deb install/$UPGRADE_MODE/remove smoke test: PASSED"
