@@ -17,6 +17,7 @@
 #      all user data under LWF_HOME byte-for-byte.
 
 set -euo pipefail
+export DEBIAN_FRONTEND=noninteractive
 
 PKG_NAME="local-wisper-flow"
 BIN_WRAPPER="/usr/bin/local-wisper-flow"
