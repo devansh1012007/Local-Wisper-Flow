@@ -962,6 +962,7 @@ int main() {
 #include "os/DataDir.h"
 #include "os/LinuxNotifier.h"
 #include "os/LinuxPlatform.h"
+#include "os/LinuxReloadScope.h"
 #include "os/LinuxTextInjector.h"
 #include "os/SingleInstance.h"
 #include "cli/Autostart.h"
@@ -1497,22 +1498,26 @@ int RunDaemon() {
     // Issue #47: opt-in pre-roll buffer (schema rows preroll_enabled, default
     // off, and preroll_ms, default 350, range 0..1000): when enabled the
     // engine holds the mic open between dictations (rolling capture) and
-    // prepends the pre-press window to the next session's STT input. Restart
-    // - only: the SIGHUP reload block does not push EngineSettings into the
-    // running engine (FR-16), same class as the other engine keys.
+    // prepends the pre-press window to the next session's STT input. Live
+    // (hot_apply=true, issue #141 - a privacy switch): the SIGHUP reload
+    // block refreshes these two fields on this snapshot and pushes it with
+    // SetSettings, which rebuilds the pre-roll ring and closes rolling
+    // capture when disabled.
     settings.preroll_enabled = config.Store().GetBool("preroll_enabled");
     settings.preroll_ms = config.Store().GetInt("preroll_ms");
     // Issue #51: opt-in trim of leading/trailing silence from the STT-bound
     // audio at the recorded VAD speech span; the pad is kept around it.
-    // Restart-only class like the other engine settings (see the reload log
-    // below) - the SIGHUP reload does not push EngineSettings.
+    // Restart-only (hot_apply=false): the SIGHUP reload pushes this startup
+    // snapshot with only dictation_enabled and the pre-roll keys refreshed
+    // (see the reload block below), so these fields keep their startup
+    // values until a restart.
     settings.silence_trim_enabled = config.Store().GetBool("silence_trim_enabled");
     settings.silence_trim_pad_ms = config.Store().GetInt("silence_trim_pad_ms");
     // Issue #50: optional local DSP stage (noise suppression + AGC) on the
     // capture stream, before VAD and STT (src/audio/Dsp.h). Restart-only
-    // class like the other engine settings (the SIGHUP reload does not push
-    // EngineSettings; the engine applies the flags per session at
-    // BeginCapture).
+    // (hot_apply=false) for the same reason as the trim keys above - the
+    // reload never refreshes these fields on the snapshot it pushes; the
+    // engine applies the flags per session at BeginCapture.
     settings.noise_suppression_enabled = config.Store().GetBool("noise_suppression_enabled");
     settings.noise_suppression_strength =
         config.Store().GetInt("noise_suppression_strength");
@@ -1747,34 +1752,34 @@ int RunDaemon() {
                 }
             }
 #endif
-            // Honest scope (FR-16): what a reload does NOT touch. The schema's
-            // hot_apply flag carries the Linux reload truth (kink 3,
-            // 2026-12-19): every restart-only key is hot_apply=false, and the
-            // TUI labels + MarkSaved's restart list read the schema directly.
-            // The 2026-12-21 post-fix wave landed the engine-settings keys
-            // (quiet_speech_boost restored with hot_apply=false to match this
-            // restart-only contract; command_timeout_ms / dictionary_fuzzy /
-            // debug_log_transcripts wired at startup and, on Windows, in the
-            // ApplySettings rebuild via engine.SetSettings). A Linux reload
-            // still does not push EngineSettings into the running engine -
-            // that would be the FR-16 follow-up, and the restart list below
-            // states the current truth.
+            // Honest scope (FR-16): what a reload does and does NOT touch -
+            // derived, not hand-written (issue #141). The schema's hot_apply
+            // flag carries the Linux reload truth (kink 3, 2026-12-19): every
+            // key the reload block above pushes into the running objects is
+            // hot_apply=true, and the TUI labels + MarkSaved's restart list
+            // read the same flag (SettingsMenuModel::LinuxKeyAppliesOnReload).
+            // FormatReloadScope partitions the schema keys by that flag, so
+            // this line cannot drift from the block above again - the way the
+            // old literal did (pre-roll listed restart-only, history folded
+            // into a restart-only wildcard). The privacy switches are live
+            // since #141: history_enabled through HistoryStore::SetEnabled,
+            // and preroll_enabled / preroll_ms through the SetSettings push,
+            // which refreshes exactly those fields plus dictation_enabled on
+            // the startup snapshot - every other EngineSettings field keeps
+            // its startup value until a restart. Two live effects are not
+            // config keys and so are not named by the line: the hotkey
+            // bindings (reloaded above) and, in full builds, the
+            // dictionary.json prompt prefix.
             if (!reload_corrupt) {
-                lwf::Log::Info(
-                    "config reloaded (live: hotkey bindings, daemon_toasts, "
-                    "inject_delay_ms, spoken_commands_aggressive, snippet_mode, "
-                    "cleanup_enabled, dictation_enabled, dictionary prompt "
-                    "prefix, vad_threshold, mic_device [full builds - re-"
-                    "opens the capture before the next dictation]); "
-                    "restart-only keys NOT "
-                    "applied: engine settings (min_hold_ms, max_recording_ms, "
-                    "hands_free_silence_ms, release_hangover_ms, streaming_*, "
-                    "quiet_speech_boost, command_timeout_ms, dictionary_fuzzy, "
-                    "debug_log_transcripts, preroll_enabled, preroll_ms, "
-                    "silence_trim_enabled, silence_trim_pad_ms), "
-                    "sound_*, history_*, cleanup_min_words, "
-                    "cleanup_timeout_ms, model/stt paths, dictionary "
-                    "enforcement");
+                std::vector<std::string> reloaded_keys;
+                for (const SettingsStore::SchemaEntry& entry : SettingsStore::Schema()) {
+                    reloaded_keys.emplace_back(entry.key);
+                }
+                const SettingsStore& reloaded_store = config.Store();
+                lwf::Log::Info(lwf::linuxplatform::FormatReloadScope(
+                    reloaded_keys, [&reloaded_store](const std::string& key) {
+                        return reloaded_store.IsHotApply(key);
+                    }));
             }
         }
 
