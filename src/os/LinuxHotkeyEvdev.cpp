@@ -613,24 +613,25 @@ void LinuxHotkeyEvdev::RunLoop(std::vector<EvdevDevicePoller::Device> devices) {
                     break;  // EAGAIN (drained), EINTR or device gone
                 }
 
-                if (event.type == kEvSyn) {
-                    if (event.code == kSynDropped) {
-                        impl_->sync_dropped_devices.insert(fd);
-                        lwf::Log::Warning("evdev hotkey: SYN_DROPPED on fd " +
-                                          std::to_string(fd) +
-                                          "; discarding events until SYN_REPORT");
-                        continue;
-                    }
-                    if (impl_->sync_dropped_devices.count(fd) != 0) {
-                        if (event.code == kSynReport) {
-                            release_device_keys(fd);
-                        }
-                        continue;
-                    }
+                const bool currently_dropping =
+                    impl_->sync_dropped_devices.count(fd) != 0;
+                const EvdevSyncAction sync_action = EvdevSyncActionForEvent(
+                    currently_dropping, event.type == kEvSyn, event.code);
+                if (sync_action == EvdevSyncAction::BeginDrop) {
+                    impl_->sync_dropped_devices.insert(fd);
+                    lwf::Log::Warning("evdev hotkey: SYN_DROPPED on fd " +
+                                      std::to_string(fd) +
+                                      "; discarding events until SYN_REPORT");
                     continue;
                 }
-                if (impl_->sync_dropped_devices.count(fd) != 0 ||
-                    event.type != kEvKey) {
+                if (sync_action == EvdevSyncAction::Discard) {
+                    continue;
+                }
+                if (sync_action == EvdevSyncAction::EndDrop) {
+                    release_device_keys(fd);
+                    continue;
+                }
+                if (event.type != kEvKey) {
                     continue;
                 }
                 if (event.value != 0 && event.value != 1) {
