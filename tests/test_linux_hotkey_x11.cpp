@@ -514,11 +514,29 @@ TEST_CASE("learn exit predicate: escape cancels, timeout cancels, key captures, 
     CHECK(EvaluateLearnEvent(true, false, false, start + 500, deadline) ==
           LearnExit::Capture);
 
-    // Modifiers alone never exit: neither their presses nor their releases.
+    // Modifier presses and intermediate releases keep learning. Releasing
+    // the final modifier is the explicit completion signal for a
+    // modifier-only binding; an ordinary Ctrl+K still captures on K press.
     CHECK(EvaluateLearnEvent(true, true, false, start + 100, deadline) == LearnExit::Ignore);
     CHECK(EvaluateLearnEvent(false, true, false, start + 100, deadline) == LearnExit::Ignore);
+    CHECK(EvaluateLearnEvent(false, true, false, start + 100, deadline, true) ==
+          LearnExit::Capture);
+    CHECK(EvaluateLearnEvent(false, true, false, deadline, deadline, true) ==
+          LearnExit::Cancel);
     CHECK(EvaluateLearnEvent(true, true, false, start + 9'999, deadline) == LearnExit::Ignore);
 
     // Releases of capture keys do not end the session either.
     CHECK(EvaluateLearnEvent(false, false, false, start + 100, deadline) == LearnExit::Ignore);
+
+    // The serialized representation supports a modifier by itself, so the
+    // modifier-release capture can round-trip through the existing setting.
+    Binding modifier_only;
+    modifier_only.role = BindingRole::PushToTalk;
+    modifier_only.keys = {HotkeyBinding::kCtrl};
+    modifier_only.label = HotkeyBinding::Serialize(modifier_only);
+    CHECK(modifier_only.label == "Ctrl");
+    const auto parsed_modifier =
+        HotkeyBinding::Parse(modifier_only.label, BindingRole::PushToTalk);
+    REQUIRE(parsed_modifier.has_value());
+    CHECK(parsed_modifier->keys == modifier_only.keys);
 }
