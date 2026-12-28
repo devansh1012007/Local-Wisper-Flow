@@ -979,6 +979,7 @@ int main() {
 #include "cli/Autostart.h"
 #include "cli/CalibrateCommand.h"
 #include "cli/Doctor.h"
+#include "cli/LibraryCommand.h"
 #include "cli/ModelCommand.h"
 #include "cli/SetupFlow.h"
 #include "cli/StatusCommand.h"
@@ -2072,6 +2073,39 @@ int main(int argc, char** argv) {
                 std::cerr << "usage: local-wisper-flow model install [--yes] NAME"
                           << " | model list | model remove NAME" << std::endl;
                 return 2;
+            }
+            if (first == "dictionary" || first == "snippet" || first == "history") {
+                // Issue #86: the CLI front for the three text stores - no
+                // more hand-editing JSON. The library layer (LibraryCommand)
+                // owns arity, output lines and exit codes; the glue only
+                // resolves the data-dir paths, prints and propagates. The
+                // history construction mirrors the daemon's (compaction
+                // parity); the history_enabled flag is NOT consulted - it
+                // gates recording in the daemon, not reading here.
+                const std::string action = argc >= 3 ? argv[2] : "";
+                const std::vector<std::string> args(argv + 3, argv + argc);
+                const std::string data_dir = GetDataDir();
+                lwf::cli::library::CommandResult result;
+                if (first == "dictionary") {
+                    result = lwf::cli::library::Dictionary(data_dir + "/dictionary.json",
+                                                          action, args);
+                } else if (first == "snippet") {
+                    result = lwf::cli::library::Snippets(data_dir + "/snippets.json",
+                                                        action, args);
+                } else {
+                    // The daemon's own construction (RunDaemon reads the
+                    // same two keys through ConfigPath) so compaction
+                    // behavior is identical.
+                    ConfigManager config(ConfigPath(data_dir));
+                    result = lwf::cli::library::History(
+                        data_dir + "/history.jsonl",
+                        config.Store().GetInt("history_max_entries"),
+                        config.Store().GetInt("history_max_age_days"), action, args);
+                }
+                for (const std::string& line : result.lines) {
+                    std::cout << line << "\n";
+                }
+                return result.exit_code;
             }
             if (first == "autostart") {
                 const std::string action = argc >= 3 ? argv[2] : "status";
