@@ -173,6 +173,7 @@ namespace {
 struct HotkeyGrab {
     KeyCode keycode = 0;
     unsigned int modifiers = 0;
+    std::string binding;
 };
 
 // P1-2 (audit H2, decision D-6): the daemon-side resolver for the pure
