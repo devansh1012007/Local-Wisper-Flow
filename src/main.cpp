@@ -1601,7 +1601,8 @@ int RunDaemon() {
             // engine thread reads the same knobs inside TextPipeline /
             // LinuxTextInjector. Every setter below is now race-safe:
             // notifier enabled_ went atomic with P1-13, spoken aggressive_,
-            // cleanup enabled_ and injector inject_delay_ms_ are atomic
+            // cleanup enabled_ and injector inject_delay_ms_ / clipboard
+            // restore delay are atomic
             // scalars, and the snippet mode swaps a copy-on-write
             // shared_ptr under a small mutex (std::string move-assign was a
             // torn-read hazard).
