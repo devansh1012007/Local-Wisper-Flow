@@ -639,6 +639,16 @@ int model::InstallRow(const model::Row& row, bool assume_yes) {
 }
 
 int model::RemoveMain(const std::string& name) {
+    // Issue #80 (2026-12-28): the argument used to be appended to the
+    // models directory unchecked, so `model remove ../config.json` (or any
+    // NAME with a separator / "." / "..") deleted a file OUTSIDE it.
+    // Accept a bare model filename only - the names `model list` prints.
+    if (!model::IsBareModelFilename(name)) {
+        std::cerr << "refusing: '" << name
+                  << "' is not a bare model filename - model remove takes a name from "
+                     "'model list', not a path\n";
+        return 1;
+    }
     const std::string path = model::ModelsDir() + "/" + name;
     if (!std::filesystem::is_regular_file(path)) {
         std::cerr << "not installed: " << name << "\n";
