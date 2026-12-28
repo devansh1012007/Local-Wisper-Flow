@@ -136,8 +136,8 @@ struct X11SelectionOwner::Impl {
         reply.time = request.time;
         reply.property = None;  // refused unless a branch below fills it
 
-        // ICCCM deprecates property None but tolerates it: the target atom
-        // names the property then, as xclip does.
+        // ICCCM 2.4 deprecated property None but tolerates it: the target
+        // atom names the property then.
         const Atom property = request.property != None ? request.property : request.target;
         Atom type = None;
         int format = 0;
@@ -279,7 +279,7 @@ bool X11SelectionOwner::Own(const std::string& text) {
     // The acquisition must be stamped with a server time: ICCCM has the
     // owner answer TIMESTAMP with it, and Xlib's CurrentTime cannot be read
     // back. A property change on our own window is the standard round trip
-    // that yields one (the same trick xclip uses).
+    // that yields one.
     const Atom probe_property = XInternAtom(display, "LWF_SELECTION_TIMESTAMP", False);
     XSelectInput(display, impl_->window, PropertyChangeMask);
     XChangeProperty(display, impl_->window, probe_property, XA_STRING, 8, PropModeReplace,
