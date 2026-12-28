@@ -970,6 +970,9 @@ int main() {
 // dynamic_cast below would reference an undefined typeinfo.
 #include "os/LinuxHotkeyListener.h"
 #endif
+// Issue #81: the learn-outcome file the TUI polls (Xlib-free; written in
+// every build shape).
+#include "os/LinuxLearnStatus.h"
 #include "os/LinuxTextInjector.h"
 #include "os/SingleInstance.h"
 #include "cli/Autostart.h"
@@ -1189,45 +1192,94 @@ void ApplyHotkeyBindings(IHotkeyListener& hotkey, ConfigManager& config) {
                    std::to_string(reloaded.size()) + " active)");
 }
 
+// Issue #81: publish how a learn request ended to the TUI
+// (<data dir>/learn.status, see os/LinuxLearnStatus.h). The outcome itself
+// is logged where it is decided; this only reports a write that failed, in
+// which case the TUI falls back to watching hotkey_ptt and its own window.
+void PublishLearnStatus(const std::string& status_path,
+                        const lwf::linuxplatform::LearnStatus& status) {
+    if (!lwf::linuxplatform::WriteLearnStatus(status_path, status)) {
+        lwf::Log::Error("hotkey learn mode: the outcome could not be written to " +
+                        status_path);
+    }
+}
+
 #ifdef LWF_HAVE_X11
 // Issue #81: the trigger socket's learn-hotkey command (the TUI's "Capture
 // Hotkey" row, or `--trigger learn-hotkey`). Only the X11 listener can
-// learn; an evdev session answers with a log line and the TUI's capture
-// window expires with "No chord captured". The listener's own worker logs
-// the session ("press the new hotkey ...") and its Escape / 10 s exits.
-void RequestHotkeyLearn(IHotkeyListener* hotkey) {
+// learn. The listener's own worker logs the session ("press the new
+// hotkey ...") and owns its Escape / 10 s exits; the outcome reaches the
+// TUI through the status file - here at once when no session can start,
+// otherwise from TakeLearnedHotkey on a later loop pass.
+void RequestHotkeyLearn(IHotkeyListener* hotkey, const std::string& status_path,
+                        lwf::linuxplatform::LearnSession& session) {
     lwf::Log::Info("hotkey learn mode requested");
-    if (LinuxHotkeyListener* x11 = X11Listener(hotkey)) {
-        x11->BeginLearnMode();
-    } else {
+    const std::int64_t now = lwf::linuxplatform::SteadyNowMs();
+    LinuxHotkeyListener* x11 = X11Listener(hotkey);
+    if (x11 == nullptr) {
         lwf::Log::Warning("hotkey learn mode ignored: the X11 hotkey backend is not "
                           "active (evdev session or Wayland)");
+        PublishLearnStatus(status_path, {now, lwf::linuxplatform::LearnOutcome::Ignored,
+                                         "the X11 hotkey backend is not active (evdev session "
+                                         "or Wayland)"});
+        return;
     }
+    if (!x11->HookInstalled()) {
+        // The worker clears its hook flag when the X connection is lost and
+        // never reconnects (P2-11). BeginLearnMode would only set a flag no
+        // thread reads any more, and the TUI would sit out its whole
+        // capture window for a session that never started.
+        lwf::Log::Warning("hotkey learn mode ignored: the X11 hotkey worker is not running "
+                          "(no chord is grabbed - the X connection may have been lost; "
+                          "restart the daemon)");
+        PublishLearnStatus(status_path,
+                           {now, lwf::linuxplatform::LearnOutcome::Ignored,
+                            "the X11 hotkey worker is not running"});
+        return;
+    }
+    x11->BeginLearnMode();
+    session.NoteRequested(now);
 }
 
 // Issue #81: a chord captured in learn mode is persisted as hotkey_ptt and
 // applied exactly like a SIGHUP reload. The listener publishes the chord
 // already serialized (HotkeyBinding::Serialize); it is parsed back so an
 // unparseable value can never reach config.json, and the success log
-// carries the chord's label and nothing else.
+// carries the chord's label and nothing else. Every pass also lets the
+// session publish `ended` once the listener's budget (plus a settle
+// margin) has passed without a chord - the listener keeps its own
+// Escape / timeout exits to itself, so both read as "ended" here.
 // DECISION: hotkey_keysym (the legacy single-key int) is left untouched -
 // a learned chord has exactly the standing of a chord typed into the
 // hotkey_ptt row, no more. LoadBindingsLinux keeps both a hotkey_ptt chord
 // and a configured keysym active; making an explicit chord exclusive is
 // the loader change tracked by PR fix/hotkey-chord-replaces-keysym.
-void TakeLearnedHotkey(IHotkeyListener& hotkey, ConfigManager& config) {
+void TakeLearnedHotkey(IHotkeyListener& hotkey, ConfigManager& config,
+                       lwf::linuxplatform::LearnSession& session,
+                       const std::string& status_path) {
     LinuxHotkeyListener* x11 = X11Listener(&hotkey);
     if (x11 == nullptr) {
         return;
     }
+    const std::int64_t now = lwf::linuxplatform::SteadyNowMs();
     std::string learned;
-    if (!x11->TryTakeLearnedBinding(learned)) {
+    const bool took_binding = x11->TryTakeLearnedBinding(learned);
+    std::optional<lwf::linuxplatform::LearnStatus> outcome = session.Poll(now, took_binding);
+    if (!took_binding) {
+        if (outcome.has_value()) {
+            lwf::Log::Info("hotkey learn mode ended without a chord (Escape or the "
+                           "learn budget)");
+            PublishLearnStatus(status_path, *outcome);
+        }
         return;
     }
     const std::optional<Binding> binding =
         HotkeyBinding::Parse(learned, BindingRole::PushToTalk);
     if (!binding.has_value()) {
         lwf::Log::Error("hotkey learn mode captured an unparseable chord; nothing saved");
+        outcome->outcome = lwf::linuxplatform::LearnOutcome::Ignored;
+        outcome->detail = "the captured chord could not be read; nothing was saved";
+        PublishLearnStatus(status_path, *outcome);
         return;
     }
     const std::string label = HotkeyBinding::Serialize(*binding);
@@ -1240,22 +1292,33 @@ void TakeLearnedHotkey(IHotkeyListener& hotkey, ConfigManager& config) {
     }
     lwf::Log::Info("hotkey learned: " + label);
     ApplyHotkeyBindings(hotkey, config);
+    // Published after the save: a TUI that reads "captured" finds the
+    // chord in config.json on its next reload.
+    outcome->detail = label;
+    PublishLearnStatus(status_path, *outcome);
 }
 #else
 // Issue #81: LinuxHotkeyListener.cpp is compiled only when X11 was found
 // (CMakeLists.txt), so none of its types exist here. The learn-hotkey
 // command still reaches the daemon from a TUI built against X11 headers or
-// from `--trigger learn-hotkey`; it is answered honestly and nothing is
-// grabbed. Without these stubs the X11-less configure - a supported shape
-// ("a configure on a minimal box still produces a working daemon") - failed
-// to compile main.cpp.
-void RequestHotkeyLearn(IHotkeyListener*) {
+// from `--trigger learn-hotkey`; it is answered honestly - logged, and
+// published to the TUI as "ignored" - and nothing is grabbed. Without
+// these stubs the X11-less configure - a supported shape ("a configure on
+// a minimal box still produces a working daemon") - failed to compile
+// main.cpp.
+void RequestHotkeyLearn(IHotkeyListener*, const std::string& status_path,
+                        lwf::linuxplatform::LearnSession&) {
     lwf::Log::Info("hotkey learn mode requested");
     lwf::Log::Warning("built without X11: hotkey capture ignored");
+    PublishLearnStatus(status_path, {lwf::linuxplatform::SteadyNowMs(),
+                                     lwf::linuxplatform::LearnOutcome::Ignored,
+                                     "built without X11"});
 }
 
-void TakeLearnedHotkey(IHotkeyListener&, ConfigManager&) {
-    // No X11 listener exists in this build, so no chord can be learned.
+void TakeLearnedHotkey(IHotkeyListener&, ConfigManager&, lwf::linuxplatform::LearnSession&,
+                       const std::string&) {
+    // No X11 listener exists in this build, so no session is ever pending
+    // and no chord can be learned.
 }
 #endif
 
@@ -1694,6 +1757,12 @@ int RunDaemon() {
     lwf::cli::trigger::Server trigger_server;
     trigger_server.Start();
 
+    // Issue #81: the learn-outcome file the TUI polls while a capture
+    // waits, and the one learn session this daemon can have in flight
+    // (a second learn-hotkey request restarts it).
+    const std::string learn_status_path = lwf::linuxplatform::LearnStatusPath(data_dir);
+    lwf::linuxplatform::LearnSession learn_session;
+
     // P0-1 (audit L3 + UP-N5, FR-12): honest readiness. The daemon may say
     // "ready" only when a hotkey backend exists AND the speech engine is
     // available; otherwise it reports the first missing piece and never
@@ -1949,21 +2018,27 @@ int RunDaemon() {
                 case lwf::cli::trigger::Command::LearnHotkey:
                     // Issue #81: the TUI cannot grab the keyboard itself -
                     // the daemon's X11 listener learns the chord on its
-                    // worker; the loop takes the result below.
+                    // worker; the loop takes the result below and the TUI
+                    // reads it from the status file.
                     if (hotkey != nullptr) {
-                        RequestHotkeyLearn(hotkey.get());
+                        RequestHotkeyLearn(hotkey.get(), learn_status_path, learn_session);
                     } else {
                         lwf::Log::Warning(
                             "hotkey learn mode requested with no hotkey backend; ignored");
+                        PublishLearnStatus(learn_status_path,
+                                           {lwf::linuxplatform::SteadyNowMs(),
+                                            lwf::linuxplatform::LearnOutcome::Ignored,
+                                            "the daemon has no hotkey backend"});
                     }
                     break;
             }
         }
         // Issue #81: a chord captured in learn mode (requested above, or by
         // `--trigger learn-hotkey`) is saved as hotkey_ptt and applied like a
-        // reload on this thread, in loop order.
+        // reload on this thread, in loop order; the same pass publishes the
+        // session's outcome for the TUI.
         if (hotkey != nullptr) {
-            TakeLearnedHotkey(*hotkey, config);
+            TakeLearnedHotkey(*hotkey, config, learn_session, learn_status_path);
         }
 
         const State state = fsm.GetCurrentState();
