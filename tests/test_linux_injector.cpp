@@ -355,6 +355,7 @@ TEST_CASE("wayland keeps the dictation on the clipboard instead of restoring (P1
     path.Plant("notify-send");
 
     injector.InjectText("dictated text");
+    CHECK(injector.LastOutcome() == InjectionOutcome::ClipboardOnly);
 
     clip.wait_for_copy("user's old text", 1500);
     CHECK_FALSE(clip.saw_copy_of("user's old text"));  // no restore on Wayland
