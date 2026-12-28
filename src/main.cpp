@@ -1061,6 +1061,15 @@ public:
     void OnDictationInjected() override {
         stats_.RecordDelivery(0);
         result_pending_ = false;
+        notifier_.Notify("Done", "text was delivered to the focused app", 2000,
+                         LinuxNotifier::Urgency::Low);
+    }
+
+    void OnDictationCopied() override {
+        // The Linux injector has already shown the actionable paste hint.
+        // A clipboard copy is not delivery and must not increment the counter.
+        result_pending_ = false;
+        lwf::Log::Info("dictation copied to clipboard; manual paste still required");
     }
 
     // Issue #53: the last failed dictation's audio is held in memory and a
@@ -1799,9 +1808,6 @@ int RunDaemon() {
             // Start cue: at most one per 2 s (P1-13, spec 3.6).
             notifier.NotifyStartCue("Listening...", "release the hotkey to transcribe", 2000,
                                     LinuxNotifier::Urgency::Low);
-        }
-        if (state == State::IDLE && previous_state == State::EMITTING) {
-            notifier.Notify("Done", "text was pasted", 2000, LinuxNotifier::Urgency::Low);
         }
         previous_state = state;
 
