@@ -3,7 +3,6 @@
 #include "core/Log.h"
 #include "os/LinuxHotkeyEvdev.h"
 #include "os/LinuxHotkeyListener.h"
-#include "os/LinuxKeysym.h"
 #include "os/LinuxNotifier.h"
 #include "os/LinuxTextInjector.h"
 #include "os/SingleInstance.h"
@@ -226,27 +225,6 @@ std::unique_ptr<LinuxTextInjector> CreateTextInjector() {
     return injector;
 }
 
-std::vector<Binding> LoadBindingsLinux(const SettingsStore& settings) {
-    std::vector<Binding> bindings = LoadBindings(settings);
-    // Additive Linux key (plan C09): a single-key push-to-talk keysym that
-    // exists only on Linux; 0 (default) means unmapped. The keysym is
-    // translated to the core VK code so both backends match it identically.
-    const int keysym = settings.GetInt("hotkey_keysym");
-    if (keysym > 0) {
-        const std::uint32_t vk = linuxkeys::KeysymToCoreVk(static_cast<std::uint32_t>(keysym));
-        if (vk != 0) {
-            Binding binding;
-            binding.role = BindingRole::PushToTalk;
-            binding.keys.push_back(vk);
-            binding.label = linuxkeys::KeysymDisplayName(static_cast<std::uint32_t>(keysym));
-            bindings.push_back(std::move(binding));
-        } else {
-            lwf::Log::Warning("hotkey_keysym " + std::to_string(keysym) +
-                              " has no core key mapping; ignored");
-        }
-    }
-    return bindings;
-}
 
 std::string DaemonLockFile() {
     // P1-10: resolve the same canonical path SingleInstance locks (under
