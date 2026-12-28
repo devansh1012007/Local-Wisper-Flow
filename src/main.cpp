@@ -960,6 +960,7 @@ int main() {
 #endif
 #include "os/CrashHandler.h"
 #include "os/DataDir.h"
+#include "os/LinuxDaemonUpgrade.h"
 #include "os/LinuxNotifier.h"
 #include "os/LinuxPlatform.h"
 #include "os/LinuxTextInjector.h"
@@ -1775,6 +1776,9 @@ int RunDaemon() {
                     "sound_*, history_*, cleanup_min_words, "
                     "cleanup_timeout_ms, model/stt paths, dictionary "
                     "enforcement");
+            }
+            if (lwf::linuxplatform::ExecutableReplacedOnDisk()) {
+                lwf::Log::Warning(lwf::linuxplatform::UpgradeRestartNotice());
             }
         }
 
