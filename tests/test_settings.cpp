@@ -155,6 +155,13 @@ TEST_CASE("corrupt config is restored from its .bak when one parses") {
     CHECK(restored.CorruptOnLastLoad());
     CHECK(std::filesystem::exists(cfg + ".bad"));
     CHECK(restored.GetInt("min_hold_ms") == 333);
+
+    // Recovery is written back, not merely kept in memory: a fresh process
+    // must load the same settings without needing the .bak again.
+    CHECK(std::filesystem::is_regular_file(cfg));
+    SettingsStore recovered_again(cfg);
+    CHECK_FALSE(recovered_again.CorruptOnLastLoad());
+    CHECK(recovered_again.GetInt("min_hold_ms") == 333);
 }
 
 TEST_CASE("corrupt config that cannot be renamed aside still loads defaults") {
