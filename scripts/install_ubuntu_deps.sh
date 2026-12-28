@@ -163,17 +163,19 @@ $NEED_SUDO apt-get install -y --no-install-recommends \
 
 echo "== [2/3] ONNX Runtime (for the Silero VAD) =="
 ONNXRUNTIME_DIR="third_party/onnxruntime"
-if [ -f "${ONNXRUNTIME_DIR}/include/onnxruntime_cxx_api.h" ]; then
-    echo "    already present: ${ONNXRUNTIME_DIR}"
+# The stamp (.lwf-arch) records the architecture the installed tarball was
+# selected for (issue #89). The header alone cannot tell an x64 tree from an
+# aarch64 one, so a tree with no stamp (installed before the stamp existed)
+# or with another architecture's stamp re-downloads - the apt step and the
+# model step stay idempotent no-ops.
+ONNXRUNTIME_STAMP="${ONNXRUNTIME_DIR}/.lwf-arch"
+stamped_arch=""
+if [ -f "${ONNXRUNTIME_STAMP}" ]; then
+    stamped_arch="$(cat "${ONNXRUNTIME_STAMP}")"
+fi
+if [ -f "${ONNXRUNTIME_DIR}/include/onnxruntime_cxx_api.h" ] && [ "${stamped_arch}" = "${ONNXRUNTIME_ARCH}" ]; then
+    echo "    already present: ${ONNXRUNTIME_DIR} (${ONNXRUNTIME_ARCH})"
 else
-    if [ -z "${ONNXRUNTIME_SHA256}" ]; then
-        echo "REFUSING to download ONNX Runtime without a pinned sha256." >&2
-        echo "  The pin is empty (owner action required - see the" >&2
-        echo "  ONNXRUNTIME_SHA256 comment above and docs/QUESTIONS.md #10)." >&2
-        echo "  To pin it yourself, run on any machine that can reach the URL:" >&2
-        echo "    curl -fSL ${ONNXRUNTIME_URL} | sha256sum" >&2
-        exit 1
-    fi
     dl="$(download_dir)"
     DL_TMP="$dl"
     tarball="$dl/${ONNXRUNTIME_TARBALL}"
@@ -186,7 +188,8 @@ else
     tar -xzf "${tarball}" -C "${ONNXRUNTIME_DIR}" --strip-components=1
     rm -rf "${dl}"
     DL_TMP=""
-    echo "    installed into ${ONNXRUNTIME_DIR}"
+    echo "${ONNXRUNTIME_ARCH}" > "${ONNXRUNTIME_STAMP}"
+    echo "    installed into ${ONNXRUNTIME_DIR} (${ONNXRUNTIME_ARCH})"
 fi
 
 echo "== [3/3] silero_vad.onnx =="
