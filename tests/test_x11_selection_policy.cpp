@@ -334,10 +334,29 @@ TEST_CASE("x11 paste tracker bounds the windows it remembers") {
     CHECK(lwf::x11sel::kMaxWatchedRequestors >= 8);
 }
 
-TEST_CASE("x11 selection owner bounds the text it serves in-process") {
-    // The owner does not speak INCR; a dictation above the cap goes through
-    // xclip instead. The cap is large enough for any transcript.
-    CHECK(lwf::x11sel::kMaxServedBytes >= 256u * 1024u);
+TEST_CASE("x11 selection owner caps the text it serves by the server's request size") {
+    using lwf::x11sel::ServeCapBytes;
+    // The owner writes the whole dictation in one XChangeProperty request
+    // (no INCR), so the cap follows the largest request the server accepts,
+    // less a headroom for the request header and alignment, and never
+    // exceeds the absolute cap. This sandbox's Xvfb accepts 16777212-byte
+    // requests (BIG-REQUESTS), so a 1 MiB dictation fits.
+    CHECK(ServeCapBytes(16777212) == lwf::x11sel::kMaxServedBytes);
+    CHECK(ServeCapBytes(static_cast<long>(lwf::x11sel::kMaxServedBytes) + 1024) ==
+          lwf::x11sel::kMaxServedBytes);
+    CHECK(ServeCapBytes(static_cast<long>(lwf::x11sel::kMaxServedBytes) + 1023) ==
+          lwf::x11sel::kMaxServedBytes - 1);
+    CHECK(ServeCapBytes(1L << 30) == lwf::x11sel::kMaxServedBytes);
+    // A server without BIG-REQUESTS takes at most 262140 bytes per request
+    // (the 16-bit length field, in 4-byte units): a 1 MiB dictation does not
+    // fit there and goes through xclip instead.
+    CHECK(ServeCapBytes(262140) == 262140 - 1024);
+    CHECK(ServeCapBytes(262140) < 1024u * 1024u);
+    // Degenerate sizes: no room for data means nothing is served in-process.
+    CHECK(ServeCapBytes(0) == 0);
+    CHECK(ServeCapBytes(1024) == 0);
+    CHECK(ServeCapBytes(1025) == 1);
+    CHECK(ServeCapBytes(-1) == 0);
     CHECK(lwf::x11sel::kSettleMs > 0);
     CHECK(lwf::x11sel::kWatcherGraceMs > 0);
 }

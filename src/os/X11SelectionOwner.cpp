@@ -188,10 +188,11 @@ struct X11SelectionOwner::Impl {
                             data, count);
             reply.property = property;
         }
-        XSendEvent(display, request.requestor, False, NoEventMask,
-                   reinterpret_cast<XEvent*>(&reply));
-        XFlush(display);
         if (reply.property != None) {
+            // Counted before the requestor is told: the SelectionNotify below
+            // is what releases a waiting requestor, which then reads the
+            // count at once (observed under ThreadSanitizer: served == 0 right
+            // after the reply when the count followed the notify).
             const std::int64_t now_ns = SteadyToNs(std::chrono::steady_clock::now());
             const int elapsed_ms = static_cast<int>((now_ns - owned_at_ns) / 1000000);
             const std::lock_guard<std::mutex> lock(stats_mutex);
@@ -199,6 +200,9 @@ struct X11SelectionOwner::Impl {
             // the grace window never count as the paste.
             paste_tracker.Counts(request.requestor, elapsed_ms, !counting.load());
         }
+        XSendEvent(display, request.requestor, False, NoEventMask,
+                   reinterpret_cast<XEvent*>(&reply));
+        XFlush(display);
     }
 
     void EventLoop() {
@@ -276,11 +280,8 @@ bool X11SelectionOwner::LostToAnotherClient() const {
 }
 
 bool X11SelectionOwner::Own(const std::string& text) {
-    if (text.size() > lwf::x11sel::kMaxServedBytes) {
-        lwf::Log::Debug("dictation above the in-process clipboard cap; using xclip");
-        return false;
-    }
-    // A reused object starts from a closed connection.
+    // A reused object starts from a closed connection - also when this call
+    // is refused below, so nothing of an earlier ownership stays held.
     impl_->Release();
     g_owner_error.store(false);
 
@@ -290,6 +291,24 @@ bool X11SelectionOwner::Own(const std::string& text) {
         return false;
     }
     impl_->trap = std::make_unique<lwf::x11trap::X11ErrorTrap>(&OwnerErrorHandler, display);
+
+    // DECISION: the cap follows the server this connection talks to. Both
+    // Xlib maxima are in 4-byte units (live-checked on Xvfb: 65535 and
+    // 4194303, so 262140 and 16777212 bytes; a 5 MiB property write succeeds,
+    // 16777188 bytes fails with BadLength). The extended maximum is zero
+    // without BIG-REQUESTS, where the 16-bit request length bounds a request
+    // to XMaxRequestSize units: a 1 MiB dictation is served only with the
+    // extension. Anything larger goes through xclip (INCR).
+    const long extended_units = XExtendedMaxRequestSize(display);
+    const long max_request_units =
+        extended_units > 0 ? extended_units : XMaxRequestSize(display);
+    const std::size_t cap = lwf::x11sel::ServeCapBytes(max_request_units * 4);
+    if (text.size() > cap) {
+        lwf::Log::Debug("dictation above the in-process clipboard cap of " + std::to_string(cap) +
+                        " bytes on this server; using xclip");
+        impl_->Release();
+        return false;
+    }
     impl_->clipboard = XInternAtom(display, "CLIPBOARD", False);
     impl_->targets_atom = XInternAtom(display, "TARGETS", False);
     impl_->timestamp_atom = XInternAtom(display, "TIMESTAMP", False);

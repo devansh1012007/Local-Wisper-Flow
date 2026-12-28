@@ -143,11 +143,30 @@ inline bool RequestTimeWithinOwnership(std::uint32_t request_time,
     return static_cast<std::int32_t>(request_time - owned_since) >= 0;
 }
 
-// A dictation longer than this is not served in-process: a single property
-// change is limited by the server's maximum request size and the owner does
-// not implement the INCR chunked transfer (a transcript is a few KiB). The
-// injector falls back to xclip, which does speak INCR, for longer texts.
+// Absolute cap on the text served in-process: the owner does not implement
+// the INCR chunked transfer (a transcript is a few KiB). The effective cap is
+// lower on a server whose requests are smaller than this (ServeCapBytes).
 constexpr std::size_t kMaxServedBytes = 1024u * 1024u;
+
+// Room left below the server's maximum request size for the ChangeProperty
+// request header and the padding to four bytes.
+constexpr long kRequestHeadroomBytes = 1024;
+
+// The largest text the owner serves in-process on a server whose largest
+// request is <max_request_bytes> bytes. Xlib reports its two maxima in
+// 4-byte units (XExtendedMaxRequestSize, zero without BIG-REQUESTS, else
+// XMaxRequestSize), so the owner multiplies by four before calling this.
+// The whole dictation goes out in one XChangeProperty request, so a longer
+// text cannot be served in one piece; the injector falls back to xclip,
+// which speaks INCR, for anything above the cap. Zero when there is no room
+// for data.
+inline std::size_t ServeCapBytes(long max_request_bytes) {
+    if (max_request_bytes <= kRequestHeadroomBytes) {
+        return 0;
+    }
+    const std::size_t room = static_cast<std::size_t>(max_request_bytes - kRequestHeadroomBytes);
+    return room < kMaxServedBytes ? room : kMaxServedBytes;
+}
 
 // Quiet time required after the most recent served request before the
 // previous clipboard is restored. A paste is not one request: the requestor

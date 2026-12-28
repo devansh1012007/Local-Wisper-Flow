@@ -68,8 +68,9 @@ struct LinuxSelectionOwner {
     // watchers inspecting the new owner are served during it, and neither
     // they nor anything their windows ask later count as the paste
     // (x11sel::PasteRequestTracker). Returns false when the selection cannot
-    // be owned in-process (no display, X error, text above the serve cap,
-    // x11sel::kMaxServedBytes at most) - the caller then falls back to xclip.
+    // be owned in-process (no display, X error, text above the server's serve
+    // cap, x11sel::ServeCapBytes - at most x11sel::kMaxServedBytes) - the
+    // caller then falls back to xclip.
     virtual bool Own(const std::string& text) = 0;
 
     // Stops serving and releases the X resources; idempotent. If the owner
