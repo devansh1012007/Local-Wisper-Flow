@@ -1,0 +1,92 @@
+issue #200 - StatusSnapshot seqlock can publish data before its writing marker is visible (torn reads on arm64)
+date: 2026-12-28T22:55:40Z
+
+CORE CHANGE, AGENTS.md condition 1: the behaviour is wrong on both platforms because of core
+(src/core/UiBus.cpp, StatusSnapshot::Publish); it only MANIFESTS on a weakly-ordered CPU. Minimal
+and additive in spirit: one store changes its memory order (release -> relaxed), one release fence is
+added. Public API, class layout (UiBus.h) and the reader protocol are unchanged.
+
+root cause (C++ memory model: [atomics.order], [atomics.fences], [intro.races]):
+  - old write side: seq_.store(sequence + 1, release); relaxed data stores; seq_.store(sequence + 2, release).
+  - a release store orders only what is sequenced BEFORE it: it synchronises with the acquire load that
+    takes its value ([atomics.order] p2) and says nothing about the stores that follow it. Nothing
+    ordered the odd "writing" marker before the data stores.
+  - on a weakly-ordered CPU the new data could become visible while seq_ still read even. A reader then
+    loaded before == even, mixed new data with old fields, re-read after == before and returned the torn
+    snapshot. x86's total store order forbids store-store reordering, so every x86_64 leg is green.
+  - evidence, PR #199 (branch feat/issue-89-arm64-package, not yet on main), CI run 52397384696, job
+    "ubuntu-24.04-arm (core + linux port + .deb install smoke)" (job 162076886484), failure logged
+    2026-12-28T22:19:03Z:
+      tests/test_uibus.cpp:203: ERROR: CHECK_FALSE( torn.load() ) is NOT correct!
+        values: CHECK_FALSE( true )
+      [doctest] test cases:   983 |   982 passed | 1 failed | 0 skipped
+    TEST CASE "#54: snapshot reads are never torn while the engine line is republished"
+    (tests/test_uibus.cpp:169). Every x86_64 leg of that run passed the same suite.
+
+fix:
+  - Publish(): seq_.store(sequence + 1, std::memory_order_relaxed);
+               std::atomic_thread_fence(std::memory_order_release);
+               data stores (relaxed, unchanged); seq_.store(sequence + 2, std::memory_order_release) (unchanged).
+  - why the fence orders the marker before the data: a release fence A synchronises with an acquire fence
+    B when an atomic read Y sequenced before B reads the value written by an atomic write X sequenced
+    after A ([atomics.fences]). Read() ends with a seq_cst (hence acquire) fence before its after-load,
+    so a reader that observed ANY data store of a publication also synchronised with that publication's
+    release fence; the odd marker (sequenced before the fence) therefore happens-before the after-load,
+    and the after-load takes its value from the odd marker or a later write ([intro.races] write-read
+    coherence). before != after, the candidate is retried, and data is never accepted while the marker
+    still reads even.
+  - why the final even store stays release: the reader's before-load is an acquiring (seq_cst) load, so
+    when it takes this value the release synchronises with it and every data store of that publication
+    happens-before the reader's data loads ([atomics.order] p2): the complete snapshot is visible.
+  - DECISION: release fence, not seq_cst. The writer only needs its own stores ordered relative to each
+    other; the read side's existing seq_cst fences supply the acquire half. A seq_cst fence would be
+    equally correct and is not needed.
+  - reader side (Read()) is unchanged; no gap found. before = seq_cst load (acquiring, so the data loads
+    cannot observe a publication older than the one it names); fence(seq_cst); relaxed loads;
+    fence(seq_cst) (the acquire half paired with the writer's release fence); after = seq_cst load;
+    return only when before == after. Comment added.
+  - the error_message / engine_line valid-flag protocol is covered: the message_valid_ / engine_valid_
+    stores and the byte copies all sit after the release fence and before the final release store, so
+    they are ordered after the odd marker and before the even marker.
+  - known formal limit (pre-existing, unchanged): the char arrays are plain memory, and the
+    [atomics.fences] rule needs an atomic operation, so the formal argument covers the atomic fields
+    only. The fence instructions still order the plain bytes on the supported toolchains and the same
+    after-check rejects a half-copied buffer. Making the arrays atomic would be a layout change beyond
+    this fix.
+  - INVARIANT documented in Publish(): single writer. Publish derives the next sequence from a relaxed
+    load, so two concurrent publishers would interleave their data stores. The engine thread is the only
+    production caller of UiBus::PublishStatus (src/main.cpp:868).
+
+-Wtsan and the CI TSan leg (what CI does with these warnings today):
+  - tsan-ubuntu-24 (.github/workflows/ci.yml; GCC 13.3.0 on ubuntu-24.04; -fsanitize=thread, -O1) has NO
+    "Check for warnings (G1)" step and no -Werror. Its steps are Configure, Build, Test (G2 under TSan),
+    the daemon smoke and "TSan findings" (race-report count). The -Wtsan lines were therefore
+    informational only and the leg stayed green. Main run 52397484326, job 162077381790, build log:
+      /usr/include/c++/13/bits/atomic_base.h:144:26: warning: 'atomic_thread_fence' is not supported
+        with '-fsanitize=thread' [-Wtsan]
+      (inlined from StatusSnapshot::Read() at src/core/UiBus.cpp:35:33 and :57:33)
+  - the fix adds a third atomic_thread_fence call (Publish), so an unhandled build would print three.
+  - handling: the fences are kept - they carry the ordering contract, and removing them for a sanitizer
+    build would test a different program than the one that ships. The warning is ignored with
+    `#pragma GCC diagnostic ignored "-Wtsan"` inside push/pop, scoped to Publish and Read (the only
+    atomic_thread_fence users in src/), guarded by defined(__GNUC__) && !defined(__clang__), with the
+    DECISION comment in UiBus.cpp.
+  - verified with the CI TSan flags (g++ 14.2.0, -fsanitize=thread -fPIE -O1 -DNDEBUG -Wall -Wextra):
+    fixed UiBus.cpp 0 warnings; unpatched control 2 warnings. The full le-tsan build log has 0 -Wtsan
+    lines after the fix (2 before).
+
+tests:
+  - kept: "#54: snapshot reads are never torn while the engine line is republished" (the arm64 failure).
+  - added (tests/test_uibus.cpp): "#200: a snapshot read through every field is never torn while a writer
+    publishes" - one writer publishes all ten StatusSnapshotValue fields from one index (engine_valid
+    alternates so the flag/line pair is republished through both transitions), two readers rebuild the
+    expected set from error_counter, and the first torn snapshot is kept as a witness so an arm64 failure
+    names the mixed fields.
+  - honest limit: neither stress case can fail on x86_64, where total store order forbids the store-store
+    reorder the bug needs. Verified: the new case passes 20/20 runs against the UNFIXED protocol on this
+    x86_64 sandbox. The arm64 CI leg is the proof that the ordering is fixed.
+
+gates (this worktree, x86_64 sandbox, no arm64 hardware):
+  - light gates ALL GREEN: G1 0 warnings (full light build); G2 986 cases / 50486 assertions; G4 hygiene OK; no-network OK
+  - le-tsan before (origin/main 92f059e): GREEN, suite=0 daemon=0 total=0 race reports (6m29s), 2 x -Wtsan
+  - le-tsan after (fix + new test): GREEN, suite=0 daemon=0 total=0 race reports (42s incremental), 0 x -Wtsan
