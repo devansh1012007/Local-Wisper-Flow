@@ -26,13 +26,11 @@ const std::vector<SettingsStore::SchemaEntry>& BuildSchema() {
     // and MarkSaved's restart list (SettingsMenuModel reads the schema
     // directly; the hand-mirrored kLinuxLiveKeys list is gone). ClassifyDiff
     // (SettingsUiModel) uses the same flag; the Windows GUI's ApplySettings
-    // rebuild (main.cpp) pushes the same keys via engine setters, so the
-    // flag stays truthful there too. The 13 live keys: hotkey_keysym/ptt/
-    // handsfree/cancel/command/paste_last, cleanup_enabled,
-    // spoken_commands_aggressive, snippet_mode, inject_delay_ms,
-    // dictation_enabled, daemon_toasts, and - since issue #49's one-click
-    // calibration - vad_threshold (the reload block pushes it into the
-    // running engine via SetVadThreshold).
+    // rebuild (main.cpp) pushes its live keys through the same setters.
+    // Linux SIGHUP also updates history_enabled, preroll_enabled and
+    // preroll_ms: history writes are gated immediately, and SetSettings
+    // rebuilds the pre-roll ring so disabling it stops between-session
+    // microphone capture.
     static const std::vector<SettingsStore::SchemaEntry> schema = {
         {"schema_version", SettingsStore::Type::Int, 1, "", 1, 1, false},
         {"hotkey_code", SettingsStore::Type::Int, 165, "", 0, 255, false},
@@ -63,23 +61,18 @@ const std::vector<SettingsStore::SchemaEntry>& BuildSchema() {
         // ApplySettings -> SetSettings rebuild.
         {"release_hangover_ms", SettingsStore::Type::Int, 200, "", 0, 500, false},
         // Issue #47: opt-in pre-roll buffer - when on, the engine keeps the
-        // capture device open BETWEEN dictations (rolling capture) and
-        // prepends the last preroll_ms of pre-press audio to the next
-        // session's STT input so speech that starts as the key goes down
-        // survives. Off by default (the classic flow stops the mic at each
-        // session end); the mic-stays-open indicator rides the engine's
-        // status line. hot_apply false - same restart-only class as the other
-        // EngineSettings keys (the Linux daemon builds EngineSettings at
-        // startup only; the SIGHUP reload does not push engine settings into
-        // the running engine, while the Windows GUI applies them live through
-        // its own ApplySettings -> SetSettings rebuild).
-        {"preroll_enabled", SettingsStore::Type::Bool, 0, "", 0, 0, false},
+        // capture device open BETWEEN dictations and prepends the last
+        // preroll_ms of pre-press audio to the next session's STT input.
+        // Off by default; the mic-stays-open indicator rides the engine's
+        // status line. hot_apply true: SIGHUP calls SetSettings, which
+        // rebuilds the bounded ring and closes rolling capture when disabled.
+        {"preroll_enabled", SettingsStore::Type::Bool, 0, "", 0, 0, true},
         // Issue #47: the pre-roll window in milliseconds (350 default; 0..1000).
-        // 0 disables the window - no ring is kept and the mic is never held
-        // open - even with preroll_enabled on. The ring lives only in engine
-        // memory: pre-roll audio is never written to disk and never
-        // VAD-scored (it only feeds STT; it cannot arm the FSM).
-        {"preroll_ms", SettingsStore::Type::Int, 350, "", 0, 1000, false},
+        // 0 disables the ring and between-session capture even when
+        // preroll_enabled is true. Pre-roll audio stays in memory, is never
+        // written to disk and is never VAD-scored. hot_apply true: SIGHUP
+        // applies the new window via SetSettings and rebuilds the ring.
+        {"preroll_ms", SettingsStore::Type::Int, 350, "", 0, 1000, true},
         {"avoid_altgr_conflict", SettingsStore::Type::Bool, 1, "", 0, 0, false},
         {"whisper_model_path", SettingsStore::Type::String, 0, "ggml-base.en.bin", 0, 0, false},
         {"whisper_language", SettingsStore::Type::String, 0, "auto", 0, 0, false},
@@ -138,7 +131,8 @@ const std::vector<SettingsStore::SchemaEntry>& BuildSchema() {
         {"reduce_motion", SettingsStore::Type::Bool, 0, "", 0, 0, false},
         {"mini_x", SettingsStore::Type::Int, -1, "", -1000000, 1000000, false},
         {"mini_y", SettingsStore::Type::Int, -1, "", -1000000, 1000000, false},
-        {"history_enabled", SettingsStore::Type::Bool, 1, "", 0, 0, false},
+        // Privacy switch: append is gated by HistoryStore::SetEnabled on SIGHUP.
+        {"history_enabled", SettingsStore::Type::Bool, 1, "", 0, 0, true},
         {"keep_raw_in_history", SettingsStore::Type::Bool, 0, "", 0, 0, false},
         {"history_max_entries", SettingsStore::Type::Int, 1000, "", 10, 100000, false},
         {"history_max_age_days", SettingsStore::Type::Int, 90, "", 1, 3650, false},
@@ -225,10 +219,22 @@ const SettingsStore::SchemaEntry* SettingsStore::FindSchema(const std::string& k
 }
 
 void SettingsStore::Load() {
-    std::lock_guard<std::mutex> lock(mutex_);
-    clamped_.clear();
-    corrupt_ = false;
-    LoadLocked();
+    bool persist_restored_backup = false;
+    {
+        std::lock_guard<std::mutex> lock(mutex_);
+        clamped_.clear();
+        corrupt_ = false;
+        restored_from_backup_ = false;
+        LoadLocked();
+        persist_restored_backup = restored_from_backup_;
+        restored_from_backup_ = false;
+    }
+    // Save() takes mutex_ itself. Persist only after LoadLocked has released
+    // it; otherwise recovery would deadlock on the normal atomic-save path.
+    if (persist_restored_backup && !Save()) {
+        lwf::Log::Error("config: restored backup is usable in memory but could not be "
+                        "persisted as the primary config; it will be retried next startup");
+    }
 }
 
 void SettingsStore::ApplyDefaultsLocked() {
@@ -297,6 +303,7 @@ void SettingsStore::LoadLocked() {
                           "' is corrupt; restored from backup");
         json = std::move(backup);
         loaded_existing_ = true;
+        restored_from_backup_ = true;
     }
 
     for (auto it = json.begin(); it != json.end(); ++it) {

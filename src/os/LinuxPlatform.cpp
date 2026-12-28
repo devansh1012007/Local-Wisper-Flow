@@ -179,6 +179,8 @@ std::unique_ptr<IHotkeyListener> CreateHotkeyListener(const SettingsStore& setti
     HotkeyTracker::Options options;
     options.avoid_altgr_conflict = settings.GetBool("avoid_altgr_conflict");
     options.double_tap_window_ms = settings.GetInt("double_tap_window_ms");
+    options.stuck_key_guard_ms = HotkeyTracker::StuckKeyGuardMsForRecording(
+        settings.GetInt("max_recording_ms"));
     std::vector<Binding> bindings = LoadBindingsLinux(settings);
 
     const Session session = DetectSession();
