@@ -11,6 +11,7 @@
 // is bookkeeping only and nothing is delivered.
 
 #include "core/DictationFSM.h"
+#include "core/ErrorCode.h"
 #include "os/LinuxTrayModel.h"
 
 #include <memory>
@@ -19,10 +20,14 @@
 
 namespace lwf::tray {
 
+// The Error detail for a daemon that started degraded (no model, no hotkey,
+// no capture): a fixed word, like the ErrorCode names.
+constexpr char kDegradedDetail[] = "degraded";
+
 // What the tray shows, in full. `detail` is the Error state's reason label
-// from a fixed vocabulary (an ErrorCode name, or "degraded" for the startup
-// readiness verdict) - never the engine's free-text detail, which can carry
-// paths. MakeTrayView does not render it; sinks may log it.
+// from a fixed vocabulary (an ErrorCode name, or kDegradedDetail for the
+// startup readiness verdict) - never the engine's free-text detail, which can
+// carry paths. MakeTrayView does not render it; sinks may log it.
 struct TraySnapshot {
     TrayState state = TrayState::Idle;
     bool dictation_enabled = true;  // the pause flag behind the menu row, independent of state
@@ -39,15 +44,17 @@ public:
     // the startup verdict - while the tracker's lock is held. A sink must
     // therefore return quickly (a blocking D-Bus call here stalls dictation:
     // hand off to a worker the way LinuxNotifier does) and must not call back
-    // into the tracker.
-    virtual void OnTrayState(const TraySnapshot& snapshot) = 0;
+    // into the tracker; a re-entrant call is logged and dropped, never
+    // deadlocked. The snapshot is passed BY VALUE (a cheap struct) so a sink
+    // can keep it without holding a reference into the tracker.
+    virtual void OnTrayState(TraySnapshot snapshot) = 0;
 };
 
 // The explicit "no tray" sink: a tracker wired to it stays truthful and
 // every emission is discarded.
 class NullTrayStateSink final : public TrayStateSink {
 public:
-    void OnTrayState(const TraySnapshot&) override {}
+    void OnTrayState(TraySnapshot) override {}
 };
 
 // Pure reducer. Precedence, highest first: Error > Paused > Transcribing >
@@ -70,7 +77,8 @@ public:
     // current snapshot, so late wiring never leaves the tray blank.
     void SetSink(std::shared_ptr<TrayStateSink> sink);
 
-    // The pause flag: the startup snapshot and every SIGHUP reload.
+    // The pause flag: the startup snapshot, every SIGHUP reload and the tray
+    // menu's own Pause/Resume row.
     void SetDictationEnabled(bool enabled);
 
     // Every FSM transition. ARMED and CAPTURING mean the capture is open for
@@ -82,9 +90,20 @@ public:
     // it fails the FSM back to IDLE.
     void OnFsmState(State state);
 
-    // Latches Error with a reason label from the fixed vocabulary (see
-    // TraySnapshot::detail). Pass an ErrorCode name, never the error detail.
-    void OnError(const std::string& detail);
+    // Latches Error with the error's fixed code name as the reason label
+    // (see TraySnapshot::detail). Typed on purpose: the engine's free-text
+    // detail never reaches the tracker, so it cannot leak into the tray.
+    void OnError(ErrorCode code);
+
+    // Latches Error for a daemon that started degraded (no model, no hotkey,
+    // no capture); the label is kDegradedDetail.
+    void OnDegraded();
+
+    // Drops a latched startup-degraded error and nothing else: called when a
+    // condition that made the daemon degraded has been repaired in place (a
+    // hotkey backend that appears on a later reload). An error raised by the
+    // engine stays latched until the next attempt, as before.
+    void ClearDegraded();
 
     // A dictation produced a transcript: the attempt succeeded, so a latched
     // error is cleared. Needed for the Retry path, which re-transcribes
@@ -100,6 +119,10 @@ private:
     // Delivers the snapshot when it differs from the last one delivered.
     // Caller holds mutex_.
     void ReduceAndEmit();
+
+    // Hands `snapshot` to sink_ under the re-entrancy guard. Caller holds
+    // mutex_.
+    void DeliverLocked(const TraySnapshot& snapshot);
 
     mutable std::mutex mutex_;
     std::shared_ptr<TrayStateSink> sink_;

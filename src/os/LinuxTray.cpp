@@ -1,0 +1,698 @@
+#include "os/LinuxTray.h"
+
+#include "core/Log.h"
+#include "os/LinuxDbus.h"
+
+#include <algorithm>
+#include <chrono>
+#include <unistd.h>
+
+#include <utility>
+#include <vector>
+
+namespace lwf::tray {
+
+namespace {
+
+constexpr char kItemInterface[] = "org.kde.StatusNotifierItem";
+constexpr char kItemPath[] = "/StatusNotifierItem";
+constexpr char kWatcherService[] = "org.kde.StatusNotifierWatcher";
+constexpr char kWatcherPath[] = "/StatusNotifierWatcher";
+constexpr char kMenuPath[] = "/MenuBar";
+constexpr char kMenuInterface[] = "com.canonical.dbusmenu";
+constexpr char kPropertiesInterface[] = "org.freedesktop.DBus.Properties";
+constexpr char kPropertyReadOnlyError[] = "org.freedesktop.DBus.Error.PropertyReadOnly";
+
+// Snapshots are complete states, so a backlog can only mean the worker is
+// slower than the daemon changes state; the oldest are dropped and the newest
+// is always kept. The queue is therefore bounded by this many entries.
+constexpr std::size_t kMaxQueuedSnapshots = 8;
+
+using lwf::dbus::DbusArgReader;
+using lwf::dbus::DbusArgWriter;
+using lwf::dbus::DbusMethodHandler;
+using lwf::dbus::DbusMethodResult;
+
+template <typename Fill>
+void AddVariant(DbusArgWriter& dict, const std::string& key, const char* signature, Fill fill) {
+    dict.WriteDictEntry([&](DbusArgWriter& entry) {
+        entry.WriteString(key);
+        entry.WriteVariant(signature, fill);
+    });
+}
+
+void AddString(DbusArgWriter& dict, const std::string& key, const std::string& value) {
+    AddVariant(dict, key, "s", [value](DbusArgWriter& v) { v.WriteString(value); });
+}
+
+void AddBool(DbusArgWriter& dict, const std::string& key, bool value) {
+    AddVariant(dict, key, "b", [value](DbusArgWriter& v) { v.WriteBoolean(value); });
+}
+
+void AddInt32(DbusArgWriter& dict, const std::string& key, std::int32_t value) {
+    AddVariant(dict, key, "i", [value](DbusArgWriter& v) { v.WriteInt32(value); });
+}
+
+void AddMenuValue(DbusArgWriter& dict, const std::string& key, const MenuValue& value) {
+    switch (value.kind) {
+        case MenuValue::Kind::Bool:
+            AddBool(dict, key, value.boolean);
+            break;
+        case MenuValue::Kind::Int32:
+            AddInt32(dict, key, value.integer);
+            break;
+        case MenuValue::Kind::String:
+            AddString(dict, key, value.text);
+            break;
+    }
+}
+
+void WriteEmptyPixmapArray(DbusArgWriter& writer) {
+    // a(iiay) with no element: the item carries a themed icon name only.
+    writer.WriteArray("(iiay)", [](DbusArgWriter&) {});
+}
+
+// ToolTip is the specification's struct (s, a(iiay), s, s).
+void WriteToolTip(DbusArgWriter& variant, const SniProperties& props) {
+    variant.WriteStruct([&](DbusArgWriter& fields) {
+        fields.WriteString(props.tooltip_icon_name);
+        WriteEmptyPixmapArray(fields);
+        fields.WriteString(props.tooltip_title);
+        fields.WriteString(props.tooltip_description);
+    });
+}
+
+// One org.kde.StatusNotifierItem property as the variant Properties.Get
+// returns. False for a name the specification does not define.
+bool WriteSniProperty(DbusArgWriter& writer, const std::string& name, const SniProperties& props) {
+    if (name == "Category" || name == "Id" || name == "Title" || name == "Status" ||
+        name == "IconName" || name == "AttentionIconName" || name == "OverlayIconName") {
+        std::string value;
+        if (name == "Category") {
+            value = props.category;
+        } else if (name == "Id") {
+            value = props.id;
+        } else if (name == "Title") {
+            value = props.title;
+        } else if (name == "Status") {
+            value = props.status;
+        } else if (name == "IconName") {
+            value = props.icon_name;
+        } else if (name == "AttentionIconName") {
+            value = props.attention_icon_name;
+        } else {
+            value = props.overlay_icon_name;
+        }
+        const std::string copy = value;
+        writer.WriteVariant("s", [copy](DbusArgWriter& v) { v.WriteString(copy); });
+        return true;
+    }
+    if (name == "IconPixmap" || name == "AttentionIconPixmap" || name == "OverlayIconPixmap") {
+        writer.WriteVariant("a(iiay)", [](DbusArgWriter& v) { WriteEmptyPixmapArray(v); });
+        return true;
+    }
+    if (name == "ToolTip") {
+        writer.WriteVariant("(sa(iiay)ss)",
+                            [&props](DbusArgWriter& v) { WriteToolTip(v, props); });
+        return true;
+    }
+    if (name == "ItemIsMenu") {
+        writer.WriteVariant("b",
+                            [props](DbusArgWriter& v) { v.WriteBoolean(props.item_is_menu); });
+        return true;
+    }
+    if (name == "Menu") {
+        writer.WriteVariant("o", [&props](DbusArgWriter& v) { v.WriteObjectPath(props.menu); });
+        return true;
+    }
+    return false;
+}
+
+void WriteAllSniProperties(DbusArgWriter& dict, const SniProperties& props) {
+    for (const char* name : {"Category", "Id", "Title", "Status", "IconName", "AttentionIconName",
+                             "OverlayIconName", "IconPixmap", "AttentionIconPixmap",
+                             "OverlayIconPixmap", "ToolTip", "ItemIsMenu", "Menu"}) {
+        WriteSniProperty(dict, name, props);
+    }
+}
+
+bool WantProperty(const std::vector<std::string>& wanted, const std::string& name) {
+    return wanted.empty() ||
+           std::find(wanted.begin(), wanted.end(), name) != wanted.end();
+}
+
+void WriteMenuProperties(DbusArgWriter& dict, const MenuNode& node,
+                         const std::vector<std::string>& wanted) {
+    for (const auto& entry : node.properties) {
+        if (WantProperty(wanted, entry.first)) {
+            AddMenuValue(dict, entry.first, entry.second);
+        }
+    }
+}
+
+// One layout node: (ia{sv}av). recursion_depth follows the DBusMenu contract:
+// -1 = the whole tree, 0 = this node only, n = n more levels.
+void WriteLayoutNode(DbusArgWriter& writer, const MenuNode& node, int recursion_depth,
+                     const std::vector<std::string>& wanted) {
+    writer.WriteStruct([&](DbusArgWriter& fields) {
+        fields.WriteInt32(node.id);
+        fields.WriteArray("{sv}", [&](DbusArgWriter& dict) { WriteMenuProperties(dict, node, wanted); });
+        fields.WriteArray("v", [&](DbusArgWriter& children) {
+            if (recursion_depth == 0) {
+                return;
+            }
+            const int child_depth = recursion_depth < 0 ? -1 : recursion_depth - 1;
+            for (const MenuNode& child : node.children) {
+                children.WriteVariant("(ia{sv}av)", [&](DbusArgWriter& variant) {
+                    WriteLayoutNode(variant, child, child_depth, wanted);
+                });
+            }
+        });
+    });
+}
+
+// Reads a DBusMenu "as" (property names) argument; an empty list means all.
+bool ReadPropertyNames(DbusArgReader& reader, std::vector<std::string>& names) {
+    return reader.ReadStringArray(names);
+}
+
+bool ReadInt32Array(DbusArgReader& reader, std::vector<std::int32_t>& values) {
+    return reader.ReadArray([&](DbusArgReader& array) {
+        while (!array.AtEnd()) {
+            std::int32_t value = 0;
+            if (!array.ReadInt32(value)) {
+                return;
+            }
+            values.push_back(value);
+        }
+    });
+}
+
+}  // namespace
+
+LinuxTray::LinuxTray() = default;
+
+LinuxTray::~LinuxTray() {
+    Stop();
+}
+
+std::string LinuxTray::ItemBusName() {
+    return std::string("org.kde.StatusNotifierItem-") + std::to_string(::getpid()) + "-1";
+}
+
+bool LinuxTray::TrayHostRegistered() {
+    bool registered = false;
+    const lwf::dbus::DbusCallResult result = bus_->CallMethod(
+        kWatcherService, kWatcherPath, kPropertiesInterface, "Get",
+        lwf::dbus::kDefaultCallTimeoutMs,
+        [&registered](DbusArgWriter& args) {
+            args.WriteString(kWatcherService);
+            args.WriteString("IsStatusNotifierHostRegistered");
+        },
+        [&registered](DbusArgReader& reply) {
+            reply.ReadVariant([&registered](DbusArgReader& value) { value.ReadBoolean(registered); });
+        });
+    if (!result.ok) {
+        lwf::Log::Info("tray: no tray host - the StatusNotifierWatcher did not answer "
+                       "(" + result.error_name + ")");
+        return false;
+    }
+    if (!registered) {
+        lwf::Log::Info("tray: no tray host (IsStatusNotifierHostRegistered is false)");
+        return false;
+    }
+    return true;
+}
+
+bool LinuxTray::RegisterWithWatcher() {
+    if (bus_ == nullptr) {
+        return false;
+    }
+    const lwf::dbus::DbusCallResult result = bus_->CallMethod(
+        kWatcherService, kWatcherPath, kWatcherService, "RegisterStatusNotifierItem",
+        lwf::dbus::kDefaultCallTimeoutMs,
+        [](DbusArgWriter& args) { args.WriteString(kItemPath); });
+    if (!result.ok) {
+        lwf::Log::Warning("tray: RegisterStatusNotifierItem failed: " + result.error_name + ": " +
+                          result.error_message);
+        return false;
+    }
+    return true;
+}
+
+bool LinuxTray::Start(TrayStateTracker& tracker, TrayActions&& actions) {
+    if (bus_ != nullptr) {
+        return true;
+    }
+    bus_ = std::make_unique<lwf::dbus::SessionBus>();
+    if (!bus_->Connect()) {
+        bus_.reset();
+        return false;  // the wrapper logged the cause
+    }
+    if (!TrayHostRegistered()) {
+        Stop();
+        return false;
+    }
+    if (!FinishAttach(tracker, std::move(actions))) {
+        Stop();
+        return false;
+    }
+    if (!RegisterWithWatcher()) {
+        Stop();
+        return false;
+    }
+    return true;
+}
+
+bool LinuxTray::Attach(TrayStateTracker& tracker, TrayActions&& actions) {
+    if (bus_ != nullptr) {
+        return true;
+    }
+    bus_ = std::make_unique<lwf::dbus::SessionBus>();
+    if (!bus_->Connect()) {
+        bus_.reset();
+        return false;
+    }
+    if (!FinishAttach(tracker, std::move(actions))) {
+        Stop();
+        return false;
+    }
+    return true;
+}
+
+bool LinuxTray::FinishAttach(TrayStateTracker& tracker, TrayActions&& actions) {
+    if (!actions.toggle_pause || !actions.open_settings) {
+        lwf::Log::Error("tray: both menu actions must be set");
+        return false;
+    }
+    if (!bus_->RequestName(ItemBusName())) {
+        return false;  // the wrapper logged the cause
+    }
+    {
+        std::lock_guard<std::mutex> lock(mutex_);
+        actions_ = std::move(actions);
+    }
+    tracker_ = &tracker;
+
+    // ---- /StatusNotifierItem --------------------------------------------
+    std::vector<lwf::dbus::DbusInterface> item_interfaces;
+    lwf::dbus::DbusInterface item;
+    item.name = kItemInterface;
+    // Every method takes the coordinates the specification passes; none of
+    // them is interested in them.
+    const auto activation = [this](TrayAction action) {
+        std::function<void()> callback;
+        {
+            std::lock_guard<std::mutex> lock(mutex_);
+            callback = action == TrayAction::TogglePause ? actions_.toggle_pause
+                                                         : actions_.open_settings;
+        }
+        if (callback) {
+            callback();
+        }
+    };
+    const DbusMethodHandler activate = [activation](DbusArgReader& args, DbusArgWriter&) {
+        std::int32_t x = 0;
+        std::int32_t y = 0;
+        if (!args.ReadInt32(x) || !args.ReadInt32(y)) {
+            return DbusMethodResult::InvalidArgs("Activate takes two int32 coordinates");
+        }
+        activation(TrayAction::OpenSettings);
+        return DbusMethodResult::Ok();
+    };
+    item.methods.emplace("Activate", activate);
+    item.methods.emplace("SecondaryActivate", [activation](DbusArgReader& args, DbusArgWriter&) {
+        std::int32_t x = 0;
+        std::int32_t y = 0;
+        if (!args.ReadInt32(x) || !args.ReadInt32(y)) {
+            return DbusMethodResult::InvalidArgs("SecondaryActivate takes two int32 coordinates");
+        }
+        activation(TrayAction::TogglePause);
+        return DbusMethodResult::Ok();
+    });
+    item.methods.emplace("Scroll", [](DbusArgReader& args, DbusArgWriter&) {
+        std::int32_t delta = 0;
+        std::string orientation;
+        if (!args.ReadInt32(delta) || !args.ReadString(orientation)) {
+            return DbusMethodResult::InvalidArgs("Scroll takes an int32 delta and a string "
+                                                 "orientation");
+        }
+        return DbusMethodResult::Ok();  // nothing scrolls here
+    });
+    item.methods.emplace("ContextMenuEvent", [](DbusArgReader& args, DbusArgWriter&) {
+        std::int32_t x = 0;
+        std::int32_t y = 0;
+        if (!args.ReadInt32(x) || !args.ReadInt32(y)) {
+            return DbusMethodResult::InvalidArgs("ContextMenuEvent takes two int32 coordinates");
+        }
+        return DbusMethodResult::Ok();  // the menu is a property; no window to place
+    });
+    item_interfaces.push_back(std::move(item));
+
+    lwf::dbus::DbusInterface properties;
+    properties.name = kPropertiesInterface;
+    properties.methods.emplace("Get", [this](DbusArgReader& args, DbusArgWriter& reply) {
+        std::string interface;
+        std::string name;
+        if (!args.ReadString(interface) || !args.ReadString(name)) {
+            return DbusMethodResult::InvalidArgs("Get takes an interface and a property name");
+        }
+        if (interface != kItemInterface) {
+            return DbusMethodResult::Error("org.freedesktop.DBus.Error.UnknownInterface",
+                                           "no such interface '" + interface + "'");
+        }
+        SniProperties props;
+        {
+            std::lock_guard<std::mutex> lock(mutex_);
+            props = MakeSniProperties(published_);
+        }
+        if (!WriteSniProperty(reply, name, props)) {
+            return DbusMethodResult::Error("org.freedesktop.DBus.Error.UnknownProperty",
+                                           "no such property '" + name + "'");
+        }
+        return DbusMethodResult::Ok();
+    });
+    properties.methods.emplace("Set", [](DbusArgReader& args, DbusArgWriter&) {
+        std::string interface;
+        std::string name;
+        if (!args.ReadString(interface) || !args.ReadString(name) || !args.Skip()) {
+            return DbusMethodResult::InvalidArgs("Set takes an interface, a property name and a "
+                                                 "value");
+        }
+        return DbusMethodResult::Error(kPropertyReadOnlyError,
+                                       "StatusNotifierItem properties are read-only");
+    });
+    properties.methods.emplace("GetAll", [this](DbusArgReader& args, DbusArgWriter& reply) {
+        std::string interface;
+        if (!args.ReadString(interface)) {
+            return DbusMethodResult::InvalidArgs("GetAll takes an interface name");
+        }
+        if (interface != kItemInterface) {
+            return DbusMethodResult::Error("org.freedesktop.DBus.Error.UnknownInterface",
+                                           "no such interface '" + interface + "'");
+        }
+        SniProperties props;
+        {
+            std::lock_guard<std::mutex> lock(mutex_);
+            props = MakeSniProperties(published_);
+        }
+        reply.WriteArray("{sv}", [&props](DbusArgWriter& dict) { WriteAllSniProperties(dict, props); });
+        return DbusMethodResult::Ok();
+    });
+    item_interfaces.push_back(std::move(properties));
+    if (!bus_->ExportObject(kItemPath, item_interfaces)) {
+        return false;
+    }
+
+    // ---- /MenuBar ---------------------------------------------------------
+    lwf::dbus::DbusInterface menu;
+    menu.name = kMenuInterface;
+    menu.methods.emplace("GetLayout", [this](DbusArgReader& args, DbusArgWriter& reply) {
+        std::int32_t parent_id = 0;
+        std::int32_t recursion_depth = 0;
+        std::vector<std::string> wanted;
+        if (!args.ReadInt32(parent_id) || !args.ReadInt32(recursion_depth) ||
+            !ReadPropertyNames(args, wanted)) {
+            return DbusMethodResult::InvalidArgs(
+                "GetLayout takes an int32 parent id, an int32 recursion depth and a string array");
+        }
+        MenuNode root;
+        std::uint32_t revision = 0;
+        {
+            std::lock_guard<std::mutex> lock(mutex_);
+            root = BuildMenuLayout(published_);
+            revision = revision_;
+        }
+        const MenuNode* node = FindMenuNode(root, parent_id);
+        if (node == nullptr) {
+            return DbusMethodResult::Error("org.freedesktop.DBus.Error.InvalidArgs",
+                                           "no menu item with id " + std::to_string(parent_id));
+        }
+        reply.WriteUInt32(revision);
+        reply.WriteStruct([&](DbusArgWriter& layout) {
+            WriteLayoutNode(layout, *node, recursion_depth, wanted);
+        });
+        return DbusMethodResult::Ok();
+    });
+    menu.methods.emplace("GetGroupProperties", [this](DbusArgReader& args, DbusArgWriter& reply) {
+        std::vector<std::int32_t> ids;
+        std::vector<std::string> wanted;
+        if (!ReadInt32Array(args, ids) || !ReadPropertyNames(args, wanted)) {
+            return DbusMethodResult::InvalidArgs("GetGroupProperties takes an int32 array of ids "
+                                                 "and a string array of property names");
+        }
+        MenuNode root;
+        {
+            std::lock_guard<std::mutex> lock(mutex_);
+            root = BuildMenuLayout(published_);
+        }
+        reply.WriteArray("(ia{sv})", [&](DbusArgWriter& group) {
+            for (std::int32_t id : ids) {
+                const MenuNode* node = FindMenuNode(root, id);
+                if (node == nullptr) {
+                    continue;
+                }
+                group.WriteStruct([&](DbusArgWriter& item) {
+                    item.WriteInt32(node->id);
+                    item.WriteArray("{sv}", [&](DbusArgWriter& dict) {
+                        WriteMenuProperties(dict, *node, wanted);
+                    });
+                });
+            }
+        });
+        return DbusMethodResult::Ok();
+    });
+    menu.methods.emplace("GetProperty", [this](DbusArgReader& args, DbusArgWriter& reply) {
+        std::int32_t id = 0;
+        std::string name;
+        if (!args.ReadInt32(id) || !args.ReadString(name)) {
+            return DbusMethodResult::InvalidArgs("GetProperty takes an int32 id and a property name");
+        }
+        MenuNode root;
+        {
+            std::lock_guard<std::mutex> lock(mutex_);
+            root = BuildMenuLayout(published_);
+        }
+        const MenuNode* node = FindMenuNode(root, id);
+        const MenuValue* value = node != nullptr ? node->Find(name) : nullptr;
+        if (value == nullptr) {
+            return DbusMethodResult::Error("org.freedesktop.DBus.Error.InvalidArgs",
+                                           "no property '" + name + "' on item " +
+                                               std::to_string(id));
+        }
+        switch (value->kind) {
+            case MenuValue::Kind::Bool:
+                reply.WriteVariant("b", [value](DbusArgWriter& v) { v.WriteBoolean(value->boolean); });
+                break;
+            case MenuValue::Kind::Int32:
+                reply.WriteVariant("i", [value](DbusArgWriter& v) { v.WriteInt32(value->integer); });
+                break;
+            case MenuValue::Kind::String:
+                reply.WriteVariant("s", [value](DbusArgWriter& v) { v.WriteString(value->text); });
+                break;
+        }
+        return DbusMethodResult::Ok();
+    });
+    menu.methods.emplace("Event", [activation](DbusArgReader& args, DbusArgWriter&) {
+        std::int32_t id = 0;
+        std::string event_id;
+        std::uint32_t timestamp = 0;
+        if (!args.ReadInt32(id) || !args.ReadString(event_id) ||
+            !args.ReadVariant([](DbusArgReader& data) { data.Skip(); }) || !args.ReadUInt32(timestamp)) {
+            return DbusMethodResult::InvalidArgs("Event takes an int32 id, a string event id, a "
+                                                 "variant and a uint32 timestamp");
+        }
+        activation(ActionForMenuEvent(id, event_id));
+        return DbusMethodResult::Ok();
+    });
+    menu.methods.emplace("AboutToShow", [](DbusArgReader& args, DbusArgWriter& reply) {
+        std::int32_t id = 0;
+        if (!args.ReadInt32(id)) {
+            return DbusMethodResult::InvalidArgs("AboutToShow takes an int32 id");
+        }
+        reply.WriteBoolean(false);  // the layout is always current
+        return DbusMethodResult::Ok();
+    });
+    menu.methods.emplace("AboutToShowGroup", [](DbusArgReader& args, DbusArgWriter& reply) {
+        std::vector<std::int32_t> ids;
+        if (!ReadInt32Array(args, ids)) {
+            return DbusMethodResult::InvalidArgs("AboutToShowGroup takes an int32 array of ids");
+        }
+        reply.WriteArray("i", [](DbusArgWriter&) {});
+        reply.WriteArray("i", [](DbusArgWriter&) {});
+        return DbusMethodResult::Ok();
+    });
+    std::vector<lwf::dbus::DbusInterface> menu_interfaces;
+    menu_interfaces.push_back(std::move(menu));
+    if (!bus_->ExportObject(kMenuPath, menu_interfaces)) {
+        return false;
+    }
+
+    stop_.store(false);
+    disconnect_logged_.store(false);
+    try {
+        worker_ = std::thread([this] { RunWorker(); });
+    } catch (const std::exception& e) {
+        lwf::Log::Error(std::string("tray: starting the worker failed: ") + e.what());
+        return false;
+    }
+    // A non-owning reference: this object detaches itself in Stop() before
+    // it is destroyed, and the tracker outlives it (daemon declaration order).
+    tracker.SetSink(std::shared_ptr<TrayStateSink>(this, [](TrayStateSink*) {}));
+    return true;
+}
+
+void LinuxTray::Stop() {
+    if (tracker_ != nullptr) {
+        tracker_->SetSink(nullptr);
+        tracker_ = nullptr;
+    }
+    stop_.store(true);
+    worker_cv_.notify_all();
+    if (worker_.joinable()) {
+        worker_.join();
+    }
+    if (bus_ != nullptr) {
+        bus_->UnexportObject(kMenuPath);
+        bus_->UnexportObject(kItemPath);
+        bus_->Shutdown();
+        bus_.reset();
+    }
+    {
+        std::lock_guard<std::mutex> lock(queue_mutex_);
+        queue_.clear();
+    }
+    std::lock_guard<std::mutex> lock(mutex_);
+    actions_ = TrayActions();
+    has_published_ = false;
+    revision_ = 0;
+}
+
+void LinuxTray::OnTrayState(TraySnapshot snapshot) {
+    std::lock_guard<std::mutex> lock(queue_mutex_);
+    queue_.push_back(std::move(snapshot));
+    while (queue_.size() > kMaxQueuedSnapshots) {
+        queue_.pop_front();
+    }
+    worker_cv_.notify_all();
+}
+
+bool LinuxTray::WaitUntilIdleFor(int timeout_ms) {
+    std::unique_lock<std::mutex> lock(queue_mutex_);
+    return idle_cv_.wait_for(lock, std::chrono::milliseconds(timeout_ms),
+                             [this] { return queue_.empty() && busy_ == 0; });
+}
+
+void LinuxTray::RunWorker() {
+    for (;;) {
+        std::unique_lock<std::mutex> lock(queue_mutex_);
+        worker_cv_.wait(lock, [this] { return stop_.load() || !queue_.empty(); });
+        if (stop_.load()) {
+            return;
+        }
+        TraySnapshot snapshot = std::move(queue_.front());
+        queue_.pop_front();
+        ++busy_;
+        lock.unlock();
+        Publish(MakeTrayView(snapshot.state, snapshot.dictation_enabled, snapshot.detail));
+        lock.lock();
+        --busy_;
+        idle_cv_.notify_all();
+    }
+}
+
+void LinuxTray::Publish(const TrayView& view) {
+    TrayViewDiff diff;
+    std::vector<int> changed_rows;
+    std::uint32_t revision = 0;
+    {
+        std::lock_guard<std::mutex> lock(mutex_);
+        if (has_published_) {
+            diff = DiffTrayViews(published_, view);
+        } else {
+            diff.status_changed = true;
+            diff.tooltip_changed = true;
+            diff.menu_changed = true;
+        }
+        if (diff.menu_changed) {
+            const MenuNode before = BuildMenuLayout(published_);
+            const MenuNode after = BuildMenuLayout(view);
+            for (const MenuNode& row : after.children) {
+                const MenuNode* old = FindMenuNode(before, row.id);
+                if (old == nullptr || !(*old == row)) {
+                    changed_rows.push_back(row.id);
+                }
+            }
+        }
+        published_ = view;
+        has_published_ = true;
+        ++revision_;
+        revision = revision_;
+    }
+    if (!bus_->IsConnected()) {
+        if (!disconnect_logged_.exchange(true)) {
+            lwf::Log::Warning("tray: the session bus connection was lost; the tray item is gone "
+                              "until the daemon restarts");
+        }
+        return;
+    }
+    const SniProperties props = MakeSniProperties(view);
+    // PropertiesChanged: the changed properties with their new values (the
+    // icon is sent with every status change because hosts refresh the icon
+    // on that signal; its value is constant).
+    bus_->EmitSignal(kItemPath, kPropertiesInterface, "PropertiesChanged",
+                     [&diff, &props](DbusArgWriter& body) {
+                         body.WriteString(kItemInterface);
+                         body.WriteArray("{sv}", [&](DbusArgWriter& changed) {
+                             if (diff.status_changed) {
+                                 AddString(changed, "Status", props.status);
+                                 AddString(changed, "IconName", props.icon_name);
+                             }
+                             if (diff.tooltip_changed) {
+                                 AddVariant(changed, "ToolTip", "(sa(iiay)ss)",
+                                            [&props](DbusArgWriter& v) { WriteToolTip(v, props); });
+                             }
+                         });
+                         body.WriteStringArray({});  // no invalidated properties
+                     });
+    // The specification's own change signals, for hosts that predate
+    // PropertiesChanged support.
+    if (diff.status_changed) {
+        bus_->EmitSignal(kItemPath, kItemInterface, "NewStatus",
+                         [&props](DbusArgWriter& body) { body.WriteString(props.status); });
+    }
+    if (diff.tooltip_changed) {
+        bus_->EmitSignal(kItemPath, kItemInterface, "NewToolTip", nullptr);
+    }
+    bus_->EmitSignal(kMenuPath, kMenuInterface, "LayoutUpdated", [&revision](DbusArgWriter& body) {
+        body.WriteUInt32(revision);
+        body.WriteInt32(0);  // parent id: the root changed
+    });
+    if (!changed_rows.empty()) {
+        bus_->EmitSignal(kMenuPath, kMenuInterface, "ItemsPropertiesUpdated",
+                         [this, &changed_rows](DbusArgWriter& body) {
+                             MenuNode root;
+                             {
+                                 std::lock_guard<std::mutex> lock(mutex_);
+                                 root = BuildMenuLayout(published_);
+                             }
+                             body.WriteArray("(ia{sv})", [&](DbusArgWriter& updated) {
+                                 for (int id : changed_rows) {
+                                     const MenuNode* node = FindMenuNode(root, id);
+                                     if (node == nullptr) {
+                                         continue;
+                                     }
+                                     updated.WriteStruct([&](DbusArgWriter& item) {
+                                         item.WriteInt32(node->id);
+                                         item.WriteArray("{sv}", [&](DbusArgWriter& dict) {
+                                             WriteMenuProperties(dict, *node, {});
+                                         });
+                                     });
+                                 }
+                             });
+                             body.WriteArray("(ia{sv})", [](DbusArgWriter&) {});  // nothing removed
+                         });
+    }
+}
+
+}  // namespace lwf::tray

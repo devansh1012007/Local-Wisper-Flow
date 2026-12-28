@@ -15,6 +15,7 @@
 // surface - so the Error view stays the fixed word "error". Transcripts never
 // reach this header at all.
 
+#include <cstdint>
 #include <string>
 #include <vector>
 
@@ -40,6 +41,9 @@ struct TrayView {
     std::string title;
     // Always "<title> - <state word>"; never variable input.
     std::string tooltip;
+    // The state word alone ("idle", ...), for surfaces that show the title
+    // and the state as two fields (the StatusNotifierItem ToolTip).
+    std::string state_word;
     // INVARIANT: checked == !dictation_enabled and the label names the action
     // a click performs, both independent of `state` - an error latched while
     // dictation is paused still offers "Resume dictation", checked.
@@ -76,6 +80,78 @@ std::vector<TrayMenuItem> MakeMenu(const TrayView& view);
 // The action a menu activation stands for; anything that is not an action row
 // (the status row, separators, unknown ids) is NoOp.
 TrayAction ActionForMenuId(int id);
+
+// The action a DBusMenu Event stands for: only the "clicked" event on an
+// action row is an activation. The other event ids the DBusMenu specification
+// defines ("hover", "opened", "closed") and every event on a non-action row
+// are NoOp.
+TrayAction ActionForMenuEvent(int id, const std::string& event_id);
+
+// ---- StatusNotifierItem property values (pure data) ----------------------
+// The strings the org.kde.StatusNotifierItem interface exposes for one view
+// (https://www.freedesktop.org/wiki/Specifications/StatusNotifierItem/).
+// Icon pixmaps are left empty: a themed icon name is all the project has.
+struct SniProperties {
+    std::string category = "ApplicationStatus";
+    std::string id = "local-wisper-flow";
+    std::string title;
+    std::string status;                 // Passive | Active | NeedsAttention
+    std::string icon_name;
+    std::string attention_icon_name;    // same themed icon: no variant exists
+    std::string overlay_icon_name;      // ""
+    std::string tooltip_icon_name;      // ToolTip field 1
+    std::string tooltip_title;          // ToolTip field 3
+    std::string tooltip_description;    // ToolTip field 4
+    bool item_is_menu = false;
+    std::string menu = "/MenuBar";
+};
+
+SniProperties MakeSniProperties(const TrayView& view);
+
+// What changed between two views - the PropertiesChanged payload is the
+// changed properties only, and the DBusMenu update is sent only when a menu
+// row changed.
+struct TrayViewDiff {
+    bool status_changed = false;
+    bool tooltip_changed = false;
+    bool menu_changed = false;  // the status row or the pause row reads differently
+};
+
+TrayViewDiff DiffTrayViews(const TrayView& before, const TrayView& after);
+
+// ---- DBusMenu layout (pure data) ------------------------------------------
+// One node of the com.canonical.dbusmenu layout tree: an id, its properties
+// and its children. The root is id 0 with children-display "menu".
+struct MenuValue {
+    enum class Kind { Bool, Int32, String };
+    static MenuValue AsBool(bool value);
+    static MenuValue AsInt32(std::int32_t value);
+    static MenuValue AsString(std::string value);
+
+    Kind kind = Kind::String;
+    bool boolean = false;
+    std::int32_t integer = 0;
+    std::string text;
+
+    bool operator==(const MenuValue& other) const;
+    bool operator!=(const MenuValue& other) const { return !(*this == other); }
+};
+
+struct MenuNode {
+    int id = 0;
+    std::vector<std::pair<std::string, MenuValue>> properties;
+    std::vector<MenuNode> children;
+
+    const MenuValue* Find(const std::string& name) const;
+    bool operator==(const MenuNode& other) const;
+    bool operator!=(const MenuNode& other) const { return !(*this == other); }
+};
+
+// The whole menu for `view`: root 0 -> [status row, pause row, Settings row].
+MenuNode BuildMenuLayout(const TrayView& view);
+
+// The node with `id` (the root for 0), or nullptr when no row has that id.
+const MenuNode* FindMenuNode(const MenuNode& root, int id);
 
 // Best-effort argv that opens the settings TUI (`app`, by default the
 // installed binary name) in a new terminal, or an empty vector when no way is

@@ -1,5 +1,7 @@
 #include "os/LinuxTrayStateSource.h"
 
+#include "core/Log.h"
+
 namespace lwf::tray {
 
 namespace {
@@ -15,6 +17,27 @@ bool Finishing(State state) {
     return state == State::TRANSCRIBING || state == State::POSTPROCESSING ||
            state == State::EMITTING;
 }
+
+// The tracker's mutex is not recursive, so a sink that called back into the
+// tracker would deadlock the thread that owns it (the engine worker or the
+// main loop). The guard makes that a logged, dropped call instead: it names
+// the tracker currently delivering on this thread, which is exactly the one
+// a re-entrant call would lock again. Thread-local, so a sink delivering on
+// another thread (its own worker) is not affected.
+thread_local const TrayStateTracker* g_delivering_to_sink = nullptr;
+
+class SinkCallGuard {
+public:
+    explicit SinkCallGuard(const TrayStateTracker* tracker) : previous_(g_delivering_to_sink) {
+        g_delivering_to_sink = tracker;
+    }
+    ~SinkCallGuard() { g_delivering_to_sink = previous_; }
+    SinkCallGuard(const SinkCallGuard&) = delete;
+    SinkCallGuard& operator=(const SinkCallGuard&) = delete;
+
+private:
+    const TrayStateTracker* previous_;
+};
 
 }  // namespace
 
@@ -41,7 +64,7 @@ TrayStateTracker::TrayStateTracker(std::shared_ptr<TrayStateSink> sink, bool dic
     // construction receives it once so the tray never starts blank.
     delivered_ = SnapshotLocked();
     if (sink_ != nullptr) {
-        sink_->OnTrayState(delivered_);
+        DeliverLocked(delivered_);
     }
 }
 
@@ -49,7 +72,7 @@ void TrayStateTracker::SetSink(std::shared_ptr<TrayStateSink> sink) {
     std::lock_guard<std::mutex> lock(mutex_);
     sink_ = std::move(sink);
     if (sink_ != nullptr) {
-        sink_->OnTrayState(delivered_);
+        DeliverLocked(delivered_);
     }
 }
 
@@ -73,10 +96,29 @@ void TrayStateTracker::OnFsmState(State state) {
     ReduceAndEmit();
 }
 
-void TrayStateTracker::OnError(const std::string& detail) {
+void TrayStateTracker::OnError(ErrorCode code) {
     std::lock_guard<std::mutex> lock(mutex_);
     error_active_ = true;
-    error_detail_ = detail;
+    error_detail_ = ToString(code);
+    ReduceAndEmit();
+}
+
+void TrayStateTracker::OnDegraded() {
+    std::lock_guard<std::mutex> lock(mutex_);
+    error_active_ = true;
+    error_detail_ = kDegradedDetail;
+    ReduceAndEmit();
+}
+
+void TrayStateTracker::ClearDegraded() {
+    std::lock_guard<std::mutex> lock(mutex_);
+    // Only the startup verdict is repairable in place. An engine error
+    // (any other detail) keeps its latch until the next attempt or result.
+    if (!error_active_ || error_detail_ != kDegradedDetail) {
+        return;
+    }
+    error_active_ = false;
+    error_detail_.clear();
     ReduceAndEmit();
 }
 
@@ -109,8 +151,22 @@ void TrayStateTracker::ReduceAndEmit() {
     }
     delivered_ = snapshot;
     if (sink_ != nullptr) {
-        sink_->OnTrayState(delivered_);
+        DeliverLocked(delivered_);
     }
+}
+
+void TrayStateTracker::DeliverLocked(const TraySnapshot& snapshot) {
+    if (g_delivering_to_sink == this) {
+        // The sink called back into the tracker while it was being delivered
+        // to on this thread. Waiting for the lock again would deadlock, so
+        // the call is dropped; the state change itself was applied before
+        // delivery and is the baseline for the next emission.
+        lwf::Log::Error("tray: a sink re-entered the tray state tracker; the nested "
+                        "delivery was dropped");
+        return;
+    }
+    SinkCallGuard guard(this);
+    sink_->OnTrayState(snapshot);
 }
 
 }  // namespace lwf::tray

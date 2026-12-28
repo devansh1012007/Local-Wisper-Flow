@@ -372,12 +372,127 @@ RunResult Run(const Command& command, int timeout_ms) {
     return Run(command, std::string(), timeout_ms);
 }
 
+namespace {
+
+// Final child of SpawnDetached: only async-signal-safe calls plus execvp
+// (the same exec the Run child performs). Never returns.
+void ExecDetachedChild(char* const* argv, int status_fd) {
+    // The child must not keep any of the daemon's stdio: a terminal emulator
+    // opened from a daemon started in a terminal would otherwise hold that
+    // terminal's descriptors for its whole lifetime.
+    const int null_fd = ::open("/dev/null", O_RDWR | O_CLOEXEC);
+    if (null_fd >= 0) {
+        ::dup2(null_fd, STDIN_FILENO);
+        ::dup2(null_fd, STDOUT_FILENO);
+        ::dup2(null_fd, STDERR_FILENO);
+        if (null_fd > STDERR_FILENO) {
+            ::close(null_fd);
+        }
+    }
+    // A spawned interactive program starts with the default signal state,
+    // whatever the spawning thread had blocked at fork time.
+    sigset_t empty_mask;
+    ::sigemptyset(&empty_mask);
+    ::sigprocmask(SIG_SETMASK, &empty_mask, nullptr);
+    ::execvp(argv[0], argv);
+    // execvp failed: report why through the pipe (its write end is
+    // close-on-exec, so a successful exec never reaches this point).
+    const int exec_errno = errno;
+    ssize_t ignored = ::write(status_fd, &exec_errno, sizeof(exec_errno));
+    (void)ignored;
+    ::_exit(127);
+}
+
+}  // namespace
+
+RunResult SpawnDetached(const Command& command) {
+    RunResult result;
+    if (command.executable.empty()) {
+        result.error = "empty executable";
+        return result;
+    }
+    // Built before the fork for the same reason as in Run: no allocation in
+    // a child of a multithreaded process.
+    std::vector<char*> argv;
+    argv.reserve(command.args.size() + 2);
+    argv.push_back(const_cast<char*>(command.executable.c_str()));
+    for (const std::string& arg : command.args) {
+        argv.push_back(const_cast<char*>(arg.c_str()));
+    }
+    argv.push_back(nullptr);
+
+    // DECISION: a close-on-exec pipe carries the exec outcome. The final
+    // child's write end disappears on a successful exec (the parent reads
+    // EOF); a failed exec writes errno first. Without it a detached spawn
+    // could not tell "started" from "the binary vanished between the PATH
+    // probe and the exec", and the tray would open nothing silently.
+    int status_pipe[2] = {-1, -1};
+    if (!CreatePipe(status_pipe)) {
+        result.error = "pipe failed";
+        return result;
+    }
+
+    // DECISION: double fork. The intermediate child exits at once and is
+    // reaped below; the final child is therefore re-parented to init (or the
+    // session's subreaper), which reaps it when the program ends - the
+    // daemon, which cannot wait for an interactive child, holds no zombie.
+    const pid_t pid = ::fork();
+    if (pid < 0) {
+        CloseEnd(status_pipe[0]);
+        CloseEnd(status_pipe[1]);
+        result.error = "fork failed";
+        return result;
+    }
+    if (pid == 0) {
+        ::close(status_pipe[0]);
+        const pid_t grandchild = ::fork();
+        if (grandchild < 0) {
+            const int fork_errno = errno;
+            ssize_t ignored = ::write(status_pipe[1], &fork_errno, sizeof(fork_errno));
+            (void)ignored;
+            ::_exit(126);
+        }
+        if (grandchild > 0) {
+            ::_exit(0);  // closes this copy of the write end
+        }
+        ExecDetachedChild(argv.data(), status_pipe[1]);
+    }
+    ::close(status_pipe[1]);
+    int child_status = 0;
+    // ECHILD is fine here: a host with SIGCHLD set to SIG_IGN auto-reaps.
+    while (::waitpid(pid, &child_status, 0) < 0 && errno == EINTR) {
+    }
+    int spawn_errno = 0;
+    ssize_t got = 0;
+    do {
+        got = ::read(status_pipe[0], &spawn_errno, sizeof(spawn_errno));
+    } while (got < 0 && errno == EINTR);
+    ::close(status_pipe[0]);
+    if (got > 0) {
+        result.error = "exec failed: " + command.executable + ": " + std::strerror(spawn_errno);
+        return result;
+    }
+    if (got < 0) {
+        result.error = std::string("reading the child's exec status failed: ") + std::strerror(errno);
+        return result;
+    }
+    result.launched = true;
+    return result;
+}
+
 bool Exists(const std::string& executable) {
     if (executable.empty()) {
         return false;
     }
+    // access(X_OK) succeeds for a directory (it means search permission
+    // there), so a directory on PATH that carries a tool's name would count
+    // as that tool; a directory is never a runnable executable.
+    const auto runnable = [](const std::filesystem::path& candidate) {
+        std::error_code ec;
+        return ::access(candidate.c_str(), X_OK) == 0 && !std::filesystem::is_directory(candidate, ec);
+    };
     if (executable.find('/') != std::string::npos) {
-        return ::access(executable.c_str(), X_OK) == 0;
+        return runnable(executable);
     }
     const char* path_env = std::getenv("PATH");
     if (path_env == nullptr) {
@@ -393,7 +508,7 @@ bool Exists(const std::string& executable) {
         const std::string dir = path.substr(begin, end - begin);
         if (!dir.empty()) {
             const std::filesystem::path candidate = std::filesystem::path(dir) / executable;
-            if (::access(candidate.c_str(), X_OK) == 0) {
+            if (runnable(candidate)) {
                 return true;
             }
         }

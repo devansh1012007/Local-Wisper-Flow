@@ -144,6 +144,11 @@ const std::vector<SettingsStore::SchemaEntry>& BuildSchema() {
         // toasts can be silenced for silent-background operation.
         {"hotkey_evdev_enabled", SettingsStore::Type::Bool, 0, "", 0, 0, false},
         {"daemon_toasts", SettingsStore::Type::Bool, 1, "", 0, 0, true},
+        // Issue #84: the StatusNotifierItem tray indicator (Linux; needs
+        // libdbus-1 at build time). hot_apply true: the daemon's SIGHUP
+        // reload starts or stops the tray item live. Additive key (schema
+        // keys are additive-only).
+        {"tray_enabled", SettingsStore::Type::Bool, 1, "", 0, 0, true},
         // W02-5: this row existed in the STUDIO build (D-OP4 appended it at
         // the end of the schema) and was dropped in the ubuntu port while
         // the engine kept consuming EngineSettings.quiet_speech_boost

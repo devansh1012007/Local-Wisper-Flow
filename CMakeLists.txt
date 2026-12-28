@@ -337,7 +337,7 @@ if(CMAKE_SYSTEM_NAME STREQUAL "Linux")
         target_link_libraries(local-wisper-flow PRIVATE ${CURSES_LIBRARIES})
     endif()
     if(LWF_DBUS_FOUND)
-        target_sources(local-wisper-flow PRIVATE src/os/LinuxDbus.cpp)
+        target_sources(local-wisper-flow PRIVATE src/os/LinuxDbus.cpp src/os/LinuxTray.cpp)
         target_compile_definitions(local-wisper-flow PRIVATE LWF_HAVE_DBUS)
         target_include_directories(local-wisper-flow PRIVATE ${DBUS_INCLUDE_DIR} ${DBUS_ARCH_INCLUDE_DIR})
         target_link_libraries(local-wisper-flow PRIVATE ${DBUS_LIBRARY})
@@ -603,7 +603,8 @@ if(CMAKE_SYSTEM_NAME STREQUAL "Linux")
     # optional libdbus-1 detection as the app (LWF_HAVE_DBUS). Its live bus
     # case skips unless DBUS_SESSION_BUS_ADDRESS is set.
     if(LWF_DBUS_FOUND)
-        target_sources(lwf_tests PRIVATE src/os/LinuxDbus.cpp tests/test_linux_dbus.cpp)
+        target_sources(lwf_tests PRIVATE src/os/LinuxDbus.cpp src/os/LinuxTray.cpp
+            tests/test_linux_dbus.cpp tests/test_linux_tray_sni.cpp)
         target_compile_definitions(lwf_tests PRIVATE LWF_HAVE_DBUS)
         target_include_directories(lwf_tests PRIVATE ${DBUS_INCLUDE_DIR} ${DBUS_ARCH_INCLUDE_DIR})
         target_link_libraries(lwf_tests PRIVATE ${DBUS_LIBRARY})

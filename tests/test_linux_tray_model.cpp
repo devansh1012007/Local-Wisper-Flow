@@ -2,13 +2,17 @@
 #include "test_env.h"
 
 #include "core/DictationFSM.h"
+#include "core/SettingsStore.h"
+#include "os/LinuxProcess.h"
 #include "os/LinuxTrayModel.h"
 #include "os/LinuxTrayStateSource.h"
 
+#include <chrono>
 #include <cstdlib>
 #include <filesystem>
 #include <fstream>
 #include <string>
+#include <thread>
 #include <unistd.h>
 #include <vector>
 
@@ -34,7 +38,7 @@ TrayState EveryState[] = {TrayState::Idle, TrayState::Listening, TrayState::Tran
 // Records every snapshot the tracker hands to a sink, in order.
 class RecordingSink final : public TrayStateSink {
 public:
-    void OnTrayState(const TraySnapshot& snapshot) override { received.push_back(snapshot); }
+    void OnTrayState(TraySnapshot snapshot) override { received.push_back(snapshot); }
     std::vector<TraySnapshot> received;
 };
 
@@ -336,7 +340,7 @@ TEST_CASE("tracker latches an error until the next attempt starts") {
 
     // The engine emits the error BEFORE it fails the FSM back to IDLE, so
     // returning to idle must not clear the latch.
-    tracker.OnError("SttFailed");
+    tracker.OnError(ErrorCode::SttFailed);
     REQUIRE(sink->received.size() == 3);
     CHECK(sink->received[2].state == TrayState::Error);
     CHECK(sink->received[2].detail == "SttFailed");
@@ -357,7 +361,7 @@ TEST_CASE("tracker latches an error until the next attempt starts") {
 TEST_CASE("tracker clears a latched error on a direct jump to capturing") {
     auto sink = std::make_shared<RecordingSink>();
     TrayStateTracker tracker(sink, true);
-    tracker.OnError("degraded");
+    tracker.OnDegraded();
     REQUIRE(sink->received.size() == 2);
     tracker.OnFsmState(State::CAPTURING);
     REQUIRE(sink->received.size() == 3);
@@ -371,7 +375,7 @@ TEST_CASE("tracker keeps a latched error while the capture stays open") {
     auto sink = std::make_shared<RecordingSink>();
     TrayStateTracker tracker(sink, true);
     tracker.OnFsmState(State::CAPTURING);
-    tracker.OnError("MicLost");
+    tracker.OnError(ErrorCode::MicLost);
     REQUIRE(sink->received.size() == 3);
     CHECK(sink->received[2].state == TrayState::Error);
     // A redundant CAPTURING (VAD speech during an open capture) is not a new
@@ -386,11 +390,11 @@ TEST_CASE("tracker keeps a latched error while the capture stays open") {
 TEST_CASE("tracker re-emits a different error reason but not the same one") {
     auto sink = std::make_shared<RecordingSink>();
     TrayStateTracker tracker(sink, true);
-    tracker.OnError("SttFailed");
+    tracker.OnError(ErrorCode::SttFailed);
     REQUIRE(sink->received.size() == 2);
-    tracker.OnError("SttFailed");
+    tracker.OnError(ErrorCode::SttFailed);
     CHECK(sink->received.size() == 2);
-    tracker.OnError("MicUnavailable");
+    tracker.OnError(ErrorCode::MicUnavailable);
     REQUIRE(sink->received.size() == 3);
     CHECK(sink->received[2].state == TrayState::Error);
     CHECK(sink->received[2].detail == "MicUnavailable");
@@ -400,7 +404,7 @@ TEST_CASE("tracker re-emits a different error reason but not the same one") {
 TEST_CASE("tracker keeps the pause flag truthful while an error is latched") {
     auto sink = std::make_shared<RecordingSink>();
     TrayStateTracker tracker(sink, true);
-    tracker.OnError("degraded");
+    tracker.OnDegraded();
     REQUIRE(sink->received.size() == 2);
     CHECK(sink->received[1].state == TrayState::Error);
 
@@ -452,7 +456,7 @@ TEST_CASE("a produced dictation clears a latched error") {
     // tells the tracker that the attempt eventually succeeded.
     auto sink = std::make_shared<RecordingSink>();
     TrayStateTracker tracker(sink, true);
-    tracker.OnError("SttFailed");
+    tracker.OnError(ErrorCode::SttFailed);
     REQUIRE(sink->received.size() == 2);
     tracker.OnDictationResult();
     REQUIRE(sink->received.size() == 3);
@@ -475,7 +479,7 @@ TEST_CASE("tracker starts from the startup pause flag") {
 
 TEST_CASE("tracker without a sink stays truthful") {
     TrayStateTracker tracker(nullptr, true);
-    tracker.OnError("degraded");
+    tracker.OnDegraded();
     tracker.OnFsmState(State::CAPTURING);
     tracker.SetDictationEnabled(false);
     CHECK(tracker.Current().state == TrayState::Paused);
@@ -488,7 +492,7 @@ TEST_CASE("tracker without a sink stays truthful") {
 TEST_CASE("a sink attached late receives the current snapshot") {
     auto sink = std::make_shared<RecordingSink>();
     TrayStateTracker tracker(nullptr, true);
-    tracker.OnError("degraded");
+    tracker.OnDegraded();
     tracker.SetDictationEnabled(false);
     CHECK(sink->received.empty());
     tracker.SetSink(sink);
@@ -513,7 +517,7 @@ TEST_CASE("replacing a sink re-emits to the new sink only") {
     tracker.SetSink(second);
     REQUIRE(second->received.size() == 1);
     CHECK(second->received[0].state == TrayState::Idle);
-    tracker.OnError("MicLost");
+    tracker.OnError(ErrorCode::MicLost);
     CHECK(first->received.size() == 1);
     REQUIRE(second->received.size() == 2);
     CHECK(second->received[1].state == TrayState::Error);
@@ -522,7 +526,7 @@ TEST_CASE("replacing a sink re-emits to the new sink only") {
 TEST_CASE("null tray sink discards every emission") {
     auto sink = std::make_shared<lwf::tray::NullTrayStateSink>();
     TrayStateTracker tracker(sink, true);
-    tracker.OnError("degraded");
+    tracker.OnDegraded();
     tracker.OnFsmState(State::TRANSCRIBING);
     tracker.SetDictationEnabled(false);
     tracker.OnDictationResult();
@@ -587,7 +591,7 @@ TEST_CASE("settings command refuses a TERMINAL that looks like a command line") 
         "xterm|cat",
         "xterm>out",
         "xterm's",
-        "xterm\\n",
+        "xterm\n",               // a real newline, not the two characters backslash + n
     };
     for (const char* value : rejected) {
         env.SetTerminal(value);
@@ -633,4 +637,143 @@ TEST_CASE("settings command launches the given app") {
     REQUIRE(argv.size() == 2);
     CHECK(argv[0] == "xdg-terminal-exec");
     CHECK(argv[1] == "/proc/self/exe");
+}
+
+// ---- integration review nits (issue #84, coder C) --------------------------
+
+namespace {
+
+// A sink that calls back into the tracker it is attached to, the way a
+// wrongly written sink would.
+class ReentrantSink final : public TrayStateSink {
+public:
+    explicit ReentrantSink(TrayStateTracker& tracker) : tracker_(tracker) {}
+    void OnTrayState(TraySnapshot) override { tracker_.SetDictationEnabled(false); }
+
+private:
+    TrayStateTracker& tracker_;
+};
+
+}  // namespace
+
+TEST_CASE("tracker error input is typed: the snapshot detail is the fixed code name") {
+    TrayStateTracker tracker;
+    tracker.OnError(ErrorCode::MicLost);
+    const TraySnapshot snapshot = tracker.Current();
+    CHECK(snapshot.state == TrayState::Error);
+    CHECK(snapshot.detail == std::string(ToString(ErrorCode::MicLost)));
+    CHECK(snapshot.detail == "MicLost");
+}
+
+TEST_CASE("a degraded latch is cleared by ClearDegraded and only by it") {
+    // The startup verdict is repairable in place (a hotkey that appears on a
+    // later reload); an engine error is not.
+    TrayStateTracker tracker(nullptr, true);
+    tracker.OnDegraded();
+    CHECK(tracker.Current().state == TrayState::Error);
+    CHECK(tracker.Current().detail == lwf::tray::kDegradedDetail);
+    tracker.ClearDegraded();
+    CHECK(tracker.Current().state == TrayState::Idle);
+    CHECK(tracker.Current().detail.empty());
+
+    tracker.OnError(ErrorCode::SttFailed);
+    tracker.ClearDegraded();
+    CHECK(tracker.Current().state == TrayState::Error);
+    CHECK(tracker.Current().detail == "SttFailed");
+
+    // Clearing with nothing latched is a no-op that emits nothing.
+    RecordingSink sink;
+    TrayStateTracker quiet(std::shared_ptr<TrayStateSink>(&sink, [](TrayStateSink*) {}));
+    quiet.ClearDegraded();
+    CHECK(sink.received.size() == 1);  // only the construction-time snapshot
+}
+
+TEST_CASE("a sink that re-enters the tracker is dropped instead of deadlocking") {
+    // The tracker's mutex is not recursive: before the guard this test hung
+    // forever. The re-entrant call is applied as a state change and the
+    // nested delivery is dropped, so exactly one snapshot is delivered here
+    // and the next change delivers again.
+    TrayStateTracker tracker;
+    ReentrantSink sink(tracker);
+    tracker.SetSink(std::shared_ptr<TrayStateSink>(&sink, [](TrayStateSink*) {}));
+    CHECK(tracker.Current().dictation_enabled == false);
+    CHECK(tracker.Current().state == TrayState::Paused);
+    tracker.SetSink(nullptr);
+}
+
+TEST_CASE("a sink receives the snapshot by value and may keep it") {
+    RecordingSink sink;
+    {
+        TrayStateTracker tracker(std::shared_ptr<TrayStateSink>(&sink, [](TrayStateSink*) {}));
+        tracker.OnFsmState(State::CAPTURING);
+    }
+    REQUIRE(sink.received.size() == 2);
+    CHECK(sink.received.back().state == TrayState::Listening);
+    CHECK(sink.received.front().state == TrayState::Idle);
+}
+
+TEST_CASE("settings command rejects a TERMINAL that names a directory") {
+    // access(X_OK) answers yes for a directory (search permission), so the
+    // PATH probe alone used to accept one as a terminal emulator.
+    FakeTerminalEnv env;
+    env.Plant("xdg-terminal-exec-missing");
+    const std::filesystem::path dir = std::filesystem::temp_directory_path() /
+                                      "lwf-tray-dir-terminal";
+    std::filesystem::remove_all(dir);
+    REQUIRE(std::filesystem::create_directory(dir));
+    env.SetTerminal(dir.string());
+    CHECK(lwf::tray::SettingsCommand().empty());
+    CHECK_FALSE(lwf::process::Exists(dir.string()));
+    std::filesystem::remove_all(dir);
+}
+
+TEST_CASE("spawn detached starts a child without waiting for it") {
+    // A detached child runs after the call returns: touch leaves a file.
+    const std::filesystem::path marker = std::filesystem::temp_directory_path() /
+                                         "lwf-spawn-detached-marker";
+    std::filesystem::remove(marker);
+    lwf::process::Command touch;
+    touch.executable = "touch";
+    touch.args = {marker.string()};
+    const auto started = std::chrono::steady_clock::now();
+    const lwf::process::RunResult spawned = lwf::process::SpawnDetached(touch);
+    CHECK(spawned.launched);
+    CHECK(spawned.error.empty());
+    bool appeared = false;
+    for (int i = 0; i < 200 && !appeared; ++i) {
+        appeared = std::filesystem::exists(marker);
+        if (!appeared) {
+            std::this_thread::sleep_for(std::chrono::milliseconds(10));
+        }
+    }
+    CHECK(appeared);
+    std::filesystem::remove(marker);
+
+    // An executable that does not exist is reported, not ignored.
+    lwf::process::Command missing;
+    missing.executable = "lwf-no-such-binary-for-tests";
+    const lwf::process::RunResult failed = lwf::process::SpawnDetached(missing);
+    CHECK_FALSE(failed.launched);
+    CHECK(failed.error.find("exec failed") != std::string::npos);
+
+    // The call does not wait for a long-running child.
+    lwf::process::Command sleep_cmd;
+    sleep_cmd.executable = "sleep";
+    sleep_cmd.args = {"30"};
+    const lwf::process::RunResult sleeping = lwf::process::SpawnDetached(sleep_cmd);
+    CHECK(sleeping.launched);
+    CHECK(std::chrono::steady_clock::now() - started < std::chrono::seconds(5));
+}
+
+TEST_CASE("tray_enabled is an additive schema row: Bool, default true, hot_apply") {
+    bool found = false;
+    for (const SettingsStore::SchemaEntry& entry : SettingsStore::Schema()) {
+        if (std::string(entry.key) == "tray_enabled") {
+            found = true;
+            CHECK(entry.type == SettingsStore::Type::Bool);
+            CHECK(entry.default_value == 1.0);
+            CHECK(entry.hot_apply == true);
+        }
+    }
+    REQUIRE(found);
 }

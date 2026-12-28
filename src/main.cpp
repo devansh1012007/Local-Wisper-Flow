@@ -989,6 +989,9 @@ int main() {
 #include "os/LinuxReloadScope.h"
 #include "os/LinuxTextInjector.h"
 #include "os/LinuxTrayStateSource.h"
+#ifdef LWF_HAVE_DBUS
+#include "os/LinuxTray.h"
+#endif
 #include "os/SingleInstance.h"
 #include "cli/Autostart.h"
 #include "cli/CalibrateCommand.h"
@@ -1113,7 +1116,7 @@ public:
         notifier_.NotifyError(code, detail);
         // Issue #84: the tray latches the error under its fixed code name -
         // never `detail`, which can carry a model path.
-        tray_.OnError(ToString(code));
+        tray_.OnError(code);
         // P2-4 (FR-14): an injection failure right after a reported result
         // counts as a failed delivery, with the reason. OnDictationResult
         // runs on this same engine thread, so the pending flag is sound.
@@ -1513,6 +1516,15 @@ int RunDaemon() {
     // snapshot the engine gets below (same store read as settings).
     std::shared_ptr<lwf::tray::TrayStateSink> tray_sink;
     lwf::tray::TrayStateTracker tray(tray_sink, config.Store().GetBool("dictation_enabled"));
+#ifdef LWF_HAVE_DBUS
+    // Issue #84: the StatusNotifierItem and the two flags its menu actions
+    // raise from the D-Bus dispatch thread; the main loop below drains them
+    // (no socket round trip). The item is created after the engine exists
+    // and stopped before the engine is destroyed.
+    std::unique_ptr<lwf::tray::LinuxTray> tray_item;
+    std::atomic<bool> tray_pause_pending{false};
+    std::atomic<bool> tray_settings_pending{false};
+#endif
     DaemonBridge bridge(notifier, history, stats, tray);
     // Issue #54: the router's routing decisions persist into stats.json's
     // reserved last_engine record and log as engine status lines - the
@@ -1528,7 +1540,13 @@ int RunDaemon() {
 
     const std::string unseen_crash = lwf::CrashReporter::FindUnseenCrash(logs_dir);
     if (!unseen_crash.empty()) {
-        bridge.OnError(ErrorCode::Unknown, "The daemon stopped unexpectedly - see logs");
+        // Issue #84: a notice about a PREVIOUS run must not latch the tray
+        // of THIS run into "error" (a degraded verdict below or the engine's
+        // own errors do that), so it bypasses DaemonBridge::OnError and goes
+        // to the log and the toast alone.
+        lwf::Log::Error(std::string(ToString(ErrorCode::Unknown)) +
+                        ": The daemon stopped unexpectedly - see logs");
+        notifier.NotifyError(ErrorCode::Unknown, "The daemon stopped unexpectedly - see logs");
         lwf::CrashReporter::MarkSeen(unseen_crash);
     }
 
@@ -1702,11 +1720,80 @@ int RunDaemon() {
     // attempt (a session opening clears the latch; a still-degraded daemon
     // re-raises its real error through DaemonBridge::OnError right after).
     if (model_load_failed || !engine_available || hotkey == nullptr || !capture_available) {
-        tray.OnError("degraded");
+        tray.OnDegraded();
     }
+
+#ifdef LWF_HAVE_DBUS
+    // Issue #84: tray_enabled (hot_apply) is applied here and on every
+    // reload below. The menu actions run on the D-Bus dispatch thread, so
+    // they only raise the flags the loop drains.
+    auto tray_actions = [&tray_pause_pending, &tray_settings_pending] {
+        lwf::tray::TrayActions actions;
+        actions.toggle_pause = [&tray_pause_pending] { tray_pause_pending.store(true); };
+        actions.open_settings = [&tray_settings_pending] { tray_settings_pending.store(true); };
+        return actions;
+    };
+    const auto start_tray = [&]() {
+        if (tray_item != nullptr) {
+            return true;
+        }
+        auto item = std::make_unique<lwf::tray::LinuxTray>();
+        if (!item->Start(tray, tray_actions())) {
+            return false;  // Start logged the cause once; no retry loop
+        }
+        tray_item = std::move(item);
+        lwf::Log::Info("tray: StatusNotifierItem registered");
+        return true;
+    };
+    const auto stop_tray = [&]() {
+        if (tray_item != nullptr) {
+            tray_item->Stop();
+            tray_item.reset();
+            lwf::Log::Info("tray: StatusNotifierItem stopped");
+        }
+    };
+    if (config.Store().GetBool("tray_enabled")) {
+        start_tray();
+    }
+#endif
 
     State previous_state = State::IDLE;
     while (!g_quit_requested) {
+#ifdef LWF_HAVE_DBUS
+        // Issue #84: tray menu actions, marshalled from the D-Bus dispatch
+        // thread to this loop. Applied here, in the order the SIGHUP reload
+        // applies the pause flag (tracker first, then the engine), so the
+        // tray never passes through a stale Idle snapshot in between.
+        if (tray_pause_pending.exchange(false)) {
+            const bool next = !tray.Current().dictation_enabled;
+            config.Store().SetBool("dictation_enabled", next);
+            config.Store().Save();
+            settings.dictation_enabled = next;
+            tray.SetDictationEnabled(next);
+            engine.SetDictationEnabled(next);
+            lwf::Log::Info(std::string("tray: dictation ") + (next ? "resumed" : "paused"));
+        }
+        if (tray_settings_pending.exchange(false)) {
+            const std::vector<std::string> argv = lwf::tray::SettingsCommand();
+            if (argv.empty()) {
+                notifier.Notify("Local WisperFlow",
+                                "cannot open settings: no terminal emulator found - run "
+                                "local-wisper-flow in a terminal",
+                                6000, LinuxNotifier::Urgency::Normal);
+            } else {
+                lwf::process::Command command;
+                command.executable = argv.front();
+                command.args.assign(argv.begin() + 1, argv.end());
+                const lwf::process::RunResult spawned = lwf::process::SpawnDetached(command);
+                if (!spawned.launched) {
+                    lwf::Log::Warning("tray: opening settings failed: " + spawned.error);
+                    notifier.Notify("Local WisperFlow",
+                                    "cannot open settings: " + spawned.error, 6000,
+                                    LinuxNotifier::Urgency::Normal);
+                }
+            }
+        }
+#endif
         if (g_reload_requested) {
             g_reload_requested = 0;
             config.Reload();
@@ -1754,8 +1841,20 @@ int RunDaemon() {
             settings.dictation_enabled = config.Store().GetBool("dictation_enabled");
             settings.preroll_enabled = config.Store().GetBool("preroll_enabled");
             settings.preroll_ms = config.Store().GetInt("preroll_ms");
+            // Issue #84: the tray learns the pause flag BEFORE the engine
+            // applies it. The other order let the engine's session cancel
+            // reach the tracker while the flag was still stale, and the tray
+            // showed an Idle snapshot in between.
+            tray.SetDictationEnabled(settings.dictation_enabled);
             engine.SetSettings(settings);
-            tray.SetDictationEnabled(settings.dictation_enabled);  // issue #84: pause flag
+#ifdef LWF_HAVE_DBUS
+            // issue #84: tray_enabled applies live (schema hot_apply=true).
+            if (config.Store().GetBool("tray_enabled")) {
+                start_tray();
+            } else {
+                stop_tray();
+            }
+#endif
 #ifdef LWF_BUILD_FULL
             // #48 (mic picker): a CHANGED mic_device applies without a
             // restart on the live-capture path - pushed into the engine,
@@ -1808,6 +1907,10 @@ int RunDaemon() {
                     notifier.Notify("Dictation daemon",
                                     "hotkey now available - press it and speak", 3000,
                                     LinuxNotifier::Urgency::Low);
+                    // Issue #84: the missing hotkey was the degraded verdict
+                    // (or part of it); with it repaired the tray leaves
+                    // "error" unless the engine raised a real error since.
+                    tray.ClearDegraded();
                 }
             }
 #ifdef LWF_BUILD_FULL
@@ -1961,6 +2064,11 @@ int RunDaemon() {
         std::this_thread::sleep_for(std::chrono::milliseconds(50));
     }
 
+#ifdef LWF_HAVE_DBUS
+    // Issue #84: stop the tray before the engine is touched - its handlers
+    // raise flags this loop no longer drains.
+    stop_tray();
+#endif
     engine.Stop();
 #ifdef LWF_BUILD_FULL
     // The engine worker is joined above, so no Play can race this; join

@@ -32,6 +32,15 @@ struct Command {
 // a wall-clock timeout (SIGKILL on expiry). Empty timeout_ms means no timeout.
 RunResult Run(const Command& command, const std::string& stdin_data, int timeout_ms);
 
+// Starts `command` and returns without waiting for it (issue #84: the tray
+// menu opens the settings TUI, which lives as long as the user keeps it
+// open). The child is re-parented to init, so the daemon never holds a zombie
+// for it; it gets /dev/null as stdio and an empty signal mask. Returns
+// launched=false with `error` set when the executable could not be started
+// (fork or exec failure) - the exec outcome is known before this returns.
+// exit_code and timed_out are never set.
+RunResult SpawnDetached(const Command& command);
+
 // Convenience overload without stdin.
 RunResult Run(const Command& command, int timeout_ms);
 
