@@ -378,11 +378,6 @@ bool LinuxTextInjector::HasUnsafeModifiersDown(std::uint32_t depressed_mods) {
 
 bool LinuxTextInjector::InjectViaTyping(const std::string& text) {
 #ifdef LWF_HAVE_XTST
-    // A literal newline must be inserted as document text, not as a Return
-    // key event (which can submit chat messages or execute terminal lines).
-    if (RequiresClipboardPaste(text)) {
-        return false;
-    }
     Display* display = impl_->Open();
     if (display == nullptr) {
         return false;
@@ -436,6 +431,15 @@ bool LinuxTextInjector::InjectViaTyping(const std::string& text) {
         }
     }
 
+    // A literal newline must be inserted as document text, not as a Return
+    // key event (which can submit chat messages or execute terminal lines).
+    // DECISION: evaluated after the modifier guard so the synthetic paste
+    // chord the clipboard path sends (Ctrl+V / Ctrl+Shift+V) is never
+    // synthesized while a modifier is held or the XKB state is untrusted
+    // (#60) - the same ordering as the group/untypable fallbacks below.
+    if (RequiresClipboardPaste(text)) {
+        return false;
+    }
     if (xkb_state.group != 0) {
         lwf::Log::Info("active keyboard group is not the base group; using the "
                       "clipboard path so the injected text is layout-independent");
