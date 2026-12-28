@@ -15,6 +15,7 @@
 #include <fcntl.h>
 #include <unistd.h>
 
+#include <algorithm>
 #include <atomic>
 #include <chrono>
 #include <condition_variable>
@@ -170,28 +171,16 @@ void EnsureXlibInit() {
 
 namespace {
 
-struct HotkeyGrab {
-    KeyCode keycode = 0;
-    unsigned int modifiers = 0;
-    std::string binding;
-};
+using HotkeyGrab = X11KeyGrab;
 
 // P1-2 (audit H2, decision D-6): the daemon-side resolver for the pure
 // PlanX11Grabs seam; 0 (no keycode for the keysym on this layout) flows
 // through and keeps that chord inactive, exactly like before.
 std::vector<HotkeyGrab> ComputeGrabs(Display* display, const std::vector<Binding>& bindings,
-                                    bool cancel_armed) {
-    const std::vector<X11KeyGrab> plan =
-        PlanX11Grabs(bindings, cancel_armed, [display](std::uint32_t keysym) {
-            return static_cast<std::uint32_t>(XKeysymToKeycode(display, keysym));
-        });
-    std::vector<HotkeyGrab> grabs;
-    grabs.reserve(plan.size());
-    for (const X11KeyGrab& grab : plan) {
-        grabs.push_back(
-            HotkeyGrab{static_cast<KeyCode>(grab.keycode), grab.modifiers, grab.binding});
-    }
-    return grabs;
+                                     bool cancel_armed) {
+    return PlanX11Grabs(bindings, cancel_armed, [display](std::uint32_t keysym) {
+        return static_cast<std::uint32_t>(XKeysymToKeycode(display, keysym));
+    });
 }
 
 }  // namespace
@@ -471,7 +460,7 @@ void LinuxHotkeyListener::RunLoop() {
         // instead of one conflict invalidating the entire grab burst.
         for (const HotkeyGrab& grab : candidate_grabs) {
             g_grab_errors.Reset();
-            XGrabKey(display, grab.keycode, grab.modifiers, impl_->root, False,
+            XGrabKey(display, static_cast<KeyCode>(grab.keycode), grab.modifiers, impl_->root, False,
                      GrabModeAsync, GrabModeAsync);
             XSync(display, False);
             const bool bad_access = g_grab_errors.bad_access.load();
@@ -551,7 +540,7 @@ void LinuxHotkeyListener::RunLoop() {
                 fresh_grabs = ComputeGrabs(display, impl_->bindings, impl_->cancel_armed.load());
             }
             for (const HotkeyGrab& grab : impl_->grabs) {
-                XUngrabKey(display, grab.keycode, grab.modifiers, impl_->root);
+                XUngrabKey(display, static_cast<KeyCode>(grab.keycode), grab.modifiers, impl_->root);
             }
             std::vector<bool> fresh_installed;
             std::vector<std::string> fresh_conflicts;
@@ -567,7 +556,7 @@ void LinuxHotkeyListener::RunLoop() {
                 const lwf::x11trap::X11ErrorTrap grab_trap(&GrabErrorHandler, display);
                 for (const HotkeyGrab& grab : fresh_grabs) {
                     g_grab_errors.Reset();
-                    XGrabKey(display, grab.keycode, grab.modifiers, impl_->root, False,
+                    XGrabKey(display, static_cast<KeyCode>(grab.keycode), grab.modifiers, impl_->root, False,
                              GrabModeAsync, GrabModeAsync);
                     XSync(display, False);
                     const bool bad_access = g_grab_errors.bad_access.load();
@@ -682,7 +671,7 @@ void LinuxHotkeyListener::RunLoop() {
     // Release the keyboard (learn mode may hold it) and every grab.
     XUngrabKeyboard(display, CurrentTime);
     for (const HotkeyGrab& grab : impl_->grabs) {
-        XUngrabKey(display, grab.keycode, grab.modifiers, impl_->root);
+        XUngrabKey(display, static_cast<KeyCode>(grab.keycode), grab.modifiers, impl_->root);
     }
     XSync(display, False);
     XCloseDisplay(display);
