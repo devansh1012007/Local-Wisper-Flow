@@ -144,10 +144,19 @@ TEST_CASE("hotkey policy: required on X11, advisory on Wayland and headless") {
     CHECK(lwf::cli::AllRequiredPass(rows));
 
     in.caps.evdev_hotkey = true;
+    in.evdev_enabled = false;
+    rows = lwf::cli::Diagnose(in);
+    hotkey = Find(rows, "hotkey backend");
+    REQUIRE(hotkey != nullptr);
+    CHECK_FALSE(hotkey->ok);
+    CHECK(hotkey->detail.find("available but disabled") != std::string::npos);
+
+    in.evdev_enabled = true;
     rows = lwf::cli::Diagnose(in);
     hotkey = Find(rows, "hotkey backend");
     REQUIRE(hotkey != nullptr);
     CHECK(hotkey->ok);
+    CHECK(hotkey->detail.find("evdev enabled") != std::string::npos);
 }
 
 TEST_CASE("data dir permissions are required (P1-9 contract)") {
