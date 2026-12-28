@@ -9,6 +9,7 @@
 #include <cctype>
 #include <memory>
 #include <thread>
+#include <sstream>
 #include <unistd.h>
 
 #ifdef LWF_HAVE_XTST
@@ -111,7 +112,9 @@ lwf::process::Command ClipboardReadbackCommand(const std::string& tool,
                                                LinuxTextInjector::Session session) {
     lwf::process::Command command;
     if (tool == "wl-copy") {
-        command.executable = session == LinuxTextInjector::Session::Wayland ? "wl-paste" : "xclip";
+        // wl-copy and wl-paste are a pair regardless of the detected desktop
+        // session (wl-copy may be the last-resort tool on X11 too).
+        command.executable = "wl-paste";
     } else {
         command.executable = tool;
     }
@@ -121,6 +124,21 @@ lwf::process::Command ClipboardReadbackCommand(const std::string& tool,
         command.args = {"-selection", "clipboard", "-o"};
     } else if (command.executable == "xsel") {
         command.args = {"--clipboard", "--output"};
+    }
+    return command;
+}
+
+// Enumerate offered data formats BEFORE replacing a clipboard. xsel cannot
+// reliably expose TARGETS, so the injector refuses that path rather than risk
+// overwriting an image, file list or rich-text payload.
+lwf::process::Command ClipboardTargetsCommand(const std::string& tool) {
+    lwf::process::Command command;
+    if (tool == "wl-copy") {
+        command.executable = "wl-paste";
+        command.args = {"--list-types"};
+    } else if (tool == "xclip") {
+        command.executable = "xclip";
+        command.args = {"-selection", "clipboard", "-o", "-t", "TARGETS"};
     }
     return command;
 }
@@ -263,6 +281,57 @@ std::uint32_t LinuxTextInjector::CharToKeysym(std::uint32_t codepoint) {
     return 0x01000000u | codepoint;  // Unicode keysym range
 }
 
+bool LinuxTextInjector::HasNonTextClipboardTargets(const std::string& targets) {
+    std::istringstream lines(targets);
+    std::string target;
+    while (std::getline(lines, target)) {
+        const auto first = target.find_first_not_of(" \t\r");
+        if (first == std::string::npos) {
+            continue;
+        }
+        target = target.substr(first);
+        const auto last = target.find_last_not_of(" \t\r");
+        target.resize(last + 1);
+        std::transform(target.begin(), target.end(), target.begin(),
+                       [](unsigned char c) { return static_cast<char>(std::tolower(c)); });
+
+        // X11 protocol bookkeeping targets are not user payloads.
+        if (target == "targets" || target == "timestamp" || target == "multiple" ||
+            target == "save_targets" || target == "atom" || target == "integer") {
+            continue;
+        }
+        if (target == "utf8_string" || target == "string" || target == "text" ||
+            target == "compound_text" || target.rfind("text/plain", 0) == 0) {
+            continue;
+        }
+        // Includes image/*, text/html, text/uri-list (copied files/URLs),
+        // application/* and vendor-specific clipboard formats.
+        return true;
+    }
+    return false;
+}
+
+bool LinuxTextInjector::HasPlainTextClipboardTarget(const std::string& targets) {
+    std::istringstream lines(targets);
+    std::string target;
+    while (std::getline(lines, target)) {
+        const auto first = target.find_first_not_of(" \t\r");
+        if (first == std::string::npos) {
+            continue;
+        }
+        target = target.substr(first);
+        const auto last = target.find_last_not_of(" \t\r");
+        target.resize(last + 1);
+        std::transform(target.begin(), target.end(), target.begin(),
+                       [](unsigned char c) { return static_cast<char>(std::tolower(c)); });
+        if (target == "utf8_string" || target == "string" || target == "text" ||
+            target == "compound_text" || target.rfind("text/plain", 0) == 0) {
+            return true;
+        }
+    }
+    return false;
+}
+
 bool LinuxTextInjector::RequiresClipboardPaste(const std::string& text) {
     return text.find_first_of("\r\n") != std::string::npos;
 }
@@ -402,15 +471,46 @@ void LinuxTextInjector::InjectViaClipboard(const std::string& text) {
             "no clipboard helper found (install wl-clipboard or xclip)");
     }
 
+    const lwf::process::Command targets_command = ClipboardTargetsCommand(tool);
+    if (targets_command.executable.empty() ||
+        !lwf::process::Exists(targets_command.executable)) {
+        throw InjectionException(
+            ErrorCode::ClipboardBusy,
+            "cannot inspect clipboard formats safely (install xclip or wl-clipboard); "
+            "refusing to overwrite existing clipboard contents");
+    }
+    const lwf::process::RunResult targets =
+        runner_(targets_command, "", kToolTimeoutMs);
+    if (!targets.launched || targets.exit_code != 0) {
+        throw InjectionException(
+            ErrorCode::ClipboardBusy,
+            "could not inspect existing clipboard formats; refusing to overwrite clipboard");
+    }
+    if (HasNonTextClipboardTargets(targets.output)) {
+        throw InjectionException(
+            ErrorCode::ClipboardBusy,
+            "clipboard contains non-plain-text data (for example an image or copied file); "
+            "clear it before dictating so its contents are preserved");
+    }
+
+    const bool has_previous_text = HasPlainTextClipboardTarget(targets.output);
     const lwf::process::Command readback = ClipboardReadbackCommand(tool, session);
     std::string previous;
     bool had_previous = false;
-    if (!readback.executable.empty() && lwf::process::Exists(readback.executable)) {
-        const lwf::process::RunResult saved = runner_(readback, "", kToolTimeoutMs);
-        if (saved.launched && saved.exit_code == 0) {
-            previous = saved.output;
-            had_previous = true;
+    if (has_previous_text) {
+        if (readback.executable.empty() || !lwf::process::Exists(readback.executable)) {
+            throw InjectionException(
+                ErrorCode::ClipboardBusy,
+                "cannot preserve the current text clipboard; refusing to replace it");
         }
+        const lwf::process::RunResult saved = runner_(readback, "", kToolTimeoutMs);
+        if (!saved.launched || saved.exit_code != 0) {
+            throw InjectionException(
+                ErrorCode::ClipboardBusy,
+                "could not save the current text clipboard; refusing to replace it");
+        }
+        previous = saved.output;
+        had_previous = true;
     }
 
     const lwf::process::Command copy = ClipboardCopyCommand(tool);
