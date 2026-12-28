@@ -44,9 +44,12 @@ public:
     // the startup verdict - while the tracker's lock is held. A sink must
     // therefore return quickly (a blocking D-Bus call here stalls dictation:
     // hand off to a worker the way LinuxNotifier does) and must not call back
-    // into the tracker; a re-entrant call is logged and dropped, never
-    // deadlocked. The snapshot is passed BY VALUE (a cheap struct) so a sink
-    // can keep it without holding a reference into the tracker.
+    // into the tracker. A mutating call made from inside OnTrayState of the
+    // same tracker is logged and dropped as a whole (the tracker keeps the
+    // state the sink was given); Current() answers under the lock already
+    // held. Nothing deadlocks. The snapshot is passed BY VALUE (a cheap
+    // struct) so a sink can keep it without holding a reference into the
+    // tracker.
     virtual void OnTrayState(TraySnapshot snapshot) = 0;
 };
 
@@ -120,8 +123,14 @@ private:
     // Caller holds mutex_.
     void ReduceAndEmit();
 
+    // True, with an error logged, when the calling thread is inside
+    // DeliverLocked() of this tracker: it then already holds mutex_, so a
+    // mutating member must return at once instead of locking again (the
+    // mutex is not recursive). Called before the lock, by every member.
+    bool ReentrantCall() const;
+
     // Hands `snapshot` to sink_ under the re-entrancy guard. Caller holds
-    // mutex_.
+    // mutex_ and is not itself a re-entrant call.
     void DeliverLocked(const TraySnapshot& snapshot);
 
     mutable std::mutex mutex_;

@@ -11,6 +11,8 @@
 #include <cstdlib>
 #include <filesystem>
 #include <fstream>
+#include <future>
+#include <memory>
 #include <string>
 #include <thread>
 #include <unistd.h>
@@ -643,12 +645,24 @@ TEST_CASE("settings command launches the given app") {
 
 namespace {
 
-// A sink that calls back into the tracker it is attached to, the way a
-// wrongly written sink would.
+// A sink that calls back into the tracker it is attached to from inside
+// OnTrayState, the way a wrongly written sink would: it mutates the pause
+// flag, re-attaches the sink, latches an error and reads Current().
 class ReentrantSink final : public TrayStateSink {
 public:
     explicit ReentrantSink(TrayStateTracker& tracker) : tracker_(tracker) {}
-    void OnTrayState(TraySnapshot) override { tracker_.SetDictationEnabled(false); }
+    void OnTrayState(TraySnapshot snapshot) override {
+        ++calls;
+        received_state = snapshot.state;
+        tracker_.SetDictationEnabled(false);
+        tracker_.OnError(ErrorCode::MicLost);
+        tracker_.SetSink(nullptr);
+        seen_inside = tracker_.Current();
+    }
+
+    int calls = 0;
+    TrayState received_state = TrayState::Error;
+    TraySnapshot seen_inside;  // what Current() answered from inside the delivery
 
 private:
     TrayStateTracker& tracker_;
@@ -689,16 +703,54 @@ TEST_CASE("a degraded latch is cleared by ClearDegraded and only by it") {
 }
 
 TEST_CASE("a sink that re-enters the tracker is dropped instead of deadlocking") {
-    // The tracker's mutex is not recursive: before the guard this test hung
-    // forever. The re-entrant call is applied as a state change and the
-    // nested delivery is dropped, so exactly one snapshot is delivered here
-    // and the next change delivers again.
-    TrayStateTracker tracker;
-    ReentrantSink sink(tracker);
-    tracker.SetSink(std::shared_ptr<TrayStateSink>(&sink, [](TrayStateSink*) {}));
-    CHECK(tracker.Current().dictation_enabled == false);
-    CHECK(tracker.Current().state == TrayState::Paused);
-    tracker.SetSink(nullptr);
+    // The tracker's mutex is not recursive: before the guard this hung
+    // forever on the lock. Every re-entrant mutating call is logged and
+    // dropped as a whole, so the tracker keeps exactly the state the sink was
+    // given, one snapshot is delivered per change, and a change from outside
+    // delivers again. The scenario runs on its own thread so a regression
+    // fails on the wait below instead of hanging the suite; the objects are
+    // then leaked on purpose, because the stuck thread still uses them.
+    // The bound is not a timing assumption: the scenario completes in
+    // microseconds, and a deadlock never completes at all.
+    auto* tracker = new TrayStateTracker();
+    auto* sink = new ReentrantSink(*tracker);
+    std::promise<void> finished;
+    auto finished_future = finished.get_future();
+    std::thread scenario([tracker, sink, &finished] {
+        tracker->SetSink(std::shared_ptr<TrayStateSink>(sink, [](TrayStateSink*) {}));
+        finished.set_value();
+    });
+    if (finished_future.wait_for(std::chrono::seconds(10)) != std::future_status::ready) {
+        scenario.detach();  // joining would hang too; the thread keeps tracker and sink alive
+        MESSAGE("the tracker deadlocked on a sink call made from inside OnTrayState");
+        CHECK(false);
+        return;
+    }
+    scenario.join();
+
+    // The initial snapshot was delivered once; none of the re-entrant calls
+    // took effect, and the read answered the delivered state.
+    CHECK(sink->calls == 1);
+    CHECK(sink->received_state == TrayState::Idle);
+    CHECK(sink->seen_inside.state == TrayState::Idle);
+    CHECK(sink->seen_inside.dictation_enabled == true);
+    CHECK(sink->seen_inside.detail.empty());
+    CHECK(tracker->Current().state == TrayState::Idle);
+    CHECK(tracker->Current().dictation_enabled == true);
+    CHECK(tracker->Current().detail.empty());
+
+    // A change from outside still delivers: the second snapshot arrives, the
+    // re-entrant calls inside it are dropped again, and the tracker stays at
+    // the state it delivered.
+    tracker->SetDictationEnabled(false);
+    CHECK(sink->calls == 2);
+    CHECK(sink->received_state == TrayState::Paused);
+    CHECK(tracker->Current().state == TrayState::Paused);
+    CHECK(tracker->Current().detail.empty());
+
+    tracker->SetSink(nullptr);
+    delete tracker;
+    delete sink;
 }
 
 TEST_CASE("a sink receives the snapshot by value and may keep it") {
