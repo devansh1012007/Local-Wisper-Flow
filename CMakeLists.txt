@@ -529,6 +529,7 @@ if(CMAKE_SYSTEM_NAME STREQUAL "Linux")
         src/audio/CaptureDevices.cpp
         tests/test_micpicker.cpp
         src/ui/tui/SettingsMenuModel.cpp
+        tests/test_linux_platform.cpp
         tests/test_linux_keysym.cpp
         tests/test_linux_hotkey_bindings.cpp
         tests/test_linux_process.cpp
