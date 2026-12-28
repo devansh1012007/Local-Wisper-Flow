@@ -43,6 +43,28 @@
 // among them (path dedupe: a second open of the same node would duplicate
 // every key event), so tests inject pipes and the daemon injects the
 // /dev/input scan.
+// EV_SYN report codes pinned from linux/input-event-codes.h.
+constexpr std::uint16_t kEvdevSynReportCode = 0x00;
+constexpr std::uint16_t kEvdevSynDroppedCode = 0x03;
+
+enum class EvdevSyncAction { Process, BeginDrop, Discard, EndDrop };
+
+// After SYN_DROPPED the kernel requires consumers to ignore input until the
+// next SYN_REPORT. EndDrop tells the worker to synthesize releases for keys
+// attributed to that device before accepting another key event.
+inline EvdevSyncAction EvdevSyncActionForEvent(bool currently_dropping,
+                                                bool is_sync_event,
+                                                std::uint16_t sync_code) {
+    if (!currently_dropping) {
+        return is_sync_event && sync_code == kEvdevSynDroppedCode
+                   ? EvdevSyncAction::BeginDrop
+                   : EvdevSyncAction::Process;
+    }
+    return is_sync_event && sync_code == kEvdevSynReportCode
+               ? EvdevSyncAction::EndDrop
+               : EvdevSyncAction::Discard;
+}
+
 class EvdevDevicePoller {
 public:
     // R10-3: one open device - its fd plus the /dev/input path it was opened
