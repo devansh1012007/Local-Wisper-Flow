@@ -440,6 +440,13 @@ jobs:
   ubuntu-release-arm64:
     name: ubuntu-24.04-arm (production .deb)
     runs-on: ubuntu-24.04-arm
+    # The attach step polls the amd64 job's conclusion through the Actions
+    # API (gh run view), which the workflow-level contents: write alone does
+    # not grant (the jobs endpoint needs actions: read). Scoped to this job;
+    # gh release upload keeps contents: write.
+    permissions:
+      contents: write
+      actions: read
     # W10-5 sizing: the amd64 leg's 90 min plus the attach wait below (the
     # arm64 build can finish long before ubuntu-release creates the release).
     timeout-minutes: 150
@@ -568,6 +575,21 @@ jobs:
               echo "::error::release $TAG was not created by ubuntu-release within 60 minutes - cannot attach the arm64 artifacts"
               exit 1
             fi
+            # Fail fast instead of burning the arm64 runner for the rest of
+            # the hour: once ubuntu-release has ended without creating the
+            # release, it never will. A probe error of its own (API hiccup)
+            # is logged and the deadline-bounded wait continues - it must not
+            # fail a finished arm64 build over a transient read.
+            if ! amd64_conclusion="$(gh run view "$GITHUB_RUN_ID" --json jobs \
+                --jq '.jobs[] | select(.name=="ubuntu-24.04 (production .deb)") | .conclusion')"; then
+              echo "::warning::could not read the ubuntu-release job's conclusion - still waiting for $TAG"
+              amd64_conclusion=""
+            fi
+            case "$amd64_conclusion" in
+              failure|cancelled)
+                echo "::error::ubuntu-release concluded '${amd64_conclusion}' - $TAG will not be created; not attaching the arm64 artifacts"
+                exit 1 ;;
+            esac
             echo "waiting for ubuntu-release to create $TAG ..."
             sleep 60
           done
