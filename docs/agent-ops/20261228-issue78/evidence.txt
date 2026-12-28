@@ -58,6 +58,61 @@ review round (independent review: APPROVED WITH NITS; all seven findings applied
      real no-arg function is now exercised for real, and HasDeletedSuffix is already the
      pure predicate on a string.
 
+re-review round (2026-12-29; independent re-review: 5 nits, all applied; postinst still
+best-effort, never fails the install):
+  a. tests/test_linux_daemon_upgrade.cpp, rename-over handshake: the 30 s bound was not a
+     bound - after poll() returned 0 the parent still did a blocking read() and then a
+     blocking child.Wait() on a child that may be alive. Now the read runs only when
+     poll() > 0, and the failure path SIGKILLs the child (new Child::Kill(), also used by
+     the destructor) before Wait(). Mutant (helper paused before signalling): FAIL after the
+     bound with "poll=0 read=0 wait status=9" - killed, not hung. The errno text in that
+     message is now printed as text (std::strerror returns char*, which doctest streams as
+     a pointer) and only when the read itself failed.
+  b. same file: the access(X_OK) assertion on the copy now carries the hint
+     "(is the temp dir mounted noexec?)" with the directory path (REQUIRE_MESSAGE). Mutant
+     (owner-exec bit removed instead of added): the hint is logged. A noexec temp dir could
+     not be reproduced in this sandbox (no root to mount one).
+  c. packaging/debian/postinst debug switch. dpkg(1) 1.22.22 (local man page, checked):
+     dpkg exports DPKG_MAINTSCRIPT_DEBUG to EVERY maintainer script, "1" only when
+     maintainer-script debugging was requested (`--debug=2`, i.e. DPKG_DEBUG=2) and "0"
+     otherwise (since 1.18.4; dpkg src/main/script.c maintscript_exec:
+     `maintscript_debug = debug_has_flag(dbg_scripts) ? "1" : "0"`); DPKG_DEBUG is dpkg's
+     own octal debug mask (since 1.21.10), not an on/off switch - the old comment's
+     `DPKG_DEBUG=1 dpkg -i` enables "generally helpful progress information" only. The
+     comment is corrected and the script now honours DPKG_MAINTSCRIPT_DEBUG=1 in addition
+     to the LWF_POSTINST_DEBUG seam (which still wins); DPKG_DEBUG counts as a request only
+     when the mask is non-zero (DPKG_DEBUG=0 is now silent). Order: LWF_POSTINST_DEBUG >
+     DPKG_MAINTSCRIPT_DEBUG=1 > non-zero DPKG_DEBUG. 150 environment combinations
+     (LWF_POSTINST_DEBUG unset/empty/1 x DPKG_MAINTSCRIPT_DEBUG unset/0/1 x DPKG_DEBUG
+     unset/empty/0/1/2/000/0002) checked against that rule under dash 0.5.12 and bash 5.2:
+     0 mismatches, exit 0 every time.
+  d. same file, hardening: systemctl no longer depends on PATH by default. Resolution
+     order: the LWF_POSTINST_SYSTEMCTL seam when set (a path, or a bare name for a PATH
+     lookup) > /usr/bin/systemctl when executable (dpkg -L systemd: /usr/bin/systemctl;
+     on a merged-/usr system /bin/systemctl is the same inode) > `command -v systemctl` >
+     the bare name (the call stays `|| true`). Verified under dash and bash: seam unset ->
+     xtrace shows `systemctl=/usr/bin/systemctl` and no call on a tree without candidates;
+     on a copy whose absolute path points nowhere, the command -v fallback runs the fake on
+     PATH; with nothing on PATH and no absolute path the script still exits 0 with no
+     output. The harness now pins LWF_POSTINST_SYSTEMCTL to the bare name "systemctl" (an
+     empty seam would select the production default, the real /usr/bin/systemctl).
+  e. same file as a.: SIGPIPE is blocked around the parent's go-ahead write
+     (WriteByteWithSigpipeBlocked, the WriteAllWithDeadline pattern from
+     src/os/LinuxProcess.cpp: block, write, drain the pending signal with sigtimedwait,
+     restore). Mutant (child exits right after signalling): clean REQUIRE failure, exit 1.
+     Standalone reproduction of the mechanism (pipe whose reader exited): bare write ->
+     process killed by SIGPIPE (exit 141); blocked pattern -> write returns EPIPE and the
+     process survives.
+  new test cases: "postinst keeps systemctl output only when dpkg reports
+  maintainer-script debugging" (3 subcases: =1 kept, =0 silent, seam wins),
+  "postinst treats DPKG_DEBUG as a debug mask, not an on/off switch" (=0 silent, =2 kept),
+  "postinst prefers the absolute systemctl path over PATH when the seam is unset" (textual
+  order pin: the harness cannot run this branch behaviourally on a host that has
+  /usr/bin/systemctl without calling the real one; the PATH fallback is what every other
+  case runs through the bare-name seam). "postinst harness is immune to inherited seams and
+  debug switches" also covers DPKG_MAINTSCRIPT_DEBUG=1 now. The harness pins
+  DPKG_MAINTSCRIPT_DEBUG=0 (dpkg's default).
+
 fix:
   - packaging/debian/postinst (POSIX sh, set -e, 0755 in git): on `configure` with a
     non-empty old version (deb-postinst(5): `postinst configure old-version`; dpkg
@@ -72,8 +127,11 @@ fix:
     bus: --user --machine=lennart@.host"); numeric uid accepted on the left of @ (systemd
     src/libsystemd/sd-bus/sd-bus.c user_and_machine_valid: VALID_USER_ALLOW_NUMERIC;
     get_user_creds parses numeric first) - verified in systemd v255 and v257 sources.
-    Best-effort: every call is `|| true`, output discarded unless LWF_POSTINST_DEBUG or
-    DPKG_DEBUG is set, abort-* actions do nothing, the script always exits 0.
+    Best-effort: every call is `|| true`, output discarded unless debugging is requested
+    (LWF_POSTINST_DEBUG, or dpkg's DPKG_MAINTSCRIPT_DEBUG=1, or a non-zero DPKG_DEBUG mask -
+    see the re-review round), abort-* actions do nothing, the script always exits 0.
+    systemctl resolves to the LWF_POSTINST_SYSTEMCTL seam when set, else /usr/bin/systemctl,
+    else a PATH lookup (command -v), else the bare name.
     Test seams (defaults = production): LWF_POSTINST_RUNUSER_DIR, LWF_POSTINST_SYSTEMCTL,
     LWF_POSTINST_UNIT.
   - CMakeLists.txt: CPACK_DEBIAN_PACKAGE_CONTROL_EXTRA registered before include(CPack)
@@ -90,7 +148,8 @@ fix:
   - tests/test_postinst.cpp (Linux block): drives the script under /bin/sh through the
     LWF_POSTINST_* seams against a fake /run/user tree and a recording fake systemctl;
     PATH holds only the fake bin dir so the script is pinned to shell builtins +
-    systemctl. 15 cases: upgrade -> exactly one try-restart for the right uid/unit (also
+    systemctl. 18 cases (15 from the first round plus the three re-review cases named
+    below): upgrade -> exactly one try-restart for the right uid/unit (also
     several users, in order); fresh install -> nothing; users without lock or without a
     manager socket skipped; a plain file at systemd/private is not a manager; a plain file
     at bus is not a session bus; a user without a session bus socket is skipped while one
@@ -112,10 +171,10 @@ fix:
     upgrade/reinstall, never failing the install) + its P2-8 row; docs/UBUNTU_DEPS.md
     packaging paragraph; docs/PROGRESS.md row IB-78.
 
-gates (scripts/lwf-local-gates.sh, light tree, Release, after the review fixes):
+gates (scripts/lwf-local-gates.sh, light tree, Release, after the re-review round):
   G1 build: 0 new warnings (baseline 0; `grep -c "warning:"` on the build log = 0)
-  G2 ctest: 100% tests passed (lwf-tests: 973 cases, 973 passed, 0 failed; baseline 953 +
-    20 on this branch, 6 of them from the review round)
+  G2 ctest: 100% tests passed (lwf-tests: 976 cases, 976 passed, 0 failed; baseline 953 +
+    20 from the review round + 3 from the re-review round; 49001 assertions)
   G4 scripts/check_hygiene.sh: hygiene: OK
   scripts/check_no_network.sh: no-network: OK
   light gates ALL GREEN
@@ -136,6 +195,16 @@ additional verification:
     without the session-bus check (2), session-bus -S -> -e (1), without the manager-socket
     check (1), manager-socket -S -> -e (1), without the lock check (1), without `|| true`
     (1), acting on a fresh install (1) - 12/12 caught.
+  - re-review postinst mutants (mutant applied, the three re-review cases run, restored):
+    DPKG_MAINTSCRIPT_DEBUG treated as non-empty instead of "=1" (2 cases fail: dpkg's "0"
+    would print), DPKG_DEBUG non-empty instead of non-zero mask (1), seam ignored in favour of
+    the absolute path (3), absolute default dropped in favour of PATH (1), LWF_POSTINST_DEBUG no
+    longer winning (1) - 5/5 caught.
+  - re-review test-infrastructure mutants (tests/test_linux_daemon_upgrade.cpp rebuilt per
+    mutant, the rename-over case run, restored): helper never signals (FAIL after the 30 s
+    bound, no hang), copy not executable (hint logged), child dies right after signalling
+    (clean REQUIRE failure, exit 1 instead of death by SIGPIPE) - 3/3 caught. The rename-over
+    case was re-run five times after the changes: stable, no leftover temp dir.
   - probe mutation checks (mutant applied, lwf_tests -tc=<3 cases> run, restored):
     readlink path typo (/proc/self/exeX) and an always-false probe are caught ONLY by the
     rename-over case; an always-true probe fails that case and the intact-executable
@@ -157,6 +226,11 @@ not verified in this sandbox (no root, no dpkg, no systemd user session):
     Windows: not exercised.
   - the daemon's notice text after the reword was not re-run through a headless daemon; it
     is pinned by test (content and one-line shape).
+  - a noexec temp dir (the case the rename-over hint names) was not reproduced: no root to
+    mount one; only the hint's presence was checked, with a non-executable copy.
+  - DPKG_MAINTSCRIPT_DEBUG was never delivered by a real dpkg run (no root, no dpkg -i here):
+    its "0"/"1" contract comes from the local dpkg(1) man page and the dpkg 1.22.22 source
+    (src/main/script.c), and the script was driven with the variable set by hand.
   - observation outside this branch's scope: tests/test_history_page.cpp reads
     `src/ui/pages/HistoryPage.*` relative to the working directory, so lwf_tests fails one
     case when started from the build dir; ctest runs it from the source dir (passes).
