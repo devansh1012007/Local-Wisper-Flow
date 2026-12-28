@@ -268,6 +268,13 @@ struct X11SelectionOwner::Impl {
                 }
             }
         }
+        // Whatever ended the loop - the stop flag, a failed poll or a dead
+        // connection - nothing answers requests on this connection any more.
+        // Say so before anything else: the injector's takeover wait polls
+        // held for the SelectionClear of its restore copy, which a loop that
+        // stopped on a failed poll never reads; without this it would wait
+        // out its whole bound and leave the owner unreleased.
+        held.store(false);
         XFlush(display);
     }
 };
@@ -408,6 +415,22 @@ bool X11SelectionOwner::Own(const std::string& text) {
     // the paste (PasteRequestTracker keeps their windows out of the count),
     // and the paste keystroke only goes out once this wait is over.
     std::this_thread::sleep_for(std::chrono::milliseconds(lwf::x11sel::kWatcherGraceMs));
+    // DECISION: a clipboard manager that takes ownership (Klipper, CopyQ)
+    // fetches the text from the new owner and sets itself as owner within
+    // milliseconds - inside the grace window just waited out - and the
+    // SelectionClear it causes has normally been read by the event thread
+    // by now. Reporting success for a selection another client holds would
+    // hand the injector an owner whose first poll gives up: nothing left to
+    // observe and the previous text never restored. The xclip path, with
+    // its timed readback-and-compare, is the honest answer. (A clear that
+    // lands after this check is caught by the injector, which falls back to
+    // that same timed restore when the owner reports the selection lost.)
+    if (!impl_->held.load()) {
+        lwf::Log::Info("x11 clipboard owner: another client took the selection during the "
+                       "grace window; using xclip");
+        impl_->Release();
+        return false;
+    }
     impl_->counting.store(true);
     return true;
 }
