@@ -25,6 +25,13 @@ on:
     branches:
       - main
   pull_request:
+  # Merge queue (2026-12-28): the queue tests each batch on a temporary
+  # gh-readonly-queue/main/pr-* branch and gates the batch on the checks
+  # reported for THAT commit, so the workflow must also run on merge_group
+  # events - without this trigger a queued batch would wait forever for
+  # checks that never arrive. No job reads github.event.pull_request, so the
+  # same jobs serve both pull_request and merge_group runs.
+  merge_group:
 
 # W10-4 (post-fix review 2026-12-21): group by workflow + ref so a
 # superseded run (rapid follow-up pushes to the same branch, or repeated
