@@ -1,0 +1,197 @@
+#pragma once
+
+// Issue #63 ("Linux: clipboard can be restored before a slow app has pasted"):
+// the Xlib-free decisions of the in-process X11 CLIPBOARD owner
+// (os/X11SelectionOwner.cpp). The daemon used to place a dictation through an
+// `xclip` subprocess; xclip owns the selection and answers the paste itself,
+// so the only restore trigger the daemon had was a timer. Owning the
+// selection in-process makes the paste observable: before an application can
+// read the clipboard it has to send the owner a SelectionRequest.
+//
+// Everything here is pure so lwf_tests (built without X11) can pin it; the
+// owner is the thin Xlib glue around these decisions.
+
+#include <cstddef>
+#include <cstdint>
+#include <string>
+#include <vector>
+
+namespace lwf {
+namespace x11sel {
+
+// Targets the owner advertises on TARGETS, in this order. TIMESTAMP and
+// TARGETS are the ICCCM bookkeeping atoms every requestor asks for first;
+// the rest are the plain-text targets. COMPOUND_TEXT is deliberately not
+// offered: the owner has no compound-text encoder, and a requestor that is
+// refused it falls back to UTF8_STRING or STRING, which it also asks for.
+inline std::vector<std::string> OfferedTargets() {
+    return {"TIMESTAMP",    "TARGETS",       "UTF8_STRING",
+            "STRING",       "TEXT",          "text/plain",
+            "text/plain;charset=utf-8"};
+}
+
+// ASCII case folding (atom names are ASCII; non-ASCII bytes fold to
+// themselves, so two different non-ASCII atoms can never compare equal).
+inline char FoldAtomChar(char ch) {
+    return (ch >= 'A' && ch <= 'Z') ? static_cast<char>(ch - 'A' + 'a') : ch;
+}
+
+inline bool ShouldServeTarget(const std::string& requested,
+                              const std::vector<std::string>& offered) {
+    if (requested.empty()) {
+        return false;
+    }
+    for (const std::string& name : offered) {
+        if (name.size() != requested.size()) {
+            continue;
+        }
+        bool same = true;
+        for (std::size_t i = 0; i < name.size(); ++i) {
+            if (FoldAtomChar(name[i]) != FoldAtomChar(requested[i])) {
+                same = false;
+                break;
+            }
+        }
+        if (same) {
+            return true;
+        }
+    }
+    return false;
+}
+
+// Decodes one UTF-8 sequence at <index>; advances <index> past it. Returns
+// false for a malformed or truncated sequence (index then advances by one
+// byte so the caller resynchronises).
+inline bool DecodeUtf8At(const std::string& text, std::size_t& index, std::uint32_t& codepoint) {
+    const unsigned char first = static_cast<unsigned char>(text[index]);
+    std::size_t length = 0;
+    std::uint32_t cp = 0;
+    if (first < 0x80u) {
+        length = 1;
+        cp = first;
+    } else if ((first & 0xE0u) == 0xC0u) {
+        length = 2;
+        cp = first & 0x1Fu;
+    } else if ((first & 0xF0u) == 0xE0u) {
+        length = 3;
+        cp = first & 0x0Fu;
+    } else if ((first & 0xF8u) == 0xF0u) {
+        length = 4;
+        cp = first & 0x07u;
+    } else {
+        ++index;
+        return false;
+    }
+    if (index + length > text.size()) {
+        index = text.size();  // truncated tail: nothing left to resync on
+        return false;
+    }
+    for (std::size_t offset = 1; offset < length; ++offset) {
+        const unsigned char next = static_cast<unsigned char>(text[index + offset]);
+        if ((next & 0xC0u) != 0x80u) {
+            ++index;
+            return false;
+        }
+        cp = (cp << 6) | (next & 0x3Fu);
+    }
+    index += length;
+    codepoint = cp;
+    return true;
+}
+
+inline std::string EncodeSelectionText(const std::string& target, const std::string& utf8) {
+    const bool latin1 = target == "STRING" || target == "TEXT";
+    if (!latin1) {
+        return utf8;
+    }
+    std::string out;
+    out.reserve(utf8.size());
+    std::size_t index = 0;
+    while (index < utf8.size()) {
+        std::uint32_t codepoint = 0;
+        if (!DecodeUtf8At(utf8, index, codepoint)) {
+            out.push_back('?');
+            continue;
+        }
+        out.push_back(codepoint <= 0xFFu ? static_cast<char>(codepoint) : '?');
+    }
+    return out;
+}
+
+// A dictation longer than this is not served in-process: a single property
+// change is limited by the server's maximum request size and the owner does
+// not implement the INCR chunked transfer (a transcript is a few KiB). The
+// injector falls back to xclip, which does speak INCR, for longer texts.
+constexpr std::size_t kMaxServedBytes = 1024u * 1024u;
+
+// Quiet time required after the most recent served request before the
+// previous clipboard is restored. A paste is not one request: the requestor
+// asks for TARGETS, reads the reply, then asks for the text, and a busy
+// application can stall between the two. Restoring inside that gap is
+// exactly the failure this change fixes, so the restore waits for quiet.
+constexpr int kSettleMs = 50;
+
+// Time the owner keeps serving after taking the selection before the paste
+// keystroke may go out. Clipboard managers (and other selection watchers)
+// inspect every new selection owner within milliseconds; those requests are
+// not the paste and must not count as one, or a slow application would be
+// cut off 50 ms after the manager sniffed. The request counter starts when
+// this window ends.
+constexpr int kWatcherGraceMs = 60;
+
+// What the restore thread does with the previous clipboard text.
+enum class RestoreDecision {
+    Wait,     // keep the dictation on the clipboard and poll again
+    Restore,  // put the previous text back
+    GiveUp,   // restore nothing: the clipboard is no longer ours to manage
+};
+
+// Restore decision for the in-process X11 clipboard path.
+//
+//   ownership_held        the owner still owns the CLIPBOARD selection
+//   requests_served       SelectionRequests served since the paste keystroke
+//                         went out (watcher requests during the grace window
+//                         are not counted)
+//   elapsed_ms            milliseconds since the paste keystroke
+//   delay_ms              clipboard_restore_delay_ms (the configured upper
+//                         bound on how long the dictation may stay)
+//   user_copied_since     another client took the selection from the owner
+//   ms_since_last_request quiet time since the most recent served request,
+//                         -1 when none was served
+//
+// Policy: a copy made elsewhere always wins (FR-11); the dictation never
+// stays on the clipboard past the configured delay; before that bound the
+// previous text goes back as soon as a request was served and the requestor
+// has then been quiet for kSettleMs; with no request at all the restore
+// happens at the delay, exactly like the timer it replaces (the application
+// may have pasted through another clipboard, or the user never pasted).
+inline RestoreDecision DecideRestore(bool ownership_held, int requests_served, int elapsed_ms,
+                                     int delay_ms, bool user_copied_since,
+                                     int ms_since_last_request) {
+    // FR-11: a copy made elsewhere always wins over our restore.
+    if (user_copied_since) {
+        return RestoreDecision::GiveUp;
+    }
+    // Without the selection the owner can neither observe the paste nor
+    // vouch for what the clipboard holds now.
+    if (!ownership_held) {
+        return RestoreDecision::GiveUp;
+    }
+    // Bound: the dictation never stays past the configured delay, whatever
+    // the request pattern looks like.
+    if (elapsed_ms >= delay_ms) {
+        return RestoreDecision::Restore;
+    }
+    // Nothing has asked for the text yet: keep it available.
+    if (requests_served <= 0) {
+        return RestoreDecision::Wait;
+    }
+    // Served: restore once the requestor has been quiet for the settle
+    // window (see kSettleMs). A caller that reports requests but no
+    // timestamp gets the paste-relative time, which can only be longer.
+    const int quiet_ms = ms_since_last_request < 0 ? elapsed_ms : ms_since_last_request;
+    return quiet_ms >= kSettleMs ? RestoreDecision::Restore : RestoreDecision::Wait;
+}
+
+}  // namespace x11sel
+}  // namespace lwf
