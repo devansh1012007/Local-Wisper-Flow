@@ -287,10 +287,10 @@ TEST_CASE("preroll_enabled and preroll_ms are persisted schema rows with clamps"
     // Issue #47: shape first - an opt-in Bool row (default false: the mic
     // stays closed between dictations until the user asks for the pre-roll)
     // and an Int row defaulting to 350 with the 0..1000 clamp range that
-    // EngineSettings.preroll_ms / ClampPrerollMs mirror. Both restart-only
-    // on Linux (hot_apply false: the daemon builds EngineSettings at
-    // startup only, the SIGHUP reload does not push engine settings into
-    // the running engine - same class as release_hangover_ms).
+    // EngineSettings.preroll_ms / ClampPrerollMs mirror. Live on Linux
+    // since the #141 privacy wave (hot_apply true: the SIGHUP reload calls
+    // engine.SetSettings with the fresh snapshot, which rebuilds the
+    // pre-roll ring and closes rolling capture when disabled).
     bool found_enabled = false;
     bool found_ms = false;
     for (const SettingsStore::SchemaEntry& entry : SettingsStore::Schema()) {
@@ -298,7 +298,7 @@ TEST_CASE("preroll_enabled and preroll_ms are persisted schema rows with clamps"
             found_enabled = true;
             CHECK(entry.type == SettingsStore::Type::Bool);
             CHECK(entry.default_value == 0.0);
-            CHECK(entry.hot_apply == false);
+            CHECK(entry.hot_apply == true);
         }
         if (std::string(entry.key) == "preroll_ms") {
             found_ms = true;
@@ -306,7 +306,7 @@ TEST_CASE("preroll_enabled and preroll_ms are persisted schema rows with clamps"
             CHECK(entry.default_value == 350.0);
             CHECK(entry.min_value == 0.0);
             CHECK(entry.max_value == 1000.0);
-            CHECK(entry.hot_apply == false);
+            CHECK(entry.hot_apply == true);
         }
     }
     REQUIRE(found_enabled);
