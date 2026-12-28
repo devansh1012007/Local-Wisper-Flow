@@ -437,6 +437,30 @@ TEST_CASE("modifier-only chords grab both left and right physical modifiers") {
     }
 }
 
+TEST_CASE("generic Shift and Alt modifier-only chords include both physical sides") {
+    const auto binding =
+        HotkeyBinding::Parse("Shift+Alt", BindingRole::PushToTalk);
+    REQUIRE(binding.has_value());
+    const std::vector<X11KeyGrab> grabs =
+        PlanX11Grabs({*binding}, false, IdentityKeycode);
+    REQUIRE(grabs.size() == 16);
+
+    for (const std::uint32_t keysym : {
+             lwf::linuxkeys::XK_Shift_L, lwf::linuxkeys::XK_Shift_R}) {
+        CHECK(std::count_if(grabs.begin(), grabs.end(), [keysym](const X11KeyGrab& grab) {
+                  return grab.keycode == IdentityKeycode(keysym) &&
+                         (grab.modifiers & ~(kX11LockMask | kX11Mod2Mask)) == kX11Mod1Mask;
+              }) == 4);
+    }
+    for (const std::uint32_t keysym : {
+             lwf::linuxkeys::XK_Alt_L, lwf::linuxkeys::XK_Alt_R}) {
+        CHECK(std::count_if(grabs.begin(), grabs.end(), [keysym](const X11KeyGrab& grab) {
+                  return grab.keycode == IdentityKeycode(keysym) &&
+                         (grab.modifiers & ~(kX11LockMask | kX11Mod2Mask)) == kX11ShiftMask;
+              }) == 4);
+    }
+}
+
 TEST_CASE("right Alt binding grabs both RightAlt and AltGr keysyms") {
     const auto right_alt =
         HotkeyBinding::Parse("RightAlt", BindingRole::PushToTalk);
