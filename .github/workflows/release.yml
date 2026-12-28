@@ -173,8 +173,13 @@ jobs:
             build-full/llama-install
           key: release-ubuntu-deps-${{ runner.os }}-${{ hashFiles('CMakeLists.txt', 'patches/whisper-v1.9.3-ggml-alias.patch') }}
 
+      - name: Install pinned ONNX Runtime and Silero VAD model
+        env:
+          LWF_HOME: ${{ github.workspace }}
+        run: sh scripts/install_ubuntu_deps.sh
+
       - name: Configure full build (whisper/llama/miniaudio/grpc fetch)
-        run: cmake -S . -B build-full -DCMAKE_BUILD_TYPE=Release -DLWF_BUILD_FULL=ON
+        run: cmake -S . -B build-full -DCMAKE_BUILD_TYPE=Release -DLWF_BUILD_FULL=ON -DLWF_REQUIRE_VAD=ON
 
       # UP-B4: the full build is two-phase by design (phase 1 builds llama
       # via ExternalProject and the app link fails on the ggml version
@@ -199,7 +204,7 @@ jobs:
       - name: Build full phase 2 (closure re-configure + build)
         shell: bash
         run: |
-          cmake -S . -B build-full -DCMAKE_BUILD_TYPE=Release -DLWF_BUILD_FULL=ON
+          cmake -S . -B build-full -DCMAKE_BUILD_TYPE=Release -DLWF_BUILD_FULL=ON -DLWF_REQUIRE_VAD=ON
           cmake --build build-full -j4 2>&1 | tee build-full.log
 
       # W10-7: same G1 gate as ci.yml's full leg - the production package
