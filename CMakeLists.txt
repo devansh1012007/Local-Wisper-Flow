@@ -542,9 +542,11 @@ if(CMAKE_SYSTEM_NAME STREQUAL "Linux")
         tests/test_linux_hotkey_bindings.cpp
         tests/test_linux_process.cpp
         # Issue #78: the Xlib-free "binary replaced on disk" probe behind the
-        # daemon's upgrade restart hint, plus its predicate pins.
+        # daemon's upgrade restart hint plus its predicate pins, and the
+        # postinst harness (fake /run/user tree + recording fake systemctl).
         src/os/LinuxDaemonUpgrade.cpp
         tests/test_linux_daemon_upgrade.cpp
+        tests/test_postinst.cpp
         tests/test_linux_evdev.cpp
         tests/test_linux_hotkey_x11.cpp
         tests/test_linux_injector.cpp

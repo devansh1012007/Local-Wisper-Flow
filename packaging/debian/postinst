@@ -1,0 +1,143 @@
+#!/bin/sh
+# postinst for local-wisper-flow: restart a running user daemon after an
+# upgrade (issue #78, "CLI reports the daemon as not running after a package
+# upgrade" - restart half; the " (deleted)" suffix strip lands separately in
+# src/os/LinuxPlatform.cpp).
+#
+# Why: dpkg replaces the executable by extracting the new file next to the
+# old one and renaming it over /usr/lib/local-wisper-flow/local-wisper-flow.
+# A daemon that is running at that moment keeps the OLD inode mapped
+# (/proc/<pid>/exe ends in " (deleted)") and only runs the new version after
+# a restart. Nothing else restarts it: the unit is a systemd USER unit, dpkg
+# knows nothing about it, and the daemon's SIGHUP reload re-reads the
+# config, not the executable. Without this step a user keeps dictating with
+# the previous build until their next login. This script asks every affected
+# user's service manager to restart the unit.
+#
+# Best-effort by design - it must NEVER fail or hold up the package install:
+#   * root cannot assume a graphical session. The daemon is started per user
+#     (`local-wisper-flow autostart enable` -> `systemctl --user enable
+#     --now localwisperflow.service`), so only that user's own manager may
+#     restart it, and that manager may not be running at all (no logind
+#     session, no linger).
+#   * the connection below needs systemd-stdio-bridge (systemd package) and
+#     the user's D-Bus session bus (dbus-user-session); either may be
+#     missing on a minimal system. Every systemctl call is therefore
+#     `|| true` and its output is discarded unless debugging.
+#   * a daemon that was started by hand (not through the unit) is not
+#     touched: try-restart acts on active units only. For that case the
+#     daemon itself logs the restart command on its next reload (RunDaemon
+#     reload block, src/main.cpp).
+#
+# How the restart is requested. systemctl(1), "-M, --machine=": "If the
+# special string .host is used in place of the container name, a connection
+# to the local system is made (which is useful to connect to a specific
+# user's user bus: --user --machine=lennart@.host)". The left-hand side may
+# also be a numeric uid (systemd src/libsystemd/sd-bus/sd-bus.c,
+# user_and_machine_valid(): VALID_USER_ALLOW_NUMERIC; get_user_creds()
+# parses a numeric name first), which is what /run/user/<uid> gives us - no
+# passwd lookup, and a uid whose account was renamed still resolves.
+# systemctl implements that form as
+#   systemd-run -M .host -PGq --wait -pUser=<uid> -pPAMName=login \
+#     systemd-stdio-bridge -punix:path=${XDG_RUNTIME_DIR}/bus
+# (bus_set_address_machine(), verified in systemd v255 and current main). It
+# registers a short-lived PAM session for the user - which could bring a
+# user manager up - so the call is made ONLY for users whose manager already
+# runs (see below), never to start one.
+#
+# Which users. pam_systemd(8) creates /run/user/$UID as the user's
+# $XDG_RUNTIME_DIR. The daemon holds its single-instance lock at
+# $XDG_RUNTIME_DIR/localwisperflow-daemon.lock (SingleInstance::LockFilePath,
+# src/os/SingleInstance.cpp) and the user manager listens on
+# $XDG_RUNTIME_DIR/systemd/private (bus_connect_user_systemd(), systemd
+# src/shared/bus-util.c). A user is a candidate only when BOTH exist. The
+# lock file alone is no proof of a running daemon (a crashed daemon leaves it
+# behind; the flock is the authority, not the file), so the real gate is
+# try-restart: "Stop and then start one or more units specified on the
+# command line if the units are running. This does nothing if units are not
+# running." (systemctl(1)). An inactive or failed unit is left alone and the
+# unit's Restart=on-failure policy is untouched.
+#
+# Known gap: when $XDG_RUNTIME_DIR is unset or not owned by the user, the
+# lock lives in the per-user data dir (~/.local/share/LocalWisperFlow)
+# instead of /run/user/<uid>; such a daemon is not found here and the
+# in-daemon hint covers it.
+#
+# dpkg contract (deb-postinst(5)): `postinst configure old-version`, where
+# old-version is the version most recently configured and EMPTY on a fresh
+# install (dpkg src/main/configure.c passes exactly that one argument:
+# maintscript_postinst(pkg, "configure", configversion, NULL)). A fresh
+# install has nothing to restart, so the work runs only when old-version is
+# non-empty - which also covers `apt install --reinstall`, where the binary
+# is replaced again. abort-upgrade / abort-remove / abort-deconfigure have
+# nothing to undo: this script changes no state before configure.
+#
+# Requirement note: FR-01 (docs/UBUNTU_PROD_SPEC.md) said the package runs
+# no command as root beyond placing files. Issue #78 amends that: this
+# script runs systemctl as root, only towards user managers that already
+# run, best-effort, and never fails the install.
+#
+# Test seams (tests/test_postinst.cpp): LWF_POSTINST_RUNUSER_DIR,
+# LWF_POSTINST_SYSTEMCTL and LWF_POSTINST_UNIT let the harness point the
+# script at a fake tree; unset, they resolve to the production values
+# below. LWF_POSTINST_DEBUG (or DPKG_DEBUG, for `DPKG_DEBUG=1 dpkg -i ...`:
+# dpkg passes its environment through to maintainer scripts) keeps
+# systemctl output visible.
+set -e
+
+runuser_dir="${LWF_POSTINST_RUNUSER_DIR:-/run/user}"
+systemctl="${LWF_POSTINST_SYSTEMCTL:-systemctl}"
+unit="${LWF_POSTINST_UNIT:-localwisperflow.service}"
+lock_name="localwisperflow-daemon.lock"
+manager_socket="systemd/private"
+debug="${LWF_POSTINST_DEBUG:-${DPKG_DEBUG:-}}"
+
+# Runs argv with its output discarded unless debugging. The exit status is
+# passed through: the caller decides what a failure means.
+run_quiet() {
+    if [ -n "$debug" ]; then
+        "$@"
+    else
+        "$@" >/dev/null 2>&1
+    fi
+}
+
+# Asks the (already running) user manager of uid to restart the daemon unit.
+restart_daemon_of() {
+    # || true: a missing manager, a refused connection or a failing unit can
+    # never fail the package install.
+    run_quiet "$systemctl" --user --no-ask-password --machine="$1@.host" \
+        try-restart "$unit" || true
+}
+
+# DECISION: /run/user is root-owned (0755) and logind names each directory
+# after the uid it belongs to, so the directory NAME is the uid. Only
+# all-digit names are accepted, and nothing longer than a 32-bit uid, so no
+# unvalidated text ever reaches the systemctl argv. A user can place files
+# only in their own runtime dir, which at most restarts their own unit -
+# something they can do themselves.
+restart_running_daemons() {
+    [ -d "$runuser_dir" ] || return 0
+    for dir in "$runuser_dir"/*; do
+        [ -d "$dir" ] || continue
+        uid="${dir##*/}"
+        case "$uid" in
+            ''|*[!0-9]*|??????????*) continue ;;
+        esac
+        [ -f "$dir/$lock_name" ] || continue
+        [ -S "$dir/$manager_socket" ] || continue
+        restart_daemon_of "$uid"
+    done
+}
+
+case "${1:-}" in
+    configure)
+        if [ -n "${2:-}" ]; then
+            restart_running_daemons
+        fi
+        ;;
+    abort-upgrade|abort-remove|abort-deconfigure)
+        # Nothing to undo: this script acts only on configure.
+        ;;
+esac
+exit 0
