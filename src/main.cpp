@@ -11,6 +11,7 @@
 #include "core/DictationCleanup.h"
 #include "core/DictationEngine.h"
 #include "core/DictationFSM.h"
+#include "core/DictionaryStore.h"
 #include "core/EngineTypes.h"
 #include "core/HistoryStore.h"
 #include "core/HotkeyBinding.h"
@@ -26,7 +27,10 @@
 #include "core/SettingsStore.h"
 #include "core/SnippetStore.h"
 #include "core/SpokenCommandProcessor.h"
+#include "core/StatsStore.h"
 #include "core/TextPipeline.h"
+#include "core/TransformManager.h"
+#include "core/TransformStore.h"
 #include "core/AppVersion.h"
 #include "core/CloudKeyterms.h"
 #include "core/ConsentGate.h"
@@ -53,6 +57,12 @@
 #include "stt/LocalWhisperProvider.h"
 #include "ui/MainWindow.h"
 #include "ui/Overlay.h"
+#include "ui/pages/DictionaryPage.h"
+#include "ui/pages/HistoryPage.h"
+#include "ui/pages/InsightsPage.h"
+#include "ui/pages/ProfilesPage.h"
+#include "ui/pages/SnippetsPage.h"
+#include "ui/pages/TransformsPage.h"
 #ifdef LWF_HAVE_VAD
 #include "vad/SileroVadProvider.h"
 #endif
@@ -593,6 +603,46 @@ int main() {
         tray.Start();
 
         MainWindow full(fsm, audio_ref, config.Store(), ui_bus);
+
+        // KINK-10 wiring (2026-12-28): the six ported studio pages, injected
+        // with the same stores the engine path above owns (the pre-2026-12-21
+        // Set*Page injection shape). Everything here outlives `full` (the
+        // pages' stores are constructed above it, so ~MainWindow runs before
+        // any of them die).
+        //
+        // DictionaryStore is the editable front of the same dictionary.json
+        // the startup PersonalDictionary read; the page's on_engine_refresh
+        // seam routes through the ApplySettings command - the sanctioned
+        // #24 path (fresh prompt_dictionary load + prompt-prefix push; the
+        // engine worker's shared `dictionary` Enforce object is never
+        // mutated mid-run).
+        DictionaryStore dictionary_store(data_dir + "\\dictionary.json");
+        // StatsStore: same construction as the daemon's (default-enabled;
+        // the old keep_usage_stats key is gone). The Windows engine bridge
+        // does not record stats at HEAD, so the page honestly shows what
+        // stats.json holds (empty until a recorder lands).
+        StatsStore usage_stats(data_dir + "\\stats.json");
+        TransformStore transforms;
+        transforms.Load(data_dir + "\\transforms.json");
+        // TransformManager executes page runs through the same ILlmProvider
+        // the cleanup stack selected (the passthrough when no LLM model is
+        // configured - a run then returns the text unchanged, which the
+        // page's diff view shows honestly).
+        TransformManager transform_manager(*llm, data_dir + "\\transforms.json");
+        full.SetDictionaryPage(std::make_unique<lwf::ui::pages::DictionaryPage>(
+            dictionary_store, [&ui_bus] { ui_bus.PostCommand(UiCommandType::ApplySettings); }));
+        full.SetHistoryPage(std::make_unique<lwf::ui::pages::HistoryPage>(
+            history, config.Store(), data_dir + "\\history.jsonl",
+            [](const std::string& path) {
+                ShellExecuteA(nullptr, "open", path.c_str(), nullptr, nullptr, SW_SHOWNORMAL);
+            },
+            [&full] { full.OpenPrivacyPage(); }));
+        full.SetInsightsPage(std::make_unique<lwf::ui::insights::InsightsPage>(usage_stats));
+        full.SetProfilesPage(
+            std::make_unique<lwf::ui::pages::ProfilesPage>(app_context, data_dir));
+        full.SetSnippetsPage(std::make_unique<lwf::ui::pages::SnippetsPage>(snippets));
+        full.SetTransformsPage(std::make_unique<lwf::ui::TransformsPage>(transforms, transform_manager));
+
         if (!full.Init()) {
             lwf::Log::Error("full window init failed");
             tray.Stop();
@@ -636,6 +686,12 @@ int main() {
                         full.SetVisible(true);
                         break;
                     case UiCommandType::OpenHistory:
+                        // KINK-10 wiring: the tray's History item now lands on
+                        // the wired History page (the logs-folder stand-in
+                        // predates it; the folder stays reachable via the
+                        // explicit OpenLogsFolder item below).
+                        full.OpenHistoryPage();
+                        break;
                     case UiCommandType::OpenLogsFolder:
                         ShellExecuteA(nullptr, "open", (data_dir + "\\logs").c_str(), nullptr,
                                       nullptr, SW_SHOWNORMAL);
