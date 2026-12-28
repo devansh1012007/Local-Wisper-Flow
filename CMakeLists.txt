@@ -848,6 +848,27 @@ if(LWF_BUILD_FULL)
 
     set(ONNXRUNTIME_DIR "${CMAKE_CURRENT_SOURCE_DIR}/third_party/onnxruntime" CACHE PATH
         "Path to an extracted ONNX Runtime C++ distribution (must contain include/ and lib/)")
+    option(LWF_REQUIRE_VAD
+        "Fail configuration unless ONNX Runtime and the pinned Silero VAD model are available"
+        OFF)
+    set(LWF_SILERO_MODEL "${CMAKE_CURRENT_SOURCE_DIR}/models/silero_vad.onnx")
+
+    if(LWF_REQUIRE_VAD)
+        if(NOT EXISTS "${ONNXRUNTIME_DIR}/include/onnxruntime_cxx_api.h")
+            message(FATAL_ERROR
+                "LWF_REQUIRE_VAD=ON but ONNX Runtime is missing under '${ONNXRUNTIME_DIR}'. "
+                "Run scripts/install_ubuntu_deps.sh first.")
+        endif()
+        if(NOT EXISTS "${ONNXRUNTIME_DIR}/lib/libonnxruntime.so")
+            message(FATAL_ERROR
+                "LWF_REQUIRE_VAD=ON but libonnxruntime.so is missing under '${ONNXRUNTIME_DIR}/lib'.")
+        endif()
+        if(NOT EXISTS "${LWF_SILERO_MODEL}")
+            message(FATAL_ERROR
+                "LWF_REQUIRE_VAD=ON but models/silero_vad.onnx is missing. "
+                "Run scripts/install_ubuntu_deps.sh with LWF_HOME set to the repository root.")
+        endif()
+    endif()
 
     if(EXISTS "${ONNXRUNTIME_DIR}/include/onnxruntime_cxx_api.h")
         add_library(onnxruntime SHARED IMPORTED)
@@ -869,6 +890,22 @@ if(LWF_BUILD_FULL)
             target_sources(local-wisper-flow PRIVATE src/vad/SileroVadProvider.cpp)
             target_compile_definitions(local-wisper-flow PRIVATE LWF_HAVE_VAD)
             target_link_libraries(local-wisper-flow PRIVATE onnxruntime)
+            if(CMAKE_SYSTEM_NAME STREQUAL "Linux")
+                # The packaged ONNX runtime sits beside the executable in
+                # /usr/lib/local-wisper-flow; $ORIGIN keeps it relocatable.
+                set_target_properties(local-wisper-flow PROPERTIES
+                    BUILD_RPATH "${ONNXRUNTIME_DIR}/lib"
+                    INSTALL_RPATH "$ORIGIN")
+            endif()
+        endif()
+
+        if(CMAKE_SYSTEM_NAME STREQUAL "Linux")
+            # Keep both the linker-name symlink and its versioned SONAME target.
+            file(GLOB _LWF_ONNXRUNTIME_LIBS
+                CONFIGURE_DEPENDS "${ONNXRUNTIME_DIR}/lib/libonnxruntime.so*")
+            if(LWF_REQUIRE_VAD AND NOT _LWF_ONNXRUNTIME_LIBS)
+                message(FATAL_ERROR "ONNX Runtime shared library files were not found.")
+            endif()
         endif()
 
         add_executable(vad-selftest
@@ -949,7 +986,24 @@ if(CMAKE_SYSTEM_NAME STREQUAL "Linux")
     install(FILES packaging/local-wisper-flow.png
             DESTINATION share/icons/hicolor/48x48/apps
             COMPONENT lwf)
-    install(FILES README.md PRIVACY.md SECURITY.md LICENSE docs/UBUNTU_DEPS.md
+    # The pinned VAD model is shipped next to the daemon executable. At
+    # runtime the daemon prefers a per-user copy and falls back to this
+    # read-only packaged copy.
+    if(EXISTS "${LWF_SILERO_MODEL}")
+        install(FILES "${LWF_SILERO_MODEL}"
+                DESTINATION lib/local-wisper-flow
+                COMPONENT lwf)
+    elseif(LWF_REQUIRE_VAD)
+        message(FATAL_ERROR "Cannot package VAD: models/silero_vad.onnx is missing.")
+    endif()
+    if(_LWF_ONNXRUNTIME_LIBS)
+        install(FILES ${_LWF_ONNXRUNTIME_LIBS}
+                DESTINATION lib/local-wisper-flow
+                COMPONENT lwf)
+    elseif(LWF_REQUIRE_VAD)
+        message(FATAL_ERROR "Cannot package VAD: libonnxruntime.so files are missing.")
+    endif()
+    install(FILES README.md PRIVACY.md SECURITY.md LICENSE NOTICE.md docs/UBUNTU_DEPS.md
                   docs/UBUNTU_TEST_MATRIX.md
             DESTINATION share/doc/local-wisper-flow
             COMPONENT lwf)
@@ -970,15 +1024,16 @@ if(CMAKE_SYSTEM_NAME STREQUAL "Linux")
     set(CPACK_DEBIAN_PACKAGE_SECTION "sound")
     set(CPACK_DEBIAN_PACKAGE_PRIORITY "optional")
     set(CPACK_DEBIAN_PACKAGE_ARCHITECTURE "amd64")
-    # Runtime deps for the packaged binary: libcurl4 (model downloader),
-    # a notifier, the clipboard helpers, and ncurses (the settings TUI -
-    # find_package(Curses) links libncurses + libtinfo when present; the
-    # deb declares libncurses6, which pulls libtinfo6 transitively. On a
-    # build without ncurses the dep is harmless: the library is part of
-    # the base Ubuntu desktop install anyway.)
+    # Runtime deps the daemon needs at runtime. SHLIBDEPS derives exact
+    # libx11/libxtst/libstdc++/libc and other ABI requirements from the
+    # linked ELF instead of relying on a stale hand-maintained list. Keep
+    # package-level tools that are not ELF dependencies explicit.
     set(CPACK_DEBIAN_PACKAGE_DEPENDS
         "libcurl4 (>= 7.0), libncurses6, libnotify-bin | notification-daemon, xclip, wl-clipboard")
-    set(CPACK_DEBIAN_PACKAGE_SHLIBDEPS OFF)
+    set(CPACK_DEBIAN_PACKAGE_SHLIBDEPS ON)
+    if(ONNXRUNTIME_DIR)
+        set(CPACK_DEBIAN_PACKAGE_SHLIBDEPS_PRIVATE_DIRS "${ONNXRUNTIME_DIR}/lib")
+    endif()
     set(CPACK_GENERATOR "DEB")
     set(CPACK_PACKAGING_INSTALL_PREFIX "/usr")
     # Install ONLY our lwf component (see the COMPONENT note above): keeps
