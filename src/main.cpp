@@ -775,6 +775,18 @@ int main() {
                             config.Store().GetInt("noise_suppression_strength");
                         new_settings.agc_enabled = config.Store().GetBool("agc_enabled");
                         engine.SetSettings(new_settings);
+                        // Issue #141: history_enabled is a privacy switch, so
+                        // the ApplySettings path pushes it into the store the
+                        // same way the Linux SIGHUP reload does. Today that
+                        // re-applies the startup value: no Windows control
+                        // writes history_enabled yet (MainWindow never calls
+                        // Store().Set* for it) and this platform never reloads
+                        // the config from disk. The call keeps the path
+                        // correct for when a control is added. It is safe from
+                        // the UI thread: HistoryStore::Append checks enabled_
+                        // under the same mutex SetEnabled takes, and the
+                        // engine worker appends from its own thread.
+                        history.SetEnabled(config.Store().GetBool("history_enabled"));
                         // Issue #49: the GUI's VAD sensitivity slider writes
                         // vad_threshold; push it into the running engine the
                         // same live way the Linux daemon's SIGHUP reload does,
@@ -976,6 +988,7 @@ int main() {
 #include "os/LinuxNotifier.h"
 #include "os/LinuxSelectionCapture.h"
 #include "os/LinuxPlatform.h"
+#include "os/LinuxReloadScope.h"
 #include "os/LinuxTextInjector.h"
 #include "os/SingleInstance.h"
 #include "cli/Autostart.h"
@@ -1530,22 +1543,26 @@ int RunDaemon() {
     // Issue #47: opt-in pre-roll buffer (schema rows preroll_enabled, default
     // off, and preroll_ms, default 350, range 0..1000): when enabled the
     // engine holds the mic open between dictations (rolling capture) and
-    // prepends the pre-press window to the next session's STT input. Restart
-    // - only: the SIGHUP reload block does not push EngineSettings into the
-    // running engine (FR-16), same class as the other engine keys.
+    // prepends the pre-press window to the next session's STT input. Live
+    // (hot_apply=true, issue #141 - a privacy switch): the SIGHUP reload
+    // block refreshes these two fields on this snapshot and pushes it with
+    // SetSettings, which rebuilds the pre-roll ring and closes rolling
+    // capture when disabled.
     settings.preroll_enabled = config.Store().GetBool("preroll_enabled");
     settings.preroll_ms = config.Store().GetInt("preroll_ms");
     // Issue #51: opt-in trim of leading/trailing silence from the STT-bound
     // audio at the recorded VAD speech span; the pad is kept around it.
-    // Restart-only class like the other engine settings (see the reload log
-    // below) - the SIGHUP reload does not push EngineSettings.
+    // Restart-only (hot_apply=false): the SIGHUP reload pushes this startup
+    // snapshot with only dictation_enabled and the pre-roll keys refreshed
+    // (see the reload block below), so these fields keep their startup
+    // values until a restart.
     settings.silence_trim_enabled = config.Store().GetBool("silence_trim_enabled");
     settings.silence_trim_pad_ms = config.Store().GetInt("silence_trim_pad_ms");
     // Issue #50: optional local DSP stage (noise suppression + AGC) on the
     // capture stream, before VAD and STT (src/audio/Dsp.h). Restart-only
-    // class like the other engine settings (the SIGHUP reload does not push
-    // EngineSettings; the engine applies the flags per session at
-    // BeginCapture).
+    // (hot_apply=false) for the same reason as the trim keys above - the
+    // reload never refreshes these fields on the snapshot it pushes; the
+    // engine applies the flags per session at BeginCapture.
     settings.noise_suppression_enabled = config.Store().GetBool("noise_suppression_enabled");
     settings.noise_suppression_strength =
         config.Store().GetInt("noise_suppression_strength");
@@ -1818,43 +1835,59 @@ int RunDaemon() {
             }
             refreshed_snippets->SetMode(config.Store().GetString("snippet_mode"));
             pipeline.SetSnippets(refreshed_snippets);
+            // The schema-derived reload-scope line below names config keys
+            // only; the dictionary.json / snippets.json content is not a key,
+            // so the snapshot swap gets its own line (same reason as the
+            // prompt-prefix line in the full-build block below).
+            lwf::Log::Info("dictionary and snippets reloaded");
 #ifdef LWF_BUILD_FULL
             // The local provider's prompt prefix is separately protected by
             // its mutex; feed it the same new dictionary snapshot. Cloud
             // provider keyterms are captured at startup and remain restart-only.
             if (local_stt) {
                 local_stt->SetPromptPrefix(DictionaryPromptPrefix(*refreshed_dictionary));
+                // The old reload-scope literal also named "dictionary prompt
+                // prefix" as live; the schema-derived line below cannot (it is
+                // not a key), hence this separate line. The prefix is pushed
+                // from the snapshot even when the load above warned: the
+                // corrupt / unsupported cases already warn from inside Load
+                // and the reload logs the empty dictionary, so an unreadable
+                // file clears the prefix rather than leaving a stale glossary.
+                lwf::Log::Info("dictionary prompt prefix refreshed");
             }
 #endif
-            // Honest scope (FR-16): what a reload does NOT touch. The schema's
-            // hot_apply flag carries the Linux reload truth (kink 3,
-            // 2026-12-19): every restart-only key is hot_apply=false, and the
-            // TUI labels + MarkSaved's restart list read the schema directly.
-            // The 2026-12-21 post-fix wave landed the engine-settings keys
-            // (quiet_speech_boost restored with hot_apply=false to match this
-            // restart-only contract; command_timeout_ms / dictionary_fuzzy /
-            // debug_log_transcripts wired at startup and, on Windows, in the
-            // ApplySettings rebuild via engine.SetSettings). A Linux reload
-            // still does not push EngineSettings into the running engine -
-            // that would be the FR-16 follow-up, and the restart list below
-            // states the current truth.
+            // Honest scope (FR-16): what a reload does and does NOT touch -
+            // derived, not hand-written (issue #141). The schema's hot_apply
+            // flag carries the Linux reload truth (kink 3, 2026-12-19): every
+            // key the reload block above pushes into the running objects is
+            // hot_apply=true, and the TUI labels + MarkSaved's restart list
+            // read the same flag (SettingsMenuModel::LinuxKeyAppliesOnReload).
+            // FormatReloadScope partitions the schema keys by that flag, so
+            // these lines cannot drift from the block above again - the way
+            // the old literal did (pre-roll listed restart-only, history folded
+            // into a restart-only wildcard). The privacy switches are live
+            // since #141: history_enabled through HistoryStore::SetEnabled,
+            // and preroll_enabled / preroll_ms through the SetSettings push,
+            // which refreshes exactly those fields plus dictation_enabled on
+            // the startup snapshot - every other EngineSettings field keeps
+            // its startup value until a restart. Info names the live keys and
+            // only counts the restart-only keys: listing all of them made a
+            // ~1.2 KB line that also named Windows-only keys (hotkey_code,
+            // mini_x, ...) a Linux restart never reads either; the full list
+            // rides at Debug. Three live effects are not config keys and so
+            // are not named by the line: the hotkey bindings (reloaded above),
+            // the dictionary.json / snippets.json snapshots (swapped and logged
+            // above) and, in full builds, the dictionary.json prompt prefix
+            // (logged above as well).
             if (!reload_corrupt) {
-                lwf::Log::Info(
-                    "config reloaded (live: hotkey bindings, daemon_toasts, "
-                    "inject_delay_ms, spoken_commands_aggressive, snippet_mode, "
-                    "cleanup_enabled, dictation_enabled, dictionary enforcement, "
-                    "snippets and local dictionary prompt prefix, vad_threshold, "
-                    "mic_device [full builds - re-opens the capture before the "
-                    "next dictation]); "
-                    "restart-only keys NOT "
-                    "applied: engine settings (min_hold_ms, max_recording_ms, "
-                    "hands_free_silence_ms, release_hangover_ms, streaming_*, "
-                    "quiet_speech_boost, command_timeout_ms, dictionary_fuzzy, "
-                    "debug_log_transcripts, preroll_enabled, preroll_ms, "
-                    "silence_trim_enabled, silence_trim_pad_ms), "
-                    "sound_*, history_*, cleanup_min_words, "
-                    "cleanup_timeout_ms, model/stt paths, cloud provider "
-                    "keyterms (restart-only)");
+                std::vector<std::string> reloaded_keys;
+                for (const SettingsStore::SchemaEntry& entry : SettingsStore::Schema()) {
+                    reloaded_keys.emplace_back(entry.key);
+                }
+                const lwf::linuxplatform::ReloadScope scope =
+                    lwf::linuxplatform::FormatReloadScope(reloaded_keys, config.Store());
+                lwf::Log::Info(scope.InfoLine());
+                lwf::Log::Debug(scope.DebugLine());
             }
         }
 
