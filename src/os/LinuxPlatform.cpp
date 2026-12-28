@@ -112,7 +112,7 @@ bool IsZombiePid(int pid) {
 const std::string& DaemonProcessName() {
     static const std::string name = [] {
         const std::string self_exe = ReadProcSymlink(::getpid(), "exe");
-        return self_exe.empty() ? std::string(kDaemonBinaryName) : BasenameOf(self_exe);
+        return self_exe.empty() ? std::string(kDaemonBinaryName) : NormalizeProcExeBasename(self_exe);
     }();
     return name;
 }
