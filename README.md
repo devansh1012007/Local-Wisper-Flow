@@ -199,7 +199,7 @@ unknown keys are preserved on save. The important rows:
 | `stt_timeout_ms` | 15000 | per-request cloud timeout (failures fall back to local) |
 | `stt_max_clips` | 40 | cloud request budget per dictation (30 s clips, Gnani/ElevenLabs; Muse uses one request up to 10 min); audio past the budget fails over to local instead of returning truncated text |
 | `inject_delay_ms` | 0 | extra delay before paste for slow apps |
-| `clipboard_restore_delay_ms` | 1500 | how long X11 waits before restoring the previous text clipboard; 250-10000 ms |
+| `clipboard_restore_delay_ms` | 1500 | on X11 an upper bound: the previous text clipboard goes back as soon as the pasting app has requested the dictation and gone quiet (never earlier than 300 ms after the paste), at the latest after this delay; the timed restore remains only for the xclip fallback (no display, X error, text above the in-process cap); 250-10000 ms |
 | `streaming_stt` | true | commit long dictations in segments at pauses |
 | `streaming_min_segment_ms` | 3000 | minimum audio before a segment may commit |
 | `streaming_pause_ms` | 700 | pause length that commits a segment |
