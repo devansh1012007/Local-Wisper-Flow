@@ -231,6 +231,7 @@ if(CMAKE_SYSTEM_NAME STREQUAL "Linux")
         src/audio/CaptureDevices.cpp
         src/os/LinuxDownloader.cpp
         src/os/LinuxKeysym.cpp
+        src/os/LinuxHotkeyBindings.cpp
         src/os/LinuxProcess.cpp
         src/os/LinuxNotifier.cpp
         src/os/LinuxPlatform.cpp
@@ -528,6 +529,7 @@ if(CMAKE_SYSTEM_NAME STREQUAL "Linux")
         tests/test_micpicker.cpp
         src/ui/tui/SettingsMenuModel.cpp
         tests/test_linux_keysym.cpp
+        tests/test_linux_hotkey_bindings.cpp
         tests/test_linux_process.cpp
         tests/test_linux_evdev.cpp
         tests/test_linux_hotkey_x11.cpp
