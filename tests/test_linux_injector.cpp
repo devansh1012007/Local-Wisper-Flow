@@ -92,10 +92,13 @@ TEST_CASE("multiline transcripts use clipboard paste rather than Return key typi
 }
 
 TEST_CASE("terminal WM_CLASS detection covers common Linux terminals") {
-    for (const std::string& name : {
+    // Iterate the const char* initializer list by pointer, not by
+    // std::string reference: binding a reference to a temporary per
+    // element trips -Wrange-loop-construct under the zero-warning gate.
+    for (const char* const name : {
              "XTerm", "org.gnome.Terminal", "konsole", "Alacritty",
              "kitty", "org.wezfurlong.wezterm", "xfce4-terminal", "foot"}) {
-        CAPTURE(name);
+        CAPTURE(std::string(name));
         CHECK(LinuxTextInjector::IsTerminalWindowClass(name));
     }
     CHECK_FALSE(LinuxTextInjector::IsTerminalWindowClass("firefox"));

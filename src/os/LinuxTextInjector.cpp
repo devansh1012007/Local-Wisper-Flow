@@ -340,10 +340,14 @@ bool LinuxTextInjector::IsTerminalWindowClass(const std::string& window_class) {
     std::transform(lowered.begin(), lowered.end(), lowered.begin(),
                    [](unsigned char c) { return static_cast<char>(std::tolower(c)); });
     static const char* const terminal_classes[] = {
-        "xterm", "urxvt", "rxvt", "gnome-terminal", "konsole",
-        "xfce4-terminal", "tilix", "terminator", "alacritty", "kitty",
-        "wezterm", "foot", "sakura", "mate-terminal", "deepin-terminal",
-        "qterminal", "lxterminal", "st-256color", "stterm"
+        // "org.gnome.terminal" is the dotted WM_CLASS instance GNOME
+        // Terminal reports on X11 (res_name "gnome-terminal-server",
+        // res_class "Gnome-terminal") - the hyphenated entry alone never
+        // matched it, so the multiline-paste fallback never engaged there.
+        "xterm", "urxvt", "rxvt", "gnome-terminal", "org.gnome.terminal",
+        "konsole", "xfce4-terminal", "tilix", "terminator", "alacritty",
+        "kitty", "wezterm", "foot", "sakura", "mate-terminal",
+        "deepin-terminal", "qterminal", "lxterminal", "st-256color", "stterm"
     };
     for (const char* name : terminal_classes) {
         if (lowered.find(name) != std::string::npos) {
