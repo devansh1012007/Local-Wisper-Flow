@@ -39,7 +39,8 @@ struct DoctorInputs {
     std::string model_expected_sha;    // pin from models.json ("" = unpinned)
     std::string model_actual_sha;      // computed hash ("" = not computed)
     std::uint64_t model_size_bytes = 0;
-    bool vad_model_present = false;    // data dir models/silero_vad.onnx
+    bool build_has_vad = false;          // compiled with ONNX Runtime + Silero provider
+    bool vad_model_present = false;      // data-dir copy or packaged model beside executable
     std::string data_dir;
     std::string config_path;
     bool config_ok = false;            // parsed without corruption
