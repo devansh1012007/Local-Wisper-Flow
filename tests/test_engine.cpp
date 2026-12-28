@@ -86,6 +86,20 @@ int CountThreads() {
 
 }
 
+TEST_CASE("clipboard-only injection is not counted as delivered") {
+    Harness h;
+    h.injector.outcome = InjectionOutcome::ClipboardOnly;
+    auto engine = MakeEngine(h);
+
+    PressAndSpeak(h, *engine);
+
+    REQUIRE(h.injector.injected.size() == 1);
+    CHECK(h.injector.injected[0] == "hello world");
+    CHECK(h.sink.injected_count == 0);
+    CHECK(h.sink.copied_count == 1);
+    CHECK(HasStatus(h.sink.statuses, "copied to clipboard; manual paste required"));
+}
+
 TEST_CASE("press and release dictates and injects cleaned text") {
     Harness h;
     auto engine = MakeEngine(h);
