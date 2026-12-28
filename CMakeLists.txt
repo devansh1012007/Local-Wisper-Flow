@@ -272,7 +272,7 @@ if(CMAKE_SYSTEM_NAME STREQUAL "Linux")
         message(STATUS "wide-character ncurses found: building the Unicode TUI")
         list(APPEND LWF_LINUX_SOURCES src/ui/tui/TuiApp.cpp)
     else()
-        message(STATUS "ncurses not found: the interactive TUI is disabled (banner mode only)")
+        message(STATUS "wide-character ncursesw not found: Unicode TUI disabled (banner mode only)")
     endif()
 
     target_sources(local-wisper-flow PRIVATE ${LWF_LINUX_SOURCES})
