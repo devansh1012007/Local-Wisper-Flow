@@ -31,10 +31,10 @@
 
 namespace lwf::cli::trigger {
 
-enum class Command { Toggle, Cancel, PasteLast, Retry };
+enum class Command { Toggle, Cancel, PasteLast, Retry, LearnHotkey };
 
-// "toggle" / "cancel" / "paste-last" / "retry" (case-sensitive like every
-// other CLI token); whitespace tolerated. Pure - pinned by tests.
+// "toggle" / "cancel" / "paste-last" / "retry" / "learn-hotkey" (case-sensitive
+// like every other CLI token); whitespace tolerated. Pure - pinned by tests.
 std::optional<Command> ParseCommand(const std::string& text);
 const char* CommandName(Command command);
 
