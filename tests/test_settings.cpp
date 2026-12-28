@@ -114,6 +114,17 @@ TEST_CASE("out of range values are clamped and reported") {
     CHECK(std::find(clamped.begin(), clamped.end(), "min_hold_ms") != clamped.end());
 }
 
+TEST_CASE("history and pre-roll privacy switches are live settings") {
+    const std::string dir = TempDir("liveprivacy");
+    const std::string cfg = (std::filesystem::path(dir) / "config.json").string();
+    SettingsStore store(cfg);
+
+    CHECK(store.IsHotApply("history_enabled"));
+    CHECK(store.IsHotApply("preroll_enabled"));
+    CHECK(store.IsHotApply("preroll_ms"));
+    CHECK_FALSE(store.IsHotApply("history_max_entries"));
+}
+
 TEST_CASE("corrupt config is renamed to .bad and defaults load") {
     const std::string dir = TempDir("corrupt");
     const std::string cfg = (std::filesystem::path(dir) / "config.json").string();
