@@ -100,7 +100,6 @@ struct X11SelectionOwner::Impl {
         if (event_thread.joinable()) {
             event_thread.join();
         }
-        trap.reset();
         if (display != nullptr) {
             if (window != None) {
                 // While we own the selection this drops the ownership: the
@@ -108,6 +107,16 @@ struct X11SelectionOwner::Impl {
                 XDestroyWindow(display, window);
                 window = None;
             }
+            // INVARIANT (os/X11ErrorTrap.h): the owned display is synced
+            // before the layer closes. The event thread's last replies can
+            // fail on a requestor that died meanwhile (BadWindow on
+            // X_ChangeProperty / X_SendEvent); the error replies are still
+            // in flight here and must be dispatched while this layer still
+            // owns the connection - below it sits the daemon's exit(1).
+            XSync(display, False);
+        }
+        trap.reset();
+        if (display != nullptr) {
             XCloseDisplay(display);
             display = nullptr;
         }
