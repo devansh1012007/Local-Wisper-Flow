@@ -34,8 +34,12 @@ bool HasDeletedSuffix(const std::string& exe_target);
 bool ExecutableReplacedOnDisk();
 
 // The one-line hint the daemon logs on reload while the condition holds.
-// Names the documented stop path (systemctl --user restart) and the unit
-// the application installs (cli/Autostart.h kUnitName - pinned by test).
+// Names the documented restart path for a unit-managed daemon (systemctl
+// --user restart) and the unit the application installs (cli/Autostart.h
+// kUnitName - pinned by test). The command is scoped "under systemd": for
+// a daemon started by hand it would only start the unit, whose process
+// exits on the single-instance lock conflict while the old daemon keeps
+// running, so the hint also tells that case to stop and start again.
 const char* UpgradeRestartNotice();
 
 }  // namespace lwf::linuxplatform

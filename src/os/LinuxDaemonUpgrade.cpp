@@ -47,7 +47,8 @@ bool ExecutableReplacedOnDisk() {
 
 const char* UpgradeRestartNotice() {
     return "daemon binary replaced on disk (package upgrade); restart the daemon to run the "
-           "new version: systemctl --user restart localwisperflow.service";
+           "new version (under systemd: systemctl --user restart localwisperflow.service; "
+           "started by hand: stop it and start it again)";
 }
 
 }  // namespace lwf::linuxplatform

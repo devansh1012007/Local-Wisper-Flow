@@ -52,12 +52,16 @@ TEST_CASE("a running executable that was not replaced is reported as intact") {
 
 // The hint the daemon logs must name the real restart command and the unit
 // the application itself installs (kUnitName), so it can never drift from
-// packaging/localwisperflow.service.
+// packaging/localwisperflow.service. The command is scoped to unit-managed
+// daemons: for one started by hand it would only start the unit, whose
+// process exits on the lock conflict while the old daemon keeps running -
+// so that case gets its own instruction.
 TEST_CASE("upgrade restart notice names the systemctl verb and the autostart unit") {
     const std::string notice = UpgradeRestartNotice();
     CHECK_FALSE(notice.empty());
-    CHECK(notice.find(std::string("systemctl --user restart ") + lwf::cli::autostart::kUnitName) !=
-          std::string::npos);
+    CHECK(notice.find(std::string("under systemd: systemctl --user restart ") +
+                      lwf::cli::autostart::kUnitName) != std::string::npos);
+    CHECK(notice.find("started by hand") != std::string::npos);
     CHECK(notice.find("package upgrade") != std::string::npos);
     // One line only: no newlines inside the log message.
     CHECK(notice.find('\n') == std::string::npos);
