@@ -408,6 +408,12 @@ void LinuxHotkeyListener::RunLoop() {
     // P1-1: fresh connection, fresh synthesis state (a restart after Stop()
     // must not inherit a stale previous-state mask).
     impl_->synthesis.OnChordReset();
+    // IB-81: likewise a fresh learn state. A Stop() during a learn session
+    // leaves learn_active and its candidate set on the Impl; a restart would
+    // otherwise resume in learn mode on a keyboard it never grabbed, with a
+    // candidate that could capture on its first tick.
+    impl_->learn_active = false;
+    impl_->learn.Reset();
 
     Display* display = XOpenDisplay(nullptr);
     if (display == nullptr) {
@@ -580,8 +586,12 @@ void LinuxHotkeyListener::RunLoop() {
                 // session the user abandoned, and the hint makes the Escape
                 // exit discoverable instead of a surprise capture.
                 impl_->learn_deadline_ms = NowMs() + kLearnModeTimeoutMs;
+                // IB-81: the hold is rendered from the constant so the hint
+                // cannot drift from kModifierOnlyHoldMs.
                 lwf::Log::Info("learn mode: press the new hotkey, or hold a modifier alone "
-                               "for 0.6 s to bind it by itself (Escape cancels; auto-cancels "
+                               "for " +
+                               std::to_string(kModifierOnlyHoldMs) +
+                               " ms to bind it by itself (Escape cancels; auto-cancels "
                                "after 10 s)");
             } else {
                 lwf::Log::Warning("learn mode: could not grab the keyboard");
@@ -750,9 +760,12 @@ void LinuxHotkeyListener::HandleLearnEvent(void* display_ptr, const void* event_
     // carries the lone-modifier candidate between events (a modifier press
     // starts it, a modifier held alone for kModifierOnlyHoldMs captures).
     const bool is_escape = keysym == kLearnEscapeKeysym;
+    // IB-81: the event's own state mask goes in with the key - a modifier
+    // release still reports every held modifier, which is how the tracker
+    // keeps the still-held keys of a partially released chord.
     const LearnExit decision = impl_->learn.OnEvent(
         event.type == KeyPress, lwf::linuxkeys::IsModifierKeysym(keysym), is_escape, keysym,
-        NowMs(), impl_->learn_deadline_ms);
+        event.xkey.state, NowMs(), impl_->learn_deadline_ms);
     if (decision == LearnExit::Ignore) {
         return;  // releases and modifier-only presses do not finish learning
     }
