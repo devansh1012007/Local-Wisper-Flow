@@ -18,7 +18,9 @@
 #include "core/IHotkeyListener.h"
 #include "os/LinuxKeysym.h"
 
+#include <algorithm>
 #include <atomic>
+#include <initializer_list>
 #include <cstdint>
 #include <functional>
 #include <map>
