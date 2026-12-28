@@ -4,20 +4,17 @@
 // D4). Two paths, chosen by session type:
 //
 //   X11     - direct typing through the XTest extension (XSendKey-style
-//             XTestFakeKeyEvent), which lands in the focused window; if a
-//             character has no keycode on the current layout the whole text
-//             falls back to the clipboard path.
+//             XTestFakeKeyEvent), which lands in the focused window. Literal
+//             newlines always use clipboard paste so they are text, not Return.
 //   Wayland - no injection API exists for unfocused apps: the text is placed
 //             on the clipboard (wl-copy, xclip, xsel — first available) and
-//             a notify-send toast asks the user to press Ctrl+V.
+//             a notify-send toast asks the user to paste.
 //
-// On X11 the clipboard path additionally synthesizes Ctrl+V via XTest, so
-// the user-visible result is the same as direct typing. Like the Windows
-// adapter, the previous clipboard content is restored best-effort shortly
-// after the paste - but only after reading the clipboard back and
-// confirming it still holds the injected text (FR-11); on Wayland the
-// restore is skipped entirely (the user pastes at an unknown moment) and
-// the notification says the previous clipboard was left in place.
+// On X11 the clipboard path uses Ctrl+Shift+V for recognized terminal WM_CLASS
+// values and Ctrl+V elsewhere. The previous text clipboard is restored only
+// if it still contains the injected text, after the configurable
+// clipboard_restore_delay_ms window (default 1500 ms); on Wayland restore is
+// skipped because the user pastes at an unknown time.
 //
 // FR-09 focus guard (P1-3): before either path runs, the owner of the
 // focused window is resolved (_NET_ACTIVE_WINDOW/XGetInputFocus ->
