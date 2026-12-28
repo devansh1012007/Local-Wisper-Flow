@@ -149,16 +149,15 @@ TEST_CASE("silence-only recording is discarded") {
 }
 
 TEST_CASE("armed release with quiet audio transcribes despite vad never firing") {
-    // #32: a quiet voice or weak mic that never crosses the VAD threshold used
-    // to lose the whole recording as "no speech detected" - quiet_speech_boost
-    // runs only after this gate, so it could never help. Audio above the
-    // shared amplitude floor plus a real hold must transcribe anyway.
+    // #32/#140: a quiet voice or weak mic that never crosses VAD may still
+    // be rescued, but only with calibrated RMS energy sustained for 200 ms.
+    // Quiet-speech boost runs after this gate, so it cannot rescue silence.
     Harness h;
     auto engine = MakeEngine(h);
 
     engine->PostEvent(EngineEventType::PttPress);
     engine->ProcessOne(0);
-    h.Quiet();  // 320 ms hold, energy above the floor, vad says silence
+    h.Quiet(8, kQuietSpeechRmsFloor * 1.25f);  // 256 ms qualifying audio at 16 kHz
     engine->PostEvent(EngineEventType::PttRelease);
     engine->ProcessOne(0);
 
@@ -169,9 +168,50 @@ TEST_CASE("armed release with quiet audio transcribes despite vad never firing")
     CHECK(HasStatus(h.sink.statuses, "no vad speech; transcribing audio anyway"));
 }
 
+TEST_CASE("VAD-negative room noise below the calibrated RMS floor is not transcribed") {
+    Harness h;
+    auto engine = MakeEngine(h);
+
+    engine->PostEvent(EngineEventType::PttPress);
+    engine->ProcessOne(0);
+    // Sustained low-level room tone exceeds the historical 0.002 peak floor,
+    // but not the calibrated RMS threshold.
+    h.Quiet(12, kQuietSpeechRmsFloor * 0.75f);
+    engine->PostEvent(EngineEventType::PttRelease);
+    engine->ProcessOne(0);
+
+    CHECK(h.injector.injected.empty());
+    CHECK(h.stt.transcribe_count == 0);
+    CHECK(h.fsm.GetCurrentState() == State::IDLE);
+    CHECK(HasStatus(h.sink.statuses, "no speech detected"));
+}
+
+TEST_CASE("one loud transient cannot satisfy the sustained quiet-speech fallback") {
+    Harness h;
+    auto engine = MakeEngine(h);
+
+    engine->PostEvent(EngineEventType::PttPress);
+    engine->ProcessOne(0);
+    const std::vector<float> click(kChunkSamples, 0.20f);
+    const std::vector<float> silence(kChunkSamples, 0.0f);
+    h.clock.Advance(80);
+    h.capture.Append(click);
+    for (int i = 0; i < 8; ++i) {
+        h.clock.Advance(80);
+        h.capture.Append(silence);
+    }
+    engine->PostEvent(EngineEventType::PttRelease);
+    engine->ProcessOne(0);
+
+    CHECK(h.injector.injected.empty());
+    CHECK(h.stt.transcribe_count == 0);
+    CHECK(h.fsm.GetCurrentState() == State::IDLE);
+    CHECK(HasStatus(h.sink.statuses, "no speech detected"));
+}
+
 TEST_CASE("armed release with below-floor audio still discards as no speech") {
-    // #32: the fallback only rescues audio that carried real energy - a buffer
-    // below the amplitude floor is silence and keeps the existing discard.
+    // #32/#140: a buffer that never reaches the calibrated RMS floor is
+    // silence for the rescue path and keeps the existing discard.
     Harness h;
     auto engine = MakeEngine(h);
 
@@ -258,6 +298,78 @@ TEST_CASE("release keeps capturing through the hangover window and transcribes t
     // Speech + tail: all 6 chunks reached the provider.
     CHECK(h.stt.last_pcm_samples.load() == 6 * kChunkSamples);
     CHECK(h.fsm.GetCurrentState() == State::IDLE);
+}
+
+TEST_CASE("no-VAD double tap during release hangover converts the session to hands-free") {
+    Harness h;
+    h.settings.release_hangover_ms = 200;
+    auto engine = std::make_unique<DictationEngine>(
+        h.capture, nullptr, h.stt, h.pipeline, h.injector, h.fsm, h.clock, h.sink, h.settings);
+
+    engine->PostEvent(EngineEventType::PttPress);
+    engine->ProcessOne(0);
+    h.Speak();  // null-VAD path enters CAPTURING as soon as audio is drained
+    engine->PostEvent(EngineEventType::PttRelease);
+    engine->ProcessOne(0);
+    REQUIRE(h.fsm.GetCurrentState() == State::CAPTURING);
+    REQUIRE(h.capture.capturing.load());
+    CHECK_FALSE(engine->HandsFree());
+    CHECK(h.stt.transcribe_count == 0);
+
+    h.clock.Advance(100);  // the second tap lands inside the 200 ms tail
+    engine->PostEvent(EngineEventType::Toggle);
+    engine->ProcessOne(0);
+
+    CHECK(h.fsm.GetCurrentState() == State::CAPTURING);
+    CHECK(h.capture.capturing.load());
+    CHECK(engine->HandsFree());
+    CHECK(h.stt.transcribe_count == 0);
+
+    // Passing the first release's old deadline must not end the converted
+    // hands-free session. A second Toggle remains the explicit stop action.
+    h.clock.Advance(150);
+    engine->ProcessOne(0);
+    CHECK(h.capture.capturing.load());
+    CHECK(engine->HandsFree());
+
+    engine->PostEvent(EngineEventType::Toggle);
+    engine->ProcessOne(0);
+    CHECK(h.fsm.GetCurrentState() == State::IDLE);
+    CHECK_FALSE(engine->HandsFree());
+    CHECK(h.stt.transcribe_count == 1);
+    REQUIRE(h.injector.injected.size() == 1);
+}
+
+TEST_CASE("PTT re-press during release hangover resumes the same capture") {
+    Harness h;
+    h.settings.release_hangover_ms = 200;
+    auto engine = std::make_unique<DictationEngine>(
+        h.capture, nullptr, h.stt, h.pipeline, h.injector, h.fsm, h.clock, h.sink, h.settings);
+
+    engine->PostEvent(EngineEventType::PttPress);
+    engine->ProcessOne(0);
+    h.Speak();
+    engine->PostEvent(EngineEventType::PttRelease);
+    engine->ProcessOne(0);
+    REQUIRE(h.capture.capturing.load());
+
+    h.clock.Advance(100);
+    engine->PostEvent(EngineEventType::PttPress);
+    engine->ProcessOne(0);
+    CHECK(h.capture.capturing.load());
+    CHECK(h.fsm.GetCurrentState() == State::CAPTURING);
+    CHECK(h.stt.transcribe_count == 0);
+
+    h.Speak(1);
+    engine->PostEvent(EngineEventType::PttRelease);
+    engine->ProcessOne(0);
+    CHECK(h.capture.capturing.load());
+
+    h.clock.Advance(201);
+    engine->ProcessOne(0);
+    CHECK(h.fsm.GetCurrentState() == State::IDLE);
+    CHECK(h.stt.transcribe_count == 1);
+    REQUIRE(h.injector.injected.size() == 1);
 }
 
 TEST_CASE("release with a zero hangover stops the capture immediately") {
@@ -369,10 +481,9 @@ TEST_CASE("mic lost during the armed hangover keeps the partial and skips the ta
 
 
 TEST_CASE("null-vad amplitude floor stays pinned at the historical value") {
-    // #32: the floor is shared by the engine's push-to-talk release
-    // fallback and the null-VAD quiet-speech window scoring; a deliberate
-    // change (calibration work) must update this pin consciously, not drift
-    // it.
+    // #22: this floor applies to null-VAD window scoring only. The
+    // VAD-negative release rescue uses its own calibrated RMS + duration
+    // criteria (#140), so changing one cannot silently change the other.
     CHECK(kVadAmplitudeFloor == 0.002f);
 }
 
@@ -1225,9 +1336,12 @@ TEST_CASE("tone window is excluded from vad onset detection") {
 // Issue #27: a hotkey press during transcription loses the next dictation
 // ---------------------------------------------------------------------------
 
-TEST_CASE("press during transcription gets exactly one busy cue and starts no session") {
+TEST_CASE("press during transcription gets exactly one audible busy cue and starts no session") {
     Harness h;
     auto engine = MakeEngine(h);
+    RecordingTones tones;
+    engine->SetToneFeedback(&tones);
+
     // The production press shape: the hotkey poller calls PostEvent while
     // the worker is still inside StopAndTranscribe. The fake STT posts the
     // press from inside Transcribe - the same in-busy shape the cancel
@@ -1235,9 +1349,17 @@ TEST_CASE("press during transcription gets exactly one busy cue and starts no se
     DictatePostingDuringTranscription(h, *engine, {EngineEventType::PttPress});
     REQUIRE(h.injector.injected.size() == 1);
 
-    // The cue is visible at post time - while the engine is busy, not after
-    // it - and fires exactly once for the one press.
+    // The textual status is emitted at post time and the distinct busy tone
+    // is enqueued immediately as well (Start/Stop tones are separate presets).
     CHECK(CountStatusExact(h.sink.statuses, "busy during transcription, press ignored") == 1);
+    int busy_tones = 0;
+    for (const ToneGenerator::ToneSpec& spec : tones.specs) {
+        if (spec.frequency_hz == ToneGenerator::BusyTone().frequency_hz &&
+            spec.duration_ms == ToneGenerator::BusyTone().duration_ms) {
+            ++busy_tones;
+        }
+    }
+    CHECK(busy_tones == 1);
 
     // Drain the stale press: it must not start a delayed session over audio
     // that was never captured (pre-fix it began capture and the paired
