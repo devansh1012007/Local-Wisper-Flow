@@ -1494,6 +1494,8 @@ int RunDaemon() {
     auto injector = lwf::linuxplatform::CreateTextInjector();
     injector->SetNotifier(&notifier);
     injector->SetInjectDelayMs(config.Store().GetInt("inject_delay_ms"));
+    injector->SetClipboardRestoreDelayMs(
+        config.Store().GetInt("clipboard_restore_delay_ms"));
 
     // Linux command mode captures the active PRIMARY selection without
     // mutating CLIPBOARD. These dependencies outlive the engine worker.
@@ -1737,12 +1739,15 @@ int RunDaemon() {
             // engine thread reads the same knobs inside TextPipeline /
             // LinuxTextInjector. Every setter below is now race-safe:
             // notifier enabled_ went atomic with P1-13, spoken aggressive_,
-            // cleanup enabled_ and injector inject_delay_ms_ are atomic
+            // cleanup enabled_ and injector inject_delay_ms_ / clipboard
+            // restore delay are atomic
             // scalars, and the snippet mode swaps a copy-on-write
             // shared_ptr under a small mutex (std::string move-assign was a
             // torn-read hazard).
             notifier.SetEnabled(config.Store().GetBool("daemon_toasts"));
             injector->SetInjectDelayMs(config.Store().GetInt("inject_delay_ms"));
+            injector->SetClipboardRestoreDelayMs(
+                config.Store().GetInt("clipboard_restore_delay_ms"));
             spoken.SetAggressive(config.Store().GetBool("spoken_commands_aggressive"));
             cleanup.SetEnabled(cleanup_llm_available &&
                                config.Store().GetBool("cleanup_enabled"));
