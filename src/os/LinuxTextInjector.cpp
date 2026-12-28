@@ -501,11 +501,12 @@ void LinuxTextInjector::InjectText(const std::string& text) {
         return;
     }
     // FR-09 focus guard (P1-3, audit H5): refuse before any typing or
-    // clipboard write when the focused window belongs to a different uid
-    // (a sudo password prompt, a root-owned editor). Mirrors the Windows
-    // adapter's ForegroundIsElevated refusal. Best effort: when ownership
-    // cannot be determined (headless, built without X11, native Wayland
-    // windows, no _NET_WM_PID) we log once and proceed.
+    // clipboard write when the focused X11 window belongs to a different
+    // uid (for example, a root-owned editor or administrator application).
+    // This checks the window owner's uid only; it does NOT detect a sudo
+    // password prompt running inside a terminal owned by the current user.
+    // Ownership is best effort: if it cannot be determined (headless, no
+    // X11, native Wayland window, missing _NET_WM_PID), proceed and log once.
     if (focus_probe_) {
         const FocusedWindowOwner owner = focus_probe_();
         if (owner == FocusedWindowOwner::OtherUser) {
@@ -513,8 +514,8 @@ void LinuxTextInjector::InjectText(const std::string& text) {
                 "focused window is owned by another uid; refusing to inject");
             throw InjectionException(
                 ErrorCode::InjectBlockedElevated,
-                "focused window belongs to another user (e.g. a sudo prompt); "
-                "refusing to inject there");
+                "focused window belongs to another user; refusing to inject. "
+                "This guard cannot detect password prompts inside same-user terminals.");
         }
         if (owner == FocusedWindowOwner::Unknown && !focus_unknown_logged_) {
             focus_unknown_logged_ = true;
