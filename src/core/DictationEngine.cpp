@@ -2213,7 +2213,13 @@ void DictationEngine::HandlePasteLast() {
     }
     try {
         injector_.InjectText(text);
-        sink_.OnStatus("pasted last transcript");
+        if (injector_.LastOutcome() == InjectionOutcome::ClipboardOnly) {
+            sink_.OnDictationCopied();
+            sink_.OnStatus("last transcript copied; manual paste required");
+        } else {
+            sink_.OnDictationInjected();
+            sink_.OnStatus("last transcript delivered");
+        }
     } catch (const std::exception& e) {
         sink_.OnError(ErrorCode::InjectFailed, e.what());
     }
