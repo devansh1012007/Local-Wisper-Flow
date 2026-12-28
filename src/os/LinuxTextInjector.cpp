@@ -188,6 +188,15 @@ lwf::process::Command ClipboardCopyCommand(const std::string& tool) {
 }
 
 // Issue #63: how often the paste-observed restore polls the owner.
+// DECISION: polling, not an event hand-off from the owner. Measured
+// (2026-12-28, through the RestoreClock seam): a paste costs 30 wakeups
+// (the restore fires at kMinElapsedBeforePasteRestoreMs), a dictation
+// nobody pastes 150 at the default delay and 1000 at the 10 s maximum,
+// each 9-16 us of thread CPU - the sleep itself; the poll's reads cost
+// 0.04 us - so 0.3-0.5 ms of CPU per paste. A condition-variable hand-off
+// would save that for a blocking wait on the LinuxSelectionOwner seam and
+// a signal path from the owner's event thread, and would move the restore
+// at most one poll interval earlier.
 constexpr int kRestorePollMs = 10;
 // Bound (in kRestorePollMs steps) on the wait for the SelectionClear that
 // announces the restore copy's xclip has taken the selection over, so the

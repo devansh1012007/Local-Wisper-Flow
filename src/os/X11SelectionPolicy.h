@@ -166,6 +166,14 @@ constexpr int kSettleMs = 50;
 // cut off 50 ms after the manager sniffed. Requests served inside this
 // window are never counted, and neither is anything their windows ask
 // later (PasteRequestTracker).
+//
+// Measured cost (Xvfb, 2026-12-28, native / ThreadSanitizer): Own() takes
+// 60.4-60.5 / 60.6-60.7 ms, of which this sleep is 60 ms - a fixed latency
+// before the paste keystroke on every in-process X11 paste; the rest is
+// about 0.5 / 0.7 ms of connection setup, atom interning and the server
+// stamp. The cost is accepted deliberately: it is what keeps every
+// selection watcher out of the paste count, and shortening the window
+// would let a late watcher count as the paste.
 constexpr int kWatcherGraceMs = 60;
 
 // Requests remembered from one grace window are bounded, so a client that
