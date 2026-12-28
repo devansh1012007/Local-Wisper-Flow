@@ -23,8 +23,44 @@ gates (scripts/lwf-local-gates.sh <worktree> /tmp/build-63 all, Release, sysroot
   no-network: OK
   light gates ALL GREEN
 
+review-driven changes (independent review requested changes; 2026-12-28T19:03:28Z):
+  - [major] X11SelectionOwner.cpp Release(): the error-trap layer closed before the connection's last requests were dispatched, so a BadWindow from a reply to a dead requestor (X_ChangeProperty / X_SendEvent) reached the handler below the trap (Xlib's default handler exits the process). Reproduced first with the reviewer's probe against the unfixed source: 2 of 3 native runs and 2 of 3 TSan runs leaked 2 errors. Release() now destroys the window and XSync()s the owned display BEFORE the trap layer closes (the contract in os/X11ErrorTrap.h), then closes the layer and the connection.
+  - [minor] ICCCM 2.6.2: the TEXT target is answered with a STRING property (XA_STRING); IsLatin1Target() is the one predicate behind the encoding and the property type.
+  - [minor] ICCCM 2.2: a SelectionRequest stamped before the ownership began is refused (SelectionNotify with property None); RequestTimeWithinOwnership() compares the request time with the server stamp taken in Own() on the signed 32-bit difference (server-time wrap safe); CurrentTime requests are served.
+  - [minor, design] PasteRequestTracker (os/X11SelectionPolicy.h, pure): every requestor window served during the kWatcherGraceMs grace window is excluded from the paste count for the lifetime of the ownership (managers sniff from their own window at once; the pasting app asks from another one, after the window). Bounded (kMaxWatchedRequestors = 64). kMinElapsedBeforePasteRestoreMs = 300: DecideRestore never lets a request-triggered restore fire before it; the no-request path still restores at the configured delay, which stays the upper bound also below the floor.
+  - [minor] Own() releases first, so a refused Own() on a reused object leaves nothing held (live: the selection still had an owner after Own(cap+1) before the fix; now None). The cap follows the server: ServeCapBytes(max_request_bytes) = min(kMaxServedBytes, max request - 1024), fed with XExtendedMaxRequestSize (or XMaxRequestSize without BIG-REQUESTS) times four - live-checked that both Xlib maxima are in 4-byte units (65535 and 4194303 on this Xvfb, i.e. 262140 and 16777212 bytes; a 5 MiB XChangeProperty succeeds, 16777188 bytes fails with BadLength). 1 MiB is served only with BIG-REQUESTS; larger texts go through xclip (INCR).
+  - [nits] ShouldServeTarget matches atom names exactly (ICCCM targets are case-sensitive; the ASCII folding is gone - it also served the wrong bytes, since the encoding is chosen by the exact name). A failed XChangeProperty no longer produces a SelectionNotify naming the property: the write is synced inside the trap and the handler records the failed request's serial, so the reply is refused only when that serial is the write's own (a late error of an earlier request is not mistaken for it); a refused write is not counted. OwnsClipboardInProcess() (test-only) removed; the seam tests assert through the fake owner's OwnershipHeld(). Header comments: Release() touches the connection after the join; the owner relies on the hotkey listener's XInitThreads() (EnsureXlibInit) at daemon start and does not call it itself. README row for clipboard_restore_delay_ms now says the delay is an upper bound on X11.
+  - found while verifying, fixed: the request count was taken after the SelectionNotify went out, so a requestor could read served == 0 right after its reply (seen under TSan: S2 reported 0, then 1 after the next request). The count now precedes the notify.
+  - LinuxTextInjector::SetRestoreClock: a clock seam for the paste-observed restore loop; the two timing seam tests fast-forward instead of sleeping (the delay test cost ~1 s, now ~2 ms) and pin the restore moment to the millisecond (300 ms floor / exactly the configured delay).
+  - scope expansion (own commit d70712a): "wayland keeps the dictation on the clipboard instead of restoring (P1-6)" raced two independent 1500 ms timers (the restore thread's delay and the test's wait_for_copy); under CPU contention it failed 4 of 6 runs in isolation on the stacked base. It now waits for the notice explicitly (NotifierRecorder::WaitForCalls); assertions unchanged; 6 of 6 under the same contention.
+
+live verification (Xvfb :99, reviewer's probe + src/os/X11SelectionOwner.cpp + src/core/Log.cpp, g++ 14.2 -O1 -DLWF_HAVE_X11, -fsanitize=thread for the TSan build; the probe copy was extended: S2 pastes from a window other than the grace-window watcher's and checks that the watcher's later request is served but not counted; S3 asserts the STRING property type and expects text/plain;charset=UTF-8 refused; S5 asserts dead requestors are not counted; S8 derives the cap from ServeCapBytes; S13 stamps the request time BEFORE Own() (the reviewer's version read it after, which is not a stale request) and asserts the refusal):
+  unfixed source (before the fixes), 3 runs each: native below-handler=2 (one run leaked 2), TSan below-handler=2 (one run leaked 2); leaked errors: code=3 (BadWindow) major=18 (X_ChangeProperty) and major=25 (X_SendEvent) on the OWNER connection
+  final source (fc1660c), 3 runs each: native below-handler=0 io=0 tsan-warnings=0, failures=0 in every run; TSan below-handler=0 io=0 tsan-warnings=0, failures=0 in every run (and 5 of 5 TSan runs at the phase-5 build)
+  key lines (final native run 1):
+    Own() -> 1 in 60 ms; held=1 lost=0 served=0 (watcher fired 2 requests, 2 answered, inside Own(): yes)
+    served after one post-grace request from a new window: 1 (last=set)
+    served after the manager's late request: 1 (must still be 1)
+    STRING  notified=1 ... notify.property=SEL type=STRING format=8 bytes=17 ... data=[h\xe9llo ? dictation]
+    TEXT    notified=1 ... notify.property=SEL type=STRING format=8 bytes=17 ... data=[h\xe9llo ? dictation]
+    text/plain;charset=UTF-8  notified=1 ... notify.property=None ...
+    S5: errors escaping the trap during 25 dead requests: 0; served 1 -> 1
+    S8: server max request 16777212 bytes -> in-process cap 1048576 bytes; Own(1048576 bytes) -> 1 ... bytes=1048576 (complete); Own(cap+1 bytes) -> 0; owner after: None
+    S11: owned=1 bad replies=0 served=600
+    S13: UTF8_STRING time=<old> ... notify.property=None ...; a request stamped before the ownership began is refused: yes (served anyway: no, owned=1)
+    RESULT: failures=0, below-handler calls=0, io errors=0
+  --own-only without DISPLAY: Own() -> 0 held=0 lost=0 served=0 below-calls=0 (rc 0)
+
+gates after the review changes (scripts/lwf-local-gates.sh <worktree> /tmp/build-63 all, Release, sysroot X11+Xtst, 2026-12-28):
+  G1 build: 0 warnings
+  G2 ctest: 1/1 Test #1: lwf-tests .... Passed 22.58 sec - 100% tests passed out of 1 (doctest: 985 test cases, 48951 assertions, 0 failed)
+  hygiene: OK
+  no-network: OK
+  GATES_RC=0
+
 not verified here:
-  - X11 runtime was NOT exercised: there is no X server in the sandbox. The owner's connection setup, server-timestamp round trip, SelectionRequest/SelectionClear handling, the watcher grace window and the xclip hand-over are compiled and linked but unverified on a live desktop; the policy and the target negotiation are unit-tested only.
-  - the xclip fallback path is unchanged and still covered by the existing injector tests; the Wayland branch is unchanged.
-  - known limit: a clipboard manager that inspects the selection later than kWatcherGraceMs after ownership is taken is indistinguishable from the pasting application and counts as a paste; the configured delay remains the upper bound.
+  - The live runs are against Xvfb, not a desktop session: no real clipboard manager (Klipper, CopyQ, GNOME), no GTK/Qt pasting application and no xclip were exercised; the paste itself is simulated by the probe's requestor on a second connection. The hand-over to xclip (SelectionClear on the restore copy) is covered only through the injector seam tests.
+  - A failed property write could not be observed on a live requestor: the server rejects a non-existent property atom in the requestor's own ConvertSelection, and an InputOnly window accepts properties, so only the dead-requestor path (BadWindow) exercises the refusal; its effect is asserted as "not counted, next live request served".
+  - the Wayland branch is unchanged.
+  - known limit: a selection watcher that first asks after kWatcherGraceMs from a window never seen during the window counts as a paste; kMinElapsedBeforePasteRestoreMs (300) keeps that restore from being earlier than that, and the configured delay remains the upper bound.
   - behaviour difference: with no previous clipboard text the in-process owner keeps serving the dictation; it is released when the daemon exits, where an xclip process would have outlived it.
