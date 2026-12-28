@@ -13,6 +13,7 @@
 // rename) and sends the daemon a SIGHUP so it reloads without a restart.
 
 #include "core/SettingsStore.h"
+#include "os/LinuxLearnStatus.h"
 
 #include <cstdint>
 #include <functional>
@@ -107,42 +108,63 @@ public:
     // --- Issue #81: hotkey capture (daemon learn mode) -----------------------
     // The TUI cannot watch the keyboard - only the daemon owns the X11 grab -
     // so a capture asks the daemon (trigger socket, learn-hotkey) to learn
-    // the chord and then watches hotkey_ptt for the daemon's write. The
-    // model owns the state; the frontend supplies the sender and the clock
-    // and re-reads config.json from disk before each poll.
+    // the chord and then polls for the outcome: the daemon's learn.status
+    // line when it writes one (every daemon built with #81), else - an older
+    // daemon - a changed hotkey_ptt on disk. The model owns the state; the
+    // frontend supplies the sender, the status reader and the clock, and
+    // re-reads config.json from disk before each poll.
     enum class LearnState {
         Idle,     // no capture in flight
         Waiting,  // the daemon accepted the command; the chord is pending
-        Learned,  // hotkey_ptt changed on disk: learn_detail() is the chord
+        Learned,  // a chord was captured: learn_detail() is its label
         Failed,   // learn_detail() is the user-facing reason
     };
 
     // Returns "" when the daemon accepted the learn-hotkey command, else the
     // user-facing reason it did not (trigger::LearnHotkeyRefusalReason).
     using LearnCommandSender = std::function<std::string()>;
-    // Steady-clock milliseconds. The default is the real clock; tests
-    // inject a controllable one.
+    // Reads <data dir>/learn.status (os/LinuxLearnStatus.h): the daemon's
+    // line for the latest learn request, or nullopt when there is none.
+    // The model applies it only when its stamp is not older than the send
+    // that started the waiting capture, so the outcome a PREVIOUS capture
+    // left behind is never mistaken for this one.
+    using LearnStatusReader =
+        std::function<std::optional<lwf::linuxplatform::LearnStatus>()>;
+    // Steady-clock milliseconds (LinuxLearnStatus's SteadyNowMs - the clock
+    // the daemon stamps the status file with). The default is the real
+    // clock; tests inject a controllable one.
     using Clock = std::function<std::int64_t()>;
 
-    // How long Waiting lasts without a change to hotkey_ptt. The daemon's
-    // learn session auto-cancels after 10 s (LinuxHotkeyListener's
-    // kLearnModeTimeoutMs); the margin covers the command queue, the
-    // daemon's save and the frontend's ~5 Hz poll. tests/test_tui_model.cpp
-    // pins the window above the listener's budget.
+    // How long Waiting lasts without an outcome from the daemon - the
+    // fallback for a daemon that writes no status file. The daemon's learn
+    // session auto-cancels after 10 s (LinuxHotkeyListener's
+    // kLearnModeTimeoutMs) and the daemon publishes "ended" at that budget
+    // plus kLearnSettleMs; the rest of the margin covers the command queue,
+    // the daemon's save and the frontend's ~5 Hz poll.
+    // tests/test_tui_model.cpp pins the daemon's "ended" inside the window
+    // and the window above the listener's budget.
     static constexpr std::int64_t kHotkeyCaptureWindowMs = 11'000;
 
     void SetLearnCommandSender(LearnCommandSender sender);
+    void SetLearnStatusReader(LearnStatusReader reader);
     void SetClock(Clock clock);
 
     // Start a capture (Enter on the action row). Requires a sender and a
-    // CLEAN settings state: every poll re-reads config.json, which would
+    // CLEAN settings state: the capture re-reads config.json, which would
     // discard unsaved edits - a dirty model answers Failed with that reason
-    // and never sends the command. A refusal from the daemon (not
-    // reachable, too old, no X11 backend) is Failed at once.
+    // and never sends the command. The clean store is re-read from disk
+    // first so the capture's baseline is the file the daemon will rewrite,
+    // not whatever the TUI last loaded. A refusal from the daemon (not
+    // reachable, too old, no X11 backend) is Failed at once. The capture
+    // window starts when the send returns, so a slow ack costs no part of
+    // it.
     void BeginHotkeyCapture();
     // Call at ~5 Hz while Waiting, AFTER the store was re-read from disk.
-    // A changed, non-empty hotkey_ptt is Learned (even at the deadline);
-    // the deadline without a change is Failed.
+    // The daemon's status line for this capture decides: captured is
+    // Learned with its label; cancelled / timeout / ended / ignored are
+    // Failed with the reason. Without one (older daemon), a changed,
+    // non-empty hotkey_ptt is Learned (even at the deadline) and the
+    // deadline without a change is Failed.
     void PollHotkeyCapture();
     // Esc while Waiting: Failed("cancelled"). No-op otherwise.
     void CancelHotkeyCapture();
@@ -262,11 +284,19 @@ private:
     // the state and Learned refreshes hotkey_ptt's row from the store).
     void SetLearnState(LearnState state, std::string detail);
     std::int64_t ClockNow() const;
+    // The daemon's status line for this capture (already stamp-checked):
+    // Learned for a captured chord, Failed with the outcome's reason
+    // otherwise.
+    void ApplyLearnStatus(const lwf::linuxplatform::LearnStatus& status);
 
     LearnCommandSender learn_sender_;
+    LearnStatusReader learn_status_reader_;
     Clock clock_;
     LearnState learn_state_ = LearnState::Idle;
     std::string learn_detail_;
     std::string hotkey_at_begin_;  // hotkey_ptt when the capture started
+    // Steady-clock stamp taken just before the learn command was sent; a
+    // status line counts only when its stamp is at least this.
+    std::int64_t learn_sent_at_ms_ = 0;
     std::int64_t learn_deadline_ms_ = 0;
 };

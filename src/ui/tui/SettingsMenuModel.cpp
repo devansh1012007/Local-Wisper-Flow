@@ -3,21 +3,12 @@
 #include "os/LinuxKeysym.h"
 
 #include <algorithm>
-#include <chrono>
 #include <cmath>
 #include <cstdio>
 #include <cstring>
 #include <fstream>
 
 namespace {
-
-// Issue #81: the model's default clock - steady-clock milliseconds (the
-// same clock the daemon's listener budgets its learn session with).
-std::int64_t SteadyNowMs() {
-    return std::chrono::duration_cast<std::chrono::milliseconds>(
-               std::chrono::steady_clock::now().time_since_epoch())
-        .count();
-}
 
 // P2-9 (FR-16), superseded by kink 3 (2026-12-19): the TUI used to mirror the
 // daemon's live-reload key set in a hand-maintained kLinuxLiveKeys list - two
@@ -124,7 +115,6 @@ std::string FormatValue(const SettingsStore& store, const SettingsStore::SchemaE
 }  // namespace
 
 SettingsMenuModel::SettingsMenuModel(SettingsStore& store) : store_(store) {
-    clock_ = [] { return SteadyNowMs(); };
     BuildGroups();
     RefreshItemRows();
 }
@@ -746,8 +736,26 @@ std::string SettingsMenuModel::KeysymHint() const {
 
 // --- Issue #81: hotkey capture (daemon learn mode) ---------------------------
 
+namespace {
+
+// The listener's budget rendered for the status line: whole seconds as
+// "10 s", anything else in milliseconds ("600 ms" - exact, no rounding, the
+// same figure the daemon logs at session start).
+std::string FormatLearnDuration(std::int64_t ms) {
+    if (ms % 1000 == 0) {
+        return std::to_string(ms / 1000) + " s";
+    }
+    return std::to_string(ms) + " ms";
+}
+
+}  // namespace
+
 void SettingsMenuModel::SetLearnCommandSender(LearnCommandSender sender) {
     learn_sender_ = std::move(sender);
+}
+
+void SettingsMenuModel::SetLearnStatusReader(LearnStatusReader reader) {
+    learn_status_reader_ = std::move(reader);
 }
 
 void SettingsMenuModel::SetClock(Clock clock) {
@@ -755,7 +763,7 @@ void SettingsMenuModel::SetClock(Clock clock) {
 }
 
 std::int64_t SettingsMenuModel::ClockNow() const {
-    return clock_ ? clock_() : SteadyNowMs();
+    return clock_ ? clock_() : lwf::linuxplatform::SteadyNowMs();
 }
 
 std::string SettingsMenuModel::LearnRowValue() const {
@@ -777,11 +785,13 @@ std::string SettingsMenuModel::LearnStatusLine() const {
         case LearnState::Idle:
             return std::string();
         case LearnState::Waiting:
-            // The hold window and the timeout are the listener's
-            // (kModifierOnlyHoldMs, kLearnModeTimeoutMs); the daemon's own
-            // log line says the same at session start.
-            return "Press the new hotkey now (hold a modifier alone 0.6 s to bind it "
-                   "alone; Esc cancels; auto-cancels after 10 s)";
+            // The hold window and the budget are the listener's own
+            // constants, so the hint cannot drift from what the daemon does
+            // (its session-start log line is rendered from the same values).
+            return "Press the new hotkey now (hold a modifier alone " +
+                   FormatLearnDuration(kModifierOnlyHoldMs) + " to bind it alone; Esc cancels; "
+                   "auto-cancels after " +
+                   FormatLearnDuration(kLearnModeTimeoutMs) + ")";
         case LearnState::Learned:
             return "Hotkey set to " + learn_detail_;
         case LearnState::Failed:
@@ -810,15 +820,29 @@ void SettingsMenuModel::BeginHotkeyCapture() {
                       "save or reload unsaved settings first (F2 / r)");
         return;
     }
+    // The baseline is taken from the FILE, not from the store as the TUI
+    // last loaded it: the daemon rewrites config.json, so a change made
+    // outside the TUI since that load would otherwise read as this
+    // capture's chord - and a later F2 would write the stale value back.
+    // The model is clean here, so re-reading discards nothing.
+    store_.Load();
+    SetLearnState(LearnState::Idle, std::string());
     hotkey_at_begin_ = store_.GetString("hotkey_ptt");
-    learn_deadline_ms_ = ClockNow() + kHotkeyCaptureWindowMs;
-    // The ack only says the command entered the daemon's queue; whether a
-    // chord was captured is known through hotkey_ptt changing on disk.
+    // Stamped before the send: the daemon stamps the outcome when it
+    // processes the request, which is after this on the same clock, and a
+    // line stamped before it belongs to an earlier capture.
+    learn_sent_at_ms_ = ClockNow();
+    // The ack only says the command entered the daemon's queue; the outcome
+    // arrives through the status file (or, from an older daemon, through
+    // hotkey_ptt changing on disk).
     const std::string refusal = learn_sender_();
     if (!refusal.empty()) {
         SetLearnState(LearnState::Failed, refusal);
         return;
     }
+    // The window starts NOW, with the (blocking) send behind us: a slow ack
+    // must not consume part of the time the daemon has to capture in.
+    learn_deadline_ms_ = ClockNow() + kHotkeyCaptureWindowMs;
     SetLearnState(LearnState::Waiting, std::string());
 }
 
@@ -826,9 +850,21 @@ void SettingsMenuModel::PollHotkeyCapture() {
     if (learn_state_ != LearnState::Waiting) {
         return;
     }
-    // The change is checked before the deadline: a write the daemon made at
-    // the last moment is still a capture. An empty value is never a chord -
-    // a corrupt or reverted config must not read as "learned".
+    // The daemon's line decides whenever it has one for THIS capture: the
+    // stamp test rejects the outcome of an earlier capture that is still
+    // in the file (see os/LinuxLearnStatus.h).
+    if (learn_status_reader_) {
+        const std::optional<lwf::linuxplatform::LearnStatus> status = learn_status_reader_();
+        if (status.has_value() && status->requested_at_ms >= learn_sent_at_ms_) {
+            ApplyLearnStatus(*status);
+            return;
+        }
+    }
+    // No status line (a daemon built before #81, or the file could not be
+    // written): the chord itself is the signal. The change is checked
+    // before the deadline: a write the daemon made at the last moment is
+    // still a capture. An empty value is never a chord - a corrupt or
+    // reverted config must not read as "learned".
     const std::string current = store_.GetString("hotkey_ptt");
     if (!current.empty() && current != hotkey_at_begin_) {
         SetLearnState(LearnState::Learned, current);
@@ -842,6 +878,30 @@ void SettingsMenuModel::PollHotkeyCapture() {
         SetLearnState(LearnState::Failed,
                       "no chord captured (pressing the current hotkey again changes "
                       "nothing)");
+    }
+}
+
+void SettingsMenuModel::ApplyLearnStatus(const lwf::linuxplatform::LearnStatus& status) {
+    using lwf::linuxplatform::LearnOutcome;
+    switch (status.outcome) {
+        case LearnOutcome::Captured:
+            SetLearnState(LearnState::Learned, status.detail);
+            return;
+        case LearnOutcome::Cancelled:
+            // The listener's own Escape exit; the same word the TUI uses
+            // when Esc reaches it directly.
+            SetLearnState(LearnState::Failed, "cancelled");
+            return;
+        case LearnOutcome::TimedOut:
+            SetLearnState(LearnState::Failed, "no chord captured (the learn session timed out)");
+            return;
+        case LearnOutcome::Ended:
+            // Escape or the budget - the listener keeps which to itself.
+            SetLearnState(LearnState::Failed, "capture ended without a chord");
+            return;
+        case LearnOutcome::Ignored:
+            SetLearnState(LearnState::Failed, status.detail);
+            return;
     }
 }
 

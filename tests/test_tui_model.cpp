@@ -1106,13 +1106,16 @@ TEST_CASE("reload from disk asks before discarding unsaved edits (W06-5)") {
 // --- Issue #81: hotkey capture (daemon learn mode) ----------------------------
 //
 // The TUI cannot capture a chord itself: it asks the daemon over the trigger
-// socket and watches hotkey_ptt for the daemon's write. The sender and the
-// clock are injected, and the "daemon" in these cases is a second
+// socket and polls for the outcome - the daemon's learn.status line, or with
+// an older daemon hotkey_ptt changing on disk. The sender, the status reader
+// and the clock are injected, and the "daemon" in these cases is a second
 // SettingsStore on the same file - the model sees the write only through the
 // store's own Load(), exactly the path the frontend's ConfigManager::Reload
 // drives.
 
 namespace {
+
+using lwf::linuxplatform::LearnOutcome;
 
 // Seeds config.json with a non-empty starting chord so "changed" can be
 // told apart from "non-empty" (the factory default is empty).
@@ -1139,19 +1142,41 @@ private:
 };
 
 // A model wired for a capture: a fake sender that records its calls and
-// answers a scripted refusal ("" = accepted), and a fake clock the test
-// moves by hand. EnterOnCaptureRow drives the REAL actions (Down/Enter) to
-// the "Capture Hotkey" row and presses Enter there.
+// answers a scripted refusal ("" = accepted), a fake clock the test moves
+// by hand, and the daemon's learn.status line as the test scripts it
+// (nullopt = no file, the shape an older daemon leaves). EnterOnCaptureRow
+// drives the REAL actions (Down/Enter) to the "Capture Hotkey" row and
+// presses Enter there.
 class CaptureHarness {
-    SettingsStore& store_;  // declared first: `model` is built from it (-Wreorder)
+    SettingsStore& store_;        // declared first: `model` is built from it (-Wreorder)
+    std::string config_path_;     // the store's file (what the daemon rewrites)
 
 public:
-    explicit CaptureHarness(SettingsStore& store) : store_(store), model(store) {
+    explicit CaptureHarness(SettingsStore& store, std::string config_path = std::string())
+        : store_(store), config_path_(std::move(config_path)), model(store) {
         model.SetLearnCommandSender([this] {
             ++send_calls;
+            if (send_takes_ms != 0) {
+                // A blocking send (a slow ack) runs on the clock too.
+                now_ms += send_takes_ms;
+            }
             return refusal;
         });
+        model.SetLearnStatusReader([this] { return daemon_status; });
         model.SetClock([this] { return now_ms; });
+    }
+    // The daemon's line for a learn request it processed at `stamp_ms`.
+    void DaemonWrites(std::int64_t stamp_ms, LearnOutcome outcome, std::string detail = "") {
+        daemon_status = lwf::linuxplatform::LearnStatus{stamp_ms, outcome, std::move(detail)};
+    }
+    // The "daemon" rewrites config.json out from under the TUI: the model's
+    // store keeps its last load until something reloads it.
+    void ExternalWrite(const std::string& chord) {
+        REQUIRE_FALSE(config_path_.empty());
+        SettingsStore outside(config_path_);
+        outside.Load();
+        outside.SetString("hotkey_ptt", chord);
+        REQUIRE(outside.Save());
     }
     void EnterOnCaptureRow() {
         ToGroups();
@@ -1203,6 +1228,10 @@ public:
     SettingsMenuModel model;
     int send_calls = 0;
     std::string refusal;
+    // How long the (blocking) send takes on the fake clock; 0 = instant.
+    std::int64_t send_takes_ms = 0;
+    // What the daemon's learn.status holds for the poll (nullopt = absent).
+    std::optional<lwf::linuxplatform::LearnStatus> daemon_status;
     std::int64_t now_ms = 5'000;
 
 private:
@@ -1296,6 +1325,12 @@ TEST_CASE("the capture window outlasts the daemon's learn budget (#81)") {
     CHECK(SettingsMenuModel::kHotkeyCaptureWindowMs > kLearnModeTimeoutMs);
     // ... and not by so much that an abandoned capture hangs the TUI.
     CHECK(SettingsMenuModel::kHotkeyCaptureWindowMs <= kLearnModeTimeoutMs + 2'000);
+    // The daemon publishes "ended" at the budget plus its settle margin
+    // (os/LinuxLearnStatus.h). That must land inside the window - with room
+    // for a TUI poll interval and a daemon loop pass - or the TUI's generic
+    // fallback text would always pre-empt the daemon's reason.
+    constexpr std::int64_t ended_at = kLearnModeTimeoutMs + lwf::linuxplatform::kLearnSettleMs;
+    CHECK(ended_at + 250 <= SettingsMenuModel::kHotkeyCaptureWindowMs);
 }
 
 TEST_CASE("begin hotkey capture sends the learn command through the injected sender (#81)") {
@@ -1547,5 +1582,216 @@ TEST_CASE("a capture result stays on the status line until the next action (#81)
     // A new capture right after a result replaces it.
     h.model.BeginHotkeyCapture();
     CHECK(h.model.learn_state() == LS::Waiting);
+    std::remove(path.c_str());
+}
+
+TEST_CASE("a config write made outside the TUI before the capture is not its chord (#81)") {
+    // The daemon rewrites config.json - and so does anything else with
+    // write access to it. The TUI's store only knows the file as of its
+    // last load; the capture's baseline used to come from there while the
+    // polls compared against a freshly reloaded file, so an outside write
+    // made since that load read as the capture's chord (and a later F2
+    // would have written the stale chord back over it).
+    const std::string path = SeedChord("captureexternal", "Ctrl+Win");
+    SettingsStore store(path);
+    store.Load();  // the TUI loaded "Ctrl+Win"
+    REQUIRE(store.GetString("hotkey_ptt") == "Ctrl+Win");
+    CaptureHarness h(store, path);
+    using LS = SettingsMenuModel::LearnState;
+
+    // Something outside the TUI changes the chord BEFORE the capture.
+    h.ExternalWrite("F9");
+    CHECK(store.GetString("hotkey_ptt") == "Ctrl+Win");  // invisible until a reload
+
+    h.EnterOnCaptureRow();
+    REQUIRE(h.model.learn_state() == LS::Waiting);
+    // The capture re-read the file first: the baseline is what the daemon
+    // will rewrite, the store no longer holds the stale chord (so F2
+    // cannot write it back), the row shows it, and nothing is dirty.
+    CHECK(store.GetString("hotkey_ptt") == "F9");
+    CHECK(h.model.item_rows()[0].key == "hotkey_ptt");
+    CHECK(h.model.item_rows()[0].value == "F9");
+    CHECK_FALSE(h.model.dirty());
+
+    // The frontend's first poll (reload, then poll): nothing changed since
+    // the baseline, so the capture is still waiting.
+    store.Load();
+    h.model.PollHotkeyCapture();
+    CHECK(h.model.learn_state() == LS::Waiting);
+
+    // The window then runs its course as a capture with no chord.
+    h.now_ms += SettingsMenuModel::kHotkeyCaptureWindowMs;
+    h.model.PollHotkeyCapture();
+    CHECK(h.model.learn_state() == LS::Failed);
+    std::remove(path.c_str());
+}
+
+TEST_CASE("a slow learn send does not consume the capture window (#81)") {
+    const std::string path = TempConfigPath("captureslow");
+    std::remove(path.c_str());
+    SettingsStore store(path);
+    CaptureHarness h(store, path);
+    using LS = SettingsMenuModel::LearnState;
+    constexpr std::int64_t window = SettingsMenuModel::kHotkeyCaptureWindowMs;
+
+    // (1) The daemon takes 4 s to ack. The window must start when the
+    // (blocking) send returns, not when it was called - no status line is
+    // involved, so this is the deadline itself.
+    h.send_takes_ms = 4'000;
+    const std::int64_t send_started = h.now_ms;
+    h.EnterOnCaptureRow();
+    REQUIRE(h.model.learn_state() == LS::Waiting);
+    const std::int64_t send_returned = h.now_ms;
+    CHECK(send_returned == send_started + 4'000);
+
+    // send_started + window used to BE the deadline; it is now 4 s inside
+    // the window.
+    h.now_ms = send_started + window;
+    h.model.PollHotkeyCapture();
+    CHECK(h.model.learn_state() == LS::Waiting);
+    h.now_ms = send_returned + window - 1;
+    h.model.PollHotkeyCapture();
+    CHECK(h.model.learn_state() == LS::Waiting);
+    h.now_ms = send_returned + window;
+    h.model.PollHotkeyCapture();
+    CHECK(h.model.learn_state() == LS::Failed);
+    CHECK(h.model.learn_detail().find("no chord captured") == 0);
+
+    // (2) The send stamp is taken BEFORE the send: the daemon may process
+    // the request and write the outcome while the ack is still slow, and
+    // that line belongs to this capture (a stamp taken after the send
+    // would reject it as an earlier capture's).
+    (void)h.model.Apply(SettingsMenuModel::Action::Down);
+    REQUIRE(h.model.learn_state() == LS::Idle);
+    h.now_ms += 1;
+    const std::int64_t second_started = h.now_ms;
+    h.DaemonWrites(second_started + 100, LearnOutcome::Ended);
+    h.EnterOnCaptureRow();
+    REQUIRE(h.model.learn_state() == LS::Waiting);
+    REQUIRE(h.now_ms == second_started + 4'000);
+    h.model.PollHotkeyCapture();
+    CHECK(h.model.learn_state() == LS::Failed);
+    CHECK(h.model.learn_detail() == "capture ended without a chord");
+    std::remove(path.c_str());
+}
+
+TEST_CASE("the daemon's captured line is learned even when the chord on disk is unchanged (#81)") {
+    // Pressing the CURRENT chord again captures it: the daemon saves the
+    // same label, hotkey_ptt never changes, and only the status line can
+    // tell the TUI that this was a capture.
+    const std::string path = SeedChord("capturessame", "Ctrl+K");
+    SettingsStore store(path);
+    store.Load();
+    CaptureHarness h(store, path);
+    using LS = SettingsMenuModel::LearnState;
+
+    h.EnterOnCaptureRow();
+    REQUIRE(h.model.learn_state() == LS::Waiting);
+
+    // Without a status line the unchanged chord is (honestly) not a capture.
+    store.Load();
+    h.model.PollHotkeyCapture();
+    CHECK(h.model.learn_state() == LS::Waiting);
+
+    h.DaemonWrites(h.now_ms, LearnOutcome::Captured, "Ctrl+K");
+    h.model.PollHotkeyCapture();
+    CHECK(h.model.learn_state() == LS::Learned);
+    CHECK(h.model.learn_detail() == "Ctrl+K");
+    CHECK(h.model.LearnStatusLine() == "Hotkey set to Ctrl+K");
+    CHECK(h.model.item_rows()[1].value == "set to Ctrl+K");
+    std::remove(path.c_str());
+}
+
+TEST_CASE("a status line counts only when it is stamped for this capture (#81)") {
+    const std::string path = TempConfigPath("capturestamp");
+    std::remove(path.c_str());
+    SettingsStore store(path);
+    CaptureHarness h(store, path);
+    using LS = SettingsMenuModel::LearnState;
+    constexpr std::int64_t window = SettingsMenuModel::kHotkeyCaptureWindowMs;
+
+    // (a) The outcome a PREVIOUS capture left in the file is stamped before
+    // this send: it ends nothing, whatever it says.
+    h.DaemonWrites(h.now_ms - 1, LearnOutcome::Ended);
+    h.EnterOnCaptureRow();
+    REQUIRE(h.model.learn_state() == LS::Waiting);
+    h.model.PollHotkeyCapture();
+    CHECK(h.model.learn_state() == LS::Waiting);
+    h.DaemonWrites(h.now_ms - 1, LearnOutcome::Captured, "F5");
+    h.model.PollHotkeyCapture();
+    CHECK(h.model.learn_state() == LS::Waiting);
+    h.DaemonWrites(h.now_ms - 1, LearnOutcome::Ignored, "built without X11");
+    h.model.PollHotkeyCapture();
+    CHECK(h.model.learn_state() == LS::Waiting);
+    // No fresh line ever comes: the TUI's own window ends the capture with
+    // the fallback text.
+    h.now_ms += window;
+    h.model.PollHotkeyCapture();
+    CHECK(h.model.learn_state() == LS::Failed);
+    CHECK(h.model.learn_detail().find("no chord captured") == 0);
+
+    // (b) Stamped at the very millisecond of the send: this capture's.
+    h.now_ms += 1;
+    h.DaemonWrites(h.now_ms, LearnOutcome::Ended);
+    h.model.Apply(SettingsMenuModel::Action::Down);
+    REQUIRE(h.model.learn_state() == LS::Idle);
+    h.EnterOnCaptureRow();  // the model stamps at h.now_ms
+    REQUIRE(h.model.learn_state() == LS::Waiting);
+    h.model.PollHotkeyCapture();
+    CHECK(h.model.learn_state() == LS::Failed);
+    CHECK(h.model.learn_detail() == "capture ended without a chord");
+    CHECK(h.model.LearnStatusLine() == "Hotkey capture failed: capture ended without a chord");
+    CHECK(h.model.item_rows()[1].value == "failed: capture ended without a chord");
+
+    // (c) Every other outcome, with the exact text the TUI shows.
+    struct Case {
+        LearnOutcome outcome;
+        const char* detail;
+        const char* expected;
+    };
+    const Case cases[] = {
+        {LearnOutcome::Ignored, "the X11 hotkey worker is not running",
+         "the X11 hotkey worker is not running"},
+        {LearnOutcome::Ignored, "built without X11", "built without X11"},
+        {LearnOutcome::Cancelled, "", "cancelled"},
+        {LearnOutcome::TimedOut, "", "no chord captured (the learn session timed out)"},
+    };
+    for (const Case& c : cases) {
+        (void)h.model.Apply(SettingsMenuModel::Action::Down);  // a result ends at the next action
+        REQUIRE(h.model.learn_state() == LS::Idle);
+        h.now_ms += 1;
+        h.DaemonWrites(h.now_ms + 5, c.outcome, c.detail);  // stamped after the send
+        h.EnterOnCaptureRow();
+        REQUIRE(h.model.learn_state() == LS::Waiting);
+        h.model.PollHotkeyCapture();
+        CHECK(h.model.learn_state() == LS::Failed);
+        CHECK(h.model.learn_detail() == c.expected);
+        CHECK(h.model.LearnStatusLine() == std::string("Hotkey capture failed: ") + c.expected);
+    }
+    std::remove(path.c_str());
+}
+
+TEST_CASE("the waiting hint renders the listener's hold and budget from their constants (#81)") {
+    const std::string path = TempConfigPath("capturehint");
+    std::remove(path.c_str());
+    SettingsStore store(path);
+    CaptureHarness h(store, path);
+
+    h.EnterOnCaptureRow();
+    REQUIRE(h.model.learn_state() == SettingsMenuModel::LearnState::Waiting);
+
+    // The same rule the model uses: whole seconds as "N s", otherwise the
+    // exact figure in milliseconds. Built from the listener's constants, so
+    // a literal in the model ("0.6 s", "10 s") can no longer pass.
+    const auto rendered = [](std::int64_t ms) {
+        return ms % 1000 == 0 ? std::to_string(ms / 1000) + " s" : std::to_string(ms) + " ms";
+    };
+    CHECK(h.model.LearnStatusLine() ==
+          "Press the new hotkey now (hold a modifier alone " + rendered(kModifierOnlyHoldMs) +
+              " to bind it alone; Esc cancels; auto-cancels after " + rendered(kLearnModeTimeoutMs) +
+              ")");
+    // The daemon's budget and the hold are the listener's, not the TUI's.
+    CHECK(kModifierOnlyHoldMs > 0);
+    CHECK(kModifierOnlyHoldMs < kLearnModeTimeoutMs);
     std::remove(path.c_str());
 }
