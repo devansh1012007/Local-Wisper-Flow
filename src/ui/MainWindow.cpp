@@ -10,6 +10,12 @@
 #include "core/SettingsUiModel.h"
 #include "core/UiBus.h"
 #include "os/DataDir.h"
+#include "ui/pages/DictionaryPage.h"
+#include "ui/pages/HistoryPage.h"
+#include "ui/pages/InsightsPage.h"
+#include "ui/pages/ProfilesPage.h"
+#include "ui/pages/SnippetsPage.h"
+#include "ui/pages/TransformsPage.h"
 #include "ui/theme/ThemePalette.h"
 #include "ui/theme/ThemeStyle.h"
 
@@ -110,6 +116,47 @@ MainWindow::MainWindow(const DictationFSM& fsm, const IAudioCapture& audio,
 
 MainWindow::~MainWindow() {
     Shutdown();
+}
+
+// KINK-10 wiring: injected page ownership (the pages' stores live in
+// main.cpp; an uninjected page draws its stub - see Draw*Page below).
+void MainWindow::SetDictionaryPage(std::unique_ptr<lwf::ui::pages::DictionaryPage> page) {
+    dictionary_page_ = std::move(page);
+}
+
+void MainWindow::SetHistoryPage(std::unique_ptr<lwf::ui::pages::HistoryPage> page) {
+    history_page_ = std::move(page);
+}
+
+void MainWindow::SetInsightsPage(std::unique_ptr<lwf::ui::insights::InsightsPage> page) {
+    insights_page_ = std::move(page);
+}
+
+void MainWindow::SetProfilesPage(std::unique_ptr<lwf::ui::pages::ProfilesPage> page) {
+    profiles_page_ = std::move(page);
+}
+
+void MainWindow::SetSnippetsPage(std::unique_ptr<lwf::ui::pages::SnippetsPage> page) {
+    snippets_page_ = std::move(page);
+}
+
+void MainWindow::SetTransformsPage(std::unique_ptr<lwf::ui::TransformsPage> page) {
+    transforms_page_ = std::move(page);
+}
+
+// Navigation seams: a page link or the tray command needs to land on a
+// specific page, so route it through the same state changes a rail click
+// makes (clear the owning page's validation error, show the window).
+void MainWindow::OpenHistoryPage() {
+    validation_error_.clear();
+    page_ = Page::History;
+    SetVisible(true);
+}
+
+void MainWindow::OpenPrivacyPage() {
+    validation_error_.clear();
+    page_ = Page::Privacy;
+    SetVisible(true);
 }
 
 bool MainWindow::Init() {
@@ -345,6 +392,24 @@ void MainWindow::RenderPages(float scale) {
         case Page::Home:
             DrawHomePage(scale);
             break;
+        case Page::History:
+            DrawHistoryPage(scale);
+            break;
+        case Page::Insights:
+            DrawInsightsPage(scale);
+            break;
+        case Page::Dictionary:
+            DrawDictionaryPage(scale);
+            break;
+        case Page::Snippets:
+            DrawSnippetsPage(scale);
+            break;
+        case Page::Transforms:
+            DrawTransformsPage(scale);
+            break;
+        case Page::Profiles:
+            DrawProfilesPage(scale);
+            break;
         case Page::Speech:
             DrawSpeechPage(scale);
             break;
@@ -388,6 +453,12 @@ void MainWindow::DrawRail(float scale) {
         };
         const NavItem items[] = {
             {"##nav_home", "Home", Page::Home},
+            {"##nav_history", "History", Page::History},
+            {"##nav_insights", "Insights", Page::Insights},
+            {"##nav_dictionary", "Dictionary", Page::Dictionary},
+            {"##nav_snippets", "Snippets", Page::Snippets},
+            {"##nav_transforms", "Transforms", Page::Transforms},
+            {"##nav_profiles", "Profiles", Page::Profiles},
             {"##nav_speech", "Speech", Page::Speech},
             {"##nav_cloud", "Cloud", Page::Cloud},
             {"##nav_cleanup", "Cleanup", Page::Cleanup},
@@ -670,6 +741,67 @@ void MainWindow::DrawHomePage(float scale) {
         }
     }
     EndCard(scale);
+}
+
+// KINK-10 wiring: the six ported pages render their own full-page chrome
+// (header + cards; the DrawPageChrome pattern the built-in pages use is
+// theirs to draw). The palette argument is the window's one live palette
+// (kDarkPalette, the same one ApplyImGuiStyle styled this context with -
+// the app has exactly one palette, so the pages' explicit-palette seam
+// takes that one). The stub fallback keeps a not-yet-injected page honest
+// instead of rendering an empty content region.
+void MainWindow::DrawHistoryPage(float scale) {
+    if (history_page_) {
+        history_page_->Draw(scale, kDarkPalette);
+        return;
+    }
+    DrawPageChrome("History", "What you dictated, kept on this computer.", scale);
+    ImGui::TextDisabled("Not available yet.");
+}
+
+void MainWindow::DrawInsightsPage(float scale) {
+    if (insights_page_) {
+        insights_page_->Draw(scale, kDarkPalette);
+        return;
+    }
+    DrawPageChrome("Insights", "Your dictation at a glance.", scale);
+    ImGui::TextDisabled("Not available yet.");
+}
+
+void MainWindow::DrawDictionaryPage(float scale) {
+    if (dictionary_page_) {
+        dictionary_page_->Draw(scale, kDarkPalette);
+        return;
+    }
+    DrawPageChrome("Dictionary", "Words the app corrects.", scale);
+    ImGui::TextDisabled("Not available yet.");
+}
+
+void MainWindow::DrawSnippetsPage(float scale) {
+    if (snippets_page_) {
+        snippets_page_->Draw(scale, kDarkPalette);
+        return;
+    }
+    DrawPageChrome("Snippets", "Shortcuts that expand as you dictate.", scale);
+    ImGui::TextDisabled("Not available yet.");
+}
+
+void MainWindow::DrawTransformsPage(float scale) {
+    if (transforms_page_) {
+        transforms_page_->Draw(scale, kDarkPalette);
+        return;
+    }
+    DrawPageChrome("Transforms", "One-shot text rewrites, run on demand.", scale);
+    ImGui::TextDisabled("Not available yet.");
+}
+
+void MainWindow::DrawProfilesPage(float scale) {
+    if (profiles_page_) {
+        profiles_page_->Draw(scale, kDarkPalette);
+        return;
+    }
+    DrawPageChrome("Profiles", "How the app behaves per application.", scale);
+    ImGui::TextDisabled("Not available yet.");
 }
 
 void MainWindow::DrawSpeechPage(float scale) {
