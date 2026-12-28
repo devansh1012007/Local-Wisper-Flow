@@ -82,6 +82,12 @@ public:
     static bool RequiresClipboardPaste(const std::string& text);
     static bool IsTerminalWindowClass(const std::string& window_class);
 
+    // Clipboard target lists are exposed by wl-paste --list-types and
+    // xclip -o -t TARGETS. Unknown/rich/file/image targets are treated as
+    // non-text so a dictation copy cannot destroy them.
+    static bool HasNonTextClipboardTargets(const std::string& targets);
+    static bool HasPlainTextClipboardTarget(const std::string& targets);
+
     // First available clipboard helper for the session, or nullptr-name.
     static std::string ChooseClipboardTool(Session session);
 
