@@ -2,9 +2,9 @@
 
 From tag to published release. The release workflow
 (`.github/workflows/release.yml`) runs two jobs on every `v*` tag — the
-Ubuntu `.deb` production job and the Windows MSVC core-validation job —
-while the Windows packaging is parked with the GUI revival (KINK-10);
-this document is the checklist and the manual fallback.
+Ubuntu `.deb` production job (it owns the release creation) and the Windows
+job (MSVC GUI app build + the Windows packaging, revived 2026-12-28 with the
+KINK-10 revival); this document is the checklist and the manual fallback.
 
 ## 1. Version bump (single source)
 
@@ -69,23 +69,30 @@ Two jobs run on every `v*` tag.
 6. `gh release create` with the `.deb` + `SHA256SUMS.txt` (published, not a
    draft).
 
-**`windows-release` (windows-2022) — MSVC core validation:**
+**`windows-release` (windows-2022) — MSVC GUI app + Windows packaging
+(revived 2026-12-28 with the KINK-10 compile revival + page wiring):**
 
-1. Restore the dependency caches (`fetch_deps.ps1` tarballs).
-2. Configure VS 2022 with the vendored tarball overrides.
-3. Build `lwf_tests` (the portable core only) and run `ctest -R lwf-tests`.
-
-**Parked with the Windows GUI (KINK-10).** The Windows GUI frontend does not
-compile at HEAD (the `LWF_GUI` option is off), so no `LocalWisperFlow.exe`,
-installer or portable ZIP is produced, and `latest.json` is not emitted while
-there is no Windows app to update. The proven step sequence —
-`scripts/package_windows.ps1` -> `dist/LocalWisperFlow-x.y.z-win64.zip` (with
-the import-table audit), `iscc /DAppVersion=x.y.z installer/lwf.iss` -> the
-online installer (full/offline variant via `/DFullBundle`), the conditional
-Authenticode signing, the Windows `SHA256SUMS.txt`/`latest.json` emission and
-the draft-release step — lives in the workflow's history (pre-2026-12-21)
-and in `scripts/package_windows.ps1` + `installer/lwf.iss`, kept ready for
-the GUI revival.
+1. Restore the dependency caches (`fetch_deps.ps1` tarballs, the llama
+   bootstrap dirs).
+2. Configure VS 2022 twice with the vendored tarball overrides and
+   `-DLWF_GUI=ON` (the two-phase `llama_ext` bootstrap, the same recipe as
+   ci.yml's windows-gui leg).
+3. Build `local-wisper-flow` + `lwf_tests` and run `ctest -R lwf-tests` on
+   the same build.
+4. `scripts/package_windows.ps1` -> `dist/LocalWisperFlow-x.y.z-win64.zip`
+   (import-table audit included), `scripts/prepare_full_bundle.ps1` ->
+   hash-verified model weights for the offline installer.
+5. `iscc /DAppVersion=x.y.z installer/lwf.iss` (+ `/DFullBundle`) -> the
+   online and full installers.
+6. Conditional Authenticode signing (only when the signing secrets exist;
+   otherwise the artifacts ship unsigned - see below).
+7. `SHA256SUMS-windows.txt` + `latest.json` (the in-app update check's
+   redirect-stable file; `notes_url` points at the release page).
+8. Attach everything to the tag's release. **Two-job split:** ubuntu-release
+   owns the release creation (it publishes the production `.deb` +
+   `SHA256SUMS.txt`); this job waits for the release to exist and then
+   attaches the Windows artifacts - the two platform jobs never race the
+   release object, and the per-platform manifest files keep distinct names.
 
 ## Code signing without paying (current path)
 
@@ -105,9 +112,9 @@ the GUI revival.
 
 - Verify the `.deb` and `SHA256SUMS.txt` are attached to the release and the
   checksum verifies.
-- The in-app update check and `latest.json` are dormant with the Windows
-  packaging (KINK-10). When that channel returns: verify `latest.json` on
-  the release is fetchable and its URLs resolve, and confirm Settings >
+- The in-app update check reads `latest.json` (re-emitted since the 2026-12-28
+  Windows packaging revival): verify it on the release is fetchable, its URLs
+  resolve, and confirm Settings >
   General > "Check for updates" reports the new version on the previous
   release's build.
 - Update NOTICE.md if the dependency set changed; run `check_licenses.sh`.
