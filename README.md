@@ -98,21 +98,24 @@ opt-in evdev backend (input group); single-language dictation English-first
 (see docs/UBUNTU_PROD_SPEC.md section 9).
 
 **Tray indicator.** On desktops with a StatusNotifierItem host (GNOME with the
-AppIndicator extension, KDE Plasma, XFCE, Mint) the daemon shows a tray item
-so the dictation state is visible at a glance instead of only in toasts:
-*idle*, *listening* (the microphone is open for a dictation), *transcribing*
-(the utterance is being processed), *paused* and *error* (also shown while
-the daemon is degraded - no speech model, hotkey or microphone - until the
-next attempt). The icon is the themed `audio-input-microphone`; the exact
-state is in the tooltip and in the menu's status row, and the item asks for
-attention while an error is showing. The menu offers *Pause dictation* /
-*Resume dictation* (the same `dictation_enabled` switch as the TUI - pausing
-mid-dictation cancels the capture like the cancel hotkey) and *Settings*,
-which opens the settings TUI in a new terminal via `xdg-terminal-exec` or
-`$TERMINAL -e` (neither present: a notice instead). The tooltip never carries
-transcripts, file paths or error details. The tray needs the optional
-`libdbus-1-dev` build dependency (`sudo apt install libdbus-1-dev`); without
-it the daemon runs exactly as before, just without the indicator.
+AppIndicator extension, KDE Plasma, XFCE, Mint) and a session bus, the daemon
+registers the item `org.kde.StatusNotifierItem-<pid>-1` (object
+`/StatusNotifierItem`, menu `/MenuBar`) with `org.kde.StatusNotifierWatcher`:
+Passive when idle, Active while listening, transcribing or paused, and
+NeedsAttention for an error, which stays until the next attempt starts or a
+dictation produces a transcript. The menu holds a disabled `Status: <state>`
+row, a checkable `Pause dictation` / `Resume dictation` row (pausing cancels a
+session in flight and persists `dictation_enabled`) and `Settings`, which opens
+the settings TUI in a new terminal through `xdg-terminal-exec`, or `$TERMINAL
+-e`, when either is available. Clicking the item opens Settings and its
+secondary activation toggles the pause. The icon is always the themed
+`audio-input-microphone`; the tooltip, the status row and every signal carry the
+state word only - never transcripts, file paths or error details. The tray needs
+the optional libdbus-1 dependency at build time (`scripts/install_ubuntu_deps.sh`
+installs it; without it no tray code is compiled) and is controlled by
+`tray_enabled` (default true, applies on SIGHUP reload). Without a tray host the
+daemon logs `tray: no tray host` once and runs without the item; it never
+retries, and it never starts a session bus of its own.
 
 ## Windows build notes (integrated desktop release is not yet available)
 

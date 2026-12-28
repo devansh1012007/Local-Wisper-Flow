@@ -1,0 +1,61 @@
+issue #84 - Feature: tray indicator for daemon state (coder C: integration, StatusNotifierItem)
+date: 2026-12-29T00:00:00Z
+branch: feat/issue-84-tray-indicator (merges feat/issue-84-linux-dbus and feat/issue-84-tray-model)
+
+merge: both reviewed branches merged; docs/PROGRESS.md conflict (main appended IB-141 at the
+  tail while part 1 appended IB-84) resolved by keeping main's rows plus exactly one IB-84 row,
+  rewritten at the end to cover all three parts.
+
+fix: review nits from the model review (src/os/LinuxTrayStateSource.{h,cpp}, src/main.cpp, model, tests)
+  (a) TrayStateTracker::ClearDegraded() drops a latched startup verdict (and only that) - called
+      after the SIGHUP reload block re-creates a missing hotkey
+  (b) thread_local const TrayStateTracker* guard around every sink call: a re-entrant call is
+      logged as an error and dropped instead of deadlocking the non-recursive mutex
+  (c) OnError(ErrorCode) (the enum is the global `ErrorCode` from core/ErrorCode.h; there is no
+      lwf::ErrorCode) + OnDegraded(); TraySnapshot::detail keeps the fixed code name or "degraded"
+  (d) reload block: tray.SetDictationEnabled(...) before engine.SetSettings(settings)
+  (e) the unseen-crash notice at daemon start goes to the log and the toast only
+  (f) lwf::process::Exists no longer accepts a directory (access X_OK says yes to a directory);
+      SettingsCommand therefore refuses a $TERMINAL that names one
+  (g) TrayStateSink::OnTrayState(TraySnapshot) takes the snapshot by value
+  (h) the "xterm\n" test row uses a real newline
+  (i) README paragraph rewritten to the implemented behaviour
+
+feat: src/os/LinuxTray.{h,cpp} (LinuxTray, compiled only under LWF_HAVE_DBUS in app and tests)
+  D-Bus members implemented (contract: StatusNotifierItem specification at
+  https://www.freedesktop.org/wiki/Specifications/StatusNotifierItem/StatusNotifierItem/ - the
+  brief's URL is a 404; DBusMenu: the brief's
+  github.com/canonical/dbusmenu/blob/master/Specification/dbus-menu.xml returned 404 from every
+  mirror tried from this sandbox, so the members are exactly the brief's list):
+    org.kde.StatusNotifierItem (/StatusNotifierItem), read via org.freedesktop.DBus.Properties
+      Get(s interface, s name) -> v, Set -> org.freedesktop.DBus.Error.PropertyReadOnly,
+      GetAll(s interface) -> a{sv}
+      properties: Category s, Id s, Title s, Status s, IconName s, AttentionIconName s,
+      OverlayIconName s, IconPixmap a(iiay), AttentionIconPixmap a(iiay), OverlayIconPixmap a(iiay),
+      ToolTip (sa(iiay)ss), ItemIsMenu b, Menu o
+      methods: Activate(i x, i y) -> OpenSettings, SecondaryActivate(i x, i y) -> TogglePause,
+      Scroll(i delta, s orientation) -> no-op, ContextMenuEvent(i x, i y) -> no-op
+      signals: PropertiesChanged(s, a{sv}, as), NewStatus(s), NewToolTip()
+    com.canonical.dbusmenu (/MenuBar)
+      GetLayout(i parentId, i recursionDepth, as propertyNames) -> (u revision, (ia{sv}av) layout)
+      GetGroupProperties(ai ids, as propertyNames) -> a(ia{sv})
+      GetProperty(i id, s name) -> v
+      Event(i id, s eventId, v data, u timestamp)   ("clicked" on an action row -> TrayActions)
+      AboutToShow(i id) -> b false, AboutToShowGroup(ai ids) -> (ai, ai) empty
+      signals: ItemsPropertiesUpdated(a(ia{sv}) updated, a(ia{sv}) removed), LayoutUpdated(u, i)
+    org.kde.StatusNotifierWatcher: Properties.Get IsStatusNotifierHostRegistered (host check),
+      RegisterStatusNotifierItem(s "/StatusNotifierItem") in RegisterWithWatcher()
+  pure additions in src/os/LinuxTrayModel.{h,cpp} (always compiled): MakeSniProperties,
+  BuildMenuLayout/FindMenuNode, DiffTrayViews, ActionForMenuEvent, TrayView::state_word
+  threading: OnTrayState queues (bounded deque) and wakes a tray worker thread that emits; menu
+    actions run on the dispatch thread and only set std::atomic flags; the daemon loop drains them
+    each pass: pause = store SetBool+Save, tray.SetDictationEnabled, engine.SetDictationEnabled;
+    settings = lwf::process::SpawnDetached(SettingsCommand()) or a toast when no terminal is known
+  shutdown order: tracker.SetSink(null), worker joined, /MenuBar and /StatusNotifierItem unexported,
+    SessionBus::Shutdown (name released, dispatch thread joined, connection closed)
+  no tray host: Start() logs once and returns false; the daemon never retries
+
+feat: lwf::process::SpawnDetached (src/os/LinuxProcess.{h,cpp}): double fork, close-on-exec pipe
+  carries the exec outcome, /dev/null stdio, empty signal mask, no zombie in the daemon
+config: SettingsStore::BuildSchema() += {"tray_enabled", Bool, default 1, hot_apply true}
+  (additive; AGENTS.md core condition 2); listed in the TUI's "Linux daemon" group
