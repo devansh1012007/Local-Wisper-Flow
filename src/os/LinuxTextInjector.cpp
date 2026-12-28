@@ -13,6 +13,7 @@
 #include <X11/XKBlib.h>
 #include <X11/Xlib.h>
 #include <X11/keysym.h>
+#include <X11/Xutil.h>
 #include <X11/extensions/XKB.h>  // XkbUseCoreKbd (W04-2)
 #include <X11/extensions/XTest.h>
 #endif
@@ -25,6 +26,51 @@
 namespace {
 
 constexpr int kToolTimeoutMs = 2000;
+
+#ifdef LWF_HAVE_XTST
+bool FocusedWindowIsTerminal(Display* display) {
+    Window focused = None;
+    int revert_to = 0;
+    if (XGetInputFocus(display, &focused, &revert_to) == 0 ||
+        focused == None || focused == PointerRoot) {
+        return false;
+    }
+    const Window root = DefaultRootWindow(display);
+    for (int depth = 0; depth < 12 && focused != None && focused != root; ++depth) {
+        XClassHint hint{};
+        if (XGetClassHint(display, focused, &hint)) {
+            std::string names;
+            if (hint.res_name != nullptr) {
+                names += hint.res_name;
+            }
+            if (hint.res_class != nullptr) {
+                if (!names.empty()) names += " ";
+                names += hint.res_class;
+            }
+            if (hint.res_name != nullptr) XFree(hint.res_name);
+            if (hint.res_class != nullptr) XFree(hint.res_class);
+            if (LinuxTextInjector::IsTerminalWindowClass(names)) {
+                return true;
+            }
+        }
+
+        Window query_root = None;
+        Window parent = None;
+        Window* children = nullptr;
+        unsigned int child_count = 0;
+        if (!XQueryTree(display, focused, &query_root, &parent, &children, &child_count)) {
+            if (children != nullptr) XFree(children);
+            break;
+        }
+        if (children != nullptr) XFree(children);
+        if (parent == None || parent == focused || parent == root) {
+            break;
+        }
+        focused = parent;
+    }
+    return false;
+}
+#endif
 
 // [[maybe_unused]]: only called from the LWF_HAVE_XTST injection path - the
 // non-XTST build would otherwise flag it unused (analyzer sweep 2026-12-20).
