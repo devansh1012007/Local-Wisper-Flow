@@ -74,6 +74,40 @@ long ClockTicksPerSecond() {
 // injectable fd set and scanner, and these cases drive it with real pipes:
 // closing the write end must drop the read end from the set (closed, not
 // re-polled) and must not busy-loop.
+TEST_CASE("evdev unplug synthesizes PTT release so a new device can trigger again") {
+    const auto binding =
+        HotkeyBinding::Parse("A", BindingRole::PushToTalk);
+    REQUIRE(binding.has_value());
+
+    HotkeyTracker tracker;
+    tracker.SetBindings({*binding});
+    EvdevKeyState key_state;
+    RawKeyEvent raw;
+    raw.vk = 0x41;
+    raw.injected = false;
+    raw.timestamp_ms = 1'000'000;
+
+    CHECK(key_state.KeyDown(10, raw.vk));
+    raw.is_down = true;
+    TrackerResult pressed = tracker.Feed(raw);
+    REQUIRE(pressed.events.size() == 1);
+    CHECK(pressed.events.front().type == EngineEventType::PttPress);
+
+    const auto released_keys = key_state.ReleaseDevice(10);
+    REQUIRE(released_keys.size() == 1);
+    raw.is_down = false;
+    TrackerResult released = tracker.Feed(raw);
+    REQUIRE(released.events.size() == 1);
+    CHECK(released.events.front().type == EngineEventType::PttRelease);
+
+    // The replacement keyboard can now press the same binding normally.
+    CHECK(key_state.KeyDown(11, raw.vk));
+    raw.is_down = true;
+    TrackerResult replacement_press = tracker.Feed(raw);
+    REQUIRE(replacement_press.events.size() == 1);
+    CHECK(replacement_press.events.front().type == EngineEventType::PttPress);
+}
+
 TEST_CASE("evdev key state synthesizes releases for a removed device") {
     EvdevKeyState state;
     constexpr std::uint32_t kCtrl = 0x11;
