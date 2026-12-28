@@ -1,6 +1,6 @@
 #pragma once
 
-// `local-wisper-flow --trigger toggle|cancel|paste-last|retry` (P2-7,
+// `local-wisper-flow --trigger toggle|cancel|paste-last|retry|learn-hotkey` (P2-7,
 // FR-05 fallback 3): a Unix-socket control channel in $XDG_RUNTIME_DIR
 // (falling back to the per-user data dir), mode 0600, that hands Wayland
 // desktop shortcuts (and any launcher key) a way to drive the daemon
