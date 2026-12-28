@@ -1,0 +1,635 @@
+#include <doctest/doctest.h>
+#include "test_env.h"
+
+#include "core/DictationFSM.h"
+#include "os/LinuxTrayModel.h"
+#include "os/LinuxTrayStateSource.h"
+
+#include <cstdlib>
+#include <filesystem>
+#include <fstream>
+#include <string>
+#include <unistd.h>
+#include <vector>
+
+using lwf::tray::MakeMenu;
+using lwf::tray::MakeTrayView;
+using lwf::tray::ReduceTrayState;
+using lwf::tray::TrayAction;
+using lwf::tray::TraySnapshot;
+using lwf::tray::TrayState;
+using lwf::tray::TrayStateSink;
+using lwf::tray::TrayStateTracker;
+using lwf::tray::TrayView;
+
+namespace {
+
+// The state words the view renders, in TrayState order. The view is built
+// from this fixed vocabulary only.
+const char* const kWords[] = {"idle", "listening", "transcribing", "paused", "error"};
+
+TrayState EveryState[] = {TrayState::Idle, TrayState::Listening, TrayState::Transcribing,
+                          TrayState::Paused, TrayState::Error};
+
+// Records every snapshot the tracker hands to a sink, in order.
+class RecordingSink final : public TrayStateSink {
+public:
+    void OnTrayState(const TraySnapshot& snapshot) override { received.push_back(snapshot); }
+    std::vector<TraySnapshot> received;
+};
+
+bool Contains(const std::string& haystack, const std::string& needle) {
+    return haystack.find(needle) != std::string::npos;
+}
+
+// A PATH pointing at a pid-scoped temp dir where a test plants fake
+// executables (the same pattern as tests/test_linux_notifier.cpp), plus a
+// save/restore of $TERMINAL. Both are restored on destruction.
+class FakeTerminalEnv {
+public:
+    FakeTerminalEnv()
+        : dir_(std::filesystem::temp_directory_path() /
+               ("lwf-fake-bin-tray-" + std::to_string(::getpid()))) {
+        std::filesystem::create_directories(dir_);
+        old_path_ = std::getenv("PATH") != nullptr ? std::getenv("PATH") : "";
+        lwf_test::SetEnv("PATH", dir_.c_str());
+        SaveTerminal();
+    }
+    ~FakeTerminalEnv() {
+        std::error_code ec;
+        std::filesystem::remove_all(dir_, ec);
+        lwf_test::SetEnv("PATH", old_path_.c_str());
+        RestoreTerminal();
+    }
+    FakeTerminalEnv(const FakeTerminalEnv&) = delete;
+    FakeTerminalEnv& operator=(const FakeTerminalEnv&) = delete;
+
+    void Plant(const std::string& name) {
+        const std::filesystem::path script = dir_ / name;
+        std::ofstream(script) << "#!/bin/sh\nexit 0\n";
+        std::filesystem::permissions(script,
+                                     std::filesystem::perms::owner_exec |
+                                         std::filesystem::perms::group_exec |
+                                         std::filesystem::perms::others_exec |
+                                         std::filesystem::perms::owner_read |
+                                         std::filesystem::perms::group_read |
+                                         std::filesystem::perms::others_read);
+    }
+
+    void SetTerminal(const std::string& value) { lwf_test::SetEnv("TERMINAL", value.c_str()); }
+    void UnsetTerminal() { lwf_test::UnsetEnv("TERMINAL"); }
+    const std::filesystem::path& dir() const { return dir_; }
+
+private:
+    void SaveTerminal() {
+        const char* current = std::getenv("TERMINAL");
+        had_terminal_ = current != nullptr;
+        old_terminal_ = current != nullptr ? current : "";
+    }
+    void RestoreTerminal() {
+        if (had_terminal_) {
+            lwf_test::SetEnv("TERMINAL", old_terminal_.c_str());
+        } else {
+            lwf_test::UnsetEnv("TERMINAL");
+        }
+    }
+
+    std::filesystem::path dir_;
+    std::string old_path_;
+    bool had_terminal_ = false;
+    std::string old_terminal_;
+};
+
+bool HasShellSyntax(const std::string& text) {
+    for (const char ch : text) {
+        if (ch == ' ' || ch == '\t' || ch == '\n' || ch == ';' || ch == '|' || ch == '&' ||
+            ch == '$' || ch == '`' || ch == '>' || ch == '<' || ch == '(' || ch == ')' ||
+            ch == '\'' || ch == '"' || ch == '\\') {
+            return true;
+        }
+    }
+    return false;
+}
+
+}  // namespace
+
+// ---- view ---------------------------------------------------------------
+
+TEST_CASE("tray view maps every state to a fixed status word and tooltip") {
+    for (std::size_t i = 0; i < 5; ++i) {
+        const TrayState state = EveryState[i];
+        const TrayView view = MakeTrayView(state, true);
+        CHECK(lwf::tray::ToString(state) == kWords[i]);
+        CHECK(view.tooltip == std::string("Local WisperFlow - ") + kWords[i]);
+        CHECK(view.status_item_label == std::string("Status: ") + kWords[i]);
+        CHECK(view.title == "Local WisperFlow");
+    }
+    CHECK(MakeTrayView(TrayState::Idle, true).status == "Passive");
+    CHECK(MakeTrayView(TrayState::Listening, true).status == "Active");
+    CHECK(MakeTrayView(TrayState::Transcribing, true).status == "Active");
+    CHECK(MakeTrayView(TrayState::Paused, true).status == "Active");
+    CHECK(MakeTrayView(TrayState::Error, true).status == "NeedsAttention");
+}
+
+TEST_CASE("tray view uses the one themed icon the project already ships") {
+    // src/os/LinuxNotifier.cpp sends notify-send --icon audio-input-microphone;
+    // the repo knows no muted or busy variant, so no state invents one.
+    for (const TrayState state : EveryState) {
+        CHECK(MakeTrayView(state, true).icon_name == "audio-input-microphone");
+        CHECK(MakeTrayView(state, false).icon_name == "audio-input-microphone");
+    }
+}
+
+TEST_CASE("tray view never renders the error text") {
+    // Engine error details can carry a model path or a redacted secret; a
+    // tooltip is a hover surface, so the Error view stays the fixed word.
+    const std::string error_text = "/home/me/.local/share/lwf/models/ggml-base.en.bin "
+                                   "key=sk-live-123 transcript: my password is hunter2";
+    const TrayView view = MakeTrayView(TrayState::Error, true, error_text);
+    CHECK(view.tooltip == "Local WisperFlow - error");
+    CHECK(view.status_item_label == "Status: error");
+    CHECK(view.title == "Local WisperFlow");
+    CHECK(view.pause_item_label == "Pause dictation");
+    CHECK_FALSE(Contains(view.tooltip, error_text));
+    CHECK_FALSE(Contains(view.tooltip, "home"));
+    CHECK_FALSE(Contains(view.tooltip, "/"));
+    CHECK_FALSE(Contains(view.tooltip, "sk-live"));
+    CHECK_FALSE(Contains(view.status_item_label, "hunter2"));
+    CHECK_FALSE(Contains(view.title, "password"));
+    // The same holds for every other state: the argument is ignored, not
+    // "sanitized", so nothing variable can ever reach a rendered field.
+    for (const TrayState state : EveryState) {
+        const TrayView other = MakeTrayView(state, true, error_text);
+        CHECK_FALSE(Contains(other.tooltip, error_text));
+        CHECK_FALSE(Contains(other.status_item_label, error_text));
+        CHECK_FALSE(Contains(other.pause_item_label, error_text));
+    }
+}
+
+TEST_CASE("pause item follows the pause flag regardless of the shown state") {
+    for (const TrayState state : EveryState) {
+        const TrayView enabled = MakeTrayView(state, true);
+        CHECK(enabled.pause_item_label == "Pause dictation");
+        CHECK_FALSE(enabled.pause_item_checked);
+        const TrayView paused = MakeTrayView(state, false);
+        CHECK(paused.pause_item_label == "Resume dictation");
+        CHECK(paused.pause_item_checked);
+    }
+    // The combination the reduced state cannot express on its own: an error
+    // latched while dictation is paused still offers Resume, checked.
+    const TrayView latched = MakeTrayView(TrayState::Error, false);
+    CHECK(latched.status == "NeedsAttention");
+    CHECK(latched.tooltip == "Local WisperFlow - error");
+    CHECK(latched.pause_item_label == "Resume dictation");
+    CHECK(latched.pause_item_checked);
+}
+
+// ---- menu ---------------------------------------------------------------
+
+TEST_CASE("menu ids are stable and round-trip through their actions") {
+    const std::vector<lwf::tray::TrayMenuItem> menu = MakeMenu(MakeTrayView(TrayState::Idle, true));
+    REQUIRE(menu.size() == 3);
+    CHECK(menu[0].id == 1);
+    CHECK(menu[1].id == 2);
+    CHECK(menu[2].id == 3);
+    CHECK(lwf::tray::kMenuIdStatus == 1);
+    CHECK(lwf::tray::kMenuIdTogglePause == 2);
+    CHECK(lwf::tray::kMenuIdSettings == 3);
+    CHECK(lwf::tray::ActionForMenuId(1) == TrayAction::NoOp);
+    CHECK(lwf::tray::ActionForMenuId(2) == TrayAction::TogglePause);
+    CHECK(lwf::tray::ActionForMenuId(3) == TrayAction::OpenSettings);
+    CHECK(lwf::tray::ActionForMenuId(0) == TrayAction::NoOp);
+    CHECK(lwf::tray::ActionForMenuId(-1) == TrayAction::NoOp);
+    CHECK(lwf::tray::ActionForMenuId(4) == TrayAction::NoOp);
+    CHECK(lwf::tray::ActionForMenuId(99) == TrayAction::NoOp);
+}
+
+TEST_CASE("menu renders the status row disabled and the pause row as a check item") {
+    const TrayView paused = MakeTrayView(TrayState::Paused, false);
+    const std::vector<lwf::tray::TrayMenuItem> menu = MakeMenu(paused);
+    REQUIRE(menu.size() == 3);
+    CHECK(menu[0].label == "Status: paused");
+    CHECK_FALSE(menu[0].enabled);
+    CHECK_FALSE(menu[0].checkable);
+    CHECK(menu[1].label == "Resume dictation");
+    CHECK(menu[1].enabled);
+    CHECK(menu[1].checkable);
+    CHECK(menu[1].checked);
+    CHECK(menu[2].label == "Settings");
+    CHECK(menu[2].enabled);
+    CHECK_FALSE(menu[2].checkable);
+
+    const std::vector<lwf::tray::TrayMenuItem> live = MakeMenu(MakeTrayView(TrayState::Listening, true));
+    REQUIRE(live.size() == 3);
+    CHECK(live[0].label == "Status: listening");
+    CHECK(live[1].label == "Pause dictation");
+    CHECK(live[1].checkable);
+    CHECK_FALSE(live[1].checked);
+}
+
+// ---- reducer ------------------------------------------------------------
+
+TEST_CASE("reducer precedence is error, paused, transcribing, listening, idle") {
+    // Columns: dictation_enabled, mic_open, transcribing, error_active.
+    struct Row {
+        bool enabled;
+        bool mic_open;
+        bool transcribing;
+        bool error;
+        TrayState expected;
+    };
+    const Row rows[] = {
+        {true, false, false, false, TrayState::Idle},
+        {true, true, false, false, TrayState::Listening},
+        {true, false, true, false, TrayState::Transcribing},
+        {true, true, true, false, TrayState::Transcribing},
+        {true, false, false, true, TrayState::Error},
+        {true, true, false, true, TrayState::Error},
+        {true, false, true, true, TrayState::Error},
+        {true, true, true, true, TrayState::Error},
+        {false, false, false, false, TrayState::Paused},
+        {false, true, false, false, TrayState::Paused},
+        {false, false, true, false, TrayState::Paused},
+        {false, true, true, false, TrayState::Paused},
+        {false, false, false, true, TrayState::Error},
+        {false, true, false, true, TrayState::Error},
+        {false, false, true, true, TrayState::Error},
+        {false, true, true, true, TrayState::Error},
+    };
+    for (const Row& row : rows) {
+        CHECK(ReduceTrayState(row.enabled, row.mic_open, row.transcribing, row.error) ==
+              row.expected);
+    }
+}
+
+// ---- tracker ------------------------------------------------------------
+
+TEST_CASE("tracker dedups unchanged snapshots and re-emits after a change") {
+    auto sink = std::make_shared<RecordingSink>();
+    TrayStateTracker tracker(sink, true);
+    REQUIRE(sink->received.size() == 1);
+    CHECK(sink->received[0].state == TrayState::Idle);
+    CHECK(sink->received[0].dictation_enabled);
+    CHECK(sink->received[0].detail.empty());
+
+    // The same inputs again: nothing.
+    tracker.OnFsmState(State::IDLE);
+    tracker.SetDictationEnabled(true);
+    CHECK(sink->received.size() == 1);
+
+    tracker.OnFsmState(State::ARMED);
+    REQUIRE(sink->received.size() == 2);
+    CHECK(sink->received[1].state == TrayState::Listening);
+
+    // CAPTURING is still "listening": no new emission.
+    tracker.OnFsmState(State::CAPTURING);
+    CHECK(sink->received.size() == 2);
+
+    tracker.OnFsmState(State::TRANSCRIBING);
+    REQUIRE(sink->received.size() == 3);
+    CHECK(sink->received[2].state == TrayState::Transcribing);
+    tracker.OnFsmState(State::POSTPROCESSING);
+    tracker.OnFsmState(State::EMITTING);
+    CHECK(sink->received.size() == 3);
+
+    tracker.OnFsmState(State::IDLE);
+    REQUIRE(sink->received.size() == 4);
+    CHECK(sink->received[3].state == TrayState::Idle);
+    tracker.OnFsmState(State::IDLE);
+    CHECK(sink->received.size() == 4);
+}
+
+TEST_CASE("every fsm state maps onto the tray session flags") {
+    struct Row {
+        State fsm;
+        TrayState expected;
+    };
+    const Row rows[] = {
+        {State::IDLE, TrayState::Idle},
+        {State::ARMED, TrayState::Listening},
+        {State::CAPTURING, TrayState::Listening},
+        {State::TRANSCRIBING, TrayState::Transcribing},
+        {State::POSTPROCESSING, TrayState::Transcribing},
+        {State::EMITTING, TrayState::Transcribing},
+    };
+    for (const Row& row : rows) {
+        auto sink = std::make_shared<RecordingSink>();
+        TrayStateTracker tracker(sink, true);
+        tracker.OnFsmState(row.fsm);
+        if (row.fsm == State::IDLE) {
+            // The tracker already starts idle: a redundant IDLE is not a change.
+            CHECK(sink->received.size() == 1);
+        } else {
+            REQUIRE(sink->received.size() == 2);
+            CHECK(sink->received[1].state == row.expected);
+        }
+        CHECK(tracker.Current().state == row.expected);
+    }
+}
+
+TEST_CASE("tracker latches an error until the next attempt starts") {
+    auto sink = std::make_shared<RecordingSink>();
+    TrayStateTracker tracker(sink, true);
+    tracker.OnFsmState(State::TRANSCRIBING);
+    REQUIRE(sink->received.size() == 2);
+
+    // The engine emits the error BEFORE it fails the FSM back to IDLE, so
+    // returning to idle must not clear the latch.
+    tracker.OnError("SttFailed");
+    REQUIRE(sink->received.size() == 3);
+    CHECK(sink->received[2].state == TrayState::Error);
+    CHECK(sink->received[2].detail == "SttFailed");
+    tracker.OnFsmState(State::IDLE);
+    CHECK(sink->received.size() == 3);
+    CHECK(tracker.Current().state == TrayState::Error);
+    tracker.OnFsmState(State::IDLE);
+    CHECK(sink->received.size() == 3);
+
+    // The next session opening (ARMED or CAPTURING) is a new attempt.
+    tracker.OnFsmState(State::ARMED);
+    REQUIRE(sink->received.size() == 4);
+    CHECK(sink->received[3].state == TrayState::Listening);
+    CHECK(sink->received[3].detail.empty());
+    CHECK(tracker.Current().state == TrayState::Listening);
+}
+
+TEST_CASE("tracker clears a latched error on a direct jump to capturing") {
+    auto sink = std::make_shared<RecordingSink>();
+    TrayStateTracker tracker(sink, true);
+    tracker.OnError("degraded");
+    REQUIRE(sink->received.size() == 2);
+    tracker.OnFsmState(State::CAPTURING);
+    REQUIRE(sink->received.size() == 3);
+    CHECK(sink->received[2].state == TrayState::Listening);
+}
+
+TEST_CASE("tracker keeps a latched error while the capture stays open") {
+    // MicLost fires while the FSM is still CAPTURING; the capture closing
+    // afterwards is not a new attempt, so the error survives until the
+    // next session opens.
+    auto sink = std::make_shared<RecordingSink>();
+    TrayStateTracker tracker(sink, true);
+    tracker.OnFsmState(State::CAPTURING);
+    tracker.OnError("MicLost");
+    REQUIRE(sink->received.size() == 3);
+    CHECK(sink->received[2].state == TrayState::Error);
+    // A redundant CAPTURING (VAD speech during an open capture) is not a new
+    // attempt: the latch must survive it, not just the return to IDLE.
+    tracker.OnFsmState(State::CAPTURING);
+    CHECK(sink->received.size() == 3);
+    tracker.OnFsmState(State::IDLE);
+    CHECK(sink->received.size() == 3);
+    CHECK(tracker.Current().state == TrayState::Error);
+}
+
+TEST_CASE("tracker re-emits a different error reason but not the same one") {
+    auto sink = std::make_shared<RecordingSink>();
+    TrayStateTracker tracker(sink, true);
+    tracker.OnError("SttFailed");
+    REQUIRE(sink->received.size() == 2);
+    tracker.OnError("SttFailed");
+    CHECK(sink->received.size() == 2);
+    tracker.OnError("MicUnavailable");
+    REQUIRE(sink->received.size() == 3);
+    CHECK(sink->received[2].state == TrayState::Error);
+    CHECK(sink->received[2].detail == "MicUnavailable");
+    CHECK(tracker.Current().detail == "MicUnavailable");
+}
+
+TEST_CASE("tracker keeps the pause flag truthful while an error is latched") {
+    auto sink = std::make_shared<RecordingSink>();
+    TrayStateTracker tracker(sink, true);
+    tracker.OnError("degraded");
+    REQUIRE(sink->received.size() == 2);
+    CHECK(sink->received[1].state == TrayState::Error);
+
+    // Pausing while an error is shown: the state stays Error (precedence)
+    // but the snapshot changes, so the menu can flip to "Resume dictation".
+    tracker.SetDictationEnabled(false);
+    REQUIRE(sink->received.size() == 3);
+    CHECK(sink->received[2].state == TrayState::Error);
+    CHECK_FALSE(sink->received[2].dictation_enabled);
+    tracker.SetDictationEnabled(false);
+    CHECK(sink->received.size() == 3);
+
+    const TrayView view = MakeTrayView(sink->received[2].state, sink->received[2].dictation_enabled,
+                                       sink->received[2].detail);
+    CHECK(view.pause_item_label == "Resume dictation");
+    CHECK(view.pause_item_checked);
+    CHECK(view.tooltip == "Local WisperFlow - error");
+
+    tracker.SetDictationEnabled(true);
+    REQUIRE(sink->received.size() == 4);
+    CHECK(sink->received[3].state == TrayState::Error);
+    CHECK(sink->received[3].dictation_enabled);
+}
+
+TEST_CASE("pause shows once the capture has closed") {
+    auto sink = std::make_shared<RecordingSink>();
+    TrayStateTracker tracker(sink, true);
+    tracker.OnFsmState(State::CAPTURING);
+    REQUIRE(sink->received.size() == 2);
+    CHECK(sink->received[1].state == TrayState::Listening);
+    // A pause landing mid-session: the engine cancels the capture; while
+    // the FSM has not returned yet the reduced state is already Paused.
+    tracker.SetDictationEnabled(false);
+    REQUIRE(sink->received.size() == 3);
+    CHECK(sink->received[2].state == TrayState::Paused);
+    tracker.OnFsmState(State::IDLE);
+    CHECK(sink->received.size() == 3);
+    CHECK(tracker.Current().state == TrayState::Paused);
+    tracker.OnFsmState(State::ARMED);
+    CHECK(sink->received.size() == 3);  // paused wins over listening
+    CHECK(tracker.Current().state == TrayState::Paused);
+    tracker.SetDictationEnabled(true);
+    REQUIRE(sink->received.size() == 4);
+    CHECK(sink->received[3].state == TrayState::Listening);
+}
+
+TEST_CASE("a produced dictation clears a latched error") {
+    // The Retry path never touches the FSM, so only the result callback
+    // tells the tracker that the attempt eventually succeeded.
+    auto sink = std::make_shared<RecordingSink>();
+    TrayStateTracker tracker(sink, true);
+    tracker.OnError("SttFailed");
+    REQUIRE(sink->received.size() == 2);
+    tracker.OnDictationResult();
+    REQUIRE(sink->received.size() == 3);
+    CHECK(sink->received[2].state == TrayState::Idle);
+    CHECK(sink->received[2].detail.empty());
+    tracker.OnDictationResult();
+    CHECK(sink->received.size() == 3);
+}
+
+TEST_CASE("tracker starts from the startup pause flag") {
+    auto sink = std::make_shared<RecordingSink>();
+    TrayStateTracker tracker(sink, false);
+    REQUIRE(sink->received.size() == 1);
+    CHECK(sink->received[0].state == TrayState::Paused);
+    CHECK_FALSE(sink->received[0].dictation_enabled);
+    tracker.OnFsmState(State::ARMED);
+    CHECK(sink->received.size() == 1);  // paused: nothing to re-emit
+    CHECK(tracker.Current().state == TrayState::Paused);
+}
+
+TEST_CASE("tracker without a sink stays truthful") {
+    TrayStateTracker tracker(nullptr, true);
+    tracker.OnError("degraded");
+    tracker.OnFsmState(State::CAPTURING);
+    tracker.SetDictationEnabled(false);
+    CHECK(tracker.Current().state == TrayState::Paused);
+    CHECK_FALSE(tracker.Current().dictation_enabled);
+    tracker.SetDictationEnabled(true);
+    CHECK(tracker.Current().state == TrayState::Listening);
+    CHECK(tracker.Current().detail.empty());
+}
+
+TEST_CASE("a sink attached late receives the current snapshot") {
+    auto sink = std::make_shared<RecordingSink>();
+    TrayStateTracker tracker(nullptr, true);
+    tracker.OnError("degraded");
+    tracker.SetDictationEnabled(false);
+    CHECK(sink->received.empty());
+    tracker.SetSink(sink);
+    REQUIRE(sink->received.size() == 1);
+    CHECK(sink->received[0].state == TrayState::Error);
+    CHECK_FALSE(sink->received[0].dictation_enabled);
+    tracker.OnFsmState(State::IDLE);
+    CHECK(sink->received.size() == 1);  // latched error: nothing changed
+    // Detaching again is allowed: later changes are merely not delivered.
+    tracker.SetSink(nullptr);
+    tracker.SetDictationEnabled(true);
+    tracker.OnFsmState(State::ARMED);
+    CHECK(sink->received.size() == 1);
+    CHECK(tracker.Current().state == TrayState::Listening);
+}
+
+TEST_CASE("replacing a sink re-emits to the new sink only") {
+    auto first = std::make_shared<RecordingSink>();
+    auto second = std::make_shared<RecordingSink>();
+    TrayStateTracker tracker(first, true);
+    REQUIRE(first->received.size() == 1);
+    tracker.SetSink(second);
+    REQUIRE(second->received.size() == 1);
+    CHECK(second->received[0].state == TrayState::Idle);
+    tracker.OnError("MicLost");
+    CHECK(first->received.size() == 1);
+    REQUIRE(second->received.size() == 2);
+    CHECK(second->received[1].state == TrayState::Error);
+}
+
+TEST_CASE("null tray sink discards every emission") {
+    auto sink = std::make_shared<lwf::tray::NullTrayStateSink>();
+    TrayStateTracker tracker(sink, true);
+    tracker.OnError("degraded");
+    tracker.OnFsmState(State::TRANSCRIBING);
+    tracker.SetDictationEnabled(false);
+    tracker.OnDictationResult();
+    CHECK(tracker.Current().state == TrayState::Paused);
+    CHECK_FALSE(tracker.Current().dictation_enabled);
+}
+
+// ---- settings command ---------------------------------------------------
+
+TEST_CASE("settings command prefers xdg-terminal-exec from PATH") {
+    FakeTerminalEnv env;
+    env.Plant("xdg-terminal-exec");
+    env.SetTerminal("xterm");
+    const std::vector<std::string> argv = lwf::tray::SettingsCommand();
+    REQUIRE(argv.size() == 2);
+    CHECK(argv[0] == "xdg-terminal-exec");
+    CHECK(argv[1] == "local-wisper-flow");
+}
+
+TEST_CASE("settings command falls back to TERMINAL -e without xdg-terminal-exec") {
+    FakeTerminalEnv env;
+    env.Plant("xterm");
+    env.SetTerminal("xterm");
+    const std::vector<std::string> argv = lwf::tray::SettingsCommand();
+    REQUIRE(argv.size() == 3);
+    CHECK(argv[0] == "xterm");
+    CHECK(argv[1] == "-e");
+    CHECK(argv[2] == "local-wisper-flow");
+}
+
+TEST_CASE("settings command accepts an absolute TERMINAL path") {
+    FakeTerminalEnv env;
+    env.Plant("my-terminal");
+    env.SetTerminal((env.dir() / "my-terminal").string());
+    const std::vector<std::string> argv = lwf::tray::SettingsCommand();
+    REQUIRE(argv.size() == 3);
+    CHECK(argv[1] == "-e");
+}
+
+TEST_CASE("settings command is empty when no terminal is known") {
+    FakeTerminalEnv env;
+    env.UnsetTerminal();
+    CHECK(lwf::tray::SettingsCommand().empty());
+
+    // TERMINAL names something that is not on PATH: launching it would only
+    // open a terminal that fails to exec, so the integrator shows a notice.
+    env.SetTerminal("definitely-not-a-real-terminal-xyz");
+    CHECK(lwf::tray::SettingsCommand().empty());
+
+    env.SetTerminal("");
+    CHECK(lwf::tray::SettingsCommand().empty());
+}
+
+TEST_CASE("settings command refuses a TERMINAL that looks like a command line") {
+    FakeTerminalEnv env;
+    env.Plant("xterm");
+    const char* rejected[] = {
+        "xterm -hold",           // options: we never split on whitespace
+        "xterm; rm -rf /",       // shell syntax
+        "xterm$(id)",            // expansion
+        "xterm `id`",
+        "xterm|cat",
+        "xterm>out",
+        "xterm's",
+        "xterm\\n",
+    };
+    for (const char* value : rejected) {
+        env.SetTerminal(value);
+        CHECK_MESSAGE(lwf::tray::SettingsCommand().empty(), "accepted TERMINAL='" << value << "'");
+    }
+    // A file whose NAME carries shell syntax or whitespace really exists on
+    // PATH, so only the token check - not the PATH probe - refuses it.
+    env.Plant("xterm;id");
+    env.Plant("my terminal");
+    env.SetTerminal("xterm;id");
+    CHECK(lwf::tray::SettingsCommand().empty());
+    env.SetTerminal("my terminal");
+    CHECK(lwf::tray::SettingsCommand().empty());
+    // Control: the probe itself would have accepted a plain planted name.
+    env.Plant("xterm");
+    env.SetTerminal("xterm");
+    CHECK_FALSE(lwf::tray::SettingsCommand().empty());
+}
+
+TEST_CASE("settings command returns argv, never a shell string") {
+    FakeTerminalEnv env;
+    env.Plant("xdg-terminal-exec");
+    env.SetTerminal("xterm");
+    for (const std::string& arg : lwf::tray::SettingsCommand()) {
+        CHECK_FALSE(HasShellSyntax(arg));
+        CHECK(arg != "sh");
+        CHECK(arg != "-c");
+        CHECK(arg != "bash");
+    }
+    env.SetTerminal("xterm");
+    std::filesystem::remove(env.dir() / "xdg-terminal-exec");
+    for (const std::string& arg : lwf::tray::SettingsCommand()) {
+        CHECK_FALSE(HasShellSyntax(arg));
+        CHECK(arg != "sh");
+        CHECK(arg != "-c");
+    }
+}
+
+TEST_CASE("settings command launches the given app") {
+    FakeTerminalEnv env;
+    env.Plant("xdg-terminal-exec");
+    const std::vector<std::string> argv = lwf::tray::SettingsCommand("/proc/self/exe");
+    REQUIRE(argv.size() == 2);
+    CHECK(argv[0] == "xdg-terminal-exec");
+    CHECK(argv[1] == "/proc/self/exe");
+}
