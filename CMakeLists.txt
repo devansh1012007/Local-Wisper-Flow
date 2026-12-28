@@ -255,6 +255,11 @@ if(CMAKE_SYSTEM_NAME STREQUAL "Linux")
     find_package(X11 QUIET)
     if(X11_FOUND)
         list(APPEND LWF_LINUX_SOURCES src/os/LinuxHotkeyListener.cpp)
+        # Issue #63: the in-process X11 CLIPBOARD owner (Xlib glue around the
+        # portable decisions in src/os/X11SelectionPolicy.h). App only: the
+        # tests pin the policy header and drive the injector through the
+        # LinuxSelectionOwner seam instead.
+        list(APPEND LWF_LINUX_SOURCES src/os/X11SelectionOwner.cpp)
     else()
         message(STATUS "X11 not found: global hotkey (X11) and XTest injection are disabled")
     endif()

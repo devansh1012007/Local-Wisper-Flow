@@ -1,0 +1,341 @@
+#include "os/X11SelectionOwner.h"
+
+#include "core/Log.h"
+#include "os/X11ErrorTrap.h"
+#include "os/X11SelectionPolicy.h"
+
+#include <X11/Xatom.h>
+#include <X11/Xlib.h>
+
+#include <atomic>
+#include <cerrno>
+#include <chrono>
+#include <cstdint>
+#include <mutex>
+#include <poll.h>
+#include <string>
+#include <thread>
+#include <vector>
+
+namespace {
+
+// How long the event thread waits for input before re-checking the stop flag.
+constexpr int kPollTimeoutMs = 50;
+// Bound on the server-timestamp round trip during Own().
+constexpr int kTimestampWaitMs = 500;
+
+// Set from the trap handler for this owner's connection. One owner is alive
+// at a time (see the header), so one flag serves the live owner; Own()
+// clears it before its first request and reads it after the XSync.
+std::atomic<bool> g_owner_error{false};
+
+// Xlib reports request errors through the PROCESS-WIDE error handler, and
+// the default handler prints and exits. The common one here is BadWindow: a
+// requestor that died between asking for the selection and being answered.
+// Record and continue for this owner's connection; everything else goes down
+// the shared trap chain (os/X11ErrorTrap.h) like the probe and the grab.
+int OwnerErrorHandler(Display* display, XErrorEvent* event) {
+    if (lwf::x11trap::X11ErrorTrap::OwnsDisplay(&OwnerErrorHandler, display)) {
+        g_owner_error.store(true);
+        return 0;
+    }
+    return lwf::x11trap::X11ErrorTrap::Delegate(&OwnerErrorHandler, display, event);
+}
+
+std::int64_t SteadyToNs(std::chrono::steady_clock::time_point when) {
+    return std::chrono::duration_cast<std::chrono::nanoseconds>(when.time_since_epoch())
+        .count();
+}
+
+std::chrono::steady_clock::time_point SteadyFromNs(std::int64_t ns) {
+    return std::chrono::steady_clock::time_point(std::chrono::steady_clock::duration(ns));
+}
+
+// Predicate for the property round trip that yields a server timestamp.
+Bool IsOwnPropertyNotify(Display*, XEvent* event, XPointer window_ptr) {
+    const Window window = *reinterpret_cast<Window*>(window_ptr);
+    return event->type == PropertyNotify && event->xproperty.window == window ? True : False;
+}
+
+}  // namespace
+
+struct X11SelectionOwner::Impl {
+    Display* display = nullptr;
+    Window window = None;
+    // Installed for the connection's whole lifetime (the event thread's
+    // replies can fail on a dead requestor at any time); closed in Release()
+    // after the event thread has stopped and before the connection closes.
+    std::unique_ptr<lwf::x11trap::X11ErrorTrap> trap;
+    std::thread event_thread;
+    std::mutex release_mutex;  // serializes Release() from any thread
+
+    Atom clipboard = None;
+    Atom targets_atom = None;
+    Atom timestamp_atom = None;
+    std::vector<Atom> offered_atoms;  // OfferedTargets(), interned in order
+    Time owned_since = 0;             // ICCCM TIMESTAMP answer
+
+    std::string text;  // written by Own() before the event thread starts
+
+    std::atomic<bool> stop{false};
+    // Requests are counted only once the paste is observable: the flag is
+    // raised after the watcher grace window (see Own()).
+    std::atomic<bool> counting{false};
+    std::atomic<bool> held{false};
+    std::atomic<bool> lost{false};
+    // Guard (served, last_request_ns) as one consistent snapshot.
+    std::mutex stats_mutex;
+    int served = 0;
+    std::int64_t last_request_ns = 0;
+
+    Impl() = default;
+    ~Impl() { Release(); }
+
+    Impl(const Impl&) = delete;
+    Impl& operator=(const Impl&) = delete;
+
+    void Release() {
+        std::lock_guard<std::mutex> lock(release_mutex);
+        stop.store(true);
+        if (event_thread.joinable()) {
+            event_thread.join();
+        }
+        trap.reset();
+        if (display != nullptr) {
+            if (window != None) {
+                // While we own the selection this drops the ownership: the
+                // clipboard becomes unowned rather than stale.
+                XDestroyWindow(display, window);
+                window = None;
+            }
+            XCloseDisplay(display);
+            display = nullptr;
+        }
+        held.store(false);
+    }
+
+    std::string AtomName(Atom atom) const {
+        char* name = XGetAtomName(display, atom);
+        if (name == nullptr) {
+            return std::string();
+        }
+        std::string result(name);
+        XFree(name);
+        return result;
+    }
+
+    // Answers one SelectionRequest (ICCCM 2.4): the reply carries the
+    // property that holds the data, or None when the target is refused.
+    void ServeRequest(const XSelectionRequestEvent& request) {
+        XSelectionEvent reply{};
+        reply.type = SelectionNotify;
+        reply.display = display;
+        reply.requestor = request.requestor;
+        reply.selection = request.selection;
+        reply.target = request.target;
+        reply.time = request.time;
+        reply.property = None;  // refused unless a branch below fills it
+
+        // ICCCM deprecates property None but tolerates it: the target atom
+        // names the property then, as xclip does.
+        const Atom property = request.property != None ? request.property : request.target;
+        Atom type = None;
+        int format = 0;
+        const unsigned char* data = nullptr;
+        int count = 0;
+        std::string encoded;  // keeps the bytes alive through XChangeProperty
+        if (request.selection == clipboard && request.requestor != None) {
+            if (request.target == timestamp_atom) {
+                type = XA_INTEGER;
+                format = 32;  // 32-bit items are passed as long
+                data = reinterpret_cast<const unsigned char*>(&owned_since);
+                count = 1;
+            } else if (request.target == targets_atom) {
+                type = XA_ATOM;
+                format = 32;
+                data = reinterpret_cast<const unsigned char*>(offered_atoms.data());
+                count = static_cast<int>(offered_atoms.size());
+            } else {
+                const std::string name = AtomName(request.target);
+                if (lwf::x11sel::ShouldServeTarget(name, lwf::x11sel::OfferedTargets())) {
+                    encoded = lwf::x11sel::EncodeSelectionText(name, text);
+                    type = request.target;
+                    format = 8;
+                    data = reinterpret_cast<const unsigned char*>(encoded.data());
+                    count = static_cast<int>(encoded.size());
+                }
+            }
+        }
+        if (data != nullptr) {
+            XChangeProperty(display, request.requestor, property, type, format, PropModeReplace,
+                            data, count);
+            reply.property = property;
+        }
+        XSendEvent(display, request.requestor, False, NoEventMask,
+                   reinterpret_cast<XEvent*>(&reply));
+        XFlush(display);
+        if (reply.property != None && counting.load()) {
+            const std::lock_guard<std::mutex> lock(stats_mutex);
+            // Timestamp first: a reader that sees served >= 1 always finds a
+            // valid timestamp.
+            last_request_ns = SteadyToNs(std::chrono::steady_clock::now());
+            ++served;
+        }
+    }
+
+    void EventLoop() {
+        while (!stop.load()) {
+            if (XPending(display) == 0) {
+                struct pollfd fd {};
+                fd.fd = ConnectionNumber(display);
+                fd.events = POLLIN;
+                const int rc = ::poll(&fd, 1, kPollTimeoutMs);
+                if (rc < 0) {
+                    if (errno == EINTR) {
+                        continue;
+                    }
+                    lwf::Log::Warning("x11 clipboard owner: poll failed (errno " +
+                                      std::to_string(errno) + "); stopping the event loop");
+                    break;
+                }
+                if (rc == 0) {
+                    continue;  // timeout: re-check the stop flag
+                }
+                if ((fd.revents & (POLLERR | POLLNVAL)) != 0 ||
+                    ((fd.revents & POLLHUP) != 0 && (fd.revents & POLLIN) == 0)) {
+                    // The connection is gone; Xlib's I/O error handler owns
+                    // the process-level reaction. Nothing more to serve.
+                    break;
+                }
+            }
+            XEvent event {};
+            while (!stop.load() && XPending(display) > 0) {
+                XNextEvent(display, &event);
+                if (event.type == SelectionRequest) {
+                    ServeRequest(event.xselectionrequest);
+                } else if (event.type == SelectionClear &&
+                           event.xselectionclear.selection == clipboard) {
+                    // Another client took the selection: the clipboard is no
+                    // longer ours to describe or restore.
+                    held.store(false);
+                    lost.store(true);
+                }
+            }
+        }
+        XFlush(display);
+    }
+};
+
+X11SelectionOwner::X11SelectionOwner() : impl_(new Impl) {}
+
+X11SelectionOwner::~X11SelectionOwner() {
+    impl_->Release();
+}
+
+void X11SelectionOwner::Release() {
+    impl_->Release();
+}
+
+LinuxSelectionOwner::RequestStats X11SelectionOwner::RequestsServed() const {
+    const std::lock_guard<std::mutex> lock(impl_->stats_mutex);
+    RequestStats stats;
+    stats.served = impl_->served;
+    stats.last = SteadyFromNs(impl_->last_request_ns);
+    return stats;
+}
+
+bool X11SelectionOwner::OwnershipHeld() const {
+    return impl_->held.load();
+}
+
+bool X11SelectionOwner::LostToAnotherClient() const {
+    return impl_->lost.load();
+}
+
+bool X11SelectionOwner::Own(const std::string& text) {
+    if (text.size() > lwf::x11sel::kMaxServedBytes) {
+        lwf::Log::Debug("dictation above the in-process clipboard cap; using xclip");
+        return false;
+    }
+    // A reused object starts from a closed connection.
+    impl_->Release();
+    g_owner_error.store(false);
+
+    impl_->display = XOpenDisplay(nullptr);
+    Display* display = impl_->display;
+    if (display == nullptr) {
+        return false;
+    }
+    impl_->trap = std::make_unique<lwf::x11trap::X11ErrorTrap>(&OwnerErrorHandler, display);
+    impl_->clipboard = XInternAtom(display, "CLIPBOARD", False);
+    impl_->targets_atom = XInternAtom(display, "TARGETS", False);
+    impl_->timestamp_atom = XInternAtom(display, "TIMESTAMP", False);
+    impl_->offered_atoms.clear();
+    for (const std::string& name : lwf::x11sel::OfferedTargets()) {
+        impl_->offered_atoms.push_back(XInternAtom(display, name.c_str(), False));
+    }
+    impl_->window = XCreateSimpleWindow(display, DefaultRootWindow(display), 0, 0, 1, 1, 0, 0, 0);
+
+    // The acquisition must be stamped with a server time: ICCCM has the
+    // owner answer TIMESTAMP with it, and Xlib's CurrentTime cannot be read
+    // back. A property change on our own window is the standard round trip
+    // that yields one (the same trick xclip uses).
+    const Atom probe_property = XInternAtom(display, "LWF_SELECTION_TIMESTAMP", False);
+    XSelectInput(display, impl_->window, PropertyChangeMask);
+    XChangeProperty(display, impl_->window, probe_property, XA_STRING, 8, PropModeReplace,
+                    reinterpret_cast<const unsigned char*>(""), 0);
+    XFlush(display);
+    struct pollfd fd {};
+    fd.fd = ConnectionNumber(display);
+    fd.events = POLLIN;
+    XEvent event {};
+    Window window = impl_->window;
+    bool stamped = false;
+    if (window == None) {
+        stamped = false;
+    } else {
+        // Bounded wait: XIfEvent would block forever if the property change
+        // ever failed (no PropertyNotify would follow).
+        for (int waited_ms = 0; !stamped && waited_ms < kTimestampWaitMs; waited_ms += 10) {
+            if (::poll(&fd, 1, 10) < 0 && errno != EINTR) {
+                break;
+            }
+            while (XCheckIfEvent(display, &event, IsOwnPropertyNotify,
+                                reinterpret_cast<XPointer>(&window)) == True) {
+                stamped = true;  // keep the newest stamp
+            }
+        }
+    }
+    if (!stamped) {
+        lwf::Log::Info("x11 clipboard owner: no server timestamp; using xclip");
+        impl_->Release();
+        return false;
+    }
+    const Time stamp = event.xproperty.time;
+
+    XSetSelectionOwner(display, impl_->clipboard, impl_->window, stamp);
+    // Dispatch every error the requests above produced inside the trap.
+    XSync(display, False);
+    if (g_owner_error.load() || XGetSelectionOwner(display, impl_->clipboard) != impl_->window) {
+        lwf::Log::Info("x11 clipboard owner: could not take the clipboard selection; using xclip");
+        impl_->Release();
+        return false;
+    }
+
+    impl_->text = text;
+    impl_->owned_since = stamp;
+    impl_->served = 0;
+    impl_->last_request_ns = 0;
+    impl_->held.store(true);
+    impl_->lost.store(false);
+    impl_->stop.store(false);
+    impl_->counting.store(false);
+    impl_->event_thread = std::thread([this] { impl_->EventLoop(); });
+
+    // Watcher grace (kWatcherGraceMs): selection watchers inspect every new
+    // owner within milliseconds; those requests are served here but are not
+    // the paste, so counting starts only afterwards.
+    std::this_thread::sleep_for(std::chrono::milliseconds(lwf::x11sel::kWatcherGraceMs));
+    impl_->counting.store(true);
+    return true;
+}
