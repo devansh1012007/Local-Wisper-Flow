@@ -255,7 +255,7 @@ struct ClipboardHarness {
     std::mutex mutex;
     std::vector<std::string> copy_stdins;  // stdin payload of every copy call
     std::string content = "user's old text";
-    std::string targets = "TARGETS\\nTIMESTAMP\\nMULTIPLE\\nUTF8_STRING\\ntext/plain;charset=utf-8";
+    std::string targets = "TARGETS\nTIMESTAMP\nMULTIPLE\nUTF8_STRING\ntext/plain;charset=utf-8";
     bool empty_clipboard = false;
     std::string empty_diagnostic = "No selection";
     std::string user_copy_during_window;  // non-empty: user copies after us
@@ -391,20 +391,20 @@ TEST_CASE("xsel-only systems fail closed when clipboard formats cannot be inspec
 
 TEST_CASE("clipboard target classification permits plain text and rejects rich content") {
     const std::string plain =
-        "TARGETS\\nTIMESTAMP\\nMULTIPLE\\nUTF8_STRING\\ntext/plain;charset=utf-8";
+        "TARGETS\nTIMESTAMP\nMULTIPLE\nUTF8_STRING\ntext/plain;charset=utf-8";
     CHECK_FALSE(LinuxTextInjector::HasNonTextClipboardTargets(plain));
     CHECK(LinuxTextInjector::HasPlainTextClipboardTarget(plain));
     CHECK_FALSE(LinuxTextInjector::HasNonTextClipboardTargets(""));
 
     CHECK(LinuxTextInjector::HasNonTextClipboardTargets(
-        "TARGETS\\nTIMESTAMP\\nimage/png\\nUTF8_STRING"));
+        "TARGETS\nTIMESTAMP\nimage/png\nUTF8_STRING"));
     CHECK(LinuxTextInjector::HasNonTextClipboardTargets("text/html"));
     CHECK(LinuxTextInjector::HasNonTextClipboardTargets("text/uri-list"));
 }
 
 TEST_CASE("non-text clipboard is preserved by refusing the dictation copy") {
     ClipboardHarness clip;
-    clip.targets = "TARGETS\\nTIMESTAMP\\nimage/png\\n";
+    clip.targets = "TARGETS\nTIMESTAMP\nimage/png\n";
 
     LinuxTextInjector injector;
     injector.SetRunner(clip.runner());

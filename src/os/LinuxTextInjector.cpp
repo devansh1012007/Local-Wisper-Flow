@@ -656,7 +656,7 @@ bool LinuxTextInjector::RestoreClipboardIfOurs(const std::string& saved,
         lwf::Log::Info("no clipboard helper; cannot restore the previous clipboard");
         return false;
     }
-    const lwf::process::Command readback = ClipboardReadbackCommand(tool, session);
+    const lwf::process::Command readback = ClipboardReadbackCommand(tool);
     if (readback.executable.empty() || !lwf::process::Exists(readback.executable)) {
         lwf::Log::Info("clipboard readback unavailable; cannot verify, restore skipped");
         return false;
