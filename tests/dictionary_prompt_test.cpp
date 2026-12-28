@@ -123,5 +123,13 @@ TEST_CASE("main.cpp wires the dictionary prefix at startup and on change (#24)")
     // PersonalDictionary is not thread-safe, so the hooks read the file
     // into a fresh local object.
     CHECK(main_cpp.find("PersonalDictionary prompt_dictionary;") != std::string::npos);
-    CHECK(CountOccurrences(main_cpp, "prompt_dictionary.Load(") == 2);
+    // Windows ApplySettings rebuild: fresh local prompt_dictionary object.
+    CHECK(CountOccurrences(main_cpp, "prompt_dictionary.Load(") == 1);
+    // Linux SIGHUP reload: the snapshot-swap seam - a brand-new immutable
+    // PersonalDictionary loaded and published via pipeline.SetDictionary;
+    // the prompt prefix is rebuilt from that same fresh snapshot.
+    CHECK(CountOccurrences(main_cpp, "refreshed_dictionary->Load(") == 1);
+    CHECK(main_cpp.find(
+              "local_stt->SetPromptPrefix(DictionaryPromptPrefix(*refreshed_dictionary));") !=
+          std::string::npos);
 }
