@@ -6,6 +6,7 @@
 // (R15-1/R15-2/R29-3) use a raw line client so partial lines, bursts and
 // idle connections can be driven deliberately.
 
+#include "cli/DaemonStatus.h"
 #include "cli/TriggerSocket.h"
 #include "test_env.h"
 
@@ -206,6 +207,12 @@ TEST_CASE("trigger command parsing") {
     // Issue #53: the retry command recovers the last failed dictation.
     CHECK(lwf::cli::trigger::ParseCommand("retry") == Command::Retry);
     CHECK(lwf::cli::trigger::ParseCommand("retry\n") == Command::Retry);
+    // Issue #88: the status query is a first-class token (lowercase, exact).
+    CHECK(lwf::cli::trigger::ParseCommand("status") == Command::Status);
+    CHECK(lwf::cli::trigger::ParseCommand(" status\r\n") == Command::Status);
+    CHECK_FALSE(lwf::cli::trigger::ParseCommand("Status").has_value());
+    CHECK_FALSE(lwf::cli::trigger::ParseCommand("learn-hotkey").has_value());
+    CHECK(std::string(lwf::cli::trigger::CommandName(Command::Status)) == "status");
     CHECK(lwf::cli::trigger::ParseCommand(" retry\r\n") == Command::Retry);
     CHECK(lwf::cli::trigger::ParseCommand("toggle\n") == Command::Toggle);
     CHECK(lwf::cli::trigger::ParseCommand(" toggle\r\n") == Command::Toggle);
@@ -219,6 +226,122 @@ TEST_CASE("trigger command parsing") {
     CHECK(std::string(lwf::cli::trigger::CommandName(Command::Toggle)) == "toggle");
     CHECK(std::string(lwf::cli::trigger::CommandName(Command::PasteLast)) == "paste-last");
     CHECK(std::string(lwf::cli::trigger::CommandName(Command::Retry)) == "retry");
+}
+
+// Issue #88 (part 1): the status line is a fixed vocabulary on both sides -
+// the daemon renders a DaemonStatus with FormatDaemonStatus and doctor
+// reads it back with ParseDaemonStatus. Every vocabulary token must
+// survive that round trip, and the rendered line must be one physical line
+// of key=value pairs (no newline a client could mistake for a second reply).
+TEST_CASE("daemon status line round-trips every vocabulary token (#88)") {
+    using namespace lwf::cli::trigger;
+    const std::vector<std::string_view> engines{status::kEngineReady, status::kEngineModelLoadFailed,
+                                                status::kEngineUnavailable};
+    const std::vector<std::string_view> vads{status::kVadActive, status::kVadOff,
+                                             status::kVadUnavailable};
+    const std::vector<std::string_view> hotkeys{status::kHotkeyX11, status::kHotkeyX11Ungrabbed,
+                                                status::kHotkeyEvdev, status::kHotkeyNone};
+    const std::vector<std::string_view> injections{
+        status::kInjectionXtest, status::kInjectionClipboard, status::kInjectionWaylandManual,
+        status::kInjectionNone};
+    const std::vector<std::string_view> states{
+        status::kStateIdle,         status::kStateArmed,    status::kStateCapturing,
+        status::kStateTranscribing, status::kStatePostprocessing, status::kStateEmitting};
+    const std::vector<std::string_view> dictations{status::kDictationEnabled,
+                                                   status::kDictationPaused};
+    std::size_t round_trips = 0;
+    for (const auto engine : engines) {
+        for (const auto vad : vads) {
+            for (const auto hotkey : hotkeys) {
+                for (const auto injection : injections) {
+                    for (const auto state : states) {
+                        for (const auto dictation : dictations) {
+                            const DaemonStatus built{engine, vad, hotkey, injection, state,
+                                                     dictation};
+                            const std::string payload = FormatDaemonStatus(built);
+                            CHECK(payload.find('\n') == std::string::npos);
+                            CHECK(payload.find("  ") == std::string::npos);
+                            CHECK(payload.front() != ' ');
+                            CHECK(payload.back() != ' ');
+                            const std::string reply = "ok: " + payload;
+                            const auto parsed = ParseDaemonStatus(reply);
+                            REQUIRE(parsed.has_value());
+                            CHECK(parsed->engine == engine);
+                            CHECK(parsed->vad == vad);
+                            CHECK(parsed->hotkey == hotkey);
+                            CHECK(parsed->injection == injection);
+                            CHECK(parsed->state == state);
+                            CHECK(parsed->dictation == dictation);
+                            ++round_trips;
+                        }
+                    }
+                }
+            }
+        }
+    }
+    // 3 * 3 * 4 * 4 * 6 * 2: proves the loops really covered the whole vocabulary.
+    CHECK(round_trips == 1728);
+    // The wire shape doctor's tests and the docs quote.
+    DaemonStatus sample{status::kEngineReady,  status::kVadActive,
+                        status::kHotkeyX11,    status::kInjectionXtest,
+                        status::kStateIdle,    status::kDictationEnabled};
+    CHECK(FormatDaemonStatus(sample) ==
+          "engine=ready vad=active hotkey=x11 injection=xtest state=idle dictation=enabled");
+}
+
+// Anything that is not exactly "ok: " followed by six in-vocabulary pairs
+// is refused: an old daemon's "err:" reply, a client error string, free
+// text, a path, a duplicate, a missing field, a value this doctor does not
+// know. Doctor reports nullopt as "no status" rather than guessing.
+TEST_CASE("daemon status parser refuses everything outside the vocabulary (#88)") {
+    using lwf::cli::trigger::ParseDaemonStatus;
+    const std::string good = "ok: engine=ready vad=active hotkey=x11 injection=xtest state=idle "
+                             "dictation=enabled";
+    REQUIRE(ParseDaemonStatus(good).has_value());
+    // Old daemon / client-side errors.
+    CHECK_FALSE(ParseDaemonStatus("err: unknown command").has_value());
+    CHECK_FALSE(ParseDaemonStatus("").has_value());
+    CHECK_FALSE(ParseDaemonStatus("no reply from the daemon").has_value());
+    CHECK_FALSE(ParseDaemonStatus("daemon not reachable (/run/user/1000/x.sock)").has_value());
+    // Prefix shape.
+    CHECK_FALSE(ParseDaemonStatus(good.substr(4)).has_value());   // payload without "ok: "
+    CHECK_FALSE(ParseDaemonStatus("ok:" + good.substr(4)).has_value());  // "ok:" without the space
+    CHECK_FALSE(ParseDaemonStatus("OK: engine=ready").has_value());
+    CHECK_FALSE(ParseDaemonStatus(" ok: engine=ready").has_value());
+    // Free text, paths and secrets can never pass as a value.
+    CHECK_FALSE(ParseDaemonStatus("ok: engine=/home/me/models/x.bin").has_value());
+    CHECK_FALSE(ParseDaemonStatus("ok: engine=hello world").has_value());
+    CHECK_FALSE(ParseDaemonStatus("ok: engine=READY").has_value());
+    CHECK_FALSE(ParseDaemonStatus("ok: engine=sk-123456").has_value());
+    // Malformed tokens.
+    CHECK_FALSE(ParseDaemonStatus("ok: engine").has_value());
+    CHECK_FALSE(ParseDaemonStatus("ok: engine= ").has_value());
+    CHECK_FALSE(ParseDaemonStatus("ok: =ready").has_value());
+    CHECK_FALSE(ParseDaemonStatus("ok: " + good.substr(4) + " ").has_value());  // trailing space
+    CHECK_FALSE(ParseDaemonStatus("ok: engine=ready  vad=active hotkey=x11 injection=xtest "
+                                  "state=idle dictation=enabled").has_value());  // double space
+    // Duplicates and unknown values for a known key.
+    CHECK_FALSE(ParseDaemonStatus("ok: engine=ready engine=ready vad=active hotkey=x11 "
+                                  "injection=xtest state=idle dictation=enabled").has_value());
+    CHECK_FALSE(ParseDaemonStatus("ok: engine=loading vad=active hotkey=x11 injection=xtest "
+                                  "state=idle dictation=enabled").has_value());
+    // A missing field.
+    CHECK_FALSE(ParseDaemonStatus("ok: engine=ready vad=active hotkey=x11 injection=xtest "
+                                  "state=idle").has_value());
+    CHECK_FALSE(ParseDaemonStatus("ok: ").has_value());
+}
+
+// Expand-and-contract: a newer daemon may add a key. An older doctor must
+// still read the six fields it knows instead of reporting "no status".
+TEST_CASE("daemon status parser ignores keys a newer daemon adds (#88)") {
+    using lwf::cli::trigger::ParseDaemonStatus;
+    const auto parsed = ParseDaemonStatus(
+        "ok: engine=ready vad=active hotkey=evdev injection=wayland-manual state=idle "
+        "dictation=paused model=base.en");
+    REQUIRE(parsed.has_value());
+    CHECK(parsed->engine == lwf::cli::trigger::status::kEngineReady);
+    CHECK(parsed->hotkey == lwf::cli::trigger::status::kHotkeyEvdev);
+    CHECK(parsed->dictation == lwf::cli::trigger::status::kDictationPaused);
 }
 
 TEST_CASE("the socket lives in the runtime dir, never /tmp") {
@@ -375,12 +498,152 @@ TEST_CASE("a retry command round-trips through the socket (#53)") {
     server.Stop();
 }
 
+// Issue #88 (part 1): `status` is answered from the provider on the polling
+// thread and never enters the command queue - PollCommand must stay false
+// for it, and a real command sent after it must still come through in
+// order. The reply is the exact wire line doctor parses.
+TEST_CASE("a status query is answered inline from the provider and never queued (#88)") {
+    using lwf::cli::trigger::Command;
+    ScopedRuntime runtime;
+    lwf::cli::trigger::Server server;
+    REQUIRE(server.Start());
+
+    // The provider stands in for the daemon's live objects; it must run on
+    // the thread that polls (the daemon main thread), never the client's.
+    std::thread::id provider_thread;
+    int calls = 0;
+    server.SetStatusProvider([&provider_thread, &calls]() {
+        provider_thread = std::this_thread::get_id();
+        ++calls;
+        return lwf::cli::trigger::FormatDaemonStatus(
+            {lwf::cli::trigger::status::kEngineReady, lwf::cli::trigger::status::kVadOff,
+             lwf::cli::trigger::status::kHotkeyNone,
+             lwf::cli::trigger::status::kInjectionWaylandManual,
+             lwf::cli::trigger::status::kStateCapturing,
+             lwf::cli::trigger::status::kDictationEnabled});
+    });
+
+    Command received = Command::PasteLast;  // sentinel: never Status, never Toggle
+    int polled = 0;
+    std::thread daemon_loop([&server, &received, &polled]() {
+        for (int i = 0; i < 300; ++i) {
+            if (server.PollCommand(received)) {
+                ++polled;
+                if (received == Command::Toggle) {
+                    return;
+                }
+            }
+            std::this_thread::sleep_for(std::chrono::milliseconds(10));
+        }
+    });
+
+    const lwf::cli::trigger::ClientResult status =
+        lwf::cli::trigger::Send(Command::Status, 3000);
+    const lwf::cli::trigger::ClientResult toggle =
+        lwf::cli::trigger::Send(Command::Toggle, 3000);
+    daemon_loop.join();
+
+    REQUIRE(status.ok);
+    CHECK(status.connected);
+    CHECK(status.response ==
+          "ok: engine=ready vad=off hotkey=none injection=wayland-manual state=capturing "
+          "dictation=enabled");
+    const auto parsed = lwf::cli::trigger::ParseDaemonStatus(status.response);
+    REQUIRE(parsed.has_value());
+    CHECK(parsed->hotkey == lwf::cli::trigger::status::kHotkeyNone);
+    CHECK(parsed->state == lwf::cli::trigger::status::kStateCapturing);
+
+    CHECK(calls == 1);
+    CHECK(provider_thread != std::this_thread::get_id());
+    CHECK(provider_thread == daemon_loop.get_id());
+    // Only the toggle reached the engine side - the status never did.
+    CHECK(polled == 1);
+    CHECK(received == Command::Toggle);
+    CHECK(toggle.ok);
+
+    server.Stop();
+}
+
+// Every status line is built when it is asked for, so two queries see two
+// different live states (a cached or start-up snapshot would fail this).
+TEST_CASE("a status query reflects the live provider on every call (#88)") {
+    using lwf::cli::trigger::Command;
+    ScopedRuntime runtime;
+    lwf::cli::trigger::Server server;
+    REQUIRE(server.Start());
+    std::string state = lwf::cli::trigger::status::kStateIdle;
+    server.SetStatusProvider([&state]() {
+        return lwf::cli::trigger::FormatDaemonStatus(
+            {lwf::cli::trigger::status::kEngineReady, lwf::cli::trigger::status::kVadActive,
+             lwf::cli::trigger::status::kHotkeyX11, lwf::cli::trigger::status::kInjectionXtest,
+             state, lwf::cli::trigger::status::kDictationEnabled});
+    });
+
+    const auto ask = [&server]() {
+        RawClient client(lwf::cli::trigger::SocketPath());
+        REQUIRE(client.Send("status\n"));
+        Command received = Command::Toggle;  // must never be overwritten
+        for (int i = 0; i < 50; ++i) {
+            CHECK_FALSE(server.PollCommand(received));
+        }
+        return client.ReadAll(200);
+    };
+    CHECK(ask().find("state=idle") != std::string::npos);
+    state = std::string(lwf::cli::trigger::status::kStateTranscribing);
+    CHECK(ask().find("state=transcribing") != std::string::npos);
+
+    server.Stop();
+}
+
+// A server without a provider behaves exactly like a daemon that predates
+// the command - the same "err: unknown command" reply - which is what
+// doctor reads as "the running daemon is too old to probe". That also
+// makes it the test double for an old daemon.
+TEST_CASE("a daemon without a status provider answers like an old daemon (#88)") {
+    using lwf::cli::trigger::Command;
+    ScopedRuntime runtime;
+    lwf::cli::trigger::Server server;
+    REQUIRE(server.Start());
+    RawClient client(lwf::cli::trigger::SocketPath());
+    REQUIRE(client.Send("status\n"));
+
+    Command received = Command::Toggle;  // sentinel: nothing may be queued
+    for (int i = 0; i < 20; ++i) {
+        CHECK_FALSE(server.PollCommand(received));
+    }
+    CHECK(client.ReadAll(200).find(lwf::cli::trigger::kErrUnknownCommand) != std::string::npos);
+
+    server.Stop();
+}
+
+// The other "no status" path doctor must report: a daemon that accepts the
+// connection but never polls (its main loop is stalled) leaves the client
+// to hit its deadline. The reply is not an "err:" line, and the connection
+// was established - both facts doctor needs to word the row.
+TEST_CASE("a daemon that never polls leaves the status probe unanswered (#88)") {
+    ScopedRuntime runtime;
+    lwf::cli::trigger::Server server;
+    REQUIRE(server.Start());
+    // No PollCommand call anywhere: the daemon loop is "hung".
+    const lwf::cli::trigger::ClientResult result =
+        lwf::cli::trigger::Send(lwf::cli::trigger::Command::Status, 300);
+    CHECK_FALSE(result.ok);
+    CHECK(result.connected);
+    CHECK(result.response == "no reply from the daemon");
+
+    server.Stop();
+}
+
+// Issue #88: doctor distinguishes "nothing listening" (no daemon, or one
+// under a different $XDG_RUNTIME_DIR) from "a daemon answered something
+// that is not a status" through ClientResult::connected.
 TEST_CASE("client fails honestly when no daemon is listening") {
     ScopedRuntime runtime;
     // No server started: the connect must fail with a reachable message.
     const lwf::cli::trigger::ClientResult result =
         lwf::cli::trigger::Send(lwf::cli::trigger::Command::Cancel, 500);
     CHECK_FALSE(result.ok);
+    CHECK_FALSE(result.connected);
     CHECK(result.response.find("daemon not reachable") != std::string::npos);
 }
 

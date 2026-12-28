@@ -20,9 +20,20 @@
 // parse; connections are closed only after a full line, EOF, the 256-byte
 // abuse guard, or the 2 s idle timeout (R29-3), and concurrent clients are
 // capped (8) with an honest "err: busy" refusal.
+//
+// Issue #88 (part 1 of 2) added `status`: a query, not an engine action.
+// The daemon answers it inline from its live objects (the status provider
+// runs on the daemon main thread, inside PollCommand - the same thread that
+// drives the engine, so nothing new needs to be thread-safe) with one line
+// of fixed-vocabulary key=value pairs, see cli/DaemonStatus.h. It never
+// enters the command queue. A daemon without a provider (one still
+// starting, or any daemon predating the command) answers "err: unknown
+// command", so doctor can tell a daemon too old to probe from a healthy
+// one; old clients are unaffected because every other reply is unchanged.
 
 #include <chrono>
 #include <deque>
+#include <functional>
 #include <optional>
 #include <string>
 #include <sys/stat.h>
@@ -31,12 +42,16 @@
 
 namespace lwf::cli::trigger {
 
-enum class Command { Toggle, Cancel, PasteLast, Retry };
+enum class Command { Toggle, Cancel, PasteLast, Retry, Status };
 
-// "toggle" / "cancel" / "paste-last" / "retry" (case-sensitive like every
-// other CLI token); whitespace tolerated. Pure - pinned by tests.
+// "toggle" / "cancel" / "paste-last" / "retry" / "status" (case-sensitive
+// like every other CLI token); whitespace tolerated. Pure - pinned by tests.
 std::optional<Command> ParseCommand(const std::string& text);
 const char* CommandName(Command command);
+
+// The reply a server gives a line it cannot parse. Shared with doctor,
+// which reads it back as "this daemon predates the status probe".
+inline constexpr char kErrUnknownCommand[] = "err: unknown command";
 
 // $XDG_RUNTIME_DIR/localwisperflow.sock, else <data dir>/localwisperflow.sock
 // (never /tmp - same policy as the single-instance lock, P1-10). N-4: the
@@ -69,12 +84,23 @@ public:
     // Stops listening and unlinks the socket file.
     void Stop();
 
+    // Issue #88: the source of the `status` reply. Called on the daemon
+    // main thread from inside PollCommand, once per `status` line, and it
+    // must return ONE line with no newline - the daemon builds it from its
+    // live objects with FormatDaemonStatus (cli/DaemonStatus.h), so the
+    // fixed vocabulary is the only thing that ever reaches a client. Must
+    // not block: it runs in the daemon's 50 ms loop. Without a provider the
+    // server answers `status` exactly like a daemon that predates it.
+    void SetStatusProvider(std::function<std::string()> provider);
+
     // True when a queued command is ready; `out` receives it (one command
     // per call - a burst drains over successive calls, in order). Must run
     // on the daemon main thread (it drives the engine). Clients are answered
     // "ok: <command> queued" when their command actually entered the queue,
     // "err: busy" when the queue is full, "err: unknown command" for
-    // unparseable lines. The engine action happens in this call's caller,
+    // unparseable lines. A `status` line is answered "ok: <status line>"
+    // straight from the provider and never queued, so it never reaches
+    // `out` (Issue #88). The engine action happens in this call's caller,
     // on this thread.
     bool PollCommand(Command& out);
 
@@ -90,10 +116,16 @@ private:
     int listen_fd_ = -1;
     std::vector<Client> clients_;
     std::deque<Command> queue_;  // acked commands awaiting their engine tick
+    std::function<std::string()> status_provider_;  // Issue #88; empty = no status
 };
 
 struct ClientResult {
     bool ok = false;        // connected, sent, and got an ok response
+    // Issue #88: true once the socket accepted the connection, so doctor can
+    // tell "nothing is listening" (no daemon, or one under a different
+    // $XDG_RUNTIME_DIR) from "a daemon answered something that is not a
+    // status" - the two need different fixes.
+    bool connected = false;
     std::string response;   // full reply line for the user
 };
 

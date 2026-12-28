@@ -69,6 +69,11 @@ std::optional<Command> ParseCommand(const std::string& text) {
     if (trimmed == "retry") {
         return Command::Retry;
     }
+    // Issue #88: a query answered inline by the daemon (see Server::
+    // SetStatusProvider); the name avoids PR #81's `learn-hotkey`.
+    if (trimmed == "status") {
+        return Command::Status;
+    }
     return std::nullopt;
 }
 
@@ -82,6 +87,8 @@ const char* CommandName(Command command) {
             return "paste-last";
         case Command::Retry:
             return "retry";
+        case Command::Status:
+            return "status";
     }
     return "unknown";
 }
@@ -192,6 +199,10 @@ void Server::Stop() {
     }
 }
 
+void Server::SetStatusProvider(std::function<std::string()> provider) {
+    status_provider_ = std::move(provider);
+}
+
 bool Server::PollCommand(Command& out) {
     if (listen_fd_ < 0) {
         return false;
@@ -199,11 +210,19 @@ bool Server::PollCommand(Command& out) {
     const auto now = std::chrono::steady_clock::now();
 
     // Ack a parsed line for the client on fd: the command is queued and
-    // acknowledged only when it actually entered the queue (R15-1).
+    // acknowledged only when it actually entered the queue (R15-1). A
+    // `status` line (Issue #88) is answered here from the live provider on
+    // this thread instead - it is a query, never an engine action, so it
+    // must not enter the queue or wait behind a burst of commands.
     const auto ack = [this](int fd, const std::optional<Command>& parsed) {
         std::string reply;
-        if (!parsed.has_value()) {
-            reply = "err: unknown command\n";
+        const bool status = parsed.has_value() && *parsed == Command::Status;
+        if (!parsed.has_value() || (status && !status_provider_)) {
+            // No provider: answer exactly like a daemon that predates the
+            // command, so the client side sees one honest "unknown".
+            reply = std::string(kErrUnknownCommand) + "\n";
+        } else if (status) {
+            reply = "ok: " + status_provider_() + "\n";
         } else if (queue_.size() >= kMaxQueued) {
             reply = "err: busy\n";
         } else {
@@ -382,6 +401,7 @@ ClientResult Send(Command command, int timeout_ms) {
             return result;
         }
     }
+    result.connected = true;
     const std::string request = std::string(CommandName(command)) + "\n";
     std::size_t sent = 0;
     const auto deadline = std::chrono::steady_clock::now() + std::chrono::milliseconds(timeout_ms);
