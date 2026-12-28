@@ -108,8 +108,7 @@ bool FocusedWindowIsTerminal(Display* display) {
 
 // Readback command for the clipboard tool: wl-copy pairs with wl-paste on
 // Wayland (xclip otherwise), xclip/xsel read back themselves.
-lwf::process::Command ClipboardReadbackCommand(const std::string& tool,
-                                               LinuxTextInjector::Session session) {
+lwf::process::Command ClipboardReadbackCommand(const std::string& tool) {
     lwf::process::Command command;
     if (tool == "wl-copy") {
         // wl-copy and wl-paste are a pair regardless of the detected desktop
@@ -481,20 +480,38 @@ void LinuxTextInjector::InjectViaClipboard(const std::string& text) {
     }
     const lwf::process::RunResult targets =
         runner_(targets_command, "", kToolTimeoutMs);
-    if (!targets.launched || targets.exit_code != 0) {
+    if (!targets.launched) {
+        throw InjectionException(
+            ErrorCode::ClipboardBusy,
+            "could not launch clipboard format inspection; refusing to overwrite clipboard");
+    }
+    // wl-paste reports an empty Wayland clipboard as exit 1 with one of these
+    // explicit diagnostics. Treat only those known-empty results as an empty
+    // target list; every other non-zero exit is an inspection failure.
+    std::string target_diagnostic = targets.output;
+    std::transform(target_diagnostic.begin(), target_diagnostic.end(),
+                   target_diagnostic.begin(),
+                   [](unsigned char ch) { return static_cast<char>(std::tolower(ch)); });
+    const bool empty_wayland_clipboard =
+        tool == "wl-copy" && targets.exit_code == 1 &&
+        (target_diagnostic.find("no selection") != std::string::npos ||
+         target_diagnostic.find("nothing is copied") != std::string::npos);
+    if (targets.exit_code != 0 && !empty_wayland_clipboard) {
         throw InjectionException(
             ErrorCode::ClipboardBusy,
             "could not inspect existing clipboard formats; refusing to overwrite clipboard");
     }
-    if (HasNonTextClipboardTargets(targets.output)) {
+    const std::string available_targets =
+        empty_wayland_clipboard ? std::string() : targets.output;
+    if (HasNonTextClipboardTargets(available_targets)) {
         throw InjectionException(
             ErrorCode::ClipboardBusy,
             "clipboard contains non-plain-text data (for example an image or copied file); "
             "clear it before dictating so its contents are preserved");
     }
 
-    const bool has_previous_text = HasPlainTextClipboardTarget(targets.output);
-    const lwf::process::Command readback = ClipboardReadbackCommand(tool, session);
+    const bool has_previous_text = HasPlainTextClipboardTarget(available_targets);
+    const lwf::process::Command readback = ClipboardReadbackCommand(tool);
     std::string previous;
     bool had_previous = false;
     if (has_previous_text) {
