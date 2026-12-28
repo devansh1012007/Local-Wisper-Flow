@@ -2,12 +2,14 @@
 
 #include "core/CommandModeController.h"
 #include "os/LinuxProcess.h"
+#include "os/LinuxPlatform.h"
 
 #include <string>
 
 class LinuxSelectionCapture final : public ISelectionCapture {
 public:
-    explicit LinuxSelectionCapture(lwf::process::Runner runner = lwf::process::RealRunner());
+    explicit LinuxSelectionCapture(lwf::linuxplatform::Session session,
+                                   lwf::process::Runner runner = lwf::process::RealRunner());
 
     std::optional<std::string> CaptureSelection() override;
 
@@ -16,6 +18,7 @@ public:
     void RestoreClipboard() override {}
 
 private:
+    lwf::linuxplatform::Session session_;
     lwf::process::Runner runner_;
 };
 
