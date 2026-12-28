@@ -64,8 +64,9 @@ private:
 };
 
 // The only network seam of the cloud STT stack. Production injects the
-// Windows HTTP client (see WindowsHttpClient.h); tests and the benchmark
-// inject fakes, which is what keeps the no-network gate honest on this box.
+// platform HTTP client (WindowsHttpClient on Windows, CurlHttpClient on
+// Linux - issue #55); tests and the benchmark inject fakes, which is what
+// keeps the no-network gate honest on this box.
 class IHttpTransport {
 public:
     virtual ~IHttpTransport() = default;
@@ -129,6 +130,18 @@ public:
         poller.join();
         return response;
     }
+
+    // Issue #38: one call at the start of an utterance's clip loop. The
+    // providers know the utterance boundary (their Transcribe call is one
+    // utterance); the transports do not - a plain client cannot act on it,
+    // so the default is a no-op and every existing fake and real client
+    // keeps compiling and behaving as before. RetryingTransport (the
+    // retry + total-deadline decorator) overrides it to re-arm its
+    // utterance-level deadline; without the call it would have to arm
+    // lazily from the first Post, which is exactly what a default-constructed
+    // wrapper does anyway, so transports that never hear the call degrade
+    // gracefully instead of misbehaving.
+    virtual void BeginUtterance() {}
 
     // R19-1: GET with the same shape as Post (used by the OpenRouter model
     // list). Default implementation throws so transports without GET stay

@@ -5,9 +5,12 @@
 # llama/imgui headers) - WindowsDownloader, WindowsHotkeyListener,
 # WindowsTextInjector, WindowsTray (un-wired
 # orphan, checked anyway), FileDialogs, WindowStyles, WindowsHttpClient.
-# The studio GUI tree and main.cpp's _WIN32 branch stay G3-red pending the
-# KINK-10 decision (docs/QUESTIONS.md #12; the GUI consumes core APIs the
-# Ubuntu port reworked away, and main.cpp needs the vendor closure).
+# The studio GUI tree and main.cpp's _WIN32 branch are no longer G3-red:
+# the KINK-10 revival (2026-12-28) ports them to the current core, verified
+# by the one-off zig sweep in docs/agent-ops/20261228-kink10/zig-sweep.log
+# (they need vendor headers - imgui/glfw/miniaudio - so they stay OUT of
+# this dependency-free gate's file list; ci.yml's windows-gu leg is their
+# repeatable MSVC gate).
 #
 # zig resolution order:
 #   1. $ZIG (if set)             2. zig on PATH

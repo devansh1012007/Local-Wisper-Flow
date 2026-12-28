@@ -63,6 +63,12 @@ std::optional<Command> ParseCommand(const std::string& text) {
     if (trimmed == "paste-last") {
         return Command::PasteLast;
     }
+    // Issue #53: recover the last failed dictation without speaking again
+    // (the engine holds its audio in memory; retry routes through the
+    // currently configured provider).
+    if (trimmed == "retry") {
+        return Command::Retry;
+    }
     return std::nullopt;
 }
 
@@ -74,6 +80,8 @@ const char* CommandName(Command command) {
             return "cancel";
         case Command::PasteLast:
             return "paste-last";
+        case Command::Retry:
+            return "retry";
     }
     return "unknown";
 }

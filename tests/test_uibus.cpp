@@ -126,3 +126,83 @@ TEST_CASE("snapshot publish and read round trip") {
     CHECK(read.enabled);
     CHECK(std::string(read.error_message) == "boom");
 }
+
+// Issue #54: the engine-status line rides the UiBus snapshot (the fixed-size
+// mirror of error_message's pattern) so the tray/GUI surfaces can read
+// "cloud vs local, and why" without touching lwf.log.
+
+TEST_CASE("#54: the engine status line round-trips through the snapshot") {
+    StatusSnapshot snapshot;
+    StatusSnapshotValue value;
+    value.engine_valid = true;
+    std::snprintf(value.engine_line, sizeof(value.engine_line),
+                  "engine: local (fell back: provider=gnani error=timeout)");
+    snapshot.Publish(value);
+
+    const StatusSnapshotValue read = snapshot.Read();
+    CHECK(read.engine_valid);
+    CHECK(std::string(read.engine_line) ==
+          "engine: local (fell back: provider=gnani error=timeout)");
+}
+
+TEST_CASE("#54: an engine line is absent until published and can be cleared") {
+    StatusSnapshot snapshot;
+    const StatusSnapshotValue initial = snapshot.Read();
+    CHECK_FALSE(initial.engine_valid);
+    CHECK(std::string(initial.engine_line).empty());
+
+    StatusSnapshotValue value;
+    value.engine_valid = true;
+    std::snprintf(value.engine_line, sizeof(value.engine_line), "engine: cloud (gnani)");
+    snapshot.Publish(value);
+    CHECK(snapshot.Read().engine_valid);
+
+    // A later publish with valid=false clears the line (a fresh session's
+    // "no decision yet" must not keep showing the previous line).
+    StatusSnapshotValue cleared;
+    snapshot.Publish(cleared);
+    const StatusSnapshotValue read = snapshot.Read();
+    CHECK_FALSE(read.engine_valid);
+    CHECK(std::string(read.engine_line).empty());
+}
+
+TEST_CASE("#54: snapshot reads are never torn while the engine line is republished") {
+    StatusSnapshot snapshot;
+    std::atomic<bool> stop{false};
+    std::atomic<bool> torn{false};
+
+    std::thread writer([&] {
+        for (int i = 1; i <= 20000; ++i) {
+            StatusSnapshotValue value;
+            // state carries the same index as the line, so the reader can
+            // reconstruct the expected pair from the snapshot itself.
+            value.state = i;
+            value.engine_valid = true;
+            std::snprintf(value.engine_line, sizeof(value.engine_line), "engine-%d", i);
+            snapshot.Publish(value);
+        }
+        stop.store(true);
+    });
+
+    std::thread reader([&] {
+        while (!stop.load()) {
+            const StatusSnapshotValue value = snapshot.Read();
+            if (!value.engine_valid) {
+                continue;
+            }
+            char buffer[64];
+            std::snprintf(buffer, sizeof(buffer), "engine-%d", value.state);
+            if (std::string(value.engine_line) != buffer) {
+                torn.store(true);
+            }
+        }
+    });
+
+    writer.join();
+    reader.join();
+    CHECK_FALSE(torn.load());
+
+    const StatusSnapshotValue final_value = snapshot.Read();
+    CHECK(final_value.engine_valid);
+    CHECK(std::string(final_value.engine_line) == "engine-20000");
+}

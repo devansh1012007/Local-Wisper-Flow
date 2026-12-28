@@ -42,7 +42,8 @@ bool OpensWithPunctuation(const std::string& text) {
 
 }
 
-StreamingDictator::StreamingDictator(IInferenceProvider& stt) : stt_(stt) {
+StreamingDictator::StreamingDictator(IInferenceProvider& stt, PartialObserver partial_observer)
+    : stt_(stt), partial_observer_(std::move(partial_observer)) {
     // W03-5: discover the optional per-utterance hook once, before the
     // worker thread starts; a provider that does not keep utterance state
     // casts to null and every behavior below stays exactly as before.
@@ -219,6 +220,17 @@ void StreamingDictator::Loop() {
                 if (ok) {
                     partial_ = JoinTexts(partial_, text);
                     context_ = TruncateContext(text);
+                    // Issue #52 (live partial transcript): notify under the
+                    // lock. The held mutex_ serializes this against
+                    // Cancel()/Begin(), which is the ordering guarantee the
+                    // sink side relies on: once a cancel or a new session
+                    // has taken the lock, this branch can never run again
+                    // for that generation - so a clear callback is never
+                    // followed by a stale partial. Empty results notify
+                    // nothing (a blank segment adds nothing to the line).
+                    if (partial_observer_ && !partial_.empty()) {
+                        partial_observer_(partial_);
+                    }
                 } else {
                     failed_ = true;
                 }

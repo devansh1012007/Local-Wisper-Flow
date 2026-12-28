@@ -1,0 +1,44 @@
+=== configure (TSan build) ===
+-- Using the multi-header code from /home/z/my-project/wt37/build-tsan/_deps/json-src/include/
+CMake Warning (deprecated) at build-tsan/_deps/doctest-src/CMakeLists.txt:1 (cmake_minimum_required):
+  Compatibility with CMake < 3.10 will be removed from a future version of
+  CMake.
+
+  Update the VERSION argument <min> value.  Or, use the <min>...<max> syntax
+  to tell CMake that the project requires at least <min> but has been updated
+  to work with policies introduced by <max> or earlier.
+This warning is for project developers.  Use -Wno-author or -Wno-deprecated
+to suppress it.
+
+-- libcurl found: model install downloads enabled
+-- ncurses not found: the interactive TUI is disabled (banner mode only)
+-- Configuring done (0.3s)
+-- Generating done (0.0s)
+-- Build files have been written to: /home/z/my-project/wt37/build-tsan
+=== build ===
+[  1%] Building CXX object CMakeFiles/lwf_core.dir/src/stt/cloud/ClipSplitter.cpp.o
+[  1%] Linking CXX static library liblwf_core.a
+[ 29%] Built target lwf_core
+[ 30%] Linking CXX executable local-wisper-flow
+[ 31%] Linking CXX executable lwf_tests
+[ 43%] Built target local-wisper-flow
+[ 44%] Linking CXX executable lwf-bench
+[ 44%] Built target lwf-bench
+[ 45%] Linking CXX executable lwf-cloud-bench
+[ 45%] Built target lwf-cloud-bench
+[100%] Built target lwf_tests
+=== test (G2 under TSan) ===
+Test project /home/z/my-project/wt37/build-tsan
+    Start 1: lwf-tests
+1/1 Test #1: lwf-tests ........................   Passed   34.18 sec
+
+100% tests passed out of 1
+
+Total Test time (real) =  34.18 sec
+=== daemon headless smoke (start, SIGHUP, SIGTERM, under TSan) ===
+daemon headless smoke (TSan): OK
+=== TSan findings (fail on any race) ===
+TSan race reports: suite=0 daemon=0 total=0
+TSan findings: none
+
+le-tsan: GREEN (suite + daemon smoke, 0 race reports)

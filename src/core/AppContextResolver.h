@@ -23,6 +23,7 @@ public:
     const AppProfile& Resolve(const std::string& process_name,
                               const std::string& window_title) const;
     const AppProfile& ProfileByName(const std::string& name) const;
+    std::vector<std::string> ProfileNames() const;
     const std::vector<std::string>& Warnings() const;
     bool Loaded() const;
 

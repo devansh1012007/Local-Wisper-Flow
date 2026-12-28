@@ -21,9 +21,9 @@ ctest --test-dir build
 - Gates beyond the build: `scripts/check_hygiene.sh` (comment/OS-header/TODO lint;
   `--self-test` plants offenders and verifies they are caught) and
   `scripts/check_no_network.sh` (network APIs only in src/os/WindowsDownloader.*,
-  src/os/LinuxDownloader.* and src/stt/cloud/WindowsHttpClient.* — the gRPC
-  inference client allowlist entry went with the removed client, issue #42;
-  file-write APIs banned in
+  src/os/LinuxDownloader.*, src/stt/cloud/WindowsHttpClient.* and
+  src/stt/cloud/CurlHttpClient.* — the gRPC inference client allowlist entry went
+  with the removed client, issue #42; file-write APIs banned in
   src/audio|stt|vad|llm and most of core; cloud endpoint names only in
   src/stt/cloud/*). CI (.github/workflows/ci.yml) runs three legs:
   ubuntu-24.04 core + linux-port (G1 warning gate, G2 ctest, G4 hygiene,
@@ -109,7 +109,10 @@ on first failure, honors the cancel check between clips, and redacts
 `sttlang::MuseLanguageBias` maps codes to the vendor's language names (indic-auto -> the
 Indic subset of Muse's 25 documented languages). `lwf-cloud-bench` benchmarks the offline
 cloud path with a loopback transport (docs/BENCHMARKS.md); contracts were verified from
-vendor docs on 2026-11-04, NOT yet against the live APIs.
+vendor docs on 2026-11-04, NOT yet against the live APIs. Both production transports carry
+the same cancel contract (R19-2: WindowsHttpClient closes its WinHTTP handle,
+CurlHttpClient aborts via the libcurl progress callback returning non-zero); the Linux
+daemon wires the three providers with the same consent gate (issue #55).
 
 ## Crash handling and resilience
 

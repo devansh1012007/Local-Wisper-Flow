@@ -44,6 +44,16 @@ std::vector<float> VadCalibrator::CollectPhase(const IClock& clock,
                                                std::chrono::milliseconds budget,
                                                std::chrono::milliseconds slice,
                                                const WaitFn& wait) {
+    // Issue #31: the capture records nothing itself - its real-time callback
+    // pushes frames into the preallocated transport ring, and this loop is
+    // the ring's one consumer. Draining after every wait slice keeps the ring
+    // near-empty through the phase (a capture running for its full budget
+    // can never overflow the 30 s default transport) and the drain after
+    // Stop() picks up the device's in-flight tail, exactly like the engine's
+    // session-end drain. The phase's audio lands in this local buffer - the
+    // calibrator's own accumulation, the counterpart of the engine worker's
+    // session_pcm_.
+    std::vector<float> pcm;
     capture_->Start();
     running_ = true;
     const std::int64_t started = clock.NowMs();
@@ -53,10 +63,24 @@ std::vector<float> VadCalibrator::CollectPhase(const IClock& clock,
             break;
         }
         wait(slice);
+        DrainInto(pcm);
     }
     capture_->Stop();
+    DrainInto(pcm);
     running_ = false;
-    return capture_->GetRecordedAudio();
+    return pcm;
+}
+
+void VadCalibrator::DrainInto(std::vector<float>& pcm) {
+    // Fixed scratch - no per-drain allocation (mirrors the engine's drain).
+    float scratch[1024];
+    for (;;) {
+        const std::size_t n = capture_->DrainAudio(scratch, sizeof(scratch) / sizeof(scratch[0]));
+        if (n == 0) {
+            return;
+        }
+        pcm.insert(pcm.end(), scratch, scratch + n);
+    }
 }
 
 VadCalibrator::Recording VadCalibrator::Collect(const IClock& clock, const Options& options,
