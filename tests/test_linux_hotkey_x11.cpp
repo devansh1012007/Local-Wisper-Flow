@@ -227,6 +227,9 @@ std::string JoinTypes(const std::vector<EngineEventType>& types) {
             case EngineEventType::Cancel: joined += "Cancel"; break;
             case EngineEventType::CommandMode: joined += "CommandMode"; break;
             case EngineEventType::PasteLast: joined += "PasteLast"; break;
+            // #53: the retry trigger command never comes from a hotkey
+            // binding, but the exhaustive switch keeps the mapping honest.
+            case EngineEventType::Retry: joined += "Retry"; break;
             case EngineEventType::Quit: joined += "Quit"; break;
         }
     }

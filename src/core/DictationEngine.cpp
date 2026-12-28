@@ -70,13 +70,35 @@ DictationEngine::DictationEngine(IAudioCapture& capture, IVadProvider* vad,
       clock_(clock),
       sink_(sink),
       settings_(settings),
-      streamer_(std::make_unique<StreamingDictator>(stt)) {
-    capture_.SetChunkSink(this);
+      streamer_(std::make_unique<StreamingDictator>(
+          stt, [this](const std::string& text) { EmitPartialTranscript(text); })) {
+    // Issue #31: the RT->worker transport. The capture's ring is preallocated
+    // for this engine's max_recording window (plus margin) so a worker stall
+    // the length of a maximum session cannot drop audio; the engine is
+    // constructed before any Start()/BeginRolling(), so the (possible) ring
+    // build inside the capture cannot race a live audio callback. The
+    // drain scratch (one VAD window) is allocated once here - the drain path
+    // never allocates per chunk either. (#52 note: the streamer keeps its
+    // partial-transcript callback; the capture's chunk-sink registration is
+    // gone with the #31 transport - the worker drains the ring instead.)
+    capture_.ReserveAudioTransportMs(settings_.max_recording_ms);
+    drain_scratch_.assign(kVadWindowSamples, 0.0f);
     // Issue #47: the pre-roll ring exists from construction when the
     // feature is on, so the very first dictation already carries its
     // pre-press audio (the rolling capture itself opens on the first Tick
     // at IDLE - or at the first press if that lands earlier).
     RebuildPreRollRing(settings_);
+    // Issue #50: the DSP stage is configured from the same startup snapshot
+    // so the between-session pre-roll feed is processed from the very first
+    // rolling chunk too (noise-floor learning starts immediately); every
+    // BeginCapture re-applies the per-session snapshot below. Construction
+    // happens before any worker or audio callback exists, so this is the
+    // one Configure that cannot race anything.
+    dsp_.Configure(settings_.noise_suppression_enabled,
+                   ClampNoiseStrength(settings_.noise_suppression_strength),
+                   settings_.agc_enabled);
+    dsp_active_.store(settings_.noise_suppression_enabled || settings_.agc_enabled,
+                     std::memory_order_relaxed);
 }
 
 DictationEngine::~DictationEngine() {
@@ -100,9 +122,6 @@ void DictationEngine::Start() {
     // PopFor() would satisfy its predicate on the closed flag alone and the
     // Run() loop would busy-spin.
     queue_.Reopen();
-    // R06-1 companion: Stop() detaches this engine from the capture's chunk
-    // sink; a restarted engine must re-attach or it would never see audio.
-    capture_.SetChunkSink(this);
     worker_ = std::thread([this] { Run(); });
 }
 
@@ -122,41 +141,63 @@ void DictationEngine::Stop() {
 
 // N-5: the device-side half of an engine shutdown, shared by Stop() and the
 // worker's Quit teardown in Run(). R06-1: whether or not a worker ever ran,
-// a dying engine must not leave the capture device hot or keep the chunk
-// sink pointed at itself - miniaudio would keep calling OnAudioChunk() on a
-// destroyed object (use-after-free). Best effort and idempotent, so
-// Stop()-dtor-Stop and destruction while ARMED/CAPTURING are all safe. The
-// capture stops before the sink detaches, so once this returns no audio
-// callback can observe the engine.
+// a dying engine must not leave the capture device hot - miniaudio would
+// keep pushing frames into a dead engine's transport ring. Best effort and
+// idempotent, so Stop()-dtor-Stop and destruction while ARMED/CAPTURING are
+// all safe. The capture stops while this engine still owns the ring's
+// consumer side, so once this returns no audio callback can write another
+// frame.
 void DictationEngine::TeardownCapture() {
+    // Issue #53: a dying engine must not keep failed dictation audio in
+    // memory - the last-recording holder is cleared on every shutdown path
+    // (Stop() and the worker's Quit teardown share this seam). Silent by
+    // design: the sink may already be tearing down alongside, and the
+    // read accessor (RetryAvailable) still reports the cleared state.
+    {
+        std::lock_guard<std::mutex> lock(retry_mutex_);
+        retry_pcm_.clear();
+    }
     try {
         capture_.Stop();
     } catch (const std::exception& e) {
         lwf::Log::Debug(std::string("capture stop during engine shutdown failed: ") + e.what());
     }
-    capture_.SetChunkSink(nullptr);
     // Issue #47: the engine is down - no session is open and no rolling
     // capture may outlive it. The capture-side Stop above already closed
-    // the mic; these flags are what the audio path would have consulted, so
-    // a late chunk (a capture still draining) finds the closed path and
-    // feeds nothing.
+    // the mic; these flags are what the drain path would have consulted, so
+    // a late drained chunk (a capture still draining) finds the closed path
+    // and feeds nothing.
     session_capture_open_.store(false, std::memory_order_release);
     rolling_open_ = false;
+    // Issue #50: the device is stopped, so this is the safe point to reset
+    // the DSP stage's streaming pipe - the held-back tail of whatever the
+    // engine heard last must not surface as stale head audio if the engine
+    // restarts on a re-rolled capture. The noise-floor estimate is kept
+    // like at every other reset (the stage is per-engine, not per-process).
+    if (dsp_active_.load(std::memory_order_relaxed)) {
+        dsp_.ResetPipe();
+    }
 }
 
 void DictationEngine::Run() {
     while (running_.load()) {
+        // Issue #31: the drain rides the head of every worker turn, BEFORE
+        // any queued event is handled, so audio that arrived while the loop
+        // was blocked in PopFor is always processed before the next hotkey
+        // event observes engine state (the pre-fix ordering: the audio
+        // thread processed a chunk the instant it arrived).
+        DrainCaptureAudio();
         std::optional<EngineEvent> event = queue_.PopFor(20);
         if (event) {
             HandleEvent(*event);
             if (event->type == EngineEventType::Quit) {
                 // N-5: an in-band Quit is a shutdown like Stop() - leave the
                 // same stopped state (not running, queue closed, capture
-                // stopped, sink detached, in that order so no audio callback
-                // can race the detach) instead of silently dying with
-                // running_ still true, a possibly hot mic and a dead loop.
-                // Joining this thread stays with Start()/Stop(), which also
-                // keeps Start() after Quit a defined restart.
+                // stopped, in that order so no audio callback can race the
+                // teardown) instead of silently dying with running_ still
+                // true, a possibly hot mic and a dead loop. Joining this
+                // thread stays with Start()/Stop(), which also keeps Start()
+                // after Quit a defined restart.
                 running_.store(false);
                 queue_.Close();
                 TeardownCapture();
@@ -168,6 +209,11 @@ void DictationEngine::Run() {
 }
 
 bool DictationEngine::ProcessOne(int timeout_ms) {
+    // Issue #31: same ordering rule as Run(): the drain runs before the
+    // queued event is handled, so a caller-driven turn (the deterministic
+    // test drive, and any synchronous waiter) sees the audio that arrived
+    // before the event was posted.
+    DrainCaptureAudio();
     std::optional<EngineEvent> event = queue_.PopFor(timeout_ms);
     if (!event) {
         Tick();
@@ -219,7 +265,12 @@ void DictationEngine::PostEvent(EngineEventType type) {
     // capture, no session flags) and reads last_text_, which by the time it
     // drains holds the just-completed transcript - a delayed paste simply
     // re-injects the freshest text, which is exactly what the user asked
-    // for, so dropping it would LOSE an action, not protect one.
+    // for, so dropping it would LOSE an action, not protect one. Retry is
+    // deliberately NOT marked either (#53): same reasoning - it touches no
+    // session state, and the clip it re-transcribes is consistent whenever
+    // the event drains. Cancel and Quit must never be dropped (Quit is the
+    // shutdown path; a Cancel racing a busy window still cancels the
+    // in-flight session from the posting thread via RequestCancel).
     if (IsBusyFinishing(fsm_.CurrentState())) {
         switch (type) {
             case EngineEventType::PttPress:
@@ -255,10 +306,82 @@ void DictationEngine::RequestCancel() {
     }
 }
 
-void DictationEngine::OnAudioChunk(const float* samples, std::size_t frame_count) {
+// Issue #31: the worker-side drain of the capture's transport ring. This is
+// the single consumer of the ring (the SPSC contract), so every drain is
+// serialized through drain_mutex_ - the worker's Run()/Tick() drains and a
+// caller-driven ProcessOne() drain (which can run concurrently when a
+// caller drives a started engine) never overlap. Each Read pops at most
+// one VAD window's worth of samples into the preallocated scratch and hands
+// it to ProcessAudioChunk, so the per-chunk granularity the rest of the
+// engine reasons about (windows, markers, anchors) survives the transport.
+void DictationEngine::DrainCaptureAudio() {
+    const std::lock_guard<std::mutex> lock(drain_mutex_);
+    for (;;) {
+        const std::size_t n =
+            capture_.DrainAudio(drain_scratch_.data(), drain_scratch_.size());
+        if (n == 0) {
+            break;
+        }
+        ProcessAudioChunk(drain_scratch_.data(), n);
+    }
+    // Issue #31: surfacing the drop counter - a non-zero delta means the
+    // real-time side found the ring full, i.e. this drain cadence fell
+    // behind, and frames were lost. One log line per observed stall batch.
+    const std::uint64_t dropped = capture_.DroppedAudioFrames();
+    if (dropped != dropped_audio_last_) {
+        dropped_audio_last_ = dropped;
+        lwf::Log::Warning("audio transport dropped " + std::to_string(dropped) +
+                          " frame(s): the worker fell behind the capture");
+    }
+}
+
+// Issue #31: the worker-side body of the old audio-callback chunk path
+// (DictationEngine::OnAudioChunk) - verbatim semantics, executed on the
+// drain thread instead of the real-time audio thread: peak/level, pre-roll
+// routing, session energy, session accumulation (now the ENGINE owns the
+// recording for every session - the capture only transports), tone-window
+// skip, VAD window scoring (the ONNX provider call), span anchors, silence
+// markers and FSM speech triggers. Called only from DrainCaptureAudio.
+void DictationEngine::ProcessAudioChunk(const float* samples, std::size_t frame_count) {
+    // Issue #50: the optional local DSP stage (noise suppression + AGC)
+    // runs FIRST, before every consumer below - the level meter, the
+    // between-session pre-roll ring feed, the session_pcm_ accumulation,
+    // the #33 tone-window budget and the #51 VAD window scoring - so the
+    // VAD and every STT-bound buffer hear the processed stream. The stage
+    // never changes the sample count per call (beyond the bounded emission
+    // lag documented in src/audio/Dsp.h), so all sample-count arithmetic
+    // below stays valid on the processed stream: with the DSP off this
+    // function's behavior is bit-identical to the pre-#50 engine.
+    //
+    // Both the level meter and the #32 null-VAD energy heuristic
+    // deliberately observe the PROCESSED stream: with the AGC on, quiet
+    // speech that deserves the rescue path shows energy; with suppression
+    // on, the noise floor no longer trips the amplitude heuristic. The
+    // onboarding mic preview (MicPreview) keeps observing the raw device
+    // level - it owns its own capture and never passes through here.
+    //
+    // #31 interplay (resolved at merge, per the recorded plan): the DSP stage
+    // re-homed with the chunk to this worker drain point - it is a
+    // self-contained callable with preallocated buffers and no locks, so the
+    // move kept it unchanged. bench/lwf_dsp_bench pins the per-call cost.
+    const float* feed = samples;
+    std::size_t feed_count = frame_count;
+    if (frame_count > 0 && dsp_active_.load(std::memory_order_relaxed)) {
+        const auto processed = dsp_.Process(samples, frame_count);
+        feed = processed.first;
+        feed_count = processed.second;
+        if (feed_count == 0) {
+            // Suppressor warm-up: the chunk's whole emission is still held
+            // back (the first frame of a stream is not complete yet). Nothing
+            // was delivered, so there is nothing to meter, ring, accumulate
+            // or score - and the held-back samples reappear in later calls
+            // (or the session-end flush).
+            return;
+        }
+    }
     float peak = 0.0f;
-    for (std::size_t i = 0; i < frame_count; ++i) {
-        peak = std::max(peak, std::fabs(samples[i]));
+    for (std::size_t i = 0; i < feed_count; ++i) {
+        peak = std::max(peak, std::fabs(feed[i]));
     }
     audio_level_.store(peak, std::memory_order_relaxed);
     // Issue #47: chunks that arrive outside an open session are pre-roll
@@ -269,7 +392,7 @@ void DictationEngine::OnAudioChunk(const float* samples, std::size_t frame_count
     // stopped between sessions, so this only fires mid-teardown - dropping
     // is today's behavior.
     if (!session_capture_open_.load(std::memory_order_acquire)) {
-        FeedPreRoll(samples, frame_count);
+        FeedPreRoll(feed, feed_count);
         return;
     }
     // #32: remember whether ANY chunk of this session carried energy above
@@ -286,17 +409,23 @@ void DictationEngine::OnAudioChunk(const float* samples, std::size_t frame_count
     if (state != State::ARMED && state != State::CAPTURING) {
         return;
     }
-    // Issue #47: a rolling session owns its audio here - the capture streams
-    // without recording while rolling, so the engine is the session's single
-    // bookkeeper. One flat critical section, never nested with
-    // commit_mutex_: the worker reads this buffer under commit_mutex_ via
-    // SessionRecording(), so the lock order is commit_mutex_ ->
-    // session_pcm_mutex_ everywhere.
-    if (session_rolling_.load(std::memory_order_acquire)) {
+    // Issue #50 (re-homed with #31): with the DSP on this accumulation
+    // stores the PROCESSED stream - the capture's ring (the raw device
+    // stream) is only a transport and never reaches STT, so the engine-owned
+    // session buffer is the session's single STT source in every mode.
+    // Issue #31/#47: the engine owns the session audio for EVERY session -
+    // classic ones included (the capture streams without recording; the
+    // transport ring replaced its recording_). One flat critical section,
+    // never nested with commit_mutex_: the worker reads this buffer under
+    // commit_mutex_ via SessionRecording(), so the lock order is
+    // commit_mutex_ -> session_pcm_mutex_ everywhere. The buffer is
+    // reserved for the whole max_recording window at BeginCapture, so this
+    // insert never grows memory in the steady state.
+    {
         std::lock_guard<std::mutex> lock(session_pcm_mutex_);
-        session_pcm_.insert(session_pcm_.end(), samples, samples + frame_count);
+        session_pcm_.insert(session_pcm_.end(), feed, feed + feed_count);
     }
-    const std::int64_t before = total_samples_.fetch_add(static_cast<std::int64_t>(frame_count));
+    const std::int64_t before = total_samples_.fetch_add(static_cast<std::int64_t>(feed_count));
     bool speech = true;
     // Issue #51: the speech windows this call scores, in raw sample space,
     // merged into the session span under commit_mutex_ below so the pair
@@ -310,7 +439,7 @@ void DictationEngine::OnAudioChunk(const float* samples, std::size_t frame_count
         // energy earns the boost and silence does not. The FSM semantics of
         // this branch are untouched: every callback still counts as speech
         // (arming, silence markers, timeouts).
-        CountAmplitudeWindows(samples, frame_count, before, chunk_span);
+        CountAmplitudeWindows(feed, feed_count, before, chunk_span);
         if (state == State::ARMED) {
             speech_started_.store(true);
             fsm_.TriggerEvent(Trigger::VAD_SPEECH);
@@ -324,24 +453,24 @@ void DictationEngine::OnAudioChunk(const float* samples, std::size_t frame_count
         // atomically and clamped to the chunk; sample bookkeeping above
         // (total_samples_/silence markers) stays in raw recorded space, which
         // is what the streaming offsets index into.
-        std::size_t scored = frame_count;
+        std::size_t scored = feed_count;
         const std::int64_t skip = tone_skip_samples_.load(std::memory_order_relaxed);
         if (skip > 0) {
             const std::int64_t claimed = tone_skip_samples_.fetch_sub(
-                static_cast<std::int64_t>(frame_count), std::memory_order_relaxed);
+                static_cast<std::int64_t>(feed_count), std::memory_order_relaxed);
             if (claimed > 0) {
                 const std::int64_t drop =
-                    std::min(claimed, static_cast<std::int64_t>(frame_count));
-                scored = frame_count - static_cast<std::size_t>(drop);
+                    std::min(claimed, static_cast<std::int64_t>(feed_count));
+                scored = feed_count - static_cast<std::size_t>(drop);
             }
         }
         if (scored > 0) {
             // Issue #51: the raw index of the first scored sample (chunk
             // start plus the skipped head) rides along so the windows popped
             // below know their raw positions.
-            speech = ScoreVadWindows(samples + (frame_count - scored), scored,
+            speech = ScoreVadWindows(feed + (feed_count - scored), scored,
                                      state == State::ARMED,
-                                     before + static_cast<std::int64_t>(frame_count - scored),
+                                     before + static_cast<std::int64_t>(feed_count - scored),
                                      chunk_span);
         }
         // scored==0 keeps speech=true: onset still needs real VAD speech (no-VAD mirror).
@@ -460,7 +589,7 @@ bool DictationEngine::ScoreVadWindows(const float* samples, std::size_t frame_co
         last_speech_ms_.store(clock_.NowMs(), std::memory_order_relaxed);
         // Issue #51: windows pop in chronological order, so the first
         // speech window sets the observed span's head and later ones extend
-        // its end; OnAudioChunk merges this into the session span.
+        // its end; ProcessAudioChunk merges this into the session span.
         if (observed_span.first_speech_sample < 0) {
             observed_span.first_speech_sample = window_start;
         }
@@ -615,7 +744,7 @@ void DictationEngine::SetVadThreshold(float threshold) {
     // Issue #49: the calibration write path (the daemon's SIGHUP reload after
     // `calibrate` or a manual vad_threshold edit) pushes the live value into
     // the provider. vad_ is fixed at construction and the provider's
-    // SetThreshold serializes against the audio thread's IsSpeech() window
+    // SetThreshold serializes against the drain thread's IsSpeech() window
     // scoring, so this is safe to call while a session is capturing.
     if (vad_ != nullptr) {
         vad_->SetThreshold(threshold);
@@ -687,6 +816,27 @@ std::size_t DictationEngine::StreamedSegments() const {
     return streamer_ ? streamer_->CommittedCount() : 0;
 }
 
+void DictationEngine::EmitPartialTranscript(const std::string& text) {
+    // Issue #52 (live partial transcript): runs on the StreamingDictator
+    // worker thread, inside the streamer's locked notification region - see
+    // StreamingDictation.cpp for why that lock is the ordering guarantee
+    // against Cancel()/Begin(). Latch BEFORE the sink call so any sink that
+    // observes the partial is guaranteed to have the clear callback armed.
+    partial_live_.store(true, std::memory_order_relaxed);
+    sink_.OnPartialTranscript(text);
+}
+
+void DictationEngine::ClearPartialTranscript() {
+    // Issue #52: cancel / session end clears the live partial line with an
+    // empty-text callback. Gated on partial_live_ so a session that never
+    // surfaced a partial (streaming off, one-shot path) emits nothing: the
+    // partial surface stays transcript-only, and sinks that do not render
+    // it see no extra chatter.
+    if (partial_live_.exchange(false, std::memory_order_relaxed)) {
+        sink_.OnPartialTranscript("");
+    }
+}
+
 void DictationEngine::MaybeCommitStreamingSegment() {
     const EngineSettings settings = SettingsSnapshot();
     if (!settings.streaming_stt || streamer_ == nullptr) {
@@ -696,7 +846,7 @@ void DictationEngine::MaybeCommitStreamingSegment() {
     {
         // R21-1: the commit decision is a check-then-act over shared stream
         // state (silence marker / committed offset / total). Serializing it
-        // with the audio thread's marker updates (OnAudioChunk) and the tail
+        // with the drain thread's marker updates (ProcessAudioChunk) and the tail
         // claim in StopAndTranscribe() means one pause can never commit twice
         // and committed segments stay disjoint from the tail.
         std::lock_guard<std::mutex> lock(commit_mutex_);
@@ -770,7 +920,7 @@ void DictationEngine::MaybeCommitStreamingSegment() {
 std::vector<float> DictationEngine::TakeTail(const EngineSettings& settings) {
     // Caller must hold commit_mutex_ so the committed offset read, the span
     // snapshot and the recording claim stay atomic against streaming
-    // commits and the audio thread's span merges.
+    // commits and the drain thread's span merges.
     const std::vector<float> all = SessionRecording();
     const std::int64_t committed = committed_samples_.load();
     if (committed >= static_cast<std::int64_t>(all.size())) {
@@ -813,8 +963,8 @@ std::int64_t DictationEngine::ToneWindowSamples(const EngineSettings& settings) 
 
 SpeechSpan DictationEngine::SpeechSpanSnapshot() const {
     // Issue #51: plain atomic loads; the pair is consistent wherever the
-    // audio thread is known quiet (after capture_.Stop()) or under
-    // commit_mutex_, which serializes its span merges (see OnAudioChunk).
+    // drain thread is known quiet (after capture_.Stop()) or under
+    // commit_mutex_, which serializes its span merges (see ProcessAudioChunk).
     SpeechSpan span;
     span.first_speech_sample = first_speech_sample_.load(std::memory_order_relaxed);
     span.last_speech_end_sample = last_speech_end_sample_.load(std::memory_order_relaxed);
@@ -886,7 +1036,7 @@ void DictationEngine::RebuildPreRollRing(const EngineSettings& settings) {
     // clamped, at the capture's rate). The ring exists only while the
     // pre-roll is active - a null ring is what the audio path reads as
     // "pre-roll off" - and preroll_mutex_ serializes the swap against the
-    // audio thread's FeedPreRoll writes so a concurrent chunk can never see
+    // drain thread's FeedPreRoll writes so a concurrent chunk can never see
     // a half-built ring. In-memory only: no file write anywhere in this path.
     const int ms = ClampPrerollMs(settings.preroll_ms);
     int rate = capture_.SampleRate();
@@ -926,11 +1076,23 @@ void DictationEngine::ArmPreRollToneMask(const EngineSettings& settings) {
         rate = 16000;
     }
     const std::int64_t duration_ms = ToneGenerator::StopTone().duration_ms;
-    preroll_tone_skip_samples_.store(duration_ms * rate / 1000, std::memory_order_relaxed);
+    // Issue #50: with the DSP stage on under a rolling capture, the ring
+    // feed carries the processed stream - which is the raw stream delayed
+    // by the suppressor's bounded emission lag. The beep lands one lag late
+    // in the ring, so the budget must extend by the same amount (a full
+    // frame covers the lag for any callback size; the extra mask consumes
+    // pre-beep silence, never speech). With the DSP off the ring feed is
+    // the raw stream and the budget is exact.
+    const std::int64_t dsp_pad =
+        dsp_active_.load(std::memory_order_relaxed)
+            ? static_cast<std::int64_t>(lwf::dsp::NoiseSuppressor::kFrame)
+            : 0;
+    preroll_tone_skip_samples_.store(duration_ms * rate / 1000 + dsp_pad,
+                                     std::memory_order_relaxed);
 }
 
 void DictationEngine::FeedPreRoll(const float* samples, std::size_t frame_count) {
-    // Issue #47 (audio thread): between-session chunks feed the in-memory
+    // Issue #47 (drain thread): between-session chunks feed the in-memory
     // ring. They are never scored here (the snapshot is prepended to the
     // NEXT session's audio in BeginCapture - the FSM never arms off pre-roll
     // audio), never handed to STT on their own and never written to disk.
@@ -939,7 +1101,7 @@ void DictationEngine::FeedPreRoll(const float* samples, std::size_t frame_count)
     //
     // #47/#33 interplay: the stop tone plays while the mic keeps rolling
     // after a session end, so its window is masked off the ring feed exactly
-    // the way OnAudioChunk masks the start tone's window off VAD scoring at
+    // the way ProcessAudioChunk masks the start tone's window off VAD scoring at
     // the session head - without this the beep would ride the NEXT session's
     // pre-roll into STT (it precedes the press, inside the prepended
     // window). Same budget arithmetic as tone_skip_samples_: fetch_sub can
@@ -1002,15 +1164,18 @@ std::vector<float> DictationEngine::PrependPreRoll(std::vector<float> pcm) const
 }
 
 std::vector<float> DictationEngine::SessionRecording() const {
-    // Issue #47 (worker): a rolling session owns its audio in session_pcm_
-    // (the capture streams without recording while rolling); a classic
-    // session keeps the capture's recording exactly as before this change.
-    if (session_rolling_.load(std::memory_order_relaxed)) {
-        std::lock_guard<std::mutex> lock(session_pcm_mutex_);
-        return session_pcm_;
-    }
-    return capture_.GetRecordedAudio();
+    // Issue #50 (re-homed with #31): this buffer holds the PROCESSED
+    // stream whenever the DSP is on - it is the session's single STT
+    // source in every mode (the capture's raw ring only transports).
+    // Issue #31/#47 (worker): the engine owns the session audio for every
+    // session - classic ones included. The capture only transports frames
+    // through the ring; the drain appends them to session_pcm_ (reserved to
+    // the max_recording window at BeginCapture), and this snapshot is the
+    // single source the transcription paths read.
+    std::lock_guard<std::mutex> lock(session_pcm_mutex_);
+    return session_pcm_;
 }
+
 
 DictationEngine::RollingOpenResult DictationEngine::OpenRollingCapture() {
     // Issue #47 (worker): open or confirm the rolling capture. An
@@ -1094,20 +1259,27 @@ void DictationEngine::EndSessionCapture() {
     // Issue #47 (worker): the shared session-end capture step for every
     // session exit (StopAndTranscribe, DiscardCapture, HandleCancel,
     // HandleMicLost). A pre-roll session returns to rolling mode: the device
-    // stays open and chunks keep feeding the ring. A classic session stops
-    // the device exactly as before - Stop() drains the in-flight frames into
-    // the recording (issue #25), which is why session_capture_open_ flips
-    // only AFTER the capture call; a rolling session has no drain to keep,
-    // and a frame in flight at its cut lands in the ring (the next
-    // session's pre-roll) instead of the ending session's audio - at most
-    // one callback, by design. The RING resets here so the ended session's
-    // audio cannot leak into the next session's pre-roll: the next pre-roll
-    // is strictly the audio captured after this point. The pending snapshot
-    // (preroll_audio_) deliberately does NOT: it was detached from the ring
-    // at BeginCapture and belongs to the session being ended - the
-    // transcription paths read it after this step (StopAndTranscribe's
-    // one-shot and tail slices) - and the next BeginCapture overwrites it.
+    // stays open and frames keep flowing into the transport ring. A classic
+    // session stops the device exactly as before. The RING (pre-roll) resets
+    // here so the ended session's audio cannot leak into the next session's
+    // pre-roll: the next pre-roll is strictly the audio captured after this
+    // point. The pending snapshot (preroll_audio_) deliberately does NOT: it
+    // was detached from the ring at BeginCapture and belongs to the session
+    // being ended - the transcription paths read it after this step
+    // (StopAndTranscribe's one-shot and tail slices) - and the next
+    // BeginCapture overwrites it.
+    //
+    // Issue #31/#25: the drain runs once more BEFORE session_capture_open_
+    // flips, with the session path still open, so the in-flight frames the
+    // classic Stop() delivered into the transport ring (the stop's device
+    // drain) land in the ending session's audio exactly like the recording
+    // append they used to perform on the audio thread - the utterance's
+    // tail survives the transport. A rolling session drains the same way;
+    // a frame delivered after this drain lands in the (reset) pre-roll, at
+    // most one callback late, by design.
+    DrainCaptureAudio();
     const EngineSettings settings = SettingsSnapshot();
+    bool device_stopped = false;
     if (PreRollActive(settings) && settings.dictation_enabled) {
         if (OpenRollingCapture() != RollingOpenResult::Rolling) {
             // Rolling capture unavailable (no rolling path, or its recovery
@@ -1120,6 +1292,7 @@ void DictationEngine::EndSessionCapture() {
                                 e.what());
             }
             rolling_open_ = false;
+            device_stopped = true;
         }
     } else {
         try {
@@ -1128,8 +1301,32 @@ void DictationEngine::EndSessionCapture() {
             lwf::Log::Debug(std::string("capture stop during session end failed: ") + e.what());
         }
         rolling_open_ = false;
+        device_stopped = true;
     }
+    // The Stop() above (classic path) delivered the drained tail into the
+    // ring while the session path was still open - one final drain picks it
+    // up before the close (the order matters: the drain, then the flip).
+    DrainCaptureAudio();
     session_capture_open_.store(false, std::memory_order_release);
+    // Issue #50: a stopped device is the one safe point to touch the DSP
+    // stage from this (worker) thread - no audio callback can run it now.
+    // A stopped session flushes the suppressor's held-back tail (its
+    // bounded emission lag) into session_pcm_, which is a DSP session's
+    // STT source: the session's recorded length then equals the processed
+    // stream's consumed count exactly, so every raw-space slice (tone drop,
+    // speech span, streaming commit offsets) lands on the sample it names.
+    // A ROLLING session cannot flush here (its device keeps streaming into
+    // the stage) and does not need to: the held-back tail emerges into the
+    // ring right after this step and rides the next session's pre-roll into
+    // STT - at most one frame of boundary shift, documented with the stage.
+    if (device_stopped && dsp_active_.load(std::memory_order_relaxed)) {
+        const auto drained = dsp_.Flush();
+        if (drained.second > 0) {
+            std::lock_guard<std::mutex> lock(session_pcm_mutex_);
+            session_pcm_.insert(session_pcm_.end(), drained.first,
+                                drained.first + drained.second);
+        }
+    }
     {
         std::lock_guard<std::mutex> lock(preroll_mutex_);
         if (preroll_ring_ != nullptr) {
@@ -1142,7 +1339,8 @@ void DictationEngine::HandleEvent(const EngineEvent& event) {
     // Issue #19: the single dictation_enabled gate. While dictation is
     // paused the engine drops the session-starting events here - PttPress
     // and Toggle would open the mic, CommandMode arms a selection capture,
-    // PasteLast injects the last transcript - so the Windows main loop and
+    // PasteLast injects the last transcript, and Retry (#53) injects the
+    // held failed clip's transcript - so the Windows main loop and
     // the Linux daemon post every hotkey event ungated. PttRelease and
     // Cancel always pass: a release racing the pause still ends its session
     // cleanly (the pause itself posted a Cancel), and Quit is the shutdown
@@ -1153,6 +1351,7 @@ void DictationEngine::HandleEvent(const EngineEvent& event) {
             case EngineEventType::Toggle:
             case EngineEventType::CommandMode:
             case EngineEventType::PasteLast:
+            case EngineEventType::Retry:
                 return;
             case EngineEventType::PttRelease:
             case EngineEventType::Cancel:
@@ -1175,6 +1374,9 @@ void DictationEngine::HandleEvent(const EngineEvent& event) {
             break;
         case EngineEventType::PasteLast:
             HandlePasteLast();
+            break;
+        case EngineEventType::Retry:
+            HandleRetry();
             break;
         case EngineEventType::Cancel:
             HandleCancel();
@@ -1318,7 +1520,7 @@ void DictationEngine::BeginCapture(std::int64_t now_ms) {
     preroll_tone_skip_samples_.store(0, std::memory_order_relaxed);
     {
         // R21-1/R06-3: reset the shared stream state under the same lock the
-        // audio thread's marker updates and the commit decision use.
+        // drain thread's marker updates and the commit decision use.
         // Issue #51: the speech span resets here too - a stale span would
         // trim the next session's audio at the previous session's
         // boundaries.
@@ -1347,6 +1549,14 @@ void DictationEngine::BeginCapture(std::int64_t now_ms) {
     }
     if (streamer_) {
         streamer_->Begin();
+        // Issue #52: belt-and-braces - a fresh session starts with an empty
+        // live partial line. Every session end (StopAndTranscribe, discard,
+        // cancel) already cleared it, so this only ever fires after an
+        // abnormal end (e.g. an engine Stop() mid-session) left one behind.
+        // Begin() above took the streamer's lock, so the partial_live_ read
+        // inside the clear is ordered behind any notification that ever
+        // fired - the latch cannot be seen stale here.
+        ClearPartialTranscript();
     }
     // #48 (mic picker): consume a pending mic switch BEFORE the device
     // starts - this is the one moment between sessions where the capture is
@@ -1354,27 +1564,71 @@ void DictationEngine::BeginCapture(std::int64_t now_ms) {
     // cannot race the audio callback. See SetMicDevice().
     ApplyPendingMicDevice();
     const EngineSettings settings = SettingsSnapshot();
+    // Issue #47: pick this session's mode. A rolling session keeps the
+    // already-open device and the engine-side session_pcm_ is its audio; a
+    // classic session runs the capture's Start()/Stop() cycle as before.
+    // (Read before the #33 tone-window arm below: the rolling verdict also
+    // decides whether the #50 DSP emission-lag padding applies to the tone
+    // mask.)
+    const bool rolling = PreRollActive(settings);
+    // Issue #50: apply the DSP stage's per-session snapshot. The flags are
+    // atomics (the rolling branch below runs while the device may still be
+    // streaming between-session chunks into the stage on the audio thread);
+    // the stage's internal config beyond them only changes at the classic
+    // ResetPipe point below, where the device is provably stopped. Settings
+    // changes mid-session apply at the NEXT session - the same restart-only
+    // class as the other EngineSettings consumers on the daemon.
+    dsp_.Configure(settings.noise_suppression_enabled,
+                   ClampNoiseStrength(settings.noise_suppression_strength),
+                   settings.agc_enabled);
+    dsp_active_.store(settings.noise_suppression_enabled || settings.agc_enabled,
+                     std::memory_order_relaxed);
     // IB-33 (#33): the start tone plays while the capture is already
     // recording, so on open speakers the beep lands at the head of the
     // session audio. Mask it instead of delaying the capture start
     // (first-word latency matters; pre-roll is issue #47): record the
     // tone window here - non-zero only when the tone actually plays -
-    // and drop it from VAD scoring (OnAudioChunk) and from the head of
-    // every STT-bound slice (SttBoundRange). Arming BEFORE
-    // capture_.Start() is what closes the race: a chunk delivered in
-    // the sub-millisecond gap between Start() and a post-Start() store
+    // and drop it from VAD scoring (the drain's ProcessAudioChunk) and
+    // from the head of every STT-bound slice (SttBoundRange). Arming
+    // BEFORE capture_.Start() is what closes the race: a chunk delivered
+    // in the sub-millisecond gap between Start() and a post-Start() store
     // would otherwise be scored unmasked.
-    const std::int64_t tone_window = ToneWindowSamples(settings);
+    //
+    // Issue #50 (#33 interplay): on a ROLLING capture the processed stream
+    // is continuous, so the beep sits at the position the suppressor's
+    // emission lag shifts it by (the ring feed hears the delayed stream)
+    // - pad the window by one analysis frame so the mask still covers the
+    // whole beep (a frame, not the exact lag, so odd callback sizes that
+    // momentarily deepen the lag stay covered too; the extra mask eats
+    // post-beep silence, never speech). The pad applies only on top of a
+    // real tone window: ToneWindowSamples() is already zero whenever the
+    // tone does not play (sound off / no feedback attached), and padding a
+    // zero window would trim one frame of the user's first real samples
+    // for a beep that never sounded. A classic session gets no pad either:
+    // its pipe is ResetPipe'd below, so the processed stream is
+    // content-aligned from raw sample 0 and the tone budget covers the
+    // beep verbatim like the pre-#50 engine.
+    const std::int64_t tone_base = ToneWindowSamples(settings);
+    const std::int64_t tone_window =
+        tone_base +
+        ((tone_base > 0 && rolling && dsp_active_.load(std::memory_order_relaxed))
+             ? static_cast<std::int64_t>(lwf::dsp::NoiseSuppressor::kFrame)
+             : 0);
     tone_window_samples_.store(tone_window, std::memory_order_relaxed);
     tone_skip_samples_.store(tone_window, std::memory_order_relaxed);
-    // Issue #47: pick this session's mode. A rolling session keeps the
-    // already-open device and the engine-side session_pcm_ is its audio; a
-    // classic session runs the capture's Start()/Stop() cycle as before.
-    const bool rolling = PreRollActive(settings);
-    session_rolling_.store(rolling, std::memory_order_relaxed);
     {
         std::lock_guard<std::mutex> lock(session_pcm_mutex_);
         session_pcm_.clear();
+        int rate = capture_.SampleRate();
+        if (rate <= 0) {
+            rate = 16000;
+        }
+        const std::int64_t reserve_samples =
+            static_cast<std::int64_t>(settings.max_recording_ms) * rate / 1000 +
+            static_cast<std::int64_t>(drain_scratch_.size()) * 2;
+        if (reserve_samples > 0) {
+            session_pcm_.reserve(static_cast<std::size_t>(reserve_samples));
+        }
     }
     // Issue #47: open the session path FIRST, then take the pre-roll
     // snapshot. A chunk that lands between the two steps takes the session
@@ -1408,15 +1662,10 @@ void DictationEngine::BeginCapture(std::int64_t now_ms) {
                 // default - the degraded Windows fallback and the light
                 // build's NullAudioCapture): per the interface contract the
                 // session runs the classic Start()/Stop() flow and the ring
-                // simply stays empty. Flip the session's bookkeeping back to
-                // the capture-side recording; the sub-millisecond window a
-                // chunk could have taken into session_pcm_ before this flip
-                // is empty on a null capture (it delivers no audio at all).
-                session_rolling_.store(false, std::memory_order_relaxed);
-                {
-                    std::lock_guard<std::mutex> lock(session_pcm_mutex_);
-                    session_pcm_.clear();
-                }
+                // simply stays empty. Issue #31: the session bookkeeping no
+                // longer flips - the engine owns the session audio for
+                // classic sessions too, and a null capture delivers no
+                // audio into session_pcm_ either way.
                 classic_start = true;
             }
         }
@@ -1433,6 +1682,17 @@ void DictationEngine::BeginCapture(std::int64_t now_ms) {
                         e.what());
                 }
                 rolling_open_ = false;
+            }
+            // Issue #50: with the device provably stopped this is the safe
+            // point to reset the DSP stage's streaming pipe - the previous
+            // stream's held-back tail (up to one frame) must not leak into
+            // this session's head, and a fresh pipe makes the processed
+            // stream content-aligned from raw sample 0 (which is why the
+            // tone window above needed no lag padding for this path). The
+            // noise-floor estimate and AGC/gain followers are kept by
+            // design: a fan does not restart its learning per dictation.
+            if (dsp_active_.load(std::memory_order_relaxed)) {
+                dsp_.ResetPipe();
             }
             // #26 (mic recovery): one bounded recovery attempt per press. A
             // Start() failure (device unplugged since the last session, audio
@@ -1606,7 +1866,7 @@ void DictationEngine::StopAndTranscribe(std::int64_t now_ms, bool timeout_fired)
         // trailing silence past its padded tail (the release hangover's
         // quiet tail beyond the pad included); a span-less session (#32
         // rescue - no speech window ever scored) keeps the tone-trim-only
-        // behavior. capture_.Stop() above fences the audio thread, so the
+        // behavior. capture_.Stop() above fences the drain, so the
         // span snapshot is consistent here without the commit lock.
         // Issue #47: the pre-roll snapshot is prepended AFTER the trim - the
         // beep plays at the press, so it lives at the head of the post-press
@@ -1626,11 +1886,25 @@ void DictationEngine::StopAndTranscribe(std::int64_t now_ms, bool timeout_fired)
             raw = stt_.Transcribe(pcm);
         } catch (const std::exception& e) {
             EmitError(ErrorCode::SttFailed, e.what());
+            // Issue #53: the session's audio existed and nothing was
+            // injected, so it is exactly the "failed dictation" the issue
+            // describes - hold the STT-bound slice in the bounded
+            // last-recording holder so a Retry can recover it without
+            // speaking again. Every deliberate exit (cancel, too-short tap,
+            // discard) keeps its honest discard; only this unrecovered
+            // failure holds a clip.
+            HoldRetryClip(pcm, settings);
             ClearCommandMode();
             FailToIdle(fsm_);
             return;
         }
     }
+
+    // Issue #52: the session's streaming phase has drained (Finish() waits
+    // for the segment queue, and the streamer notifies under its lock, so
+    // every committed partial has been delivered by this point) - clear the
+    // live line before the final result takes over, whatever its outcome.
+    ClearPartialTranscript();
 
     if (cancel_requested_.load()) {
         sink_.OnStatus("cancelled during transcription, result discarded");
@@ -1714,6 +1988,132 @@ void DictationEngine::StopAndTranscribe(std::int64_t now_ms, bool timeout_fired)
         return;
     }
 
+    // P0-5 (audit H4) + P2-4 (FR-14): the shared report-and-inject tail
+    // (issue #53 factored it out of this method so HandleRetry delivers a
+    // recovered dictation through the exact same pipeline). See
+    // ReportAndInject; duration_ms measures the session that produced the
+    // audio (capture_start_ms_ > 0 in the normal path).
+    if (ReportAndInject(raw, final_text, settings,
+                        capture_start_ms_ > 0 ? clock_.NowMs() - capture_start_ms_ : 0)) {
+        CompleteToIdle(fsm_);
+    }
+}
+
+// Issue #53: hold a failed dictation's audio in the bounded last-recording
+// holder and surface the availability. The clip kept is the exact STT-bound
+// slice (post tone-window trim, post loudness boost) so a retry re-runs the
+// same content through the then-current provider deterministically. The
+// bound: max_recording_ms at the capture rate (a session is already capped
+// to it by Tick, so the clamp is defense in depth for clock anomalies - an
+// oversized clip keeps its most recent cap-worth, the tail with the final
+// words). Memory-only: nothing here touches a disk, a log, or the sink's
+// audio seam - the sink learns only THAT a clip is held.
+void DictationEngine::HoldRetryClip(const std::vector<float>& pcm,
+                                    const EngineSettings& settings) {
+    int rate = capture_.SampleRate();
+    if (rate <= 0) {
+        rate = 16000;
+    }
+    std::vector<float> held = pcm;
+    const std::int64_t cap =
+        static_cast<std::int64_t>(settings.max_recording_ms) * rate / 1000;
+    if (cap > 0 && static_cast<std::int64_t>(held.size()) > cap) {
+        held.erase(held.begin(), held.end() - static_cast<std::ptrdiff_t>(cap));
+    }
+    {
+        std::lock_guard<std::mutex> lock(retry_mutex_);
+        retry_pcm_ = std::move(held);
+    }
+    sink_.OnStatus("retry available: last failed dictation held in memory");
+    sink_.OnRetryAvailable(true);
+}
+
+void DictationEngine::HandleRetry() {
+    // Issue #53: re-run transcription of the held clip through the CURRENT
+    // stt_ provider - in a full build that reference is the live SttRouter,
+    // which reads provider/consent/key sources at call time, so a provider
+    // switch (or consent/key change) made after the failure genuinely applies
+    // at retry time. The recovery then follows the normal pipeline
+    // (hallucination filter, dictionary/cleanup, history report, inject).
+    // #53 P1: a retry is its own bounded operation, so it starts with a
+    // clean cancel slate - the same rationale as the BeginCapture reset.
+    // The flag is otherwise only cleared there: a Cancel landing at IDLE
+    // (HandleCancel returns early) or the pause path's RequestCancel from
+    // SetDictationEnabled(false) leaves it set, so every later retry would
+    // discard its recovered transcript with a misleading "cancelled during
+    // retry" status until a fresh recording resets it.
+    cancel_requested_.store(false);
+    std::vector<float> pcm;
+    {
+        std::lock_guard<std::mutex> lock(retry_mutex_);
+        pcm = retry_pcm_;
+    }
+    if (pcm.empty()) {
+        sink_.OnStatus("nothing to retry");
+        return;
+    }
+    const EngineSettings settings = SettingsSnapshot();
+    int rate = capture_.SampleRate();
+    if (rate <= 0) {
+        rate = 16000;
+    }
+    // A retry is a fresh transcription attempt, not a continuation of the
+    // failed utterance: reset any per-utterance provider state (the router's
+    // cloud latch - a same-provider retry after a transient cloud failure
+    // must be able to try the cloud again, not stay latched to local).
+    // Same discovery seam StreamingDictator uses in its ctor.
+    if (IUtteranceListener* utterance = dynamic_cast<IUtteranceListener*>(&stt_)) {
+        utterance->OnUtteranceBegin();
+    }
+    std::string raw;
+    try {
+        raw = stt_.Transcribe(pcm);
+    } catch (const std::exception& e) {
+        // Honest failure again, and the clip stays held: a retry after
+        // another provider/settings change remains possible (single slot,
+        // bounded, replaced by the next failed session or cleared at
+        // engine shutdown).
+        EmitError(ErrorCode::SttFailed, e.what());
+        return;
+    }
+    if (cancel_requested_.load()) {
+        // The abort discards this attempt's result like every other
+        // mid-flight cancel; the clip stays held - the user may retry again.
+        sink_.OnStatus("cancelled during retry, result discarded");
+        return;
+    }
+    // The transcription produced something, so the clip has served its
+    // purpose whatever the downstream outcome: a re-retry of the same audio
+    // would repeat the same transcript, and a hallucination-only or empty
+    // result is a completed (honestly reported) attempt, not an unrecovered
+    // failure. Release the slot before delivering so the sink toggle cannot
+    // lag a failed injection.
+    {
+        std::lock_guard<std::mutex> lock(retry_mutex_);
+        retry_pcm_.clear();
+    }
+    sink_.OnRetryAvailable(false);
+
+    // W03-1 (same filter as the normal path): a marker-only transcript is
+    // dropped to empty here so the empty-transcript exit below takes over.
+    raw = WhisperText::FilterHallucinations(raw);
+
+    const std::string final_text = pipeline_.Process(raw, settings.dictionary_fuzzy);
+    if (final_text.empty()) {
+        sink_.OnStatus("nothing to inject");
+        return;
+    }
+    // The held clip is the whole story of this recovered dictation; its
+    // sample span at the capture rate is the honest duration (the failed
+    // session's wall-clock span is gone by retry time).
+    const std::int64_t duration_ms =
+        static_cast<std::int64_t>(pcm.size()) * 1000 / rate;
+    ReportAndInject(raw, final_text, settings, duration_ms);
+}
+
+bool DictationEngine::ReportAndInject(const std::string& raw, const std::string& final_text,
+                                      const EngineSettings& settings,
+                                      std::int64_t duration_ms) {
     // P0-5 (audit H4): report the completed dictation before injection so
     // the transcript survives an injection failure (FR-10 no-silent-loss:
     // delivered text, saved text, or a stated reason - never nothing).
@@ -1722,9 +2122,8 @@ void DictationEngine::StopAndTranscribe(std::int64_t now_ms, bool timeout_fired)
         entry.timestamp = clock_.NowMs();
         entry.raw = raw;
         entry.text = final_text;
-        entry.duration_ms =
-            capture_start_ms_ > 0 ? clock_.NowMs() - capture_start_ms_ : 0;
-        // W03-4: debug transcript logging, finally wired. Same text that is
+        entry.duration_ms = duration_ms > 0 ? duration_ms : 0;
+        // W03-4: debug transcript logging, wired. Same text that is
         // reported to the sink; Log::Transcript itself is double-gated (the
         // Log singleton's own opt-in + Debug level), so the engine flag
         // alone can never leak a transcript into lwf.log.
@@ -1739,11 +2138,11 @@ void DictationEngine::StopAndTranscribe(std::int64_t now_ms, bool timeout_fired)
     } catch (const InjectionException& e) {
         EmitError(e.Code(), e.what());
         FailToIdle(fsm_);
-        return;
+        return false;
     } catch (const std::exception& e) {
         EmitError(ErrorCode::InjectFailed, e.what());
         FailToIdle(fsm_);
-        return;
+        return false;
     }
 
     {
@@ -1754,7 +2153,12 @@ void DictationEngine::StopAndTranscribe(std::int64_t now_ms, bool timeout_fired)
     // status string to parse - the daemon's counters ride on it.
     sink_.OnDictationInjected();
     sink_.OnStatus("injected: text ready");
-    CompleteToIdle(fsm_);
+    return true;
+}
+
+bool DictationEngine::RetryAvailable() const {
+    std::lock_guard<std::mutex> lock(retry_mutex_);
+    return !retry_pcm_.empty();
 }
 
 void DictationEngine::DiscardCapture(const char* reason) {
@@ -1773,6 +2177,10 @@ void DictationEngine::DiscardCapture(const char* reason) {
     // pre-roll state so the discarded audio cannot leak into the next
     // session's pre-roll.
     EndSessionCapture();
+    // Issue #52: the discarded session's live partial line must not outlive
+    // it - and RequestCancel() above already ordered this clear behind any
+    // in-flight streamer notification, so no partial can follow it.
+    ClearPartialTranscript();
     const State state = CurrentState(fsm_);
     if (state == State::CAPTURING) {
         fsm_.TriggerEvent(Trigger::TIMEOUT);
@@ -1826,6 +2234,10 @@ void DictationEngine::HandleCancel() {
     // return to rolling mode) - also closes the session path and resets the
     // pre-roll state, per the issue's cancel-must-reset-the-ring contract.
     EndSessionCapture();
+    // Issue #52: the cancel path clears the live partial line. RequestCancel()
+    // above took the streamer's lock, so any in-flight notification has
+    // completed and none can follow - the clear is final.
+    ClearPartialTranscript();
     if (state == State::ARMED || state == State::CAPTURING || state == State::TRANSCRIBING) {
         fsm_.TriggerEvent(Trigger::CANCEL);
     }
@@ -1878,6 +2290,12 @@ void DictationEngine::HandleMicLost() {
 }
 
 void DictationEngine::Tick() {
+    // Issue #31: Tick's decisions (streaming commit, silence and
+    // max-recording timeouts) must see the freshest audio, so the drain
+    // opens the tick. Run() and ProcessOne() also drain before an event is
+    // handled; this one covers audio that arrived while that handling ran
+    // (and keeps a caller-driven Tick current).
+    DrainCaptureAudio();
     const std::int64_t now = clock_.NowMs();
     const State state = CurrentState(fsm_);
     if (!IsCapturingLike(state)) {

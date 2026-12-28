@@ -9,11 +9,14 @@
 #include "core/AppContextResolver.h"
 #include "core/CommandModeController.h"
 #include "core/DictationCleanup.h"
+#include "core/DictationEngine.h"
 #include "core/DictationFSM.h"
 #include "core/EngineTypes.h"
 #include "core/HistoryStore.h"
 #include "core/HotkeyBinding.h"
 #include "core/HotkeyTracker.h"
+#include "core/IClock.h"
+#include "core/IEngineSink.h"
 #include "core/ILlmProvider.h"
 #include "core/IInferenceProvider.h"
 #include "core/InjectionException.h"
@@ -43,16 +46,24 @@
 #include "stt/cloud/GnaniProvider.h"
 #include "stt/cloud/LanguageMap.h"
 #include "stt/cloud/MuseProvider.h"
+#include "stt/cloud/RetryingTransport.h"
 #include "stt/cloud/WindowsHttpClient.h"
 #include "stt/DictionaryPrompt.h"
 #include "stt/LocalProviderStack.h"
 #include "stt/LocalWhisperProvider.h"
 #include "ui/MainWindow.h"
 #include "ui/Overlay.h"
+#ifdef LWF_HAVE_VAD
+#include "vad/SileroVadProvider.h"
+#endif
+
+#include <windows.h>
+#include <shellapi.h>  // ShellExecuteA + SW_SHOWNORMAL for the OpenLogsFolder command
 
 #include <atomic>
 #include <chrono>
 #include <cstdint>
+#include <cstdio>
 #include <cstdlib>
 #include <filesystem>
 #include <memory>
@@ -110,10 +121,40 @@ private:
     bool pending_ = false;
 };
 
+// Issue #52 (live partial transcript): same single-slot shape as
+// AttentionBox for the partial line. The engine's streaming path writes on
+// the StreamingDictator worker thread (the latest committed text wins; an
+// empty write is the clear callback) and the main loop drains it into the
+// overlay, so every UI call stays on the main thread.
+class PartialTranscriptBox {
+public:
+    void Set(std::string text) {
+        std::lock_guard<std::mutex> lock(mutex_);
+        text_ = std::move(text);
+        pending_ = true;
+    }
+
+    bool Take(std::string& out) {
+        std::lock_guard<std::mutex> lock(mutex_);
+        if (!pending_) {
+            return false;
+        }
+        pending_ = false;
+        out = text_;
+        return true;
+    }
+
+private:
+    std::mutex mutex_;
+    std::string text_;
+    bool pending_ = false;
+};
+
 class EngineBridge final : public IEngineSink {
 public:
-    EngineBridge(AttentionBox& attention, WindowsTray& tray, HistoryStore& history)
-        : attention_(attention), tray_(tray), history_(history) {}
+    EngineBridge(AttentionBox& attention, PartialTranscriptBox& partial,
+                 WindowsTray& tray, HistoryStore& history)
+        : attention_(attention), partial_(partial), tray_(tray), history_(history) {}
 
     void OnStatus(const std::string& message) override {
         lwf::Log::Info("engine: " + message);
@@ -137,8 +178,16 @@ public:
     // loss safety net (FR-10). Appends are gated by the store itself.
     void OnDictationResult(const HistoryEntry& entry) override { history_.Append(entry); }
 
+    // Issue #52 (live partial transcript): the overlay's live line - the
+    // committed streaming text, or empty to clear (cancel / session end).
+    // Deliberately NOT logged: the partial is transcript payload and the
+    // log surface stays transcript-free (transcript logging is the
+    // opt-in-gated Log::Transcript path only).
+    void OnPartialTranscript(const std::string& text) override { partial_.Set(text); }
+
 private:
     AttentionBox& attention_;
+    PartialTranscriptBox& partial_;
     WindowsTray& tray_;
     HistoryStore& history_;
 };
@@ -164,7 +213,6 @@ class NullAudioCapture final : public IAudioCapture {
 public:
     void Start() override {}
     void Stop() override {}
-    std::vector<float> GetRecordedAudio() override { return {}; }
 };
 
 }  // namespace
@@ -205,6 +253,9 @@ int main() {
 
         UiBus ui_bus;
         AttentionBox attention;
+        // Issue #52: the overlay's live partial line, drained into the
+        // overlay below.
+        PartialTranscriptBox partial_transcript;
         Overlay overlay;
         WindowsTray tray(ui_bus, config.Store());
 
@@ -344,6 +395,23 @@ int main() {
                                     config.Store().GetBool(kSttCloudDictionaryOffKey));
         std::unique_ptr<ISttProvider> cloud_provider;
         WindowsHttpClient http_client;
+        // Issue #38: one retry/deadline wrapper around the client, alive for
+        // the whole run (the providers hold the reference for their
+        // lifetime, so one wrapper - and one HTTP session inside the
+        // client - serves every clip of every utterance; the providers call
+        // BeginUtterance() at their clip-loop start to re-arm the deadline).
+        // The total budget derives from the settings the per-request budget
+        // already comes from: every clip may spend its full stt_timeout_ms,
+        // so the utterance deadline is stt_timeout_ms * (stt_max_clips + 1)
+        // - the pre-#38 worst case plus one request's worth of slack for the
+        // single retry - while the per-phase drift and retry overhead that
+        // used to compound unbounded past it is now hard-capped. The backoff
+        // is a fixed 250 ms (no jitter; the 429 Retry-After header is not
+        // parsed - see docs/STT_CLOUD.md).
+        const int retry_total_ms = config.SttTimeoutMs() * (config.SttMaxClips() + 1);
+        RetryingTransport stt_transport(http_client,
+                                         std::chrono::milliseconds(retry_total_ms),
+                                         std::chrono::milliseconds(250));
         if (IsKnownCloudProvider(stt_provider_name)) {
             const char* key_env = ApiKeyEnvFor(stt_provider_name);
             const char* key_value = key_env != nullptr ? std::getenv(key_env) : nullptr;
@@ -363,7 +431,7 @@ int main() {
                 gnani_settings.timeout_ms = config.SttTimeoutMs();
                 gnani_settings.max_clips = static_cast<std::size_t>(config.SttMaxClips());
                 gnani_settings.keyterms = cloud_keyterms;
-                cloud_provider = std::make_unique<GnaniProvider>(http_client, gnani_settings);
+                cloud_provider = std::make_unique<GnaniProvider>(stt_transport, gnani_settings);
                 lwf::Log::Info("cloud provider gnani enabled (language " + config.SttLanguage() +
                                ")");
             } else if (stt_provider_name == "elevenlabs") {
@@ -375,7 +443,7 @@ int main() {
                 elevenlabs_settings.max_clips = static_cast<std::size_t>(config.SttMaxClips());
                 elevenlabs_settings.keyterms = cloud_keyterms;
                 cloud_provider =
-                    std::make_unique<ElevenLabsProvider>(http_client, elevenlabs_settings);
+                    std::make_unique<ElevenLabsProvider>(stt_transport, elevenlabs_settings);
                 lwf::Log::Info("cloud provider elevenlabs enabled");
             } else if (stt_provider_name == "muse") {
                 MuseProviderSettings muse_settings;
@@ -384,7 +452,7 @@ int main() {
                 muse_settings.keywords = cloud_keyterms;
                 muse_settings.timeout_ms = config.SttTimeoutMs();
                 muse_settings.max_clips = static_cast<std::size_t>(config.SttMaxClips());
-                cloud_provider = std::make_unique<MuseProvider>(http_client, muse_settings);
+                cloud_provider = std::make_unique<MuseProvider>(stt_transport, muse_settings);
                 lwf::Log::Info("cloud provider muse enabled");
             }
         } else if (stt_provider_name != "local") {
@@ -418,7 +486,15 @@ int main() {
                              config.Store().GetInt("history_max_entries"),
                              config.Store().GetInt("history_max_age_days"));
 
-        EngineBridge bridge(attention, tray, history);
+        EngineBridge bridge(attention, partial_transcript, tray, history);
+        // Issue #54: the router's routing decisions become engine status
+        // lines ("engine: cloud (gnani)" / "engine: local (fell back: ...)"),
+        // so the fallback is visible on a live surface instead of only in
+        // lwf.log. The sink runs on the engine worker thread; EngineBridge's
+        // OnStatus is Log-only (mutex-guarded), which is cross-thread-safe.
+        stt_router.SetStatusSink([&bridge](const SttEngineStatus& status) {
+            bridge.OnStatus(FormatEngineStatus(status));
+        });
         for (const auto& notice : startup_errors) {
             bridge.OnError(notice.first, notice.second);
         }
@@ -428,10 +504,10 @@ int main() {
             lwf::CrashReporter::MarkSeen(unseen_crash);
         }
 
-        TonePlayer tone_player;
+        ToneGenerator::TonePlayer tone_player;
         WindowsSelectionCapture selection_capture;
         CommandModeController command_controller(selection_capture, llm, injector);
-        lwf::EngineSettings settings;
+        EngineSettings settings;
         settings.min_hold_ms = config.Store().GetInt("min_hold_ms");
         settings.max_recording_ms = config.Store().GetInt("max_recording_ms");
         settings.hands_free_silence_ms = config.Store().GetInt("hands_free_silence_ms");
@@ -466,12 +542,23 @@ int main() {
         // below kept around it). Off by default.
         settings.silence_trim_enabled = config.Store().GetBool("silence_trim_enabled");
         settings.silence_trim_pad_ms = config.Store().GetInt("silence_trim_pad_ms");
-
+        // Issue #50: optional local DSP stage (noise suppression + AGC) on
+        // the capture stream, before VAD and STT. Off by default; the
+        // engine applies the flags per session (BeginCapture snapshot).
+        settings.noise_suppression_enabled =
+            config.Store().GetBool("noise_suppression_enabled");
+        settings.noise_suppression_strength =
+            config.Store().GetInt("noise_suppression_strength");
+        settings.agc_enabled = config.Store().GetBool("agc_enabled");
+        // The Linux-port restructure (9fd9e5b) dropped the FSM instance
+        // from the Windows branch when the GUI tree stopped compiling; the
+        // engine, MainWindow and the state poll below all need it.
         DictationFSM fsm;
         fsm.SetTransitionListener([](State, Trigger, State current) {
             g_fsm_diag.store(static_cast<int>(current), std::memory_order_relaxed);
         });
         RealClock clock;
+#ifdef LWF_HAVE_VAD
         std::unique_ptr<SileroVadProvider> vad_provider;
         try {
             vad_provider = std::make_unique<SileroVadProvider>(
@@ -485,6 +572,14 @@ int main() {
         }
         DictationEngine engine(audio_ref, vad_provider.get(), stt_router, pipeline, injector, fsm,
                                clock, bridge, settings);
+#else
+        // The Linux light-build shape (the guard the Linux-port commit put
+        // on both branches at 9fd9e5b; the Windows copy was lost in later
+        // drift): no ONNX Runtime in this build - the engine runs without
+        // silence gating instead of failing to link.
+        DictationEngine engine(audio_ref, /*vad=*/nullptr, stt_router, pipeline, injector, fsm,
+                               clock, bridge, settings);
+#endif
         engine.SetToneFeedback(&tone_player);
         engine.SetCommandController(&command_controller);
 
@@ -607,6 +702,14 @@ int main() {
                             config.Store().GetBool("silence_trim_enabled");
                         new_settings.silence_trim_pad_ms =
                             config.Store().GetInt("silence_trim_pad_ms");
+                        // Issue #50: keep the DSP stage's keys in the same
+                        // SetSettings rebuild (the engine re-applies them at
+                        // the next session's BeginCapture).
+                        new_settings.noise_suppression_enabled =
+                            config.Store().GetBool("noise_suppression_enabled");
+                        new_settings.noise_suppression_strength =
+                            config.Store().GetInt("noise_suppression_strength");
+                        new_settings.agc_enabled = config.Store().GetBool("agc_enabled");
                         engine.SetSettings(new_settings);
                         // Issue #49: the GUI's VAD sensitivity slider writes
                         // vad_threshold; push it into the running engine the
@@ -670,6 +773,17 @@ int main() {
             status.audio_level = audio_ref.AudioLevel();
             status.mode = engine.LastText().empty() ? 0 : 1;
             status.enabled = config.Store().GetBool("dictation_enabled");
+            // Issue #54: the last engine used rides the UiBus snapshot (the
+            // tray/GUI query surface). Empty until the first routing
+            // decision; a cancelled dictation never sets it.
+            {
+                const std::string engine_line = FormatEngineStatus(stt_router.LastEngine());
+                status.engine_valid = !engine_line.empty();
+                if (status.engine_valid) {
+                    std::snprintf(status.engine_line, sizeof(status.engine_line), "%s",
+                                  engine_line.c_str());
+                }
+            }
             ui_bus.PublishStatus(status);
             overlay.PushLevel(audio_ref.AudioLevel());
 
@@ -703,6 +817,14 @@ int main() {
                 overlay.SetState(mini_state, {});
             }
             previous_state = state;
+
+            // Issue #52 (live partial transcript): drain the latest committed
+            // streaming text (or its clear) into the badge's partial line,
+            // main-thread only like the state calls above.
+            std::string partial_text;
+            if (partial_transcript.Take(partial_text)) {
+                overlay.SetPartialTranscript(partial_text);
+            }
 
             full.SetLastTranscript(engine.LastText());
             full.RunOnce(1.0f / 60.0f);
@@ -740,6 +862,8 @@ int main() {
 #include "audio/TonePlayer.h"
 #endif
 #include "core/AppVersion.h"
+#include "core/CloudKeyterms.h"
+#include "core/ConsentGate.h"
 #include "core/CrashReporter.h"
 #include "core/DictationCleanup.h"
 #include "core/DictationEngine.h"
@@ -764,6 +888,13 @@ int main() {
 #include "core/UnavailableProviders.h"
 #include "stt/DictionaryPrompt.h"
 #include "stt/LocalProviderStack.h"
+#include "stt/cloud/ElevenLabsProvider.h"
+#include "stt/cloud/GnaniProvider.h"
+#include "stt/cloud/LanguageMap.h"
+#include "stt/cloud/MuseProvider.h"
+#ifdef LWF_HAVE_CURL
+#include "stt/cloud/CurlHttpClient.h"
+#endif
 #ifdef LWF_BUILD_FULL
 #include "llm/LocalLlamaProvider.h"
 #include "stt/LocalWhisperProvider.h"
@@ -783,6 +914,7 @@ int main() {
 #include "cli/ModelCommand.h"
 #include "cli/SetupFlow.h"
 #include "cli/StatusCommand.h"
+#include "cli/SttTest.h"
 #include "cli/TriggerSocket.h"
 #include "core/StatsStore.h"
 #ifdef LWF_HAVE_CURSES
@@ -866,7 +998,6 @@ class NullAudioCapture final : public IAudioCapture {
 public:
     void Start() override {}
     void Stop() override {}
-    std::vector<float> GetRecordedAudio() override { return {}; }
 };
 
 class PassthroughLlm final : public ILlmProvider {
@@ -876,6 +1007,14 @@ public:
 
 // Engine surface for the daemon: log everything, toast the user-visible
 // transitions, keep history.
+//
+// Issue #52 (live partial transcript): this bridge deliberately does NOT
+// override IEngineSink::OnPartialTranscript. The partial text is transcript
+// payload for surfaces that already render transcripts (the Windows overlay,
+// the future web GUI host); the Linux daemon surface is status-only by the
+// privacy rule - notifier toasts never carry transcripts, and D1 (no GUI
+// windows on Linux) leaves no on-screen overlay to render a line. The
+// default no-op keeps this sink transcript-free.
 class DaemonBridge final : public IEngineSink {
 public:
     DaemonBridge(LinuxNotifier& notifier, HistoryStore& history, StatsStore& stats)
@@ -922,6 +1061,21 @@ public:
     void OnDictationInjected() override {
         stats_.RecordDelivery(0);
         result_pending_ = false;
+    }
+
+    // Issue #53: the last failed dictation's audio is held in memory and a
+    // `--trigger retry` can recover it. The toast is the user's only cue
+    // that speaking again is NOT required - fire it exactly when the slot
+    // fills (the engine signals once per hold; the release toggle needs no
+    // toast, the recovered text itself is the signal). Same engine-thread
+    // contract as OnError's NotifyError above.
+    void OnRetryAvailable(bool available) override {
+        if (available) {
+            notifier_.Notify("Dictation",
+                             "speech recognition failed - retry available "
+                             "(local-wisper-flow --trigger retry)",
+                             5000, LinuxNotifier::Urgency::Normal);
+        }
     }
 
 private:
@@ -1076,24 +1230,130 @@ int RunDaemon() {
     IInferenceProvider& local_stack = unavailable_stt;
 #endif
 
-    // Cloud STT is deferred on Linux (plan non-goal): the router runs the
-    // local chain only, and a cloud choice degrades with a clear reason.
-    const std::string stt_provider_name = config.SttProvider();
-    if (stt_provider_name != "local") {
-        lwf::Log::Warning("stt_provider=" + stt_provider_name +
-                          " is not available in the Linux daemon yet; using local");
+    // --- dictionary ----------------------------------------------------------
+    // Moved ahead of the cloud wiring below (issue #55): the cloud providers
+    // pin their dictionary keyterms at construction, exactly like the Windows
+    // main does, so the dictionary must be loaded first. The cleanup and
+    // snippet consumers below keep reading it in the same order as before.
+    PersonalDictionary dictionary;
+    dictionary.Load(data_dir + "/dictionary.json");
+#ifdef LWF_BUILD_FULL
+    // Issue #24: the personal dictionary must reach local whisper, not only
+    // the post-processing Enforce pass. The cloud providers below get
+    // Words() as keyterms (via CloudDictionaryKeyterms); the local provider
+    // gets the same words as the bounded initial-prompt prefix. Guarded like
+    // SetLanguage above because local_stt stays null when the model failed to
+    // load.
+    if (local_stt) {
+        local_stt->SetPromptPrefix(DictionaryPromptPrefix(dictionary));
     }
+#endif
+
+    // --- cloud STT stack (issue #55) -----------------------------------------
+    // The Windows main's cloud block, ported to the libcurl transport: the
+    // providers were already portable (lwf_core) - only the transport was
+    // Windows-only. The consent gate is the same one (core/ConsentGate.h:
+    // known provider + recorded consent + env-only key), and the routing
+    // sources below stay live so the daemon's SIGHUP reload of
+    // stt_consent_accepted / stt_provider applies at the next utterance.
+    const std::string stt_provider_name = config.SttProvider();
+    // Issue #40: cloud requests carry the personal dictionary's words as
+    // vendor term hints alongside the audio; stt_cloud_dictionary_off
+    // (additive, default false = pre-#40 behavior) empties that payload so
+    // only audio leaves the machine. Read once here because the provider
+    // instances below pin their term lists at construction - toggling the
+    // opt-out applies at the next launch, the same restart semantics as
+    // switching cloud vendor.
+    const std::vector<std::string> cloud_keyterms =
+        CloudDictionaryKeyterms(dictionary.Words(),
+                                config.Store().GetBool(kSttCloudDictionaryOffKey));
+    std::unique_ptr<ISttProvider> cloud_provider;
+#ifdef LWF_HAVE_CURL
+    CurlHttpClient http_client;
+    const bool stt_consent = config.SttConsentAccepted();
+    if (IsKnownCloudProvider(stt_provider_name)) {
+        const char* key_env = ApiKeyEnvFor(stt_provider_name);
+        const char* key_value = key_env != nullptr ? std::getenv(key_env) : nullptr;
+        const std::string api_key = key_value != nullptr ? key_value : "";
+        SttConsentInputs consent_inputs;
+        consent_inputs.provider = stt_provider_name;
+        consent_inputs.consent_accepted = stt_consent;
+        consent_inputs.api_key_present = !api_key.empty();
+        const SttConsentVerdict verdict = EvaluateCloudConsent(consent_inputs);
+        if (verdict.decision != SttConsentDecision::CloudAllowed) {
+            lwf::Log::Warning("stt_provider=" + stt_provider_name + " ignored: " +
+                              verdict.reason);
+        } else if (stt_provider_name == "gnani") {
+            GnaniProviderSettings gnani_settings;
+            gnani_settings.api_key_id = api_key;
+            gnani_settings.language = config.SttLanguage();
+            gnani_settings.timeout_ms = config.SttTimeoutMs();
+            gnani_settings.max_clips = static_cast<std::size_t>(config.SttMaxClips());
+            gnani_settings.keyterms = cloud_keyterms;
+            cloud_provider = std::make_unique<GnaniProvider>(http_client, gnani_settings);
+            lwf::Log::Info("cloud provider gnani enabled (language " + config.SttLanguage() +
+                           ")");
+        } else if (stt_provider_name == "elevenlabs") {
+            ElevenLabsProviderSettings elevenlabs_settings;
+            elevenlabs_settings.api_key = api_key;
+            elevenlabs_settings.language_code =
+                sttlang::ElevenLabsLanguageCode(config.SttLanguage());
+            elevenlabs_settings.timeout_ms = config.SttTimeoutMs();
+            elevenlabs_settings.max_clips = static_cast<std::size_t>(config.SttMaxClips());
+            elevenlabs_settings.keyterms = cloud_keyterms;
+            cloud_provider =
+                std::make_unique<ElevenLabsProvider>(http_client, elevenlabs_settings);
+            lwf::Log::Info("cloud provider elevenlabs enabled");
+        } else if (stt_provider_name == "muse") {
+            MuseProviderSettings muse_settings;
+            muse_settings.api_key = api_key;
+            muse_settings.language_bias = sttlang::MuseLanguageBias(config.SttLanguage());
+            muse_settings.keywords = cloud_keyterms;
+            muse_settings.timeout_ms = config.SttTimeoutMs();
+            muse_settings.max_clips = static_cast<std::size_t>(config.SttMaxClips());
+            cloud_provider = std::make_unique<MuseProvider>(http_client, muse_settings);
+            lwf::Log::Info("cloud provider muse enabled");
+        }
+    } else if (stt_provider_name != "local") {
+        lwf::Log::Warning("unknown stt_provider '" + stt_provider_name + "'; using local");
+    }
+#else
+    // Light builds without libcurl keep the pre-#55 honest degrade: the
+    // cloud stack stays null (the router's local chain only) and a cloud
+    // choice degrades with a clear reason - the same shape as the missing
+    // model downloader (see src/os/LinuxDownloader.cpp).
+    if (IsKnownCloudProvider(stt_provider_name)) {
+        lwf::Log::Warning("stt_provider=" + stt_provider_name +
+                          " ignored: this build has no cloud transport (libcurl dev "
+                          "headers were absent at configure time; install "
+                          "libcurl4-openssl-dev and rebuild, see docs/UBUNTU_DEPS.md)");
+    } else if (stt_provider_name != "local") {
+        lwf::Log::Warning("unknown stt_provider '" + stt_provider_name + "'; using local");
+    }
+#endif
     SttRoutingConfig stt_routing;
-    // Issue #20: the provider source is a constant "local" (cloud STT is
-    // deferred on Linux and the cloud stack below is null, so nothing ever
-    // uploads), but consent still reads the store live so the daemon's
-    // SIGHUP reload of stt_consent_accepted flows into the routing decision
-    // the day a Linux cloud provider lands.
-    stt_routing.provider_source = [] { return std::string("local"); };
+    // Issue #20: provider and consent are live sources reading the same
+    // SettingsStore the settings surfaces write (Get* are mutex-guarded, so
+    // the engine thread may read them while another thread mutates), so
+    // revoking consent or switching to local applies at the next utterance
+    // instead of the next launch - and the daemon's SIGHUP reload feeds the
+    // same store. The cloud instance itself is built once above, so
+    // cloud_provider_name pins the gate to the vendor that object
+    // implements: a mid-run switch to a different cloud provider routes
+    // local until restart.
+    stt_routing.provider_source = [&config] { return config.SttProvider(); };
     stt_routing.consent_source = [&config] { return config.SttConsentAccepted(); };
+    stt_routing.api_key_source = [stt_provider_name] {
+        const char* env_name = ApiKeyEnvFor(stt_provider_name);
+        const char* key = env_name != nullptr ? std::getenv(env_name) : nullptr;
+        return key != nullptr ? std::string(key) : std::string();
+    };
+    if (cloud_provider != nullptr) {
+        stt_routing.cloud_provider_name = stt_provider_name;
+    }
     PassthroughLlm passthrough_llm;
     auto local_chain = std::make_unique<LocalProviderStack>(local_stack, passthrough_llm);
-    SttRouter stt_router(std::move(local_chain), nullptr, stt_routing);
+    SttRouter stt_router(std::move(local_chain), std::move(cloud_provider), stt_routing);
 
     // --- cleanup pipeline ---------------------------------------------------
     ILlmProvider* llm = &passthrough_llm;
@@ -1110,18 +1370,6 @@ int RunDaemon() {
         } catch (const std::exception& e) {
             lwf::Log::Warning(std::string("llm disabled: ") + e.what());
         }
-    }
-#endif
-    PersonalDictionary dictionary;
-    dictionary.Load(data_dir + "/dictionary.json");
-#ifdef LWF_BUILD_FULL
-    // Issue #24: the personal dictionary must reach local whisper, not only
-    // the post-processing Enforce pass. On the Windows legs the cloud
-    // providers get Words() as keyterms; the local provider gets the same
-    // words as the bounded initial-prompt prefix. Guarded like SetLanguage
-    // above because local_stt stays null when the model failed to load.
-    if (local_stt) {
-        local_stt->SetPromptPrefix(DictionaryPromptPrefix(dictionary));
     }
 #endif
     SnippetStore snippets;
@@ -1160,6 +1408,17 @@ int RunDaemon() {
     // never transcripts - the file stays stats.json under the 0700 data dir).
     StatsStore stats(data_dir + "/stats.json");
     DaemonBridge bridge(notifier, history, stats);
+    // Issue #54: the router's routing decisions persist into stats.json's
+    // reserved last_engine record and log as engine status lines - the
+    // surfaces (`status`, the TUI overlay, the report) read the record
+    // without a live daemon and without lwf.log. The sink runs on the
+    // engine worker thread; DaemonBridge::OnStatus is Log-only
+    // (mutex-guarded), and StatsStore is mutex-guarded - both
+    // cross-thread-safe.
+    stt_router.SetStatusSink([&bridge, &stats](const SttEngineStatus& status) {
+        bridge.OnStatus(FormatEngineStatus(status));
+        stats.RecordEngine(0, status);
+    });
 
     const std::string unseen_crash = lwf::CrashReporter::FindUnseenCrash(logs_dir);
     if (!unseen_crash.empty()) {
@@ -1193,6 +1452,15 @@ int RunDaemon() {
     // below) - the SIGHUP reload does not push EngineSettings.
     settings.silence_trim_enabled = config.Store().GetBool("silence_trim_enabled");
     settings.silence_trim_pad_ms = config.Store().GetInt("silence_trim_pad_ms");
+    // Issue #50: optional local DSP stage (noise suppression + AGC) on the
+    // capture stream, before VAD and STT (src/audio/Dsp.h). Restart-only
+    // class like the other engine settings (the SIGHUP reload does not push
+    // EngineSettings; the engine applies the flags per session at
+    // BeginCapture).
+    settings.noise_suppression_enabled = config.Store().GetBool("noise_suppression_enabled");
+    settings.noise_suppression_strength =
+        config.Store().GetInt("noise_suppression_strength");
+    settings.agc_enabled = config.Store().GetBool("agc_enabled");
     // Post-fix FB contract keys (2026-12-21, cluster FB pins the
     // EngineSettings side): wire the schema rows the engine consumes -
     // quiet_speech_boost (schema row restored by FB; the field existed but
@@ -1509,6 +1777,17 @@ int RunDaemon() {
                     engine.PostEvent(EngineEventType::PasteLast);
                     lwf::Log::Info("trigger: paste-last");
                     break;
+                case lwf::cli::trigger::Command::Retry:
+                    // Issue #53: recover the last failed dictation without
+                    // speaking again - the engine re-runs the held clip
+                    // through the CURRENT router, so a provider switch made
+                    // since the failure applies at retry time. Gated inside
+                    // the engine like PasteLast (a paused daemon must not
+                    // inject); with no clip held the engine answers with an
+                    // honest "nothing to retry" status.
+                    engine.PostEvent(EngineEventType::Retry);
+                    lwf::Log::Info("trigger: retry");
+                    break;
             }
         }
 
@@ -1587,7 +1866,9 @@ int RunInteractive() {
                       << ConfigPath(data_dir) << " directly" << std::endl;
             return 2;
         }
-        TuiApp app(config, data_dir + "/logs/lwf.log");
+        // Issue #54: the stats path feeds the TUI status overlay's
+        // "STT engine" row (the daemon's persisted last-engine record).
+        TuiApp app(config, data_dir + "/logs/lwf.log", data_dir + "/stats.json");
         return app.Run();
     }
     PrintBanner(config);
@@ -1623,6 +1904,18 @@ int main(int argc, char** argv) {
             }
             if (first == "status") {
                 return lwf::cli::StatusMain();
+            }
+            if (first == "stt") {
+                // Issue #54: the provider test button's CLI surface (the
+                // pure layers are cli/SttTest.cpp; SttTestMain is the glue).
+                const std::string action = argc >= 3 ? argv[2] : "";
+                if (action == "test") {
+                    return lwf::cli::SttTestMain();
+                }
+                std::cerr << "usage: local-wisper-flow stt test\n"
+                             "  test: check the configured cloud provider (consent, key, "
+                             "connectivity)\n";
+                return 2;
             }
             if (first == "report") {
                 // W08-3: delegate to ParseReportArgs - the local loop used
@@ -1723,14 +2016,14 @@ int main(int argc, char** argv) {
                 if (i + 1 >= argc) {
                     // R16-4: a valueless --trigger used to fall through to
                     // the unknown-flag message; name the real problem.
-                    std::cerr << "usage: local-wisper-flow --trigger toggle|cancel|paste-last"
+                    std::cerr << "usage: local-wisper-flow --trigger toggle|cancel|paste-last|retry"
                               << std::endl;
                     return 2;
                 }
                 const auto command = lwf::cli::trigger::ParseCommand(argv[i + 1]);
                 ++i;
                 if (!command.has_value()) {
-                    std::cerr << "usage: local-wisper-flow --trigger toggle|cancel|paste-last"
+                    std::cerr << "usage: local-wisper-flow --trigger toggle|cancel|paste-last|retry"
                               << std::endl;
                     return 2;
                 }
@@ -1745,13 +2038,16 @@ int main(int argc, char** argv) {
                     << "  --daemon     background service: hotkey -> dictate -> inject\n"
                     << "  --smoke      print the build banner and exit 0\n"
                     << "  --version    print the version\n"
-                    << "  --trigger toggle|cancel|paste-last\n"
-                    << "               send a command to the running daemon (FR-05 fallback)\n"
+                    << "  --trigger toggle|cancel|paste-last|retry\n"
+                    << "               send a command to the running daemon (FR-05 fallback\n"
+                    << "               - retry recovers the last failed dictation, #53)\n"
                     << "  setup        guided first run (session, key, model, mic, autostart)\n"
                     << "  calibrate    one-click VAD + noise-floor calibration (writes\n"
                     << "               vad_threshold, applies live via SIGHUP)\n"
                     << "  doctor       check the setup and print exact fix commands\n"
                     << "  status       one-screen summary: daemon, backend, today's counters\n"
+                    << "  stt test     check the configured cloud provider (consent + key +\n"
+                    << "               connectivity; 0.1 s of silence, no real audio)\n"
                     << "  report [--out FILE]\n"
                     << "               redacted local report for a maintainer\n"
                     << "  model install [--yes] NAME | list | remove NAME\n"

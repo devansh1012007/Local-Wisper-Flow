@@ -132,8 +132,12 @@ void HistoryPage::Draw(float scale, const lwf::ui::Palette& palette) {
         ImGui::BeginDisabled();
     }
     if (widgets::LightButton("##history_export", "Export...", scale, palette)) {
-        const std::int64_t ts = HistoryStore::NowSeconds();
-        std::filesystem::path dir = std::filesystem::path(store_.Path()).parent_path();
+        // KINK-10 port: std::time(nullptr) is the same epoch-seconds clock
+        // the private HistoryStore::NowSeconds() wraps; the folder comes
+        // from the path handed in at construction (the store no longer
+        // exposes Path()).
+        const std::int64_t ts = static_cast<std::int64_t>(std::time(nullptr));
+        std::filesystem::path dir = std::filesystem::path(history_path_).parent_path();
         if (dir.empty()) {
             dir = ".";
         }

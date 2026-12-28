@@ -239,6 +239,10 @@ TEST_CASE("engine: SetVadThreshold applies to the very next scored window") {
 
     // Below the 0.5 bar: the window scores silence, the session stays ARMED.
     h.capture.Append(Filled(512, 0.3f));
+    // Issue #31: the drain point - the window sits in the transport ring
+    // until an engine turn drains it (the worker's <=20 ms cadence in
+    // production), so one turn makes this silence-score check real.
+    engine.ProcessOne(0);
     CHECK(h.fsm.GetCurrentState() == State::ARMED);
 
     // The calibration write path, live: no restart, no re-construction.
@@ -248,6 +252,7 @@ TEST_CASE("engine: SetVadThreshold applies to the very next scored window") {
 
     // The same amplitude now clears the lowered bar on the NEXT window.
     h.capture.Append(Filled(512, 0.3f));
+    engine.ProcessOne(0);
     CHECK(h.fsm.GetCurrentState() == State::CAPTURING);
 }
 

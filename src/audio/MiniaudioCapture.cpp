@@ -17,11 +17,24 @@ std::string DescribeResult(ma_result result) {
 
 constexpr float kLevelDecay = 0.8f;
 
+// Issue #31: the default transport bound mirrors EngineSettings'
+// max_recording_ms default (30 s) so a capture used without the engine's
+// ReserveAudioTransportMs (the calibrator, the doctor mic test) still rides
+// out a consumer stall of a full default session.
+constexpr int kDefaultTransportMs = 30000;
+
+// Issue #31: margin over the requested window so the in-flight callback
+// that lands right as the consumer reaches the bound still fits.
+constexpr int kTransportMarginMs = 250;
+
 }
 
 MiniaudioCapture::MiniaudioCapture(std::uint32_t sample_rate, std::uint32_t channels,
                                    const std::string& device_name)
-    : sample_rate_(sample_rate), channels_(channels), configured_name_(device_name) {
+    : ring_(std::make_unique<AudioRing>(
+          static_cast<std::size_t>(static_cast<std::int64_t>(kDefaultTransportMs) *
+                                    static_cast<std::int64_t>(sample_rate) / 1000))),
+      sample_rate_(sample_rate), channels_(channels), configured_name_(device_name) {
     if (!OpenDevice()) {
         throw std::runtime_error("MiniaudioCapture: device init failed: " + init_error_);
     }
@@ -127,9 +140,9 @@ bool MiniaudioCapture::Reinitialize() {
     // #47: the engine also calls it when a ROLLING device was lost between
     // sessions (OpenRollingCapture's recovery) - the device is dead, its
     // callbacks already stopped, so the same no-race premise holds.
-    // The chunk sink pointer survives (DataCallback still
-    // routes through pUserData = this), and a fresh recording buffer keeps
-    // the recovered session starting clean.
+    // Issue #31: the transport ring survives the reinit (the consumer's
+    // continuous drain empties it, not the device lifecycle), so a
+    // successful Start() afterwards delivers audio exactly as before.
     // #30: clear the opened-name first so OpenDevice() re-resolves it for
     // the newly-opened device - DeviceName() must not keep reporting the
     // pre-reinit device after a re-open.
@@ -140,13 +153,6 @@ bool MiniaudioCapture::Reinitialize() {
     if (device_initialized_) {
         ma_device_uninit(&device_);
         device_initialized_ = false;
-    }
-    // #47: the reinit leaves the device stopped and not recording - the
-    // caller re-opens it through Start() or BeginRolling().
-    session_recording_.store(false, std::memory_order_relaxed);
-    {
-        std::lock_guard<std::mutex> lock(mutex_);
-        recording_.clear();
     }
     if (!OpenDevice()) {
         lwf::Log::Warning("capture device reinitialization failed: " + init_error_ +
@@ -181,17 +187,13 @@ void MiniaudioCapture::Start() {
         throw std::runtime_error("MiniaudioCapture: device not initialized");
     }
     device_lost_.store(false, std::memory_order_relaxed);
-    {
-        std::lock_guard<std::mutex> lock(mutex_);
-        recording_.clear();
-    }
     capturing_.store(true);
-    // #47: Start() is the classic session begin - arm the recording side
-    // along with the device (the engine never calls it on a rolling device:
-    // rolling sessions never Start(), and a classic session closes the
-    // rolling device first, so ma_device_start below never sees a running
-    // device).
-    session_recording_.store(true, std::memory_order_relaxed);
+    // Issue #31: nothing resets on the capture side - the session's audio
+    // bookkeeping (and its bounded buffer) belongs to the engine worker
+    // now; Start() just flips the device on. The engine never calls it on a
+    // rolling device: rolling sessions never Start(), and a classic
+    // session closes the rolling device first, so ma_device_start below
+    // never sees a running device.
     level_.store(0.0f, std::memory_order_relaxed);
     const ma_result result = ma_device_start(&device_);
     if (result != MA_SUCCESS) {
@@ -219,10 +221,13 @@ void MiniaudioCapture::Stop() {
     // so no reader can observe the transient flag.
     const ma_result result = ma_device_stop(&device_);
     capturing_.store(false);
-    // #47: Stop() closes the session-recording side with the device (the
-    // store sits after the stop call so the frames the drain delivers -
-    // #25's in-flight tail - still append, exactly like capturing_ above).
-    session_recording_.store(false, std::memory_order_relaxed);
+    // Issue #31/#25: Stop() closes the device; the capture-side recording
+    // is gone with the recording itself (the consumer owns the audio). The
+    // frames the stop drains still reach AppendFrames with capturing_ ==
+    // true (the store sits after the stop call, exactly like the comment at
+    // the top) and land in the transport ring - the ENGINE drains that
+    // in-flight tail once more inside its session-end step before closing
+    // the session path, so issue #25's keep-the-tail behavior is preserved.
     if (result != MA_SUCCESS) {
         throw std::runtime_error("MiniaudioCapture: device stop failed: " + DescribeResult(result));
     }
@@ -232,26 +237,21 @@ void MiniaudioCapture::Stop() {
 
 bool MiniaudioCapture::BeginRolling() {
     // #47 (pre-roll): the rolling counterpart of Start() - open the device
-    // WITHOUT arming the session recording. Frames keep flowing to the
-    // chunk sink (the engine's pre-roll ring consumes them between
-    // dictations) while recording_ stays untouched: the engine owns the
-    // session audio while rolling, so nothing accumulates and memory stays
-    // bounded by the ring, not by the idle time. On an already-running
-    // device this only closes the recording side - the recording itself is
-    // NOT cleared, so the ended session's audio is still readable for the
-    // GetRecordedAudio() call that follows a session end; the next Start()
-    // resets the head. A device that died while running keeps its
-    // device_lost_ flag - the caller decides whether to Reinitialize().
+    // for rolling capture. Frames keep flowing into the transport ring (the
+    // engine's worker drains them between sessions and feeds its pre-roll
+    // ring) while nothing accumulates on the capture side: the engine owns
+    // the session audio, so memory stays bounded by its rings, not by the
+    // idle time. On an already-running device this is a no-op success. A
+    // device that died while running keeps its device_lost_ flag - the
+    // caller decides whether to Reinitialize().
     if (!device_initialized_) {
         throw std::runtime_error("MiniaudioCapture: device not initialized");
     }
     if (capturing_.load(std::memory_order_relaxed)) {
-        session_recording_.store(false, std::memory_order_relaxed);
         return true;
     }
     device_lost_.store(false, std::memory_order_relaxed);
     capturing_.store(true);
-    session_recording_.store(false, std::memory_order_relaxed);
     level_.store(0.0f, std::memory_order_relaxed);
     const ma_result result = ma_device_start(&device_);
     if (result != MA_SUCCESS) {
@@ -265,16 +265,41 @@ float MiniaudioCapture::AudioLevel() const noexcept {
     return level_.load(std::memory_order_relaxed);
 }
 
-void MiniaudioCapture::SetChunkSink(IAudioChunkSink* sink) {
-    chunk_sink_ = sink;
+std::size_t MiniaudioCapture::DrainAudio(float* dst, std::size_t max_samples) {
+    return ring_->Read(dst, max_samples);
 }
 
-std::vector<float> MiniaudioCapture::GetRecordedAudio() {
-    std::lock_guard<std::mutex> lock(mutex_);
-    return recording_;
+void MiniaudioCapture::ReserveAudioTransportMs(int capacity_ms) {
+    // Issue #31: (re)build the transport ring for the requested window plus
+    // a callback margin, only when it grows beyond what is already
+    // preallocated (a smaller request keeps the larger, safer bound). The
+    // caller's contract (the engine constructs before any Start/BeginRolling)
+    // guarantees no real-time callback runs while the ring is swapped.
+    if (capacity_ms <= 0) {
+        return;
+    }
+    const std::int64_t samples =
+        (static_cast<std::int64_t>(capacity_ms) + kTransportMarginMs) *
+        static_cast<std::int64_t>(sample_rate_) / 1000;
+    if (samples <= static_cast<std::int64_t>(ring_->Capacity())) {
+        return;
+    }
+    ring_ = std::make_unique<AudioRing>(static_cast<std::size_t>(samples));
+}
+
+std::uint64_t MiniaudioCapture::DroppedAudioFrames() const {
+    return ring_->Dropped();
 }
 
 void MiniaudioCapture::AppendFrames(const float* frames, ma_uint32 frame_count) {
+    // Issue #31: the real-time path. This is EVERYTHING the audio callback
+    // does: the peak/decay level bookkeeping (two relaxed atomic ops) and a
+    // lock-free TryWrite into the preallocated ring. No mutex, no
+    // allocation, no sink dispatch, no recording growth - the VAD scoring,
+    // span anchors, tone skipping, session accumulation and FSM triggers
+    // that used to run here execute on the consumer side of the ring
+    // (DictationEngine's worker drain). A full ring (the consumer stalled)
+    // drops THIS callback's frames and counts them in DroppedAudioFrames().
     const std::size_t sample_count = static_cast<std::size_t>(frame_count) * channels_;
     if (sample_count == 0) {
         return;
@@ -290,17 +315,7 @@ void MiniaudioCapture::AppendFrames(const float* frames, ma_uint32 frame_count) 
     if (!capturing_.load(std::memory_order_relaxed)) {
         return;
     }
-    // #47: the device runs (chunks flow) - append only while the session
-    // recording is armed. Classic sessions arm it in Start(); rolling
-    // capture never does (the engine's session_pcm_ and pre-roll ring are
-    // the consumers then).
-    if (session_recording_.load(std::memory_order_relaxed)) {
-        std::lock_guard<std::mutex> lock(mutex_);
-        recording_.insert(recording_.end(), frames, frames + sample_count);
-    }
-    if (chunk_sink_ != nullptr) {
-        chunk_sink_->OnAudioChunk(frames, frame_count);
-    }
+    ring_->TryWrite(frames, sample_count);
 }
 
 void MiniaudioCapture::DataCallback(ma_device* device, void*, const void* input,

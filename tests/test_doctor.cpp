@@ -316,3 +316,76 @@ TEST_CASE("#30: a light build emits no mic_device rows - nothing to enumerate") 
     CHECK_FALSE(microphone->ok);
     CHECK(microphone->catalog_id == "E-01");
 }
+
+// Issue #55: the honest cloud STT row - present only for a cloud provider
+// selection, advisory (local dictation keeps working), and each degrade
+// reason (no libcurl transport in the build / consent not accepted / key
+// not in the environment) gets its own wording with a fix.
+TEST_CASE("#55: a cloud provider verdict row is emitted only for a cloud selection") {
+    lwf::cli::DoctorInputs in = BaseInputs();
+    const auto rows = lwf::cli::Diagnose(in);
+    CHECK(Find(rows, "cloud STT (gnani)") == nullptr);
+    CHECK(Find(rows, "cloud STT (elevenlabs)") == nullptr);
+    CHECK(Find(rows, "cloud STT (muse)") == nullptr);
+}
+
+TEST_CASE("#55: cloud STT row is green when transport, consent and key are all present") {
+    lwf::cli::DoctorInputs in = BaseInputs();
+    in.stt_provider = "gnani";
+    in.build_has_curl = true;
+    in.stt_consent = true;
+    in.stt_api_key_present = true;
+    const auto rows = lwf::cli::Diagnose(in);
+    const auto* cloud = Find(rows, "cloud STT (gnani)");
+    REQUIRE(cloud != nullptr);
+    CHECK(cloud->ok);
+    CHECK_FALSE(cloud->required);  // advisory: local dictation keeps working
+    CHECK(cloud->detail == "libcurl transport, consent accepted, key present");
+    CHECK(cloud->fix.empty());
+    CHECK(lwf::cli::AllRequiredPass(rows));
+}
+
+TEST_CASE("#55: no libcurl transport degrades the cloud row honestly") {
+    lwf::cli::DoctorInputs in = BaseInputs();
+    in.stt_provider = "elevenlabs";
+    in.build_has_curl = false;
+    in.stt_consent = true;
+    in.stt_api_key_present = true;
+    const auto rows = lwf::cli::Diagnose(in);
+    const auto* cloud = Find(rows, "cloud STT (elevenlabs)");
+    REQUIRE(cloud != nullptr);
+    CHECK_FALSE(cloud->ok);
+    CHECK_FALSE(cloud->required);  // still advisory: routing local keeps dictation
+    CHECK(cloud->detail == "no libcurl transport in this build - routing local");
+    CHECK_FALSE(cloud->fix.empty());
+    // advisory red never gates the exit code
+    CHECK(lwf::cli::AllRequiredPass(rows));
+}
+
+TEST_CASE("#55: consent and env key degrades name the exact reason") {
+    lwf::cli::DoctorInputs in = BaseInputs();
+    in.stt_provider = "gnani";
+    in.build_has_curl = true;
+    in.stt_consent = false;
+    in.stt_api_key_present = true;
+    {
+        const auto rows = lwf::cli::Diagnose(in);
+        const auto* cloud = Find(rows, "cloud STT (gnani)");
+        REQUIRE(cloud != nullptr);
+        CHECK_FALSE(cloud->ok);
+        CHECK(cloud->detail == "consent not accepted - routing local");
+        CHECK_FALSE(cloud->fix.empty());
+    }
+    in.stt_consent = true;
+    in.stt_api_key_present = false;
+    {
+        const auto rows = lwf::cli::Diagnose(in);
+        const auto* cloud = Find(rows, "cloud STT (gnani)");
+        REQUIRE(cloud != nullptr);
+        CHECK_FALSE(cloud->ok);
+        // env var names only - never a key value, never an endpoint
+        CHECK(cloud->detail == "GNANI_API_KEY not set - routing local");
+        CHECK(cloud->fix.find("GNANI_API_KEY") != std::string::npos);
+        CHECK(lwf::cli::AllRequiredPass(rows));
+    }
+}
