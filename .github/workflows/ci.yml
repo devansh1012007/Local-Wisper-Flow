@@ -786,7 +786,14 @@ jobs:
           # resolve the package's Depends (R25-2: the declared deps must be
           # satisfiable on the target).
           sudo apt-get install -y "./${debs[0]}"
-          dpkg-query -W -f='${Status} ${Architecture}\n' local-wisper-flow
+          # The control field is the contract: the installed package must be
+          # the arm64 one (not a foreign-arch or mislabelled package).
+          installed="$(dpkg-query -W -f='${Status} ${Architecture}' local-wisper-flow)"
+          echo "dpkg-query: ${installed}"
+          if ! grep -qx 'install ok installed arm64' <<<"$installed"; then
+            echo "::error::installed package is '${installed}', expected 'install ok installed arm64'"
+            exit 1
+          fi
 
           # /usr/bin/local-wisper-flow is the exec wrapper around the payload.
           out=$(/usr/bin/local-wisper-flow --smoke)
@@ -799,8 +806,13 @@ jobs:
           # doctor on a light build: exit 1, and the ONLY required failure is
           # the speech-engine row. The data dir permissions and config rows
           # must be green, and the summary must name that one row alone.
+          # The session is pinned headless (DISPLAY/WAYLAND_DISPLAY unset,
+          # even when a runner image exports them empty): the session row
+          # decides whether the hotkey row is required, so a drifted session
+          # would change the summary line - asserted below by name, so such
+          # a drift fails self-explanatorily.
           set +e
-          doctor=$(local-wisper-flow doctor 2>&1)
+          doctor=$(env -u DISPLAY -u WAYLAND_DISPLAY local-wisper-flow doctor 2>&1)
           doctor_rc=$?
           set -e
           echo "$doctor"
@@ -821,6 +833,7 @@ jobs:
             fi
           }
           expect_line "Local WisperFlow doctor"
+          expect_line " [info] session: headless"
           expect_prefix '^ \[ok\]   data dir permissions: '
           expect_prefix '^ \[ok\]   config: '
           expect_line "required checks: FAILED - speech engine (build); fix commands above"
