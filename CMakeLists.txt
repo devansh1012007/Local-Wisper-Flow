@@ -236,10 +236,21 @@ if(CMAKE_SYSTEM_NAME STREQUAL "Linux")
         src/os/LinuxNotifier.cpp
         src/os/LinuxPlatform.cpp
         src/os/LinuxHotkeyEvdev.cpp
+        src/os/LinuxHotkeyPortal.cpp
         src/os/LinuxTextInjector.cpp
         src/os/SingleInstance.cpp
         src/ui/tui/SettingsMenuModel.cpp
     )
+
+    find_package(PkgConfig QUIET)
+    if(PKG_CONFIG_FOUND)
+        pkg_check_modules(LIBSYSTEMD QUIET libsystemd)
+    endif()
+    if(LIBSYSTEMD_FOUND)
+        message(STATUS "libsystemd found: Wayland GlobalShortcuts portal hotkey enabled")
+    else()
+        message(STATUS "libsystemd not found: GlobalShortcuts portal hotkey degrades to evdev/trigger socket")
+    endif()
 
     # P2-2 (D-4): the model downloader is the only libcurl consumer; when
     # the dev headers are absent it degrades to an honest refusal (see
@@ -523,6 +534,7 @@ if(CMAKE_SYSTEM_NAME STREQUAL "Linux")
         src/os/LinuxProcess.cpp
         src/os/LinuxNotifier.cpp
         src/os/LinuxHotkeyEvdev.cpp
+        src/os/LinuxHotkeyPortal.cpp
         src/os/LinuxTextInjector.cpp
         src/os/SingleInstance.cpp
         # D-11/D-1 (review 2026-12-21): downloader helpers compiled into the
@@ -539,6 +551,7 @@ if(CMAKE_SYSTEM_NAME STREQUAL "Linux")
         tests/test_linux_hotkey_bindings.cpp
         tests/test_linux_process.cpp
         tests/test_linux_evdev.cpp
+        tests/test_linux_hotkey_portal.cpp
         tests/test_linux_hotkey_x11.cpp
         tests/test_linux_injector.cpp
         tests/test_linux_notifier.cpp
