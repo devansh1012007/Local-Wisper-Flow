@@ -84,6 +84,37 @@ private:
 
 }  // namespace
 
+TEST_CASE("multiline transcripts use clipboard paste rather than Return key typing") {
+    CHECK(LinuxTextInjector::RequiresClipboardPaste("first line\nsecond line"));
+    CHECK(LinuxTextInjector::RequiresClipboardPaste("first line\r\nsecond line"));
+    CHECK(LinuxTextInjector::RequiresClipboardPaste("one line\r"));
+    CHECK_FALSE(LinuxTextInjector::RequiresClipboardPaste("one line"));
+}
+
+TEST_CASE("terminal WM_CLASS detection covers common Linux terminals") {
+    for (const std::string& name : {
+             "XTerm", "org.gnome.Terminal", "konsole", "Alacritty",
+             "kitty", "org.wezfurlong.wezterm", "xfce4-terminal", "foot"}) {
+        CAPTURE(name);
+        CHECK(LinuxTextInjector::IsTerminalWindowClass(name));
+    }
+    CHECK_FALSE(LinuxTextInjector::IsTerminalWindowClass("firefox"));
+    CHECK_FALSE(LinuxTextInjector::IsTerminalWindowClass("Code"));
+}
+
+TEST_CASE("clipboard restore delay is configurable and bounded") {
+    LinuxTextInjector injector;
+    CHECK(injector.ClipboardRestoreDelayMs() == 1500);
+    injector.SetClipboardRestoreDelayMs(250);
+    CHECK(injector.ClipboardRestoreDelayMs() == 250);
+    injector.SetClipboardRestoreDelayMs(4000);
+    CHECK(injector.ClipboardRestoreDelayMs() == 4000);
+    injector.SetClipboardRestoreDelayMs(1);
+    CHECK(injector.ClipboardRestoreDelayMs() == 250);
+    injector.SetClipboardRestoreDelayMs(20000);
+    CHECK(injector.ClipboardRestoreDelayMs() == 10000);
+}
+
 TEST_CASE("session detection honors the override and the desktop variables") {
     {
         EnvOverride mode("LWF_INJECT_MODE", "x11");
@@ -293,9 +324,9 @@ private:
 
 TEST_CASE("clipboard restore leaves a fresh user copy alone (P1-6)") {
     // FR-11: "when the daemon restores a previous clipboard, it does so only
-    // if the clipboard still holds the injected text." At HEAD the restore
-    // fires unconditionally ~150ms after the injection, so a fresh user copy
-    // made in that window is clobbered with the stale previous content.
+    // if the clipboard still holds the injected text." Restore is deferred for the configured settling window and only runs when
+    // the clipboard still contains our dictation. A fresh user copy made in that
+    // window must survive.
     ClipboardHarness clip;
     clip.user_copy_during_window = "user's fresh copy";
 
@@ -310,7 +341,7 @@ TEST_CASE("clipboard restore leaves a fresh user copy alone (P1-6)") {
 
     // The unconditional restore (if it exists) fires ~150ms in; give it a
     // 10x window to show up, then require that the user's copy survived.
-    clip.wait_for_copy("user's old text", 1500);
+    clip.wait_for_copy("user's old text", 2200);
     CHECK_FALSE(clip.saw_copy_of("user's old text"));
     // ... and the injection copy itself did happen.
     CHECK(clip.saw_copy_of("dictated text"));
@@ -323,6 +354,7 @@ TEST_CASE("clipboard restore puts the previous content back when the clipboard s
 
     LinuxTextInjector injector;
     injector.SetRunner(clip.runner());
+    injector.SetClipboardRestoreDelayMs(250);  // keep the async test bounded
 
     EnvOverride mode("LWF_INJECT_MODE", "x11");
     FakePath path;
