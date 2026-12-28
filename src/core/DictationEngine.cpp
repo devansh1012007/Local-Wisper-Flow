@@ -275,7 +275,15 @@ void DictationEngine::PostEvent(EngineEventType type) {
         switch (type) {
             case EngineEventType::PttPress:
                 event.queued_while_busy = true;
+                // The text status is useful in logs but may not be visible
+                // while the user is holding a global hotkey in another app.
+                // A short, distinct cue makes the ignored press immediate
+                // and discoverable. TonePlayer::Play is thread-safe and
+                // non-blocking, so this is safe from the hotkey polling thread.
                 sink_.OnStatus("busy during transcription, press ignored");
+                if (SettingsSnapshot().sound_enabled) {
+                    PlayTone(ToneGenerator::BusyTone());
+                }
                 break;
             case EngineEventType::PttRelease:
                 // The release half of a busy pair stays silent: the press
