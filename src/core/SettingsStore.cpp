@@ -73,13 +73,13 @@ const std::vector<SettingsStore::SchemaEntry>& BuildSchema() {
         // startup only; the SIGHUP reload does not push engine settings into
         // the running engine, while the Windows GUI applies them live through
         // its own ApplySettings -> SetSettings rebuild).
-        {"preroll_enabled", SettingsStore::Type::Bool, 0, "", 0, 0, false},
+        {"preroll_enabled", SettingsStore::Type::Bool, 0, "", 0, 0, true},
         // Issue #47: the pre-roll window in milliseconds (350 default; 0..1000).
         // 0 disables the window - no ring is kept and the mic is never held
         // open - even with preroll_enabled on. The ring lives only in engine
         // memory: pre-roll audio is never written to disk and never
         // VAD-scored (it only feeds STT; it cannot arm the FSM).
-        {"preroll_ms", SettingsStore::Type::Int, 350, "", 0, 1000, false},
+        {"preroll_ms", SettingsStore::Type::Int, 350, "", 0, 1000, true},
         {"avoid_altgr_conflict", SettingsStore::Type::Bool, 1, "", 0, 0, false},
         {"whisper_model_path", SettingsStore::Type::String, 0, "ggml-base.en.bin", 0, 0, false},
         {"whisper_language", SettingsStore::Type::String, 0, "auto", 0, 0, false},
@@ -138,7 +138,7 @@ const std::vector<SettingsStore::SchemaEntry>& BuildSchema() {
         {"reduce_motion", SettingsStore::Type::Bool, 0, "", 0, 0, false},
         {"mini_x", SettingsStore::Type::Int, -1, "", -1000000, 1000000, false},
         {"mini_y", SettingsStore::Type::Int, -1, "", -1000000, 1000000, false},
-        {"history_enabled", SettingsStore::Type::Bool, 1, "", 0, 0, false},
+        {"history_enabled", SettingsStore::Type::Bool, 1, "", 0, 0, true},
         {"keep_raw_in_history", SettingsStore::Type::Bool, 0, "", 0, 0, false},
         {"history_max_entries", SettingsStore::Type::Int, 1000, "", 10, 100000, false},
         {"history_max_age_days", SettingsStore::Type::Int, 90, "", 1, 3650, false},
@@ -226,10 +226,22 @@ const SettingsStore::SchemaEntry* SettingsStore::FindSchema(const std::string& k
 }
 
 void SettingsStore::Load() {
-    std::lock_guard<std::mutex> lock(mutex_);
-    clamped_.clear();
-    corrupt_ = false;
-    LoadLocked();
+    bool persist_restored_backup = false;
+    {
+        std::lock_guard<std::mutex> lock(mutex_);
+        clamped_.clear();
+        corrupt_ = false;
+        restored_from_backup_ = false;
+        LoadLocked();
+        persist_restored_backup = restored_from_backup_;
+        restored_from_backup_ = false;
+    }
+    // Save() takes mutex_ itself. Persist only after LoadLocked has released
+    // it; otherwise recovery would deadlock on the normal atomic-save path.
+    if (persist_restored_backup && !Save()) {
+        lwf::Log::Error("config: restored backup is usable in memory but could not be "
+                        "persisted as the primary config; it will be retried next startup");
+    }
 }
 
 void SettingsStore::ApplyDefaultsLocked() {
@@ -298,6 +310,7 @@ void SettingsStore::LoadLocked() {
                           "' is corrupt; restored from backup");
         json = std::move(backup);
         loaded_existing_ = true;
+        restored_from_backup_ = true;
     }
 
     for (auto it = json.begin(); it != json.end(); ++it) {
