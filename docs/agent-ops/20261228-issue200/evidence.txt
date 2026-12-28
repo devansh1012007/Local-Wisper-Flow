@@ -1,10 +1,11 @@
 issue #200 - StatusSnapshot seqlock can publish data before its writing marker is visible (torn reads on arm64)
-date: 2026-12-28T22:55:40Z
+date: 2026-12-28T23:50:00Z
 
 CORE CHANGE, AGENTS.md condition 1: the behaviour is wrong on both platforms because of core
-(src/core/UiBus.cpp, StatusSnapshot::Publish); it only MANIFESTS on a weakly-ordered CPU. Minimal
-and additive in spirit: one store changes its memory order (release -> relaxed), one release fence is
-added. Public API, class layout (UiBus.h) and the reader protocol are unchanged.
+(src/core/UiBus.cpp, StatusSnapshot::Publish); it only MANIFESTS on a weakly-ordered CPU. Round 1 was minimal:
+one store changed its memory order (release -> relaxed), one release fence was added. Round 2 (review) changed the
+private storage of the two status lines from std::array<char, 128> to std::array<std::atomic<char>, 128>.
+Public API (StatusSnapshotValue, StatusSnapshot::Publish/Read, UiBus) and the reader protocol are unchanged.
 
 root cause (C++ memory model: [atomics.order], [atomics.fences], [intro.races]):
   - old write side: seq_.store(sequence + 1, release); relaxed data stores; seq_.store(sequence + 2, release).
@@ -26,7 +27,7 @@ root cause (C++ memory model: [atomics.order], [atomics.fences], [intro.races]):
 fix:
   - Publish(): seq_.store(sequence + 1, std::memory_order_relaxed);
                std::atomic_thread_fence(std::memory_order_release);
-               data stores (relaxed, unchanged); seq_.store(sequence + 2, std::memory_order_release) (unchanged).
+               data stores (relaxed); seq_.store(sequence + 2, std::memory_order_release) (unchanged).
   - why the fence orders the marker before the data: a release fence A synchronises with an acquire fence
     B when an atomic read Y sequenced before B reads the value written by an atomic write X sequenced
     after A ([atomics.fences]). Read() ends with a seq_cst (hence acquire) fence before its after-load,
@@ -45,17 +46,43 @@ fix:
     cannot observe a publication older than the one it names); fence(seq_cst); relaxed loads;
     fence(seq_cst) (the acquire half paired with the writer's release fence); after = seq_cst load;
     return only when before == after. Comment added.
-  - the error_message / engine_line valid-flag protocol is covered: the message_valid_ / engine_valid_
-    stores and the byte copies all sit after the release fence and before the final release store, so
-    they are ordered after the odd marker and before the even marker.
-  - known formal limit (pre-existing, unchanged): the char arrays are plain memory, and the
-    [atomics.fences] rule needs an atomic operation, so the formal argument covers the atomic fields
-    only. The fence instructions still order the plain bytes on the supported toolchains and the same
-    after-check rejects a half-copied buffer. Making the arrays atomic would be a layout change beyond
-    this fix.
-  - INVARIANT documented in Publish(): single writer. Publish derives the next sequence from a relaxed
-    load, so two concurrent publishers would interleave their data stores. The engine thread is the only
-    production caller of UiBus::PublishStatus (src/main.cpp:868).
+  - ROUND 2 [major] the two status lines are per-byte relaxed atomics. error_message_ and engine_line_ were
+    plain std::array<char, 128> copied with std::memcpy on both sides. The fence rule above needs an
+    atomic read of an atomic write, so the argument covered the eight atomic fields only. For the bytes,
+    the acquire edge through seq_ ordered just the publication the reader NAMED before its loads; nothing
+    ordered the NEXT publication's byte stores after the reader's byte loads, and the after-check discards
+    the candidate only after those conflicting plain accesses have already happened: a data race
+    ([intro.races]), i.e. undefined behaviour, even though the torn candidate was never returned.
+    Now: std::array<std::atomic<char>, 128> for both members; StoreLine/LoadLine (UiBus.cpp) copy every
+    byte with a relaxed store/load, so every field of the snapshot is an atomic object and the fence
+    argument covers all of them. Size 128, the plain char arrays of the public StatusSnapshotValue (copied
+    in and out at the API boundary) and the reader protocol are unchanged; the copy keeps 127 characters
+    and always terminates, as before. The engine_line_.fill('\0') that preceded a full-length memcpy was
+    redundant and is gone.
+  - why le-tsan never showed that race (verified, standalone experiment outside the repo, same fence
+    protocol, CI TSan flags g++ 14.2.0 -std=c++20 -fsanitize=thread -fPIE -g -O1 -DNDEBUG, 200000
+    publications, two readers):
+      memcpy on both sides (the old code)             0 race reports
+      reader alone switched to per-byte plain loads   1 report  (Previous write of size 8 by the writer)
+      per-byte plain loads and stores on both sides  2 reports (Read of size 1 in Read vs Previous write
+                                                            of size 1 in Publish, and the reverse)
+      per-byte relaxed atomics on both sides (fix)   0 reports
+    GCC expands the constant-size std::memcpy inline and announces it to TSan only as a byte range
+    (__tsan_read_range / __tsan_write_range, confirmed in the disassembly); that range path performs no
+    race check on the reading side, so with memcpy on both sides the race was invisible. The le-tsan 0/0/0
+    below is therefore not itself the proof for this field; the experiment is, and atomic accesses are
+    not races by definition.
+  - the error_message / engine_line valid-flag protocol is unchanged: message_valid_ / engine_valid_ and
+    the byte copies all sit after the release fence and before the final release store.
+  - INVARIANT, single writer (contract now stated on the StatusSnapshot::Publish and
+    UiBus::PublishStatus declarations in UiBus.h, where a new caller looks). Publish derives the next
+    sequence from a relaxed load, so two concurrent publishers would interleave their data stores. The
+    single production publisher is the main thread of the Windows GUI, from its event loop in
+    src/main.cpp (int main(), the while (!quit) loop; PublishStatus at :868). The engine thread never
+    publishes (DictationEngine's constructor does not receive the UiBus) and the Linux daemon has no
+    publisher at all (src/main.cpp includes core/UiBus.h only inside its _WIN32 block). ReadStatus has
+    no production caller: the read side is exercised only by tests/test_uibus.cpp. (Round 1's comment
+    named the engine thread as the publisher; that was wrong and is corrected.)
 
 -Wtsan and the CI TSan leg (what CI does with these warnings today):
   - tsan-ubuntu-24 (.github/workflows/ci.yml; GCC 13.3.0 on ubuntu-24.04; -fsanitize=thread, -O1) has NO
@@ -73,20 +100,30 @@ fix:
     DECISION comment in UiBus.cpp.
   - verified with the CI TSan flags (g++ 14.2.0, -fsanitize=thread -fPIE -O1 -DNDEBUG -Wall -Wextra):
     fixed UiBus.cpp 0 warnings; unpatched control 2 warnings. The full le-tsan build log has 0 -Wtsan
-    lines after the fix (2 before).
+    lines after the fix (2 before), re-confirmed after round 2.
 
-tests:
+tests (tests/test_uibus.cpp):
   - kept: "#54: snapshot reads are never torn while the engine line is republished" (the arm64 failure).
-  - added (tests/test_uibus.cpp): "#200: a snapshot read through every field is never torn while a writer
-    publishes" - one writer publishes all ten StatusSnapshotValue fields from one index (engine_valid
-    alternates so the flag/line pair is republished through both transitions), two readers rebuild the
-    expected set from error_counter, and the first torn snapshot is kept as a witness so an arm64 failure
-    names the mixed fields.
+  - kept (round 1): "#200: a snapshot read through every field is never torn while a writer publishes" -
+    one writer publishes all ten StatusSnapshotValue fields from one index (engine_valid alternates so
+    the flag/line pair is republished through both transitions), two readers rebuild the expected set
+    from error_counter, and the first torn snapshot is kept as a witness so an arm64 failure names the
+    mixed fields.
+  - added (round 2): "#200: a full status line is terminated at the API boundary" - a status line full to
+    its 128th byte comes back as 127 characters plus a terminator, and a line that fits exactly
+    round-trips whole. Mutation-checked: with LoadLine's forced terminator removed the case fails at the
+    terminator check and the strings run into the next member.
   - honest limit: neither stress case can fail on x86_64, where total store order forbids the store-store
-    reorder the bug needs. Verified: the new case passes 20/20 runs against the UNFIXED protocol on this
-    x86_64 sandbox. The arm64 CI leg is the proof that the ordering is fixed.
+    reorder the bug needs. Verified in round 1: the every-field case passes 20/20 runs against the UNFIXED
+    protocol on this x86_64 sandbox. The arm64 CI leg is defined in PR #199 (feat/issue-89-arm64-package),
+    NOT in this branch's ci.yml (its runners are ubuntu-24.04, ubuntu-26.04 and windows-2022), so until
+    that leg is on main the ordering is established by the memory-model argument above; the stress case
+    is the witness that can only fail on arm64 without the fix.
 
-gates (this worktree, x86_64 sandbox, no arm64 hardware):
-  - light gates ALL GREEN: G1 0 warnings (full light build); G2 986 cases / 50486 assertions; G4 hygiene OK; no-network OK
-  - le-tsan before (origin/main 92f059e): GREEN, suite=0 daemon=0 total=0 race reports (6m29s), 2 x -Wtsan
-  - le-tsan after (fix + new test): GREEN, suite=0 daemon=0 total=0 race reports (42s incremental), 0 x -Wtsan
+gates (this worktree, x86_64 sandbox, no arm64 hardware), round 2 at 31e6511:
+  - light gates ALL GREEN: G1 0 warnings (full light build); G2 987 cases / 50491 assertions (run from the
+    worktree root as ctest does); G4 hygiene OK; no-network OK
+  - le-tsan after round 2 (fix + both new tests): GREEN, "TSan race reports: suite=0 daemon=0 total=0",
+    0 x -Wtsan, 0 warning lines (47s incremental; UiBus.cpp and test_uibus.cpp recompiled under TSan)
+  - round 1 for comparison: le-tsan before the fix (origin/main 92f059e) GREEN, 0/0/0 race reports, 2 x
+    -Wtsan; after the round-1 fix GREEN, 0/0/0, 0 x -Wtsan
