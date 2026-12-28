@@ -138,6 +138,10 @@ TEST_CASE("text pipeline atomically swaps immutable dictionary and snippet snaps
     dictionary_v1->SetReplacements({{"teh", "the"}});
     auto snippets_v1 = std::make_shared<SnippetStore>();
     snippets_v1->SetEntries({{"sig", "old signature"}});
+    // Mid-text expansion needs the "contains" mode; the default mode is
+    // "whole" (whole-utterance trigger match), which would leave "sig"
+    // unexpanded inside a longer utterance.
+    snippets_v1->SetMode("contains");
     pipeline.SetDictionary(dictionary_v1);
     pipeline.SetSnippets(snippets_v1);
 
@@ -150,6 +154,7 @@ TEST_CASE("text pipeline atomically swaps immutable dictionary and snippet snaps
     dictionary_v2->SetReplacements({{"teh", "THE"}});
     auto snippets_v2 = std::make_shared<SnippetStore>();
     snippets_v2->SetEntries({{"sig", "new signature"}});
+    snippets_v2->SetMode("contains");
     pipeline.SetDictionary(dictionary_v2);
     pipeline.SetSnippets(snippets_v2);
 

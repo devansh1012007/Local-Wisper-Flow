@@ -1609,12 +1609,14 @@ int RunDaemon() {
     // claims readiness. The old unconditional "daemon ready" made a light
     // build look healthy while it could never transcribe.
     bool full_speech_build = false;
+    bool local_stt_available = false;
 #ifdef LWF_BUILD_FULL
     full_speech_build = true;
+    local_stt_available = local_stt != nullptr;
 #endif
     const SpeechRuntimeReadiness speech_readiness =
         EvaluateSpeechRuntimeReadiness(full_speech_build,
-                                       local_stt != nullptr,
+                                       local_stt_available,
                                        cloud_stt_available);
     if (speech_readiness == SpeechRuntimeReadiness::BuildUnavailable) {
         notifier.NotifyError(ErrorCode::EngineUnavailable, "");
