@@ -768,7 +768,10 @@ TEST_CASE("paste last re-injects the last cleaned text") {
     engine->ProcessOne(0);
     REQUIRE(h.injector.injected.size() == 2);
     CHECK(h.injector.injected[1] == first);
-    CHECK(HasStatus(h.sink.statuses, "pasted last transcript"));
+    // The accurate-delivery rework (issue #104): the default Injected
+    // outcome path reports through OnDictationInjected + the outcome-named
+    // status ("last transcript delivered"), not the old blanket string.
+    CHECK(HasStatus(h.sink.statuses, "last transcript delivered"));
 }
 
 TEST_CASE("paste last with empty history reports nothing to paste") {
