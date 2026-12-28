@@ -431,8 +431,8 @@ inline std::vector<X11KeyGrab> PlanX11Grabs(const std::vector<Binding>& bindings
 // (Ignore, not None: X11's X.h defines None as a macro, and this header is
 // compiled into the Xlib TU.)
 enum class LearnExit {
-    Ignore,   // keep learning: releases and modifier-only presses
-    Capture,  // the event's key completes the new binding
+    Ignore,   // keep learning: modifiers still held, non-final releases
+    Capture,  // a non-modifier key or the final modifier release completes it
     Cancel,   // release the keyboard without learning anything
 };
 
@@ -442,15 +442,19 @@ enum class LearnExit {
 inline constexpr std::int64_t kLearnModeTimeoutMs = 10'000;
 
 inline LearnExit EvaluateLearnEvent(bool is_press, bool is_modifier, bool is_escape,
-                                    std::int64_t now_ms, std::int64_t deadline_ms) {
+                                    std::int64_t now_ms, std::int64_t deadline_ms,
+                                    bool modifier_only_complete = false) {
     if (now_ms >= deadline_ms) {
         return LearnExit::Cancel;  // the timeout wins, even over a capture
     }
     if (is_escape) {
         return LearnExit::Cancel;  // Escape always exits as a cancel
     }
+    if (!is_press && is_modifier && modifier_only_complete) {
+        return LearnExit::Capture;  // the last released modifier completes a modifier-only chord
+    }
     if (!is_press || is_modifier) {
-        return LearnExit::Ignore;  // releases and modifier-only presses
+        return LearnExit::Ignore;  // wait for a non-modifier or final modifier release
     }
     return LearnExit::Capture;
 }
@@ -472,8 +476,8 @@ public:
     // the Windows adapter surface.
     void UpdateBindings(std::vector<Binding> bindings);
     void SetTrackerOptions(const HotkeyTracker::Options& options);
-    void BeginLearnMode();
-    bool TryTakeLearnedBinding(std::string& out);
+    bool BeginLearnMode() override;
+    bool TryTakeLearnedBinding(std::string& out) override;
     bool HookInstalled() const;
 
     // True when an X server is reachable (DISPLAY set and connects).
