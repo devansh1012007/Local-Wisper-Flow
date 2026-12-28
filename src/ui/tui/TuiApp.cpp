@@ -4,8 +4,9 @@
 #include "core/ConfigManager.h"
 #include "core/Log.h"
 #include "core/StatsStore.h"
-#include "os/LinuxPlatform.h"
 #include "cli/TriggerSocket.h"
+#include "os/DataDir.h"
+#include "os/LinuxPlatform.h"
 
 #ifdef LWF_BUILD_FULL
 #include "audio/MiniaudioCapture.h"
@@ -117,12 +118,13 @@ TuiApp::TuiApp(ConfigManager& config, std::string log_path, std::string stats_pa
     : config_(config),
       model_(config.Store()),
       log_path_(std::move(log_path)),
-      stats_path_(std::move(stats_path)) {
+      stats_path_(std::move(stats_path)),
+      learn_status_path_(lwf::linuxplatform::LearnStatusPath(GetDataDir())) {
     // #48 (mic picker): seed the device list once at startup so the very
     // first picker open is not the only one without data; RefreshCaptureDevices()
     // re-enumerates right before every open (device hotplug included).
     RefreshCaptureDevices();
-    model_.SetLearnCommandSender([] { return SendLearnHotkeyCommand(); });
+    WireHotkeyCapture();
 }
 
 void TuiApp::ShowOverlay(OverlayPage page) {
@@ -356,8 +358,8 @@ bool TuiApp::HandleKey(int key) {
                 // it so the next mic_device open still offers the picker
                 // instead of silently falling back to free text.
                 RefreshCaptureDevices();
-                // Issue #81: the same goes for the capture's command sender.
-                model_.SetLearnCommandSender([] { return SendLearnHotkeyCommand(); });
+                // Issue #81: the same goes for the capture's seams.
+                WireHotkeyCapture();
                 // W06-5: say what actually loaded. SettingsStore::Load moves
                 // a corrupt file aside and reverts to the .bak or factory
                 // defaults (R02-3/R02-6) - the daemon's SIGHUP path surfaces
@@ -501,6 +503,15 @@ bool TuiApp::HandleOverlayKey(int key) {
     return true;
 }
 
+void TuiApp::WireHotkeyCapture() {
+    model_.SetLearnCommandSender([] { return SendLearnHotkeyCommand(); });
+    // The daemon's line for the latest learn request; the model decides
+    // whether its stamp makes it this capture's.
+    model_.SetLearnStatusReader([this] {
+        return lwf::linuxplatform::ReadLearnStatus(learn_status_path_);
+    });
+}
+
 void TuiApp::PumpHotkeyCapture() {
     if (model_.learn_state() != SettingsMenuModel::LearnState::Waiting) {
         return;
@@ -510,9 +521,11 @@ void TuiApp::PumpHotkeyCapture() {
         return;
     }
     last_capture_poll_ = now;
-    // The daemon publishes a learned chord by saving hotkey_ptt; this is the
+    // The daemon publishes a learned chord by saving hotkey_ptt (the
+    // fallback signal) and its outcome in learn.status; this is the
     // ConfigManager::Reload the `r` key drives, minus the model rebuild
-    // (the capture state must survive it).
+    // (the capture state must survive it). PollHotkeyCapture reads the
+    // status line itself.
     config_.Reload();
     model_.PollHotkeyCapture();
 }
@@ -823,7 +836,7 @@ void TuiApp::DrawOverlay() {
         mvprintw(row++, 2, "j/k or arrows   move");
         mvprintw(row++, 2, "Enter           open group / edit value / toggle");
         mvprintw(row++, 2, "                mic row: pick from a device list + live meter");
-    mvprintw(row++, 2, "                Capture Hotkey row: press the new chord (X11)");
+        mvprintw(row++, 2, "                Capture Hotkey row: press the new chord (X11)");
         mvprintw(row++, 2, "h/l or Esc      back / open");
         mvprintw(row++, 2, "F2 or s         save + reload daemon (SIGHUP)");
         mvprintw(row++, 2, "r               reload from disk (asks when unsaved)");
