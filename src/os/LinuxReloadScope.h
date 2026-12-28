@@ -15,12 +15,12 @@
 // partitions the schema keys by that flag (SettingsStore::IsHotApply), so the
 // log lines are derived from the same flag and cannot drift again.
 //
-// Two levels, on purpose (review 2026-12-29). The Info line names the live
-// keys - the short, actionable list - and reduces the restart-only side to a
-// count. Naming every restart-only key at Info made a ~1.2 KB line that also
-// listed Windows-only keys (hotkey_code, mini_x, mini_y, ...) which a Linux
-// restart never reads either, so "NOT applied" read as a promise a restart
-// would keep. The full restart-only list is emitted at Debug level instead.
+// Two levels, on purpose. The Info line names the live keys - the short,
+// actionable list - and reduces the restart-only side to a count. Naming
+// every restart-only key at Info made a ~1.2 KB line that also listed
+// Windows-only keys (hotkey_code, mini_x, mini_y, ...) which a Linux restart
+// never reads either, so "NOT applied" read as a promise a restart would
+// keep. The full restart-only list is emitted at Debug level instead.
 //
 // Pure formatting: no X11 headers, unit-testable on any platform.
 
