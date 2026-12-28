@@ -438,6 +438,10 @@ TEST_CASE("#88: a healthy live daemon is a required row that passes") {
                               "injection: xtest", "state: idle", "dictation: enabled"}) {
         CHECK(live->detail.find(field) != std::string::npos);
     }
+    // injection=xtest means the XTest paste path is enabled for this session
+    // - a capability, not a verified paste.
+    CHECK(live->detail.find("injection: xtest (XTest paste is enabled for this session)") !=
+          std::string::npos);
     // the row renders as one [ok] line followed by its field lines
     const auto lines = lwf::cli::FormatChecks(rows);
     const auto it = std::find_if(lines.begin(), lines.end(), [](const std::string& l) {

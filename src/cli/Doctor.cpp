@@ -572,10 +572,12 @@ std::vector<CheckResult> Diagnose(const DoctorInputs& in) {
                      "a hotkey binding is configured");
             }
             // Injection: the path the daemon's injector takes; the clipboard
-            // tool row owns whether that path has its helper.
+            // tool row owns whether that path has its helper. xtest says
+            // the XTest paste path is ENABLED for this session (the build has
+            // XTest and the session is X11) - not that a paste was verified.
             std::string injection_line;
             if (s.injection == kInjectionXtest) {
-                injection_line = "injection: xtest (XTest types into the focused window)";
+                injection_line = "injection: xtest (XTest paste is enabled for this session)";
             } else if (s.injection == kInjectionClipboard) {
                 injection_line = "injection: clipboard (text is placed on the clipboard - paste "
                                  "with Ctrl+V)";
