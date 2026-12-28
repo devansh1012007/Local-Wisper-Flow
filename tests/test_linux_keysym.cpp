@@ -17,6 +17,9 @@ TEST_CASE("keysym to core vk: modifiers map to the Windows VK constants") {
     CHECK(KeysymToCoreVk(XK_Shift_R) == kVkShift);
     CHECK(KeysymToCoreVk(XK_Alt_R) == kVkRightAlt);
     CHECK(KeysymToCoreVk(XK_Alt_L) == kVkLeftAlt);
+    // AltGr keymaps commonly label the physical Right Alt key as ISO_Level3_Shift.
+    CHECK(KeysymToCoreVk(XK_ISO_Level3_Shift) == kVkRightAlt);
+    CHECK(IsModifierKeysym(XK_ISO_Level3_Shift));
     CHECK(KeysymToCoreVk(XK_Super_L) == kVkWin);
     CHECK(KeysymToCoreVk(XK_Super_R) == kVkWin);
     CHECK(IsModifierKeysym(XK_Control_L));
