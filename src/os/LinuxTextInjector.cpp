@@ -261,6 +261,28 @@ std::uint32_t LinuxTextInjector::CharToKeysym(std::uint32_t codepoint) {
     return 0x01000000u | codepoint;  // Unicode keysym range
 }
 
+bool LinuxTextInjector::RequiresClipboardPaste(const std::string& text) {
+    return text.find_first_of("\\r\\n") != std::string::npos;
+}
+
+bool LinuxTextInjector::IsTerminalWindowClass(const std::string& window_class) {
+    std::string lowered = window_class;
+    std::transform(lowered.begin(), lowered.end(), lowered.begin(),
+                   [](unsigned char c) { return static_cast<char>(std::tolower(c)); });
+    static const char* const terminal_classes[] = {
+        "xterm", "urxvt", "rxvt", "gnome-terminal", "konsole",
+        "xfce4-terminal", "tilix", "terminator", "alacritty", "kitty",
+        "wezterm", "foot", "sakura", "mate-terminal", "deepin-terminal",
+        "qterminal", "lxterminal", "st-256color", "stterm"
+    };
+    for (const char* name : terminal_classes) {
+        if (lowered.find(name) != std::string::npos) {
+            return true;
+        }
+    }
+    return false;
+}
+
 std::string LinuxTextInjector::ChooseClipboardTool(Session session) {
     const char* wayland_tools[] = {"wl-copy", "xclip", "xsel"};
     const char* x11_tools[] = {"xclip", "xsel", "wl-copy"};
@@ -278,6 +300,11 @@ std::string LinuxTextInjector::ChooseClipboardTool(Session session) {
 
 bool LinuxTextInjector::InjectViaTyping(const std::string& text) {
 #ifdef LWF_HAVE_XTST
+    // A literal newline must be inserted as document text, not as a Return
+    // key event (which can submit chat messages or execute terminal lines).
+    if (RequiresClipboardPaste(text)) {
+        return false;
+    }
     Display* display = impl_->Open();
     if (display == nullptr) {
         return false;
@@ -422,13 +449,21 @@ bool LinuxTextInjector::PasteViaXTest() {
     if (display == nullptr) {
         return false;
     }
+    last_paste_target_terminal_ = FocusedWindowIsTerminal(display);
     const KeyCode control = XKeysymToKeycode(display, XK_Control_L);
+    const KeyCode shift = XKeysymToKeycode(display, XK_Shift_L);
     const KeyCode v = XKeysymToKeycode(display, XK_v);
-    if (control == 0 || v == 0) {
+    if (control == 0 || v == 0 || (last_paste_target_terminal_ && shift == 0)) {
         return false;
     }
     XTestFakeKeyEvent(display, control, True, CurrentTime);
+    if (last_paste_target_terminal_) {
+        XTestFakeKeyEvent(display, shift, True, CurrentTime);
+    }
     impl_->TapKey(v);
+    if (last_paste_target_terminal_) {
+        XTestFakeKeyEvent(display, shift, False, CurrentTime);
+    }
     XTestFakeKeyEvent(display, control, False, CurrentTime);
     XSync(display, False);
     return true;
@@ -458,7 +493,8 @@ void LinuxTextInjector::RestoreClipboardLater(const std::string& saved,
         return;
     }
     restore_thread_ = std::thread([this, saved, injected]() {
-        std::this_thread::sleep_for(std::chrono::milliseconds(150));
+        std::this_thread::sleep_for(
+            std::chrono::milliseconds(restore_delay_ms_.load()));
         RestoreClipboardIfOurs(saved, injected);
     });
 }
