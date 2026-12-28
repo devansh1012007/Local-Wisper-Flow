@@ -202,3 +202,40 @@ TEST_CASE("install config step points the row's section key at the installed mod
     CHECK(config.WhisperModelPath() == "models/ggml-base.en.bin");
     CHECK(config.LlmModelPath() == "models/qwen2.5-1.5b-instruct-q4_k_m.gguf");
 }
+
+// Issue #80 (2026-12-28): `model remove ../config.json` deletes a file
+// outside the models directory. RemoveMain (Mains.cpp, app-only by the
+// D-4 convention - input gathering + printing) now refuses any NAME that
+// fails this classifier BEFORE building the path, so the classifier IS
+// the security boundary: pin it here. The guard line itself is one
+// visible `if (!IsBareModelFilename(name))` in RemoveMain.
+TEST_CASE("bare-model-filename guard: pure classification") {
+    // Bare filenames the catalog and `model list` print.
+    CHECK(lwf::cli::model::IsBareModelFilename("ggml-base.en.bin"));
+    CHECK(lwf::cli::model::IsBareModelFilename("qwen2.5-1.5b-instruct-q4_k_m.gguf"));
+    // Dots inside a name are fine - only "." / ".." themselves are the
+    // path-traversal forms (no separator means no ".." component besides
+    // the whole string).
+    CHECK(lwf::cli::model::IsBareModelFilename("model..bin"));
+    CHECK(lwf::cli::model::IsBareModelFilename(".hidden-model"));
+    // Traversal / separators / empty.
+    CHECK_FALSE(lwf::cli::model::IsBareModelFilename("../config.json"));
+    CHECK_FALSE(lwf::cli::model::IsBareModelFilename(".."));
+    CHECK_FALSE(lwf::cli::model::IsBareModelFilename("."));
+    CHECK_FALSE(lwf::cli::model::IsBareModelFilename(""));
+    CHECK_FALSE(lwf::cli::model::IsBareModelFilename("/etc/passwd"));
+    CHECK_FALSE(lwf::cli::model::IsBareModelFilename("sub/model.bin"));
+    CHECK_FALSE(lwf::cli::model::IsBareModelFilename("sub\\model.bin"));
+    CHECK_FALSE(lwf::cli::model::IsBareModelFilename("./model.bin"));
+}
+
+TEST_CASE("model remove refuses traversal names: the classifier view") {
+    // The exact shapes the issue names plus the realistic command-line
+    // variants - refused by the same classifier RemoveMain gates on.
+    CHECK_FALSE(lwf::cli::model::IsBareModelFilename("../config.json"));
+    CHECK_FALSE(lwf::cli::model::IsBareModelFilename("models/../config.json"));
+    CHECK_FALSE(lwf::cli::model::IsBareModelFilename("..\\config.json"));
+    // And the bare names the legitimate flow needs keep passing.
+    CHECK(lwf::cli::model::IsBareModelFilename("config.json"));
+    CHECK(lwf::cli::model::IsBareModelFilename("ggml-base.en.bin"));
+}

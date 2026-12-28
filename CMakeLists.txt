@@ -215,6 +215,9 @@ if(CMAKE_SYSTEM_NAME STREQUAL "Linux")
         src/cli/Autostart.cpp
         src/cli/CalibrateCommand.cpp
         src/cli/Doctor.cpp
+        # Issue #86: dictionary/snippet/history CLI (the library command
+        # layer) - also registered into lwf_tests below.
+        src/cli/LibraryCommand.cpp
         src/cli/Mains.cpp
         src/cli/ModelCommand.cpp
         src/cli/SetupFlow.cpp
@@ -235,6 +238,9 @@ if(CMAKE_SYSTEM_NAME STREQUAL "Linux")
         src/os/LinuxProcess.cpp
         src/os/LinuxNotifier.cpp
         src/os/LinuxPlatform.cpp
+        # Issue #141: the SIGHUP reload-scope log line, derived from the
+        # schema's hot_apply flags (Xlib-free; tested in the Linux test block).
+        src/os/LinuxReloadScope.cpp
         src/os/LinuxHotkeyEvdev.cpp
         src/os/LinuxTextInjector.cpp
         src/os/SingleInstance.cpp
@@ -493,6 +499,9 @@ if(CMAKE_SYSTEM_NAME STREQUAL "Linux")
         src/cli/Autostart.cpp
         src/cli/CalibrateCommand.cpp
         src/cli/Doctor.cpp
+        # Issue #86: the library command layer links from the test binary
+        # (DictionaryStore/HistoryStore/SnippetStore are lwf_core subjects).
+        src/cli/LibraryCommand.cpp
         src/cli/ModelCommand.cpp
         src/cli/SetupFlow.cpp
         src/cli/StatusCommand.cpp
@@ -521,6 +530,7 @@ if(CMAKE_SYSTEM_NAME STREQUAL "Linux")
         tests/test_calibrate.cpp
         tests/test_model_command.cpp
         tests/test_setup_flow.cpp
+        tests/test_library_command.cpp
         tests/test_trigger_socket.cpp
         src/os/LinuxKeysym.cpp
         src/os/LinuxHotkeyBindings.cpp
@@ -529,6 +539,8 @@ if(CMAKE_SYSTEM_NAME STREQUAL "Linux")
         src/os/LinuxHotkeyEvdev.cpp
         src/os/LinuxTextInjector.cpp
         src/os/SingleInstance.cpp
+        # Issue #141: the reload-scope formatter (pure, Xlib-free).
+        src/os/LinuxReloadScope.cpp
         # D-11/D-1 (review 2026-12-21): downloader helpers compiled into the
         # tests WITHOUT LWF_HAVE_CURL - see the block comment above.
         src/os/LinuxDownloader.cpp
@@ -538,6 +550,7 @@ if(CMAKE_SYSTEM_NAME STREQUAL "Linux")
         src/audio/CaptureDevices.cpp
         tests/test_micpicker.cpp
         src/ui/tui/SettingsMenuModel.cpp
+        tests/test_linux_platform.cpp
         tests/test_linux_keysym.cpp
         tests/test_linux_hotkey_bindings.cpp
         tests/test_linux_process.cpp
@@ -554,6 +567,9 @@ if(CMAKE_SYSTEM_NAME STREQUAL "Linux")
         tests/test_linux_downloader.cpp
         tests/test_datadir_permissions.cpp
         tests/test_singleinstance.cpp
+        # Issue #141: the daemon's reload-scope line follows the schema's
+        # hot_apply flags (privacy switches reported live).
+        tests/test_linux_reload_scope.cpp
         tests/test_tui_model.cpp
     )
 endif()
@@ -970,8 +986,15 @@ if(CMAKE_SYSTEM_NAME STREQUAL "Linux")
     install(FILES packaging/local-wisper-flow.png
             DESTINATION share/icons/hicolor/48x48/apps
             COMPONENT lwf)
-    install(FILES README.md PRIVACY.md SECURITY.md LICENSE docs/UBUNTU_DEPS.md
-                  docs/UBUNTU_TEST_MATRIX.md
+    # Issue #77 (2026-12-28): NOTICE.md carries the third-party
+    # attribution table (whisper.cpp, llama.cpp, miniaudio, imgui, glfw,
+    # nlohmann/json, ONNX Runtime - version, license, source for each)
+    # and the binary statically includes that code, so the package must
+    # ship it alongside LICENSE; the license texts themselves are
+    # referenced from NOTICE.md (MIT/Apache-2.0/BSD-3-Clause/zlib, all
+    # standard, no local copies needed).
+    install(FILES README.md PRIVACY.md SECURITY.md LICENSE NOTICE.md
+                  docs/UBUNTU_DEPS.md docs/UBUNTU_TEST_MATRIX.md
             DESTINATION share/doc/local-wisper-flow
             COMPONENT lwf)
 
@@ -991,15 +1014,20 @@ if(CMAKE_SYSTEM_NAME STREQUAL "Linux")
     set(CPACK_DEBIAN_PACKAGE_SECTION "sound")
     set(CPACK_DEBIAN_PACKAGE_PRIORITY "optional")
     set(CPACK_DEBIAN_PACKAGE_ARCHITECTURE "amd64")
-    # Runtime deps for the packaged binary: libcurl4 (model downloader),
-    # a notifier, the clipboard helpers, and ncurses (the settings TUI -
-    # find_package(Curses) links libncurses + libtinfo when present; the
-    # deb declares libncurses6, which pulls libtinfo6 transitively. On a
-    # build without ncurses the dep is harmless: the library is part of
-    # the base Ubuntu desktop install anyway.)
+    # Runtime deps, issue #76 (2026-12-28): the shipped binary links
+    # libcurl, libncurses/libtinfo, libX11 and libXtst - those entries are
+    # now AUTO-DERIVED by dpkg-shlibdeps from the actual binary (exact
+    # versions, and libstdc++6/libc6 floors come along automatically; the
+    # old manual list omitted libx11, libxtst, libstdc++ and a libc
+    # version entirely). CPackDeb APPENDS the auto-derived list to this
+    # manual list (Modules/Internal/CPack/CPackDeb.cmake: AUTO_DEPENDS is
+    # list(APPEND)ed), so this list keeps ONLY what shlibdeps cannot see:
+    # runtime TOOLS, not shared libraries. If dpkg-shlibdeps is absent at
+    # package time CPackDeb degrades gracefully to this list alone
+    # (a message, not an error).
     set(CPACK_DEBIAN_PACKAGE_DEPENDS
-        "libcurl4 (>= 7.0), libncurses6, libnotify-bin | notification-daemon, xclip, wl-clipboard")
-    set(CPACK_DEBIAN_PACKAGE_SHLIBDEPS OFF)
+        "libnotify-bin | notification-daemon, xclip, wl-clipboard")
+    set(CPACK_DEBIAN_PACKAGE_SHLIBDEPS ON)
     set(CPACK_GENERATOR "DEB")
     set(CPACK_PACKAGING_INSTALL_PREFIX "/usr")
     # Install ONLY our lwf component (see the COMPONENT note above): keeps

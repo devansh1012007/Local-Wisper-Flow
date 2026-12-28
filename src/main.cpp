@@ -188,6 +188,12 @@ public:
     // loss safety net (FR-10). Appends are gated by the store itself.
     void OnDictationResult(const HistoryEntry& entry) override { history_.Append(entry); }
 
+    // Completion is signaled only after InjectText succeeds. The UI loop
+    // consumes this atomic signal instead of polling the transient EMITTING
+    // state (which can begin and end between two 50 ms loop iterations).
+    void OnDictationInjected() override { delivered_.store(true); }
+    bool TakeDeliveredSignal() { return delivered_.exchange(false); }
+
     // Issue #52 (live partial transcript): the overlay's live line - the
     // committed streaming text, or empty to clear (cancel / session end).
     // Deliberately NOT logged: the partial is transcript payload and the
@@ -200,6 +206,7 @@ private:
     PartialTranscriptBox& partial_;
     WindowsTray& tray_;
     HistoryStore& history_;
+    std::atomic<bool> delivered_{false};
 };
 
 class PassthroughLlm final : public ILlmProvider {
@@ -597,6 +604,8 @@ int main() {
         HotkeyTracker::Options hotkey_options;
         hotkey_options.avoid_altgr_conflict = config.Store().GetBool("avoid_altgr_conflict");
         hotkey_options.double_tap_window_ms = config.Store().GetInt("double_tap_window_ms");
+        hotkey_options.stuck_key_guard_ms = HotkeyTracker::StuckKeyGuardMsForRecording(
+            config.Store().GetInt("max_recording_ms"));
         WindowsHotkeyListener hotkey(hotkey_bindings, hotkey_options);
         hotkey.Start();
 
@@ -673,7 +682,6 @@ int main() {
         }
 
         std::atomic<bool> quit{false};
-        State previous_state = State::IDLE;
         auto done_flash_until = std::chrono::steady_clock::time_point{};
         const auto done_flash_duration = std::chrono::milliseconds(600);
         while (!quit.load()) {
@@ -767,6 +775,18 @@ int main() {
                             config.Store().GetInt("noise_suppression_strength");
                         new_settings.agc_enabled = config.Store().GetBool("agc_enabled");
                         engine.SetSettings(new_settings);
+                        // Issue #141: history_enabled is a privacy switch, so
+                        // the ApplySettings path pushes it into the store the
+                        // same way the Linux SIGHUP reload does. Today that
+                        // re-applies the startup value: no Windows control
+                        // writes history_enabled yet (MainWindow never calls
+                        // Store().Set* for it) and this platform never reloads
+                        // the config from disk. The call keeps the path
+                        // correct for when a control is added. It is safe from
+                        // the UI thread: HistoryStore::Append checks enabled_
+                        // under the same mutex SetEnabled takes, and the
+                        // engine worker appends from its own thread.
+                        history.SetEnabled(config.Store().GetBool("history_enabled"));
                         // Issue #49: the GUI's VAD sensitivity slider writes
                         // vad_threshold; push it into the running engine the
                         // same live way the Linux daemon's SIGHUP reload does,
@@ -822,7 +842,12 @@ int main() {
             }
 
             const State state = fsm.GetCurrentState();
-            hotkey.SetCancelArmed(state == State::CAPTURING || state == State::TRANSCRIBING);
+            // Issue #105 (2026-12-28): ARMED joins the armed set - a
+            // hands-free session that has not yet heard speech must be
+            // cancellable with Escape too (the FSM has always had the
+            // ARMED + CANCEL -> IDLE transition; only this gate hid it).
+            hotkey.SetCancelArmed(state == State::ARMED || state == State::CAPTURING ||
+                                  state == State::TRANSCRIBING);
 
             StatusSnapshotValue status;
             status.state = static_cast<int>(state);
@@ -849,7 +874,7 @@ int main() {
             std::string attention_message;
             if (attention.Take(attention_message)) {
                 overlay.SetState(OverlayModel::PillState::Attention, attention_message);
-            } else if (state == State::IDLE && previous_state == State::EMITTING) {
+            } else if (bridge.TakeDeliveredSignal()) {
                 done_flash_until = std::chrono::steady_clock::now() + done_flash_duration;
                 overlay.SetState(OverlayModel::PillState::Done, {});
             } else if (state != State::IDLE ||
@@ -872,7 +897,6 @@ int main() {
                 }
                 overlay.SetState(mini_state, {});
             }
-            previous_state = state;
 
             // Issue #52 (live partial transcript): drain the latest committed
             // streaming text (or its clear) into the badge's partial line,
@@ -963,11 +987,13 @@ int main() {
 #include "os/LinuxDaemonUpgrade.h"
 #include "os/LinuxNotifier.h"
 #include "os/LinuxPlatform.h"
+#include "os/LinuxReloadScope.h"
 #include "os/LinuxTextInjector.h"
 #include "os/SingleInstance.h"
 #include "cli/Autostart.h"
 #include "cli/CalibrateCommand.h"
 #include "cli/Doctor.h"
+#include "cli/LibraryCommand.h"
 #include "cli/ModelCommand.h"
 #include "cli/SetupFlow.h"
 #include "cli/StatusCommand.h"
@@ -1118,6 +1144,15 @@ public:
     void OnDictationInjected() override {
         stats_.RecordDelivery(0);
         result_pending_ = false;
+        notifier_.Notify("Done", "text was delivered to the focused app", 2000,
+                         LinuxNotifier::Urgency::Low);
+    }
+
+    void OnDictationCopied() override {
+        // The Linux injector has already shown the actionable paste hint.
+        // A clipboard copy is not delivery and must not increment the counter.
+        result_pending_ = false;
+        lwf::Log::Info("dictation copied to clipboard; manual paste still required");
     }
 
     // Issue #53: the last failed dictation's audio is held in memory and a
@@ -1498,22 +1533,26 @@ int RunDaemon() {
     // Issue #47: opt-in pre-roll buffer (schema rows preroll_enabled, default
     // off, and preroll_ms, default 350, range 0..1000): when enabled the
     // engine holds the mic open between dictations (rolling capture) and
-    // prepends the pre-press window to the next session's STT input. Restart
-    // - only: the SIGHUP reload block does not push EngineSettings into the
-    // running engine (FR-16), same class as the other engine keys.
+    // prepends the pre-press window to the next session's STT input. Live
+    // (hot_apply=true, issue #141 - a privacy switch): the SIGHUP reload
+    // block refreshes these two fields on this snapshot and pushes it with
+    // SetSettings, which rebuilds the pre-roll ring and closes rolling
+    // capture when disabled.
     settings.preroll_enabled = config.Store().GetBool("preroll_enabled");
     settings.preroll_ms = config.Store().GetInt("preroll_ms");
     // Issue #51: opt-in trim of leading/trailing silence from the STT-bound
     // audio at the recorded VAD speech span; the pad is kept around it.
-    // Restart-only class like the other engine settings (see the reload log
-    // below) - the SIGHUP reload does not push EngineSettings.
+    // Restart-only (hot_apply=false): the SIGHUP reload pushes this startup
+    // snapshot with only dictation_enabled and the pre-roll keys refreshed
+    // (see the reload block below), so these fields keep their startup
+    // values until a restart.
     settings.silence_trim_enabled = config.Store().GetBool("silence_trim_enabled");
     settings.silence_trim_pad_ms = config.Store().GetInt("silence_trim_pad_ms");
     // Issue #50: optional local DSP stage (noise suppression + AGC) on the
     // capture stream, before VAD and STT (src/audio/Dsp.h). Restart-only
-    // class like the other engine settings (the SIGHUP reload does not push
-    // EngineSettings; the engine applies the flags per session at
-    // BeginCapture).
+    // (hot_apply=false) for the same reason as the trim keys above - the
+    // reload never refreshes these fields on the snapshot it pushes; the
+    // engine applies the flags per session at BeginCapture.
     settings.noise_suppression_enabled = config.Store().GetBool("noise_suppression_enabled");
     settings.noise_suppression_strength =
         config.Store().GetInt("noise_suppression_strength");
@@ -1596,11 +1635,24 @@ int RunDaemon() {
     // available; otherwise it reports the first missing piece and never
     // claims readiness. The old unconditional "daemon ready" made a light
     // build look healthy while it could never transcribe.
+    // Issue #75 (2026-12-28): build capability and model load state are
+    // separate facts. On a FULL build whose model failed to load, the
+    // load-time handler above already notified the specific cause
+    // (ModelLoadFailed / ModelMissing, with the reason) - reporting E-01
+    // "no speech engine in this build" ON TOP of that both double-notifies
+    // and misleads (it tells a full-build user to install the full package
+    // they are already running).
     bool engine_available = false;
+    bool model_load_failed = false;
 #ifdef LWF_BUILD_FULL
     engine_available = local_stt != nullptr;
+    model_load_failed = !engine_available;
 #endif
-    if (!engine_available) {
+    if (model_load_failed) {
+        lwf::Log::Error("daemon degraded: the speech model failed to load (see the "
+                        "model error above); dictation unavailable - run "
+                        "local-wisper-flow model list and doctor");
+    } else if (!engine_available) {
         notifier.NotifyError(ErrorCode::EngineUnavailable, "");
         lwf::Log::Error("daemon degraded: no speech engine in this build (E-01); "
                         "dictation unavailable - install the full package or rebuild "
@@ -1672,7 +1724,16 @@ int RunDaemon() {
             // ungated - and a pause landing mid-session cancels the capture
             // in the engine like the cancel hotkey instead of leaving the mic
             // running until max_recording_ms.
-            engine.SetDictationEnabled(config.Store().GetBool("dictation_enabled"));
+            // Privacy switches apply live: disabling history stops subsequent
+            // writes, and disabling pre-roll stops the rolling capture between
+            // sessions and drops the retained in-memory ring. Keep the local
+            // startup snapshot in sync before using SetSettings so a reload
+            // cannot overwrite the dictation pause state with a stale value.
+            history.SetEnabled(config.Store().GetBool("history_enabled"));
+            settings.dictation_enabled = config.Store().GetBool("dictation_enabled");
+            settings.preroll_enabled = config.Store().GetBool("preroll_enabled");
+            settings.preroll_ms = config.Store().GetInt("preroll_ms");
+            engine.SetSettings(settings);
 #ifdef LWF_BUILD_FULL
             // #48 (mic picker): a CHANGED mic_device applies without a
             // restart on the live-capture path - pushed into the engine,
@@ -1745,37 +1806,50 @@ int RunDaemon() {
                 if (local_stt) {
                     local_stt->SetPromptPrefix(
                         DictionaryPromptPrefix(prompt_dictionary));
+                    // The old reload-scope literal also named "dictionary
+                    // prompt prefix" as live; the schema-derived line below
+                    // cannot (it is not a key), hence this separate line.
+                    // Load's result is deliberately not branched on: a
+                    // missing file is the normal Linux state (nothing on
+                    // this platform writes dictionary.json - it only ever
+                    // arrives from an outside editor), and the corrupt /
+                    // unsupported cases already warn from inside Load. The
+                    // prefix is pushed either way, so an unreadable file
+                    // clears it rather than leaving a stale glossary.
+                    lwf::Log::Info("dictionary prompt prefix refreshed");
                 }
             }
 #endif
-            // Honest scope (FR-16): what a reload does NOT touch. The schema's
-            // hot_apply flag carries the Linux reload truth (kink 3,
-            // 2026-12-19): every restart-only key is hot_apply=false, and the
-            // TUI labels + MarkSaved's restart list read the schema directly.
-            // The 2026-12-21 post-fix wave landed the engine-settings keys
-            // (quiet_speech_boost restored with hot_apply=false to match this
-            // restart-only contract; command_timeout_ms / dictionary_fuzzy /
-            // debug_log_transcripts wired at startup and, on Windows, in the
-            // ApplySettings rebuild via engine.SetSettings). A Linux reload
-            // still does not push EngineSettings into the running engine -
-            // that would be the FR-16 follow-up, and the restart list below
-            // states the current truth.
+            // Honest scope (FR-16): what a reload does and does NOT touch -
+            // derived, not hand-written (issue #141). The schema's hot_apply
+            // flag carries the Linux reload truth (kink 3, 2026-12-19): every
+            // key the reload block above pushes into the running objects is
+            // hot_apply=true, and the TUI labels + MarkSaved's restart list
+            // read the same flag (SettingsMenuModel::LinuxKeyAppliesOnReload).
+            // FormatReloadScope partitions the schema keys by that flag, so
+            // these lines cannot drift from the block above again - the way
+            // the old literal did (pre-roll listed restart-only, history folded
+            // into a restart-only wildcard). The privacy switches are live
+            // since #141: history_enabled through HistoryStore::SetEnabled,
+            // and preroll_enabled / preroll_ms through the SetSettings push,
+            // which refreshes exactly those fields plus dictation_enabled on
+            // the startup snapshot - every other EngineSettings field keeps
+            // its startup value until a restart. Info names the live keys and
+            // only counts the restart-only keys: listing all of them made a
+            // ~1.2 KB line that also named Windows-only keys (hotkey_code,
+            // mini_x, ...) a Linux restart never reads either; the full list
+            // rides at Debug. Two live effects are not config keys and so are
+            // not named by the line: the hotkey bindings (reloaded above) and,
+            // in full builds, the dictionary.json prompt prefix (logged above).
             if (!reload_corrupt) {
-                lwf::Log::Info(
-                    "config reloaded (live: hotkey bindings, daemon_toasts, "
-                    "inject_delay_ms, spoken_commands_aggressive, snippet_mode, "
-                    "cleanup_enabled, dictation_enabled, dictionary prompt "
-                    "prefix, vad_threshold, mic_device [full builds - re-"
-                    "opens the capture before the next dictation]); "
-                    "restart-only keys NOT "
-                    "applied: engine settings (min_hold_ms, max_recording_ms, "
-                    "hands_free_silence_ms, release_hangover_ms, streaming_*, "
-                    "quiet_speech_boost, command_timeout_ms, dictionary_fuzzy, "
-                    "debug_log_transcripts, preroll_enabled, preroll_ms, "
-                    "silence_trim_enabled, silence_trim_pad_ms), "
-                    "sound_*, history_*, cleanup_min_words, "
-                    "cleanup_timeout_ms, model/stt paths, dictionary "
-                    "enforcement");
+                std::vector<std::string> reloaded_keys;
+                for (const SettingsStore::SchemaEntry& entry : SettingsStore::Schema()) {
+                    reloaded_keys.emplace_back(entry.key);
+                }
+                const lwf::linuxplatform::ReloadScope scope =
+                    lwf::linuxplatform::FormatReloadScope(reloaded_keys, config.Store());
+                lwf::Log::Info(scope.InfoLine());
+                lwf::Log::Debug(scope.DebugLine());
             }
             if (lwf::linuxplatform::ExecutableReplacedOnDisk()) {
                 lwf::Log::Warning(lwf::linuxplatform::UpgradeRestartNotice());
@@ -1853,15 +1927,15 @@ int RunDaemon() {
 
         const State state = fsm.GetCurrentState();
         if (hotkey != nullptr) {
-            hotkey->SetCancelArmed(state == State::CAPTURING || state == State::TRANSCRIBING);
+            // Issue #105: same fix on the live-daemon path - ARMED is
+            // armed (see the FSM note above).
+            hotkey->SetCancelArmed(state == State::ARMED || state == State::CAPTURING ||
+                                   state == State::TRANSCRIBING);
         }
         if (state == State::CAPTURING && previous_state != State::CAPTURING) {
             // Start cue: at most one per 2 s (P1-13, spec 3.6).
             notifier.NotifyStartCue("Listening...", "release the hotkey to transcribe", 2000,
                                     LinuxNotifier::Urgency::Low);
-        }
-        if (state == State::IDLE && previous_state == State::EMITTING) {
-            notifier.Notify("Done", "text was pasted", 2000, LinuxNotifier::Urgency::Low);
         }
         previous_state = state;
 
@@ -2033,6 +2107,39 @@ int main(int argc, char** argv) {
                 std::cerr << "usage: local-wisper-flow model install [--yes] NAME"
                           << " | model list | model remove NAME" << std::endl;
                 return 2;
+            }
+            if (first == "dictionary" || first == "snippet" || first == "history") {
+                // Issue #86: the CLI front for the three text stores - no
+                // more hand-editing JSON. The library layer (LibraryCommand)
+                // owns arity, output lines and exit codes; the glue only
+                // resolves the data-dir paths, prints and propagates. The
+                // history construction mirrors the daemon's (compaction
+                // parity); the history_enabled flag is NOT consulted - it
+                // gates recording in the daemon, not reading here.
+                const std::string action = argc >= 3 ? argv[2] : "";
+                const std::vector<std::string> args(argv + 3, argv + argc);
+                const std::string data_dir = GetDataDir();
+                lwf::cli::library::CommandResult result;
+                if (first == "dictionary") {
+                    result = lwf::cli::library::Dictionary(data_dir + "/dictionary.json",
+                                                          action, args);
+                } else if (first == "snippet") {
+                    result = lwf::cli::library::Snippets(data_dir + "/snippets.json",
+                                                        action, args);
+                } else {
+                    // The daemon's own construction (RunDaemon reads the
+                    // same two keys through ConfigPath) so compaction
+                    // behavior is identical.
+                    ConfigManager config(ConfigPath(data_dir));
+                    result = lwf::cli::library::History(
+                        data_dir + "/history.jsonl",
+                        config.Store().GetInt("history_max_entries"),
+                        config.Store().GetInt("history_max_age_days"), action, args);
+                }
+                for (const std::string& line : result.lines) {
+                    std::cout << line << "\n";
+                }
+                return result.exit_code;
             }
             if (first == "autostart") {
                 const std::string action = argc >= 3 ? argv[2] : "status";
