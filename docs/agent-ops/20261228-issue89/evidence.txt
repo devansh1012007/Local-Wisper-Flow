@@ -1,0 +1,111 @@
+issue #89 - Feature: arm64 build and package
+date: 2026-12-28T22:06:50Z
+
+fix: the packaging and the ONNX Runtime installer no longer assume x86_64.
+  - CMakeLists.txt CPACK block: CPACK_SYSTEM_NAME, CPACK_PACKAGE_FILE_NAME and
+    CPACK_DEBIAN_PACKAGE_ARCHITECTURE come from cmake/DebianPackageArch.cmake
+    (lwf_debian_package_arch(<out> <CMAKE_SYSTEM_PROCESSOR>)): x86_64/amd64 ->
+    amd64, aarch64/arm64 -> arm64, anything else = FATAL_ERROR at configure.
+    CPackDeb uses CPACK_DEBIAN_PACKAGE_ARCHITECTURE verbatim (it only falls
+    back to `dpkg --print-architecture`, i.e. the HOST, when the variable is
+    unset), so the .deb now follows the build target instead of a literal.
+  - scripts/install_ubuntu_deps.sh: `case "$(uname -m)"` selects the ONNX
+    Runtime tarball + sha256 (x86_64 -> linux-x64 pin 67db4dc1...a105 unchanged;
+    aarch64 -> linux-aarch64 pin ae4fedbd...06a); other architectures exit 1
+    before the apt step. New dry-run flags --print-onnx-url / --print-onnx-sha
+    print the selection (no apt, no sudo, no download). The download and the
+    sha256 verification both use the selected ONNXRUNTIME_TARBALL name.
+  - .github/workflows/ci.yml: new job linux-arm64-package on ubuntu-24.04-arm
+    (light half of linux-ubuntu-24 copied step for step, cpack -G DEB, an
+    Architecture: arm64 assertion on the control file, the .deb uploaded with
+    the file's existing SHA-pinned upload-artifact, then the install smoke:
+    sudo apt-get install ./deb -> /usr/bin/local-wisper-flow --smoke banner ->
+    local-wisper-flow doctor exit 1 with ONLY the speech engine (build) row
+    failing and the data-dir/config rows [ok] -> sudo apt-get remove ->
+    $HOME/.local/share/LocalWisperFlow still present). Not added to branch
+    protection; triggers untouched (push main / pull_request / merge_group).
+  - .github/workflows/release.yml: new job ubuntu-release-arm64 on
+    ubuntu-24.04-arm, a step-for-step mirror of ubuntu-release (arm64 globs,
+    SHA256SUMS-arm64.txt, runner.arch in the cache key so the amd64 cache is
+    never restored into the arm64 build) that ATTACHES to the release
+    ubuntu-release creates (deadline-bounded wait, the windows-release shape).
+    The amd64 job is byte-identical (append-only diff, 154 insertions).
+  - docs: UBUNTU_DEPS.md arch pin table + packaging note, README platform
+    lines, RELEASE.md (three jobs, two debs), DEPLOYMENT.md arm64 artifact line.
+
+pin provenance (never invented): onnxruntime-linux-aarch64-1.20.1.tgz downloaded
+  from https://github.com/microsoft/onnxruntime/releases/download/v1.20.1/ into
+  a fresh private dir (untrusted data: hashed and listed only, never executed):
+    stat: 5366376 bytes
+    sha256sum: ae4fedbdc8c18d688c01306b4b50c63de3445cdf2dbd720e01a2fa3810b8106a
+    tar -xzOf ... VERSION_NUMBER = 1.20.1
+    tar -xzOf ... GIT_COMMIT_ID = 5c1b7ccbff7e5141c1da7a9d963d660e5741c319 (same commit as x64)
+    tar -tvzf: lib/libonnxruntime.so.1.20.1 = 13648152 bytes, 2024-11-19 22:42 UTC;
+               same include/ + lib/ layout as x64 (34 entries)
+  x64 content-length via HEAD: 6191581 (matches the existing pin note).
+
+gates (sandbox, x86_64; baseline on untouched main first):
+  baseline: G1 0 warnings; G2 974 cases / 50238 assertions; G4 OK; no-network OK;
+            cpack -> local-wisper-flow_0.1.0_amd64.deb, Architecture: amd64
+  final:    scripts/lwf-local-gates.sh <worktree> /tmp/build-89 all -> exit 0
+            G1 0 new warnings (grep -v _deps -vi deprecat over the build log)
+            G2 100% tests passed (1/1); doctest 981 cases / 50346 assertions (+7 / +108)
+            G4 scripts/check_hygiene.sh -> hygiene: OK
+            privacy scripts/check_no_network.sh -> no-network: OK
+            smoke: "Local WisperFlow core build: hotkey=165 model=ggml-base.en.bin ..." -> smoke: OK
+            daemon headless smoke: "daemon degraded: no speech engine in this build (E-01) ..."
+              -> SIGHUP "config reloaded" -> SIGTERM exit 0
+  x86_64 contract unchanged (final tree):
+            CPackConfig.cmake: CPACK_PACKAGE_FILE_NAME "local-wisper-flow_0.1.0_amd64",
+              CPACK_SYSTEM_NAME "amd64", CPACK_DEBIAN_PACKAGE_ARCHITECTURE "amd64"
+            cpack -G DEB -> local-wisper-flow_0.1.0_amd64.deb;
+              dpkg-deb -I: Package local-wisper-flow / Version 0.1.0 / Architecture amd64
+            NOTE: run with -D CPACK_DEBIAN_PACKAGE_SHLIBDEPS=OFF in this sandbox only -
+              the sandbox has the X11/Xtst libraries extracted into /tmp/sysroot (no
+              apt, uid 1001), so dpkg-shlibdeps cannot map libXtst.so.6 to a package.
+              The Depends derivation (PR #186) is untouched by this change.
+
+dry-run arch tests (tests/test_install_deps_arch.cpp, fake uname first on PATH,
+  PATH = the fake bin dir only; run through lwf_tests):
+  x86_64   --print-onnx-url -> .../v1.20.1/onnxruntime-linux-x64-1.20.1.tgz
+           --print-onnx-sha -> 67db4dc1561f1e3fd42e619575c82c601ef89849afc7ea85a003abbac1a1a105
+  aarch64  --print-onnx-url -> .../v1.20.1/onnxruntime-linux-aarch64-1.20.1.tgz
+           --print-onnx-sha -> ae4fedbdc8c18d688c01306b4b50c63de3445cdf2dbd720e01a2fa3810b8106a
+  armv7l   exit 1: "unsupported architecture 'armv7l': this script installs ONNX
+           Runtime for x86_64 and aarch64 only ..."
+  sh scripts/install_ubuntu_deps.sh --self-test -> self-test: OK
+  ./lwf_tests -tc="install_ubuntu_deps*,deb package arch*,CMakeLists derives*"
+    -> 7 cases / 108 assertions passed
+
+deb arch probe (tests/test_deb_package_arch.cpp, cmake -P over the real helper):
+  x86_64 -> amd64   amd64 -> amd64   aarch64 -> arm64   arm64 -> arm64
+  armv7l / i686 / riscv64 / ppc64le / s390x / "" -> cmake exit 1,
+    "Unsupported CMAKE_SYSTEM_PROCESSOR '<p>' for .deb packaging: ..."
+  mutation check (each reverted after): aarch64 branch using the x64 sha -> FAIL;
+    unsupported arch falling back to x64 -> FAIL; helper mapping aarch64 ->
+    amd64 -> FAIL; helper silently mapping unsupported to amd64 -> FAIL;
+    CMakeLists hard-coding _amd64 in CPACK_PACKAGE_FILE_NAME -> FAIL.
+
+doctor contract the install smoke asserts (local simulation of the installed
+  layout: payload + packaging/config.json in a lib dir, fresh HOME, no LWF_HOME):
+    [FAIL] speech engine (build): core build - no transcription in this binary
+     [ok]   data dir permissions: data dir 0700, config 0600
+     [ok]   config: loaded (<home>/.local/share/LocalWisperFlow/config.json)
+    required checks: FAILED - speech engine (build); fix commands above   (exit 1)
+
+YAML validation:
+  python3 yaml.safe_load: ci.yml jobs = linux-ubuntu-24, linux-ubuntu-26,
+    tsan-ubuntu-24, windows-2022, windows-gui, linux-arm64-package (14 steps);
+    triggers push/pull_request/merge_group unchanged.
+  release.yml jobs = windows-release, ubuntu-release, ubuntu-release-arm64
+    (11 steps, runs-on ubuntu-24.04-arm); trigger push tags v* unchanged.
+  bash -n over every `run:` block of both new jobs: OK.
+  `uses:` pins copied verbatim from the file: actions/checkout@3d3c42e5,
+    actions/upload-artifact@cf430e03, actions/cache@55cc8345.
+
+NOT executed here (no arm64 runner, no tag push, no root):
+  - the linux-arm64-package CI leg (the arm64 build, cpack, the real
+    apt-get install / remove on an arm64 host);
+  - the ubuntu-release-arm64 release job (tag-triggered only);
+  - the full (LWF_BUILD_FULL=ON) build on either architecture.
+  - dpkg-shlibdeps-derived Depends (see the sandbox note above).

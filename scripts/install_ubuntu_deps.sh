@@ -37,7 +37,7 @@ set -eu
 # lib/libonnxruntime.so.1.20.1 = 16,559,416 bytes, upstream mtime 2024-11-19).
 ONNXRUNTIME_VERSION=1.20.1
 ONNXRUNTIME_SHA256_X64="67db4dc1561f1e3fd42e619575c82c601ef89849afc7ea85a003abbac1a1a105"
-# aarch64 (RESOLVED 2026-12-28, issue #89; re-verified 2026-12-29): sha256 of
+# aarch64 (RESOLVED 2026-12-28, issue #89; re-verified the same UTC day): sha256 of
 # onnxruntime-linux-aarch64-1.20.1.tgz from the same release, hashed on
 # 2026-12-28 (5,366,376 bytes; VERSION_NUMBER=1.20.1; GIT_COMMIT_ID
 # 5c1b7ccbff7e5141c1da7a9d963d660e5741c319 - the same commit as x64;
