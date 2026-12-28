@@ -979,10 +979,16 @@ if(CMAKE_SYSTEM_NAME STREQUAL "Linux")
 
     set(CPACK_PACKAGE_NAME "local-wisper-flow")
     set(CPACK_PACKAGE_VERSION "${PROJECT_VERSION}")
-    # Canonical Debian filename: local-wisper-flow_0.1.0_amd64.deb (CPack
-    # would otherwise append -Linux).
-    set(CPACK_SYSTEM_NAME amd64)
-    set(CPACK_PACKAGE_FILE_NAME "${CPACK_PACKAGE_NAME}_${PROJECT_VERSION}_amd64")
+    # Canonical Debian filename: local-wisper-flow_0.1.0_amd64.deb on x86_64,
+    # local-wisper-flow_0.1.0_arm64.deb on aarch64 (CPack would otherwise
+    # append -Linux). Issue #89: the architecture follows the BUILD target
+    # (CMAKE_SYSTEM_PROCESSOR) through cmake/DebianPackageArch.cmake, which
+    # fails the configure on any other architecture instead of packaging a
+    # mislabelled .deb.
+    include("${CMAKE_CURRENT_SOURCE_DIR}/cmake/DebianPackageArch.cmake")
+    lwf_debian_package_arch(LWF_DEBIAN_ARCH "${CMAKE_SYSTEM_PROCESSOR}")
+    set(CPACK_SYSTEM_NAME "${LWF_DEBIAN_ARCH}")
+    set(CPACK_PACKAGE_FILE_NAME "${CPACK_PACKAGE_NAME}_${PROJECT_VERSION}_${LWF_DEBIAN_ARCH}")
     set(CPACK_PACKAGE_DESCRIPTION_SUMMARY
         "Local-first voice dictation for Ubuntu 24.04 - hold a key, speak, release")
     set(CPACK_PACKAGE_DESCRIPTION
@@ -992,7 +998,7 @@ if(CMAKE_SYSTEM_NAME STREQUAL "Linux")
     set(CPACK_DEBIAN_PACKAGE_MAINTAINER "Local WisperFlow project")
     set(CPACK_DEBIAN_PACKAGE_SECTION "sound")
     set(CPACK_DEBIAN_PACKAGE_PRIORITY "optional")
-    set(CPACK_DEBIAN_PACKAGE_ARCHITECTURE "amd64")
+    set(CPACK_DEBIAN_PACKAGE_ARCHITECTURE "${LWF_DEBIAN_ARCH}")
     # Runtime deps, issue #76 (2026-12-28): the shipped binary links
     # libcurl, libncurses/libtinfo, libX11 and libXtst - those entries are
     # now AUTO-DERIVED by dpkg-shlibdeps from the actual binary (exact
