@@ -1978,7 +1978,8 @@ int RunDaemon() {
     // Issue #84: a degraded daemon shows "error" in the tray until the next
     // attempt (a session opening clears the latch; a still-degraded daemon
     // re-raises its real error through DaemonBridge::OnError right after).
-    if (model_load_failed || !engine_available || hotkey == nullptr || !capture_available) {
+    if (speech_readiness != SpeechRuntimeReadiness::Ready || hotkey == nullptr ||
+        !capture_available) {
         tray.OnDegraded();
     }
 
