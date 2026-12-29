@@ -406,6 +406,13 @@ TEST_CASE("a stored chord is shown by its key names, not its codes (#85)") {
     CHECK(DisplayChord("Rightalt") == "RightAlt");
     CHECK(DisplayChord("Alt") == "Alt");
     CHECK(DisplayChord("Ctrl+RightAlt") == "Ctrl+RightAlt");
+    // Both Alt sides in one chord are shown as both sides, never as the
+    // generic "Alt" that either single side also matches; the order is
+    // fixed whatever order the stored chord lists them in.
+    CHECK(DisplayChord("LeftAlt+RightAlt") == "LeftAlt+RightAlt");
+    CHECK(DisplayChord("Rightalt+Leftalt") == "LeftAlt+RightAlt");
+    CHECK(DisplayChord("Ctrl+LeftAlt+RightAlt") == "Ctrl+LeftAlt+RightAlt");
+    CHECK(DisplayChord("LeftAlt+RightAlt+0x4b") == "LeftAlt+RightAlt+K");
     CHECK(DisplayChord("Ctrl+Shift+F13") == "Ctrl+Shift+F13");
     CHECK(DisplayChord("0x74") == "F5");  // the F-key VK is its keysym offset
     CHECK(DisplayChord("f5") == "F5");

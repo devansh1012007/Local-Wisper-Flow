@@ -320,6 +320,11 @@ inline std::string DisplayChord(const std::string& stored) {
     if (alt) {
         if (main_keys.empty() && alt_sides.size() == 1) {
             add(*alt_sides.begin() == HotkeyBinding::kLeftAlt ? "LeftAlt" : "RightAlt");
+        } else if (alt_sides.size() == 2) {
+            // Both sides held: name them both. A bare "Alt" is the label of
+            // the generic modifier, which either single side also matches.
+            add("LeftAlt");
+            add("RightAlt");
         } else {
             add("Alt");
         }
