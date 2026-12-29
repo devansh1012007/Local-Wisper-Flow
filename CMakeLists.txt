@@ -584,7 +584,16 @@ if(CMAKE_SYSTEM_NAME STREQUAL "Linux")
         # hot_apply flags (privacy switches reported live).
         tests/test_linux_reload_scope.cpp
         tests/test_tui_model.cpp
+        # Issue #89: the architecture selection of the ONNX Runtime installer
+        # (dry-run flags + a fake uname on PATH) and the Debian package
+        # architecture mapping (cmake/DebianPackageArch.cmake run through
+        # `cmake -P`) - both Linux packaging concerns.
+        tests/test_install_deps_arch.cpp
+        tests/test_deb_package_arch.cpp
     )
+    # The cmake that configured this build, for tests/test_deb_package_arch.cpp
+    # (resolved at build time, not through the test-time PATH).
+    target_compile_definitions(lwf_tests PRIVATE LWF_CMAKE_COMMAND="${CMAKE_COMMAND}")
 endif()
 
 add_executable(lwf-bench bench/lwf_bench.cpp)
@@ -1014,10 +1023,16 @@ if(CMAKE_SYSTEM_NAME STREQUAL "Linux")
 
     set(CPACK_PACKAGE_NAME "local-wisper-flow")
     set(CPACK_PACKAGE_VERSION "${PROJECT_VERSION}")
-    # Canonical Debian filename: local-wisper-flow_0.1.0_amd64.deb (CPack
-    # would otherwise append -Linux).
-    set(CPACK_SYSTEM_NAME amd64)
-    set(CPACK_PACKAGE_FILE_NAME "${CPACK_PACKAGE_NAME}_${PROJECT_VERSION}_amd64")
+    # Canonical Debian filename: local-wisper-flow_0.1.0_amd64.deb on x86_64,
+    # local-wisper-flow_0.1.0_arm64.deb on aarch64 (CPack would otherwise
+    # append -Linux). Issue #89: the architecture follows the BUILD target
+    # (CMAKE_SYSTEM_PROCESSOR) through cmake/DebianPackageArch.cmake, which
+    # fails the configure on any other architecture instead of packaging a
+    # mislabelled .deb.
+    include("${CMAKE_CURRENT_SOURCE_DIR}/cmake/DebianPackageArch.cmake")
+    lwf_debian_package_arch(LWF_DEBIAN_ARCH "${CMAKE_SYSTEM_PROCESSOR}")
+    set(CPACK_SYSTEM_NAME "${LWF_DEBIAN_ARCH}")
+    set(CPACK_PACKAGE_FILE_NAME "${CPACK_PACKAGE_NAME}_${PROJECT_VERSION}_${LWF_DEBIAN_ARCH}")
     set(CPACK_PACKAGE_DESCRIPTION_SUMMARY
         "Local-first voice dictation for Ubuntu 24.04 - hold a key, speak, release")
     set(CPACK_PACKAGE_DESCRIPTION
@@ -1027,7 +1042,7 @@ if(CMAKE_SYSTEM_NAME STREQUAL "Linux")
     set(CPACK_DEBIAN_PACKAGE_MAINTAINER "Local WisperFlow project")
     set(CPACK_DEBIAN_PACKAGE_SECTION "sound")
     set(CPACK_DEBIAN_PACKAGE_PRIORITY "optional")
-    set(CPACK_DEBIAN_PACKAGE_ARCHITECTURE "amd64")
+    set(CPACK_DEBIAN_PACKAGE_ARCHITECTURE "${LWF_DEBIAN_ARCH}")
     # Runtime deps, issue #76 (2026-12-28): the shipped binary links
     # libcurl, libncurses/libtinfo, libX11 and libXtst - those entries are
     # now AUTO-DERIVED by dpkg-shlibdeps from the actual binary (exact

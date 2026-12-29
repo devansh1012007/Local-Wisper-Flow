@@ -1,10 +1,12 @@
 # Release process
 
 From tag to published release. The release workflow
-(`.github/workflows/release.yml`) runs two jobs on every `v*` tag — the
-Ubuntu `.deb` production job (it owns the release creation) and the Windows
-job (MSVC GUI app build + the Windows packaging, revived 2026-12-28 with the
-KINK-10 revival); this document is the checklist and the manual fallback.
+(`.github/workflows/release.yml`) runs three jobs on every `v*` tag — the
+Ubuntu `.deb` production job for amd64 (it owns the release creation), its
+arm64 twin (`ubuntu-release-arm64`, which attaches the aarch64 `.deb` to the
+same release), and the Windows job (MSVC GUI app build + the Windows
+packaging, revived 2026-12-28 with the KINK-10 revival); this document is
+the checklist and the manual fallback.
 
 ## 1. Version bump (single source)
 
@@ -20,8 +22,11 @@ version source:
 - The Inno Setup installer accepts it via `iscc /DAppVersion=x.y.z`.
 - `scripts/package_windows.ps1` extracts it from CMakeLists.txt for the zip
   name.
-- The `.deb` package name (`local-wisper-flow_<version>_amd64.deb`) and its
-  CPack version follow it too; the release job warns if the tag disagrees.
+- The `.deb` package names (`local-wisper-flow_<version>_amd64.deb` on
+  x86_64, `local-wisper-flow_<version>_arm64.deb` on aarch64 - the Debian
+  architecture follows the build target through `cmake/DebianPackageArch.cmake`)
+  and the CPack version follow it too; the release jobs warn if the tag
+  disagrees.
 
 Bump the project version in the release commit, then tag.
 
@@ -53,9 +58,9 @@ git push origin vX.Y.Z
 
 ## 4-9. What release.yml does
 
-Two jobs run on every `v*` tag.
+Three jobs run on every `v*` tag.
 
-**`ubuntu-release` (ubuntu-24.04) — the production `.deb`:**
+**`ubuntu-release` (ubuntu-24.04) — the production `.deb` (amd64):**
 
 1. Install platform dependencies; configure the FULL tree
    (`LWF_BUILD_FULL=ON`).
@@ -68,6 +73,18 @@ Two jobs run on every `v*` tag.
 5. `SHA256SUMS.txt` over the `.deb` only.
 6. `gh release create` with the `.deb` + `SHA256SUMS.txt` (published, not a
    draft).
+
+**`ubuntu-release-arm64` (ubuntu-24.04-arm) — the arm64 `.deb` (issue #89):**
+
+A step-for-step mirror of `ubuntu-release` on GitHub's arm64 runner: the
+same two-phase full build, G1 and `ctest`, `cpack -G DEB` ->
+`local-wisper-flow_<version>_arm64.deb` (the job also fails unless the
+package is stamped `Architecture: arm64`), `SHA256SUMS-arm64.txt` over that
+`.deb`. It does NOT create the release: it waits for `ubuntu-release` to
+have created it (up to 60 minutes) and then attaches the `.deb` +
+`SHA256SUMS-arm64.txt` with `--clobber` - the same owner/attacher split as
+the Windows job below. The dependency cache key carries the runner
+architecture, so the amd64 and arm64 builds never share build products.
 
 **`windows-release` (windows-2022) — MSVC GUI app + Windows packaging
 (revived 2026-12-28 with the KINK-10 compile revival + page wiring):**
@@ -110,8 +127,10 @@ Two jobs run on every `v*` tag.
 
 ## After publishing
 
-- Verify the `.deb` and `SHA256SUMS.txt` are attached to the release and the
-  checksum verifies.
+- Verify both `.deb` files (`local-wisper-flow_<version>_amd64.deb` and
+  `local-wisper-flow_<version>_arm64.deb`) are attached to the release, that
+  `SHA256SUMS.txt` covers the amd64 package and `SHA256SUMS-arm64.txt` the
+  arm64 one, and that each checksum verifies against its file.
 - The in-app update check reads `latest.json` (re-emitted since the 2026-12-28
   Windows packaging revival): verify it on the release is fetchable, its URLs
   resolve, and confirm Settings >
