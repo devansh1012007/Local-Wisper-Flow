@@ -10,11 +10,36 @@
 #include "cli/DaemonStatus.h"
 #include "os/LinuxPlatform.h"
 
+#include <cstdint>
 #include <optional>
 #include <string>
 #include <vector>
 
 namespace lwf::cli {
+
+// Issue #88 (part 2a): one model load check - what happened when this
+// binary tried to LOAD a model file through the daemon's own factory, as
+// opposed to the file being present. Deliberately carries no message
+// string: the factories throw path-bearing exception text, and a verdict
+// that cannot hold that text cannot render it either. The row's wording
+// comes from a fixed vocabulary (Diagnose), never from a loader.
+struct LoadProbe {
+    enum class State {
+        NotRun,  // this surface did not load (the report must stay fast)
+        Loaded,
+        MissingFile,
+        UnreadableFile,
+        Rejected,     // the factory threw after being handed a readable file
+        OutOfMemory,  // the factory threw std::bad_alloc
+    };
+    State state = State::NotRun;
+    std::uint64_t ms = 0;  // wall time of the load (Loaded only)
+};
+
+// The file triage the gatherer reads from the file system before any
+// factory runs, so the row can name "missing" and "unreadable" without
+// guessing from a loader's exception.
+enum class ModelFileState { Present, Missing, Unreadable };
 
 struct CheckResult {
     std::string name;        // "speech model"
@@ -50,6 +75,13 @@ struct DoctorInputs {
     std::string model_actual_sha;      // computed hash ("" = not computed)
     std::uint64_t model_size_bytes = 0;
     bool vad_model_present = false;    // data dir models/silero_vad.onnx
+    // Issue #88 (part 2a): the load verdicts behind the "model" and "vad"
+    // rows. Filled only by a FULL build's doctor (DoctorMain); the report
+    // leaves them NotRun and the rows say so. `build_has_vad` is
+    // LWF_HAVE_VAD in this binary (a light build never has it).
+    LoadProbe model_load;
+    LoadProbe vad_load;
+    bool build_has_vad = false;
     std::string data_dir;
     std::string config_path;
     bool config_ok = false;            // parsed without corruption
@@ -115,6 +147,19 @@ struct DoctorInputs {
     };
     DaemonProbeResult daemon_probe;
 };
+
+// Issue #88 (part 2a): the no-double-load rule. Which models the RUNNING
+// daemon already holds, read from its status line alone: engine=ready means
+// its speech model is loaded, vad=active means its VAD is. DoctorMain asks
+// this before loading anything, so a daemon that is already dictating never
+// forces a second (multi-second, memory-doubling) load of the same model;
+// Diagnose asks the same function, so the row and the skipped load can
+// never disagree. Any probe that did not answer loads nothing to delegate.
+struct DaemonLoadedModels {
+    bool speech_model = false;
+    bool vad = false;
+};
+DaemonLoadedModels WhatTheDaemonLoaded(const DoctorInputs::DaemonProbeResult& probe);
 
 // The diagnosis (pure). Order is the printed order.
 std::vector<CheckResult> Diagnose(const DoctorInputs& in);

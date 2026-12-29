@@ -6,6 +6,7 @@
 
 #include <algorithm>
 #include <cstdio>
+#include <filesystem>
 
 namespace lwf::cli {
 namespace {
@@ -43,7 +44,37 @@ std::string JoinProblems(const std::vector<std::string>& problems) {
     return out;
 }
 
+// Issue #88 (part 2a): the model's catalog name is its file name (the key
+// models.json and `status` both use) - never its directory, which is the
+// user's to keep out of a pasted doctor line.
+std::string ModelDisplayName(const std::string& model_path) {
+    const std::string name = std::filesystem::path(model_path).filename().string();
+    return name.empty() ? std::string("the speech model") : name;
+}
+
+// Issue #88 (part 2a): the words for a load the gatherer could not run on
+// this surface - the report, which must stay fast. Informational, never a
+// claim either way.
+CheckResult NotCheckedOnThisSurface(const char* name) {
+    CheckResult row;
+    row.name = name;
+    row.informational = true;
+    row.ok = true;
+    row.detail = "not checked on this surface (run: local-wisper-flow doctor)";
+    return row;
+}
+
 }  // namespace
+
+DaemonLoadedModels WhatTheDaemonLoaded(const DoctorInputs::DaemonProbeResult& probe) {
+    DaemonLoadedModels loaded;
+    if (probe.outcome != DoctorInputs::DaemonProbe::Answered || !probe.status.has_value()) {
+        return loaded;
+    }
+    loaded.speech_model = probe.status->engine == trigger::status::kEngineReady;
+    loaded.vad = probe.status->vad == trigger::status::kVadActive;
+    return loaded;
+}
 
 std::vector<CheckResult> Diagnose(const DoctorInputs& in) {
     std::vector<CheckResult> results;
@@ -103,6 +134,85 @@ std::vector<CheckResult> Diagnose(const DoctorInputs& in) {
         } else {
             row.ok = true;
             row.detail = "present (no catalog pin - unverified): " + in.model_path;
+        }
+        add(row);
+    }
+
+    // Model LOAD (issue #88, part 2a) - required in a build that can
+    // transcribe: a present file is not a model. A FULL build's doctor
+    // loads the configured model through the daemon's own factory
+    // (DoctorMain), and this row renders what happened from a fixed
+    // vocabulary of reason classes - never a loader's message, which
+    // carries the path. The file-level row above keeps the E-codes and
+    // the path; this row says whether dictation's engine can start.
+    {
+        const DaemonLoadedModels daemon = WhatTheDaemonLoaded(in.daemon_probe);
+        CheckResult row;
+        row.name = "model";
+        row.required = in.build_has_engine;
+        if (!in.build_has_engine) {
+            // A light build cannot load anything; the speech engine row
+            // owns that failure (E-01), so this row never gates.
+            row.informational = true;
+            row.ok = true;
+            row.detail = "not checked in this build - the speech engine row above says why";
+        } else if (daemon.speech_model) {
+            // The running daemon already holds a loaded model (its
+            // engine=ready line); loading it again here would cost seconds
+            // and double the memory for nothing doctor could learn.
+            row.ok = true;
+            row.detail = "loaded by the running daemon";
+        } else {
+            switch (in.model_load.state) {
+                case LoadProbe::State::Loaded:
+                    row.ok = true;
+                    row.detail = "loaded " + ModelDisplayName(in.model_path) + " in " +
+                                 std::to_string(in.model_load.ms) + " ms";
+                    break;
+                case LoadProbe::State::MissingFile:
+                    row.detail = "missing file";
+                    row.fix = "local-wisper-flow model install";
+                    break;
+                case LoadProbe::State::UnreadableFile:
+                    row.detail = "unreadable file";
+                    row.fix = "make the model file readable by this user (chmod u+r; the speech "
+                              "model row above names the file)";
+                    break;
+                case LoadProbe::State::Rejected: {
+                    // The loader rejected a file it could read. Which of
+                    // the vocabulary's reasons that is depends on what
+                    // else doctor knows about the bytes: a catalog pin is
+                    // the only evidence that separates "the file is wrong"
+                    // from "the loader's environment is".
+                    const bool pinned = !in.model_expected_sha.empty();
+                    if (pinned && in.model_expected_sha == in.model_actual_sha) {
+                        row.detail = "provider/backend unavailable";
+                        row.fix =
+                            "the file matches its catalog pin, so the loader itself failed - "
+                            "check free memory and the loader's message printed above, then run "
+                            "local-wisper-flow doctor again";
+                    } else if (pinned) {
+                        row.detail = "corrupt or unsupported model";
+                        row.fix = "local-wisper-flow model install  # re-download and verify";
+                    } else {
+                        row.detail = "load failed";
+                        row.fix = "the file has no catalog pin, so doctor cannot tell a corrupt "
+                                  "download from an unsupported model - re-download it, or run "
+                                  "local-wisper-flow model install for a pinned model";
+                    }
+                    break;
+                }
+                case LoadProbe::State::OutOfMemory:
+                    row.detail = "load failed";
+                    row.fix = "not enough memory for this model - close other applications, or "
+                              "install a smaller one (local-wisper-flow model list)";
+                    break;
+                case LoadProbe::State::NotRun:
+                    // The report: a full build that deliberately did not
+                    // load (it must stay fast). Says so; never reads as ok.
+                    row = NotCheckedOnThisSurface("model");
+                    break;
+            }
         }
         add(row);
     }
@@ -298,6 +408,65 @@ std::vector<CheckResult> Diagnose(const DoctorInputs& in) {
         } else {
             row.detail = "silero_vad.onnx missing - no silence gating";
             row.fix = "scripts/install_ubuntu_deps.sh  # fetches silero_vad.onnx";
+        }
+        add(row);
+    }
+
+    // VAD LOAD (issue #88, part 2a) - required in a FULL build that has VAD
+    // support: the same factory the daemon uses (DoctorMain) loads the file
+    // whose presence the row above reports. A build without VAD support
+    // (no ONNX Runtime at configure time) says so and never gates -
+    // dictation works without silence gating. The VAD model has no catalog
+    // pin, so a loader that rejects a readable file can only be the honest
+    // generic class; its fix names the re-fetch.
+    {
+        const DaemonLoadedModels daemon = WhatTheDaemonLoaded(in.daemon_probe);
+        CheckResult row;
+        row.name = "vad";
+        row.required = in.build_has_engine && in.build_has_vad;
+        if (!in.build_has_engine) {
+            row.informational = true;
+            row.ok = true;
+            row.detail = "not checked in this build - the speech engine row above says why";
+        } else if (!in.build_has_vad) {
+            row.informational = true;
+            row.ok = true;
+            row.detail = "not checked in this build - VAD support was not compiled in (ONNX "
+                          "Runtime was missing when this binary was built; see "
+                          "docs/UBUNTU_DEPS.md)";
+        } else if (daemon.vad) {
+            row.ok = true;
+            row.detail = "loaded by the running daemon";
+        } else {
+            switch (in.vad_load.state) {
+                case LoadProbe::State::Loaded:
+                    row.ok = true;
+                    row.detail = "loaded";
+                    break;
+                case LoadProbe::State::MissingFile:
+                    row.detail = "missing file";
+                    row.fix = "scripts/install_ubuntu_deps.sh  # fetches silero_vad.onnx";
+                    break;
+                case LoadProbe::State::UnreadableFile:
+                    row.detail = "unreadable file";
+                    row.fix = "make the VAD model file readable by this user (chmod u+r "
+                              "silero_vad.onnx in the data dir's models folder)";
+                    break;
+                case LoadProbe::State::Rejected:
+                    row.detail = "load failed";
+                    row.fix = "re-fetch the file (scripts/install_ubuntu_deps.sh  # fetches "
+                              "silero_vad.onnx); if it still fails, the loader's message is "
+                              "printed above";
+                    break;
+                case LoadProbe::State::OutOfMemory:
+                    row.detail = "load failed";
+                    row.fix = "not enough memory to load the VAD model - close other applications "
+                              "and run local-wisper-flow doctor again";
+                    break;
+                case LoadProbe::State::NotRun:
+                    row = NotCheckedOnThisSurface("vad");
+                    break;
+            }
         }
         add(row);
     }

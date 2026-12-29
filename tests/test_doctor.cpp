@@ -5,15 +5,22 @@
 // the exit-code contract (required rows only), and the #30 mic_device
 // rows (advisory flag on a configured name that matches no enumerated
 // capture device, informational row naming the device the setup mic test
-// exercises).
+// exercises). Issue #88 adds the live daemon row (part 1) and the model /
+// vad load rows (part 2a): a fixed reason vocabulary, required in a full
+// build, informational in a light one, delegated to a daemon that already
+// loaded the models, and never a path.
 
 #include "cli/Doctor.h"
+#include "cli/ModelLoad.h"
 #include "cli/TriggerSocket.h"
 
 #include <doctest/doctest.h>
 
 #include <algorithm>
+#include <iterator>
 #include <string>
+#include <type_traits>
+#include <utility>
 #include <vector>
 
 namespace {
@@ -32,6 +39,11 @@ lwf::cli::DoctorInputs BaseInputs() {
     in.model_actual_sha = std::string(64, 'a');
     in.model_size_bytes = 147964211ull;
     in.vad_model_present = true;
+    // #88 (part 2a): a full build with VAD that loaded both models itself.
+    in.build_has_vad = true;
+    in.model_load.state = lwf::cli::LoadProbe::State::Loaded;
+    in.model_load.ms = 812;
+    in.vad_load.state = lwf::cli::LoadProbe::State::Loaded;
     in.data_dir = "/data";
     in.config_path = "/data/config.json";
     in.config_ok = true;
@@ -71,14 +83,17 @@ TEST_CASE("a configured desktop passes every required check") {
     // #30 (d): the new mic_device rows change nothing about the existing
     // surface - every row the diagnosis had before this change is still
     // there, in a full-build input set with the two new rows added.
-    for (const char* name : {"session", "speech engine (build)", "speech model",
+    for (const char* name : {"session", "speech engine (build)", "speech model", "model",
                              "hotkey backend", "evdev input group", "microphone",
-                             "silence gating (VAD)", "clipboard tool", "notifications",
-                             "data dir permissions", "config", "systemd user manager",
-                             "daemon", "terminal (TERM)", "daemon (live)"}) {
+                             "silence gating (VAD)", "vad", "clipboard tool",
+                             "notifications", "data dir permissions", "config",
+                             "systemd user manager", "daemon", "terminal (TERM)",
+                             "daemon (live)"}) {
         CHECK(Find(rows, name) != nullptr);
     }
-    CHECK(rows.size() == 17);  // 14 original rows + microphone selection + test device + daemon (live) (#88)
+    // 14 original rows + microphone selection + test device + daemon (live)
+    // (#88 part 1) + model + vad (#88 part 2a).
+    CHECK(rows.size() == 19);
 }
 
 TEST_CASE("light build fails the required engine row with E-01") {
@@ -761,4 +776,478 @@ TEST_CASE("#88: without an answer the live row is informational only when nothin
         stopped.daemon_probe.outcome = DoctorInputs::DaemonProbe::Unreachable;
         CHECK(red(too_old) == red(stopped) + 1);
     }
+}
+
+// ---- Issue #88 (part 2a): the "model" and "vad" load rows -----------------
+// A FULL build's doctor loads the speech model and the VAD model through the
+// daemon's own factories and renders what happened from a fixed vocabulary;
+// a light build cannot, and says so. The gatherer (Mains.cpp) reports facts
+// (LoadProbe); Diagnose alone turns them into words, so no loader message -
+// which carries the model path - can ever reach a line.
+namespace {
+
+using LoadState = lwf::cli::LoadProbe::State;
+
+const char* const kLightBuildDetail =
+    "not checked in this build - the speech engine row above says why";
+const char* const kNotRunDetail = "not checked on this surface (run: local-wisper-flow doctor)";
+const char* const kVadCompiledOutDetail =
+    "not checked in this build - VAD support was not compiled in (ONNX Runtime was missing "
+    "when this binary was built; see docs/UBUNTU_DEPS.md)";
+const char* const kByDaemonDetail = "loaded by the running daemon";
+
+// The one rendered line of a named row (its detail line, not its fix line),
+// byte-identical to what FormatChecks prints for it.
+std::string RenderedRow(const std::vector<lwf::cli::CheckResult>& rows, const char* name) {
+    const auto* row = Find(rows, name);
+    REQUIRE(row != nullptr);
+    const char* tag = row->informational ? " [info] " : (row->ok ? " [ok]   "
+                                      : (row->required ? " [FAIL] " : " [warn] "));
+    return tag + std::string(name) + ": " + row->detail;
+}
+
+lwf::cli::DoctorInputs NotProbed(lwf::cli::DoctorInputs in) {
+    // The report's shape: a full build that never loaded (must stay fast).
+    in.model_load = lwf::cli::LoadProbe{};
+    in.vad_load = lwf::cli::LoadProbe{};
+    return in;
+}
+
+}  // namespace
+
+TEST_CASE("#88: the load rows are informational in a light build and required in a full build") {
+    using lwf::cli::DoctorInputs;
+    // Light build: nothing can be loaded, so nothing is claimed. The speech
+    // engine row owns the light-build failure (E-01); these rows never gate.
+    {
+        DoctorInputs in = BaseInputs();
+        in.build_has_engine = false;
+        in.build_has_capture = false;
+        in.build_has_vad = false;
+        const auto rows = lwf::cli::Diagnose(in);
+        for (const char* name : {"model", "vad"}) {
+            const auto* row = Find(rows, name);
+            REQUIRE(row != nullptr);
+            CHECK(row->informational);
+            CHECK(row->ok);
+            CHECK_FALSE(row->required);
+            CHECK(row->detail == kLightBuildDetail);
+            CHECK(row->fix.empty());
+            CHECK(RenderedRow(rows, name).find(" [info] ") == 0);
+        }
+        // The exit code is still the light build's own: only the engine row
+        // is a required failure, exactly as before these rows existed.
+        int required_failures = 0;
+        for (const auto& row : rows) {
+            if (row.required && !row.ok) {
+                ++required_failures;
+                CHECK(row.name == "speech engine (build)");
+            }
+        }
+        CHECK(required_failures == 1);
+        CHECK_FALSE(lwf::cli::AllRequiredPass(rows));
+    }
+    // Full build: both rows are required and a load that succeeded passes.
+    {
+        const auto rows = lwf::cli::Diagnose(BaseInputs());
+        for (const char* name : {"model", "vad"}) {
+            const auto* row = Find(rows, name);
+            REQUIRE(row != nullptr);
+            CHECK(row->required);
+            CHECK_FALSE(row->informational);
+            CHECK(row->ok);
+            CHECK(row->fix.empty());
+        }
+        CHECK(RenderedRow(rows, "model").find(" [ok]   ") == 0);
+        CHECK(RenderedRow(rows, "vad").find(" [ok]   ") == 0);
+        CHECK(lwf::cli::AllRequiredPass(rows));
+        // No "(optional)" on a required row.
+        CHECK(RenderedRow(rows, "model").find("(optional)") == std::string::npos);
+    }
+}
+
+TEST_CASE("#88: a loaded model is named by its file name and load time, never its path") {
+    const auto rows = lwf::cli::Diagnose(BaseInputs());
+    const auto* model = Find(rows, "model");
+    REQUIRE(model != nullptr);
+    CHECK(model->detail == "loaded ggml-base.en.bin in 812 ms");
+    CHECK(model->detail.find("/data") == std::string::npos);
+    CHECK(model->detail.find('/') == std::string::npos);
+    const auto* vad = Find(rows, "vad");
+    REQUIRE(vad != nullptr);
+    CHECK(vad->detail == "loaded");
+    // A zero duration and an unknown name render without oddities.
+    lwf::cli::DoctorInputs in = BaseInputs();
+    in.model_load.ms = 0;
+    in.model_path = "/data/models/";
+    const auto odd = lwf::cli::Diagnose(in);
+    const auto* odd_model = Find(odd, "model");
+    REQUIRE(odd_model != nullptr);
+    CHECK(odd_model->detail == "loaded the speech model in 0 ms");
+}
+
+TEST_CASE("#88: the model row names each reason class from a fixed vocabulary and fails doctor") {
+    struct Shape {
+        LoadState state;
+        const char* expected_sha;  // "" = unpinned
+        const char* actual_sha;
+        const char* detail;
+        const char* fix;
+    };
+    const Shape shapes[] = {
+        {LoadState::MissingFile, "", "", "missing file", "local-wisper-flow model install"},
+        {LoadState::UnreadableFile, "", "", "unreadable file",
+         "make the model file readable by this user (chmod u+r; the speech model row above names "
+         "the file)"},
+        // The bytes match the catalog pin, so the file is provably intact
+        // and the loader's own environment is what failed.
+        {LoadState::Rejected, "aaaa", "aaaa", "provider/backend unavailable",
+         "the file matches its catalog pin, so the loader itself failed - check free memory and "
+         "the loader's message printed above, then run local-wisper-flow doctor again"},
+        // The bytes are NOT the pinned model: corrupt download or a different
+        // file under the pinned name.
+        {LoadState::Rejected, "aaaa", "bbbb", "corrupt or unsupported model",
+         "local-wisper-flow model install  # re-download and verify"},
+        // No pin to compare against: doctor honestly cannot say which.
+        {LoadState::Rejected, "", "", "load failed",
+         "the file has no catalog pin, so doctor cannot tell a corrupt download from an "
+         "unsupported model - re-download it, or run local-wisper-flow model install for a "
+         "pinned model"},
+        {LoadState::OutOfMemory, "aaaa", "aaaa", "load failed",
+         "not enough memory for this model - close other applications, or install a smaller one "
+         "(local-wisper-flow model list)"},
+    };
+    for (const Shape& shape : shapes) {
+        lwf::cli::DoctorInputs in = BaseInputs();
+        in.model_load.state = shape.state;
+        in.model_expected_sha = shape.expected_sha;
+        in.model_actual_sha = shape.actual_sha;
+        const auto rows = lwf::cli::Diagnose(in);
+        const auto* model = Find(rows, "model");
+        REQUIRE(model != nullptr);
+        CHECK(model->detail == shape.detail);
+        CHECK_FALSE(model->ok);
+        CHECK(model->required);
+        CHECK_FALSE(model->informational);
+        CHECK(model->fix == shape.fix);
+        CHECK(model->catalog_id.empty());  // the file-level rows own the E-codes
+        CHECK_FALSE(lwf::cli::AllRequiredPass(rows));
+        CHECK(RenderedRow(rows, "model").find(" [FAIL] model: ") == 0);
+        // the fix line follows the row, verbatim
+        const auto lines = lwf::cli::FormatChecks(rows);
+        const auto it = std::find(lines.begin(), lines.end(), "        fix: " + std::string(shape.fix));
+        CHECK(it != lines.end());
+    }
+}
+
+TEST_CASE("#88: the vad row names each reason class and fails doctor; compiled out is informational") {
+    struct Shape {
+        LoadState state;
+        const char* detail;
+        const char* fix;
+    };
+    const Shape shapes[] = {
+        {LoadState::MissingFile, "missing file",
+         "scripts/install_ubuntu_deps.sh  # fetches silero_vad.onnx"},
+        {LoadState::UnreadableFile, "unreadable file",
+         "make the VAD model file readable by this user (chmod u+r silero_vad.onnx in the data "
+         "dir's models folder)"},
+        // The VAD model has no catalog pin, so a loader that rejects a
+        // readable file can only be reported as the honest generic class.
+        {LoadState::Rejected, "load failed",
+         "re-fetch the file (scripts/install_ubuntu_deps.sh  # fetches silero_vad.onnx); if it "
+         "still fails, the loader's message is printed above"},
+        {LoadState::OutOfMemory, "load failed",
+         "not enough memory to load the VAD model - close other applications and run "
+         "local-wisper-flow doctor again"},
+    };
+    for (const Shape& shape : shapes) {
+        lwf::cli::DoctorInputs in = BaseInputs();
+        in.vad_load.state = shape.state;
+        const auto rows = lwf::cli::Diagnose(in);
+        const auto* vad = Find(rows, "vad");
+        REQUIRE(vad != nullptr);
+        CHECK(vad->detail == shape.detail);
+        CHECK_FALSE(vad->ok);
+        CHECK(vad->required);
+        CHECK_FALSE(vad->informational);
+        CHECK(vad->fix == shape.fix);
+        CHECK(vad->catalog_id.empty());
+        CHECK_FALSE(lwf::cli::AllRequiredPass(rows));
+        CHECK(RenderedRow(rows, "vad").find(" [FAIL] vad: ") == 0);
+    }
+    // A full build without VAD support (no ONNX Runtime at configure time)
+    // says so and never gates: dictation works without silence gating.
+    {
+        lwf::cli::DoctorInputs in = BaseInputs();
+        in.build_has_vad = false;
+        in.vad_load.state = LoadState::Rejected;  // whatever a stale input claims
+        const auto rows = lwf::cli::Diagnose(in);
+        const auto* vad = Find(rows, "vad");
+        REQUIRE(vad != nullptr);
+        CHECK(vad->informational);
+        CHECK(vad->ok);
+        CHECK_FALSE(vad->required);
+        CHECK(vad->detail == kVadCompiledOutDetail);
+        CHECK(vad->fix.empty());
+        CHECK(RenderedRow(rows, "vad").find(" [info] ") == 0);
+        CHECK(lwf::cli::AllRequiredPass(rows));
+        // the model row is unaffected
+        CHECK(Find(rows, "model")->ok);
+    }
+}
+
+TEST_CASE("#88: a surface that never loaded (the report) says so and stays informational") {
+    const auto rows = lwf::cli::Diagnose(NotProbed(BaseInputs()));
+    for (const char* name : {"model", "vad"}) {
+        const auto* row = Find(rows, name);
+        REQUIRE(row != nullptr);
+        CHECK(row->informational);
+        CHECK(row->ok);
+        CHECK_FALSE(row->required);
+        CHECK(row->detail == kNotRunDetail);
+        CHECK(row->fix.empty());
+        CHECK(RenderedRow(rows, name) == std::string(" [info] ") + name + ": " + kNotRunDetail);
+    }
+    CHECK(lwf::cli::AllRequiredPass(rows));
+}
+
+// The no-double-load rule: a daemon that already holds the models vouches
+// for the rows, so doctor does not load them a second time. The delegation
+// is per field - engine=ready speaks for the speech model, vad=active for
+// the VAD - and a daemon whose line FAILS still fails doctor.
+TEST_CASE("#88: a daemon that already loaded the models vouches for the rows - no second load") {
+    using lwf::cli::trigger::status::kEngineModelLoadFailed;
+    using lwf::cli::trigger::status::kEngineReady;
+    using lwf::cli::trigger::status::kVadActive;
+    using lwf::cli::trigger::status::kVadOff;
+    // Both delegated: the probes say NotRun (doctor skipped both loads).
+    {
+        lwf::cli::DoctorInputs in = NotProbed(LiveDaemon(HealthyX11()));
+        const auto rows = lwf::cli::Diagnose(in);
+        for (const char* name : {"model", "vad"}) {
+            const auto* row = Find(rows, name);
+            REQUIRE(row != nullptr);
+            CHECK(row->ok);
+            CHECK(row->required);
+            CHECK_FALSE(row->informational);
+            CHECK(row->detail == kByDaemonDetail);
+            CHECK(row->fix.empty());
+        }
+        CHECK(RenderedRow(rows, "model") == " [ok]   model: loaded by the running daemon");
+        CHECK(lwf::cli::AllRequiredPass(rows));
+    }
+    // Per field: a ready engine vouches for the model even though the
+    // daemon's VAD is off; the VAD then comes from doctor's own load.
+    {
+        DaemonStatus status = HealthyX11();
+        status.vad = kVadOff;
+        lwf::cli::DoctorInputs in = LiveDaemon(status);
+        in.model_load = lwf::cli::LoadProbe{};  // skipped: delegated
+        in.vad_load.state = LoadState::MissingFile;  // doctor's own verdict
+        const auto rows = lwf::cli::Diagnose(in);
+        CHECK(Find(rows, "model")->detail == kByDaemonDetail);
+        const auto* vad = Find(rows, "vad");
+        REQUIRE(vad != nullptr);
+        CHECK_FALSE(vad->ok);
+        CHECK(vad->detail == "missing file");
+        CHECK_FALSE(lwf::cli::AllRequiredPass(rows));
+    }
+    // A daemon whose model failed to load vouches for nothing: the model
+    // row is doctor's own verdict, and the daemon (live) row still fails.
+    {
+        DaemonStatus status = HealthyX11();
+        status.engine = kEngineModelLoadFailed;
+        lwf::cli::DoctorInputs in = LiveDaemon(status);  // model Loaded by doctor
+        const auto rows = lwf::cli::Diagnose(in);
+        const auto* model = Find(rows, "model");
+        REQUIRE(model != nullptr);
+        CHECK(model->ok);
+        CHECK(model->detail == "loaded ggml-base.en.bin in 812 ms");
+        CHECK(Find(rows, "vad")->detail == kByDaemonDetail);  // vad=active still vouches
+        CHECK_FALSE(lwf::cli::AllRequiredPass(rows));  // the daemon's own line fails
+    }
+    // Delegation never hides a failing daemon line: the models are loaded
+    // (by the daemon) and doctor still exits non-zero on its microphone.
+    {
+        DaemonStatus status = HealthyX11();
+        status.capture = lwf::cli::trigger::status::kCaptureUnavailable;
+        const auto rows = lwf::cli::Diagnose(NotProbed(LiveDaemon(status)));
+        CHECK(Find(rows, "model")->detail == kByDaemonDetail);
+        CHECK(Find(rows, "vad")->detail == kByDaemonDetail);
+        CHECK_FALSE(lwf::cli::AllRequiredPass(rows));
+    }
+    // An engineless daemon (a core build) vouches for nothing: doctor's own
+    // load decides, and a stale NotRun would surface as the report shape.
+    {
+        DaemonStatus status = HealthyX11();
+        status.engine = lwf::cli::trigger::status::kEngineUnavailable;
+        status.vad = lwf::cli::trigger::status::kVadUnavailable;
+        const auto rows = lwf::cli::Diagnose(NotProbed(LiveDaemon(status)));
+        CHECK(Find(rows, "model")->detail == kNotRunDetail);
+        CHECK(Find(rows, "vad")->detail == kNotRunDetail);
+    }
+}
+
+TEST_CASE("#88: WhatTheDaemonLoaded reads the status line alone") {
+    using lwf::cli::DoctorInputs;
+    using lwf::cli::trigger::status::kCaptureOk;
+    using lwf::cli::trigger::status::kDictationEnabled;
+    using lwf::cli::trigger::status::kEngineModelLoadFailed;
+    using lwf::cli::trigger::status::kEngineReady;
+    using lwf::cli::trigger::status::kEngineUnavailable;
+    using lwf::cli::trigger::status::kHotkeyX11;
+    using lwf::cli::trigger::status::kInjectionXtest;
+    using lwf::cli::trigger::status::kStateIdle;
+    using lwf::cli::trigger::status::kVadActive;
+    using lwf::cli::trigger::status::kVadOff;
+    using lwf::cli::trigger::status::kVadUnavailable;
+    const auto none = [](const DoctorInputs::DaemonProbeResult& probe) {
+        const auto loaded = lwf::cli::WhatTheDaemonLoaded(probe);
+        CHECK_FALSE(loaded.speech_model);
+        CHECK_FALSE(loaded.vad);
+    };
+    // No answer in any shape delegates nothing.
+    {
+        DoctorInputs::DaemonProbeResult probe;
+        none(probe);  // NotRun
+        probe.outcome = DoctorInputs::DaemonProbe::Unreachable;
+        none(probe);
+        probe.outcome = DoctorInputs::DaemonProbe::NoStatus;
+        probe.error = "ok: engine=ready vad=active";  // text, not a parsed status
+        none(probe);
+        probe.outcome = DoctorInputs::DaemonProbe::Answered;  // inconsistent: no status
+        none(probe);
+    }
+    const auto answered = [](DaemonStatus status) {
+        DoctorInputs::DaemonProbeResult probe;
+        probe.outcome = DoctorInputs::DaemonProbe::Answered;
+        probe.status = status;
+        return lwf::cli::WhatTheDaemonLoaded(probe);
+    };
+    DaemonStatus s{kEngineReady, kVadActive, kCaptureOk, kHotkeyX11, kInjectionXtest, kStateIdle,
+                   kDictationEnabled};
+    CHECK(answered(s).speech_model);
+    CHECK(answered(s).vad);
+    s.engine = kEngineModelLoadFailed;
+    CHECK_FALSE(answered(s).speech_model);
+    CHECK(answered(s).vad);
+    s.engine = kEngineUnavailable;
+    s.vad = kVadOff;
+    CHECK_FALSE(answered(s).speech_model);
+    CHECK_FALSE(answered(s).vad);
+    s.engine = kEngineReady;
+    s.vad = kVadUnavailable;
+    CHECK(answered(s).speech_model);
+    CHECK_FALSE(answered(s).vad);
+}
+
+TEST_CASE("#88: RunModelLoad triages the file before the factory and drops the loader's message") {
+    using lwf::cli::LoadProbe;
+    using lwf::cli::ModelFileState;
+    using State = LoadProbe::State;
+    bool called = false;
+    // A missing or unreadable file never reaches the factory.
+    for (const auto& pair : {std::make_pair(ModelFileState::Missing, State::MissingFile),
+                             std::make_pair(ModelFileState::Unreadable, State::UnreadableFile)}) {
+        called = false;
+        const LoadProbe probe = lwf::cli::RunModelLoad(pair.first, [&] { called = true; });
+        CHECK(probe.state == pair.second);
+        CHECK_FALSE(called);
+        CHECK(probe.ms == 0);
+    }
+    // A factory that returns loaded the model; the duration is recorded.
+    {
+        const LoadProbe probe = lwf::cli::RunModelLoad(ModelFileState::Present, [] {});
+        CHECK(probe.state == State::Loaded);
+    }
+    // What the loader says is dropped: only the throw's class survives.
+    {
+        const LoadProbe oom = lwf::cli::RunModelLoad(ModelFileState::Present, [] {
+            throw std::bad_alloc();
+        });
+        CHECK(oom.state == State::OutOfMemory);
+        CHECK(oom.ms == 0);
+        const LoadProbe rejected = lwf::cli::RunModelLoad(ModelFileState::Present, [] {
+            throw std::runtime_error(
+                "LocalWhisperProvider: failed to load model '/secret/model.bin'");
+        });
+        CHECK(rejected.state == State::Rejected);
+        CHECK(rejected.ms == 0);
+        const LoadProbe alien = lwf::cli::RunModelLoad(ModelFileState::Present, [] {
+            throw 42;  // a non-standard exception is still a rejection
+        });
+        CHECK(alien.state == State::Rejected);
+    }
+    // The verdict structure has nowhere to keep a message - pinned by the
+    // type system, and by the path sweep in the next case.
+    static_assert(std::is_same<decltype(LoadProbe::state), State>::value, "state is the verdict");
+    static_assert(std::is_same<decltype(LoadProbe::ms), std::uint64_t>::value, "ms is a count");
+}
+
+TEST_CASE("#88: no model or vad line renders a file path") {
+    using lwf::cli::DoctorInputs;
+    // Paths that would be a leak if any rendered model/vad line carried
+    // them: the configured model path, its directory and the data dir.
+    lwf::cli::DoctorInputs in = BaseInputs();
+    in.model_path = "/home/alice/.local/share/LocalWisperFlow/models/ggml-base.en.bin";
+    in.data_dir = "/home/alice/.local/share/LocalWisperFlow";
+    const char* const leaks[] = {"/home/alice", in.model_path.c_str(), in.data_dir.c_str()};
+    const auto sweep = [&](const DoctorInputs& inputs) {
+        const auto rows = lwf::cli::Diagnose(inputs);
+        const auto lines = lwf::cli::FormatChecks(rows);
+        for (const char* name : {"model", "vad"}) {
+            const auto* row = Find(rows, name);
+            REQUIRE(row != nullptr);
+            // No user path reaches the reason class or the fix. (A blanket
+            // "no slash" rule would be wrong: the VAD-compiled-out detail
+            // points at docs/UBUNTU_DEPS.md, the same documented reference
+            // the E-01 fix line makes. Each state's wording is pinned
+            // byte-exact in the cases above, which is the stronger guard.)
+            for (const char* leak : leaks) {
+                CHECK(row->detail.find(leak) == std::string::npos);
+                CHECK(row->fix.find(leak) == std::string::npos);
+            }
+            // ... and neither does the rendered line. The row line is
+            // located by its whole label ("<tag> <name>: ") because
+            // "speech model: " also ends in "model: ".
+            const std::string rendered = RenderedRow(rows, name);
+            const auto it = std::find(lines.begin(), lines.end(), rendered);
+            REQUIRE(it != lines.end());
+            for (const char* leak : leaks) {
+                CHECK(it->find(leak) == std::string::npos);
+            }
+            if (!row->fix.empty()) {
+                const auto fix = std::next(it);
+                REQUIRE(fix != lines.end());
+                CHECK(*fix == "        fix: " + row->fix);
+                for (const char* leak : leaks) {
+                    CHECK(fix->find(leak) == std::string::npos);
+                }
+            }
+        }
+    };
+    const LoadState states[] = {LoadState::NotRun,          LoadState::Loaded,
+                                LoadState::MissingFile,     LoadState::UnreadableFile,
+                                LoadState::Rejected,        LoadState::OutOfMemory};
+    // Every state under every pin fact, in a full build with VAD.
+    for (const LoadState state : states) {
+        for (const char* pin : {"", "aaaa"}) {
+            DoctorInputs full = in;
+            full.model_load.state = state;
+            full.vad_load.state = state;
+            full.model_expected_sha = pin;
+            full.model_actual_sha = pin[0] == '\0' ? "" : "bbbb";
+            sweep(full);
+        }
+    }
+    // Light, VAD compiled out, delegated.
+    DoctorInputs light = in;
+    light.build_has_engine = false;
+    light.build_has_vad = false;
+    sweep(light);
+    DoctorInputs no_vad = in;
+    no_vad.build_has_vad = false;
+    sweep(no_vad);
+    sweep(NotProbed(LiveDaemon(HealthyX11())));
 }
