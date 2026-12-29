@@ -1,5 +1,5 @@
 issue #88 - doctor checks that test behaviour, not file presence (part 1 of 2: live daemon probe)
-date: 2026-12-28T23:44:01Z
+date: 2026-12-29T00:42:02Z
 
 scope: coder A - the live daemon probe. coder B (separate branch) adds the model/VAD load checks and the guided end-to-end test.
 protocol: `status` on the trigger socket (SOCK_STREAM, 0600, SO_PEERCRED) - a query, never queued; the daemon answers on its main thread inside PollCommand
@@ -22,4 +22,4 @@ decisions (review round 2): the up-but-cannot-report [warn] row no longer render
 verification of the FULL build shape (vendor headers are not available offline): src/main.cpp compiled with -fsyntax-only -Werror under the app target's flags with -DLWF_BUILD_FULL=1 and a throwaway /tmp stub declaring only the miniaudio type names MiniaudioCapture.h spells (ma_device, ma_device_id, ma_uint32); main.cpp uses no vendor symbol directly. The pre-fix file fails that check on the removed `model_load_failed`; the fixed file passes with 0 warnings. The engine-token switch has no build ifdef, so the light build compiles the same code.
 not verifiable here: no real X11/Wayland desktop or running daemon in the sandbox - the daemon-side provider and the 1.5 s probe latency were exercised only through the unit tests' provider double; the FULL build (whisper/llama/miniaudio) is not built or linked here
 
-light gates ALL GREEN (tree with origin/main merged): G1 0 warnings; G2 1038 cases / 92716 assertions passed (ctest 1/1); hygiene OK; no-network OK
+light gates ALL GREEN (review round 2, tree with origin/main at 940800c merged): G1 0 warnings; G2 1077 cases / 93177 assertions passed (ctest 1/1; lwf_tests run from the worktree root, 15 #88 cases / 41810 assertions); hygiene OK; no-network OK
