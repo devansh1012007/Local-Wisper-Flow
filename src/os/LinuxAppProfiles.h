@@ -17,10 +17,21 @@
 
 namespace lwf::linuxprofiles {
 
-// Cuts user-authored text to <max_chars> for a log line.
+// Cuts user-authored text to at most <max_chars> bytes for a log line,
+// never through a UTF-8 sequence: when the cut would split one, it backs up
+// to the code point boundary before it (ASCII text is cut exactly as
+// before - every ASCII byte is a whole code point).
 inline std::string Bounded(std::string text, std::size_t max_chars) {
     if (text.size() > max_chars) {
-        text.resize(max_chars);
+        std::size_t cut = max_chars;
+        // A continuation byte (10xxxxxx) at the cut belongs to a sequence
+        // that started before it; back up over the continuation bytes to
+        // the lead byte, which is dropped too so the sequence is whole or
+        // absent. The loop is bounded by the cut itself.
+        while (cut > 0 && (static_cast<unsigned char>(text[cut]) & 0xC0) == 0x80) {
+            --cut;
+        }
+        text.resize(cut);
         text += "...";
     }
     return text;

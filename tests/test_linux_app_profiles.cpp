@@ -119,6 +119,73 @@ TEST_CASE("an unknown paste chord is reported once per profile and never without
     CHECK(bounded.size() < 400);
 }
 
+// True when every byte >= 0x80 of <text> belongs to a complete UTF-8
+// sequence (a lead byte followed by the continuation bytes it announces).
+bool IsValidUtf8(const std::string& text) {
+    for (std::size_t i = 0; i < text.size();) {
+        const unsigned char lead = static_cast<unsigned char>(text[i]);
+        std::size_t length = 1;
+        if ((lead & 0xE0) == 0xC0) {
+            length = 2;
+        } else if ((lead & 0xF0) == 0xE0) {
+            length = 3;
+        } else if ((lead & 0xF8) == 0xF0) {
+            length = 4;
+        } else if ((lead & 0x80) != 0) {
+            return false;  // a stray continuation byte: a split sequence
+        }
+        if (i + length > text.size()) {
+            return false;
+        }
+        for (std::size_t k = 1; k < length; ++k) {
+            if ((static_cast<unsigned char>(text[i + k]) & 0xC0) != 0x80) {
+                return false;
+            }
+        }
+        i += length;
+    }
+    return true;
+}
+
+TEST_CASE("a bounded profile name is cut on a UTF-8 code point boundary") {
+    // ASCII is cut exactly as before: <max> bytes, then the ellipsis.
+    CHECK(Bounded(std::string(70, 'x'), 64) == std::string(64, 'x') + "...");
+    CHECK(Bounded("short", 64) == "short");
+    CHECK(Bounded("", 64).empty());
+
+    // "a" followed by 40 two-byte code points (U+00E9) is 81 bytes. The 64th
+    // byte is the second half of the 31st code point, so a byte cut would
+    // leave a lead byte with nothing after it; the cut backs up to the
+    // boundary before it: "a", 31 whole code points (63 bytes), "...". On
+    // X11 the name comes from WM_CLASS, which a UTF-8 locale can produce.
+    const std::string e_acute = "\xC3\xA9";
+    std::string name = "a";
+    for (int i = 0; i < 40; ++i) {
+        name += e_acute;
+    }
+    const std::string bounded = Bounded(name, 64);
+    std::string expected = "a";
+    for (int i = 0; i < 31; ++i) {
+        expected += e_acute;
+    }
+    expected += "...";
+    CHECK(bounded == expected);
+    CHECK(bounded.size() == 1 + 31 * 2 + 3);
+    CHECK(IsValidUtf8(bounded));
+    CHECK(bounded.substr(0, bounded.size() - 3) == name.substr(0, 63));
+
+    // The real caller: the warning line carries the whole code points only.
+    AppProfile profile;
+    profile.name = name;
+    profile.paste_chord = "shift+insert";
+    profile.paste_chord_explicit = true;
+    std::set<std::string> warned;
+    const std::string warning = UnknownChordWarning(profile, InjectionOptionsFor(profile, true), warned);
+    CHECK(IsValidUtf8(warning));
+    CHECK(warning.find("profile '" + name.substr(0, 63) + "...'") != std::string::npos);
+    CHECK(warning.find(name.substr(0, 64)) == std::string::npos);  // the split byte is gone
+}
+
 TEST_CASE("a foreign X error keeps the class that was read and is logged once; a failed read stays unknown (issue #87)") {
     // The class read's own connection failing means the window died
     // mid-read; an error from ANOTHER connection, recorded by the shared
