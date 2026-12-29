@@ -148,6 +148,12 @@ public:
 
     // True while a started session is kept for the next paste.
     bool SessionReady() const { return session_ready_; }
+    // True once the portal announced Closed for the kept session - a
+    // broadcast, so it is seen some time after the portal sent it. The next
+    // PasteChord() creates a new session; a chord during which the session
+    // closes is not reported as a paste (the next one may have to be sent
+    // by hand, which is safer than sending it twice).
+    bool SessionClosed();
 
     // Drops the kept session and the connection; the next PasteChord()
     // starts over. Also what PasteChord() does after any failure.
@@ -181,7 +187,6 @@ private:
     bool WaitResponse(const std::string& request, int timeout_ms, PortalResponse& response);
     bool NotifyKeysym(const ChordKey& key);
     void DropSession();
-    bool SessionWasClosed();
     std::string NextToken(const char* prefix);
     void OnResponse(dbus::DbusArgReader& args);
     void OnClosed(dbus::DbusArgReader& args);

@@ -168,7 +168,7 @@ void PortalPaste::Reset() {
     }
 }
 
-bool PortalPaste::SessionWasClosed() {
+bool PortalPaste::SessionClosed() {
     std::lock_guard<std::mutex> lock(mutex_);
     return session_closed_;
 }
@@ -333,7 +333,7 @@ PortalFailure FailureForCode(std::uint32_t code) {
 
 bool PortalPaste::EnsureSession() {
     if (session_ready_) {
-        if (!SessionWasClosed()) {
+        if (!SessionClosed()) {
             return true;
         }
         lwf::Log::Info("wayland paste: portal: the session was closed; creating a new one");
@@ -473,7 +473,7 @@ bool PortalPaste::PasteChord() {
             return false;
         }
     }
-    if (SessionWasClosed()) {
+    if (SessionClosed()) {
         // The portal ended the session while the chord was being sent: the
         // last events may not have arrived, so this is not a paste. The
         // next one creates a new session.

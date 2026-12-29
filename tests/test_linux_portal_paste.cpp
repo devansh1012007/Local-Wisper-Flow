@@ -212,6 +212,9 @@ struct FakeScript {
     bool start_response = true;
     bool create_immediate = true;
     bool start_immediate = true;
+    // Another client's broadcast Response (a failure, on a foreign request
+    // path) is delivered inside the Start call, before the real Response.
+    bool foreign_response_before_start = false;
     bool devices_immediate = true;
     std::uint32_t granted_devices = 1;
     bool start_reports_devices = true;
@@ -308,6 +311,9 @@ public:
         } else if (member == "Start") {
             request_path = kRequestPathPrefix + recorded.request_token;
             REQUIRE(body.WriteObjectPath(request_path));
+            if (script_.foreign_response_before_start) {
+                EmitForeignResponse(2);
+            }
             if (script_.start_response && script_.start_immediate) {
                 response_handler = Handler(lwf::waylandpaste::kRequestInterface,
                                            lwf::waylandpaste::kResponseMember);
@@ -655,14 +661,16 @@ TEST_CASE("portal paste: a closed session is replaced on the next paste") {
     CHECK(fake->connects == 1);  // the connection itself stays
 }
 
-TEST_CASE("portal paste: another client's Response is ignored and never answers a request") {
+TEST_CASE("portal paste: another client's Response never answers this request") {
     FakeScript script;
+    // Another client's broadcast Response - a failure, on a request path
+    // that is not this driver's - arrives while the driver is about to wait
+    // for its own Start response. It must not be taken as the answer: the
+    // real response (success) is, and the chord goes to the driver's own
+    // session. A driver that kept "the latest Response" would fail here.
+    script.foreign_response_before_start = true;
     FakePortal* fake = new FakePortal(script);
     PortalPaste paste(std::unique_ptr<PortalTransport>(fake), FastTimeouts());
-    // Another client's broadcast Response arrives before anything of this
-    // driver's: it must not be kept as an answer, and the driver's own
-    // requests still complete through their own Responses.
-    fake->EmitForeignResponse(0);
     CHECK(paste.PasteChord());
     CHECK(paste.LastFailure() == PortalFailure::None);
     CHECK(fake->calls_for("CreateSession").size() == 1);
@@ -1125,15 +1133,43 @@ TEST_CASE("portal live: the injector pastes through a stand-in portal and reuses
         CHECK(log.keys.size() == 8);
     }
 
-    // The portal closes the session: the next dictation creates a new one.
+    portal.Stop();
+}
+
+TEST_CASE("portal live: a Closed announcement retires the kept session and the next paste creates a new one") {
+    SKIP_WITHOUT_SESSION_BUS()
+    StandInLog log;
+    StandInPortal portal(log);
+    if (!portal.Start()) {
+        MESSAGE("skipped: org.freedesktop.portal.Desktop is owned by another connection on this bus");
+        return;
+    }
+    PortalPaste::Timeouts timeouts;
+    timeouts.call_ms = 2000;
+    timeouts.request_ms = 2000;
+    timeouts.dialog_ms = 2000;
+    PortalPaste paste(lwf::waylandpaste::MakeSessionBusTransport(), timeouts);
+    REQUIRE(paste.PasteChord());
+    CHECK(paste.SessionReady());
+    CHECK_FALSE(paste.SessionClosed());
+
     REQUIRE(portal.EmitClosed());
-    injector.InjectText("after close");
-    CHECK(injector.LastOutcome() == InjectionOutcome::Delivered);
+    // Closed is a broadcast the driver applies on its dispatch thread: wait
+    // for that (bounded) instead of racing it with the next paste.
+    const auto deadline = std::chrono::steady_clock::now() + std::chrono::seconds(3);
+    while (!paste.SessionClosed() && std::chrono::steady_clock::now() < deadline) {
+        std::this_thread::sleep_for(std::chrono::milliseconds(10));
+    }
+    CHECK(paste.SessionClosed());
+
+    CHECK(paste.PasteChord());
+    CHECK(paste.LastFailure() == PortalFailure::None);
+    CHECK_FALSE(paste.SessionClosed());
     {
         std::lock_guard<std::mutex> lock(log.mutex);
         CHECK(log.create_sessions == 2);
         CHECK(log.starts == 2);
-        CHECK(log.keys.size() == 12);
+        CHECK(log.keys.size() == 8);
     }
     portal.Stop();
 }

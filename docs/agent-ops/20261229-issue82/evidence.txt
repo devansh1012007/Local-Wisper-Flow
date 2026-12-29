@@ -5,5 +5,10 @@ fix:
 - portal backend over the XDG Desktop Portal RemoteDesktop API (src/os/LinuxPortalPaste); spec read from the xdg-desktop-portal interface XML on 2026-12-29
 - ydotool backend: ydotool key 29:1 47:1 47:0 29:0 via the shell-free runner, dialect probe for ydotool 1.0 vs 0.1.8
 - DbusArgReader::Path() (additive) so the pre-call Response subscription can match request paths
-gates: see docs/PROGRESS.md row IB-82 and the final report (gate logs in the sandbox: /tmp/build-82.build.log, /tmp/gate-82-*.log)
+gates:
+- G1 build: 0 warnings (Release, sysroot headers, libdbus-1 found)
+- G2 ctest: ?; ?; 100% tests passed out of 1
+- G4 hygiene: OK; no-network: OK
+- live bus: dbus-run-session ctest -R lwf-tests: 100% tests passed out of 1 (Total Test time (real) =  93.95 sec)
+- no-D-Bus sysroot (libdbus-1 headers/libs removed): daemon + lwf_tests compile with the feature off, 0 warnings; configure: -- libdbus-1 not found: tray indicator disabled (install libdbus-1-dev and reconfigure to enable it)
 not verified: real Wayland compositor, GNOME 46 portal dialog behaviour, ydotool on a real uinput device

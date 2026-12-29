@@ -156,12 +156,14 @@ themselves, and either one falls back to the manual toast on any failure
 (the dictation stays on the clipboard):
 
 - `wayland_paste_backend = portal` - the Ctrl+V chord goes through the XDG
-  Desktop Portal `RemoteDesktop` interface on the session bus. GNOME 46 on
-  Ubuntu 24.04 ships `xdg-desktop-portal` 1.18.4 and
-  `xdg-desktop-portal-gnome` 46.0, whose introspection lists the interface.
-  The portal shows one permission dialog, which you approve once per daemon
-  run: the started session is reused for later dictations until the portal
-  closes it. Build requirement: `libdbus-1-dev` (the same optional
+  Desktop Portal `RemoteDesktop` interface on the session bus. Ubuntu 24.04
+  ships `xdg-desktop-portal` 1.18.4 and `xdg-desktop-portal-gnome` 46.0, and
+  the GNOME backend has carried the RemoteDesktop portal since its 42.x
+  series (its NEWS file). Before its first request the daemon checks the
+  running portal's introspection for the interface and falls back to manual
+  when it is absent. The portal shows one permission dialog, which you
+  approve once per daemon run: the started session is reused for later
+  dictations until the portal closes it. Build requirement: `libdbus-1-dev` (the same optional
   dependency as the tray indicator; without it the value reads as manual
   with a logged warning). Unverified here (no Wayland compositor in the
   build sandbox): that GNOME 46 accepts a daemon with no window as the

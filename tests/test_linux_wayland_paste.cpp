@@ -41,6 +41,14 @@ using lwf::waylandpaste::ParsedBackend;
 
 namespace {
 
+// Debug lines reach the log ring only at Debug level (the default is
+// Info); restored to the default when the scope ends.
+class DebugLogScope {
+public:
+    DebugLogScope() { lwf::Log::SetLevel(lwf::LogLevel::Debug); }
+    ~DebugLogScope() { lwf::Log::SetLevel(lwf::LogLevel::Info); }
+};
+
 // Scoped environment override helper.
 class EnvOverride {
 public:
@@ -145,6 +153,9 @@ struct ClipboardHarness {
     std::string content = "user's old text";
     std::string targets = "TARGETS\nTIMESTAMP\nMULTIPLE\nUTF8_STRING\ntext/plain;charset=utf-8";
     bool empty_clipboard = true;        // a fresh clipboard: no previous text
+    // What the tool prints for an empty clipboard: wl-paste's wording by
+    // default, xclip's for the X11 session.
+    std::string empty_diagnostic = "Error: no selection";
     // What the fake ydotool answers.
     std::string help_output;            // stdout+stderr of `ydotool key --help`
     int help_exit = 0;
@@ -201,7 +212,7 @@ struct ClipboardHarness {
             if (is_target_list) {
                 if (empty_clipboard) {
                     result.exit_code = 1;
-                    result.output = "Error: no selection";
+                    result.output = empty_diagnostic;
                 } else {
                     result.output = targets;
                 }
@@ -320,6 +331,11 @@ lwf::cli::DoctorInputs WaylandDoctorInputs() {
     in.config_ok = true;
     in.data_dir_mode = "0700";
     in.wayland_paste_backend = lwf::waylandpaste::kManualValue;
+    // The required rows pass, so AllRequiredPass says something about the
+    // advisory wayland paste row.
+    in.build_has_engine = true;
+    in.model_path = "/data/models/ggml-base.en.bin";
+    in.model_exists = true;
     return in;
 }
 
@@ -450,7 +466,7 @@ TEST_CASE("the settings TUI lists wayland paste backend under Linux daemon as ap
         if (row.key == lwf::waylandpaste::kConfigKey) {
             ++found;
             CHECK(row.linux_applies_now);
-            CHECK(row.label == "Wayland paste backend");
+            CHECK(row.label == "Wayland Paste Backend");
         }
     }
     CHECK(found == 1);
@@ -572,12 +588,16 @@ TEST_CASE("the manual wayland backend touches neither ydotool nor the bus and st
 
     injector.InjectText("dictated text");
     CHECK(injector.LastOutcome() == InjectionOutcome::ClipboardOnly);
-    // Only the clipboard tools ran: the format inspection and the copy.
+    // Only the clipboard tools ran: the format inspection, the readback of
+    // the previous text (there is one in this case) and the copy.
     const std::vector<Command> calls = clip.calls();
-    REQUIRE(calls.size() == 2);
+    REQUIRE(calls.size() == 3);
     CHECK(calls[0].executable == "wl-paste");
-    CHECK(calls[1].executable == "wl-copy");
-    CHECK(calls[1].args == Args({"--type", "text/plain;charset=utf-8"}));
+    CHECK(calls[0].args == Args({"--list-types"}));
+    CHECK(calls[1].executable == "wl-paste");
+    CHECK(calls[1].args == Args({"--no-newline"}));
+    CHECK(calls[2].executable == "wl-copy");
+    CHECK(calls[2].args == Args({"--type", "text/plain;charset=utf-8"}));
     CHECK(clip.count_of(lwf::waylandpaste::kYdotoolBinary) == 0);
     REQUIRE(notifier.WaitUntilIdleFor(3000));
     CHECK(recorder.calls().size() == 1);
@@ -594,6 +614,7 @@ TEST_CASE("an automatic backend is never used on an X11 session") {
     FakePath path;
     path.Plant("xclip");
     path.Plant("ydotool");
+    clip.empty_diagnostic = "xclip: Error: target TARGETS not available";
     injector.SetWaylandPasteBackend(Backend::Ydotool);
     injector.InjectText("x11 text");
     // lwf_tests has no XTest, so X11 lands on the clipboard path too - but
@@ -709,6 +730,7 @@ TEST_CASE("ydotool 1.0 sends the chord, reports Delivered and posts no toast") {
     ScratchSocket socket(scratch.path("ydotoold.sock").string());
     EnvOverride socket_env("YDOTOOL_SOCKET", socket.path());
     injector.SetWaylandPasteBackend(Backend::Ydotool);
+    DebugLogScope debug_log;
     const std::string marker = "wayland-paste-v1-marker-" + lwf_test::PidToken();
     lwf::Log::Info(marker);
 
