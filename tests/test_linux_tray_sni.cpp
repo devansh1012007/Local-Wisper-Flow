@@ -7,6 +7,7 @@
 #include <doctest/doctest.h>
 
 #include "core/DictationFSM.h"
+#include "core/Log.h"
 #include "os/LinuxDbus.h"
 #include "os/LinuxTray.h"
 #include "os/LinuxTrayModel.h"
@@ -18,6 +19,7 @@
 #include <dbus/dbus.h>
 #include <string>
 #include <thread>
+#include <unistd.h>
 #include <vector>
 
 using lwf::tray::ActionForMenuEvent;
@@ -285,6 +287,24 @@ private:
     std::string match_error_;
 };
 
+// The log lines logged after the most recent `marker` line. The ring keeps
+// the last 512 lines process-wide, so cases count from a marker they wrote
+// themselves instead of from the ring's start.
+std::vector<std::string> LinesSince(const std::string& marker) {
+    const std::vector<std::string> all = lwf::Log::RecentLines(512);
+    std::size_t found = all.size();
+    for (std::size_t i = all.size(); i > 0; --i) {
+        if (all[i - 1].find(marker) != std::string::npos) {
+            found = i - 1;
+            break;
+        }
+    }
+    if (found == all.size()) {
+        return all;  // the marker is missing: everything is reported, so the caller fails
+    }
+    return std::vector<std::string>(all.begin() + static_cast<std::ptrdiff_t>(found) + 1, all.end());
+}
+
 // The assertion output of a failed call: the error the peer (or the wrapper)
 // returned.
 std::string Describe(const lwf::dbus::DbusCallResult& result) {
@@ -311,6 +331,43 @@ std::string GetStringProperty(lwf::dbus::SessionBus& client, const std::string& 
 }
 
 }  // namespace
+
+TEST_CASE("tray live: Start() without a tray host logs one Info line and tears down silently") {
+    const char* address = std::getenv("DBUS_SESSION_BUS_ADDRESS");
+    if (address == nullptr) {
+        MESSAGE("skipped: DBUS_SESSION_BUS_ADDRESS is not set (run under dbus-run-session)");
+        return;
+    }
+    // This bus has no org.kde.StatusNotifierWatcher (a desktop with a tray
+    // host would make the host check succeed; that case skips below).
+    lwf::tray::TrayStateTracker tracker(nullptr, true);
+    lwf::tray::TrayActions actions;
+    std::atomic<bool> toggled{false};
+    std::atomic<bool> settings{false};
+    actions.toggle_pause = [&toggled] { toggled.store(true); };
+    actions.open_settings = [&settings] { settings.store(true); };
+    lwf::tray::LinuxTray tray;
+    const std::string marker = "tray-test-marker-" + std::to_string(::getpid());
+    lwf::Log::Info(marker);
+    if (tray.Start(tracker, std::move(actions))) {
+        MESSAGE("skipped: a StatusNotifierWatcher with a registered host answered on this bus");
+        tray.Stop();
+        return;
+    }
+    std::vector<std::string> lines = LinesSince(marker);
+    REQUIRE(lines.size() == 1);
+    CHECK(lines[0].find("[INFO] tray: no tray host - the StatusNotifierWatcher did not answer "
+                        "(org.freedesktop.DBus.Error.ServiceUnknown)") != std::string::npos);
+    CHECK(lines[0].find("[WARN]") == std::string::npos);
+    CHECK_FALSE(tray.Attached());
+    // Nothing was exported, so the teardown has nothing to complain about.
+    tray.Stop();
+    lines = LinesSince(marker);
+    CHECK(lines.size() == 1);
+    // The tracker keeps working without a sink.
+    tracker.OnFsmState(State::IDLE);
+    CHECK(tracker.Current().state == TrayState::Idle);
+}
 
 TEST_CASE("tray live: a second connection reads the item, fires the pause action and sees a "
           "PropertiesChanged") {

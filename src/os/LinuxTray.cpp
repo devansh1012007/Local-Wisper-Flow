@@ -202,6 +202,9 @@ std::string LinuxTray::ItemBusName() {
 
 bool LinuxTray::TrayHostRegistered() {
     bool registered = false;
+    // An absent watcher answers with an error reply (ServiceUnknown). That is
+    // the expected "no tray host" case, reported once below at Info - not as
+    // a wrapper Warning on top.
     const lwf::dbus::DbusCallResult result = bus_->CallMethod(
         kWatcherService, kWatcherPath, kPropertiesInterface, "Get",
         lwf::dbus::kDefaultCallTimeoutMs,
@@ -211,7 +214,8 @@ bool LinuxTray::TrayHostRegistered() {
         },
         [&registered](DbusArgReader& reply) {
             reply.ReadVariant([&registered](DbusArgReader& value) { value.ReadBoolean(registered); });
-        });
+        },
+        /*log_reply_error=*/false);
     if (!result.ok) {
         // The error name is the peer's text: sanitised before it reaches the log.
         lwf::Log::Info("tray: no tray host - the StatusNotifierWatcher did not answer (" +
@@ -412,6 +416,7 @@ bool LinuxTray::FinishAttach(TrayStateTracker& tracker, TrayActions&& actions) {
     if (!bus_->ExportObject(kItemPath, item_interfaces)) {
         return false;
     }
+    item_exported_ = true;
 
     // ---- /MenuBar ---------------------------------------------------------
     lwf::dbus::DbusInterface menu;
@@ -536,6 +541,7 @@ bool LinuxTray::FinishAttach(TrayStateTracker& tracker, TrayActions&& actions) {
     if (!bus_->ExportObject(kMenuPath, menu_interfaces)) {
         return false;
     }
+    menu_exported_ = true;
 
     stop_.store(false);
     disconnect_logged_.store(false);
@@ -562,8 +568,17 @@ void LinuxTray::Stop() {
         worker_.join();
     }
     if (bus_ != nullptr) {
-        bus_->UnexportObject(kMenuPath);
-        bus_->UnexportObject(kItemPath);
+        // Only what FinishAttach exported: a Start() that failed before the
+        // exports (no tray host, name taken) has nothing to unexport, and
+        // asking would log a spurious "is not exported" warning per path.
+        if (menu_exported_) {
+            menu_exported_ = false;
+            bus_->UnexportObject(kMenuPath);
+        }
+        if (item_exported_) {
+            item_exported_ = false;
+            bus_->UnexportObject(kItemPath);
+        }
         bus_->Shutdown();
         bus_.reset();
     }

@@ -113,6 +113,8 @@ private:
 
     std::unique_ptr<lwf::dbus::SessionBus> bus_;
     TrayStateTracker* tracker_ = nullptr;  // set by FinishAttach, cleared by Stop
+    bool item_exported_ = false;  // FinishAttach exported /StatusNotifierItem
+    bool menu_exported_ = false;  // FinishAttach exported /MenuBar
 
     // The published view, read by the bus handlers and written by the worker.
     std::mutex mutex_;

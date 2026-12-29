@@ -315,11 +315,16 @@ public:
                     const std::string& member, const DbusArgAppender& append = nullptr);
 
     // Blocking method call bounded by timeout_ms, from a non-dispatch thread.
+    // An error reply is logged here at Warning unless log_reply_error is
+    // false, for a caller that reports the failure itself with a line of its
+    // own (the tray's host probe, whose "no tray host" Info line is meant to
+    // be the only one). Local failures are always logged.
     DbusCallResult CallMethod(const std::string& destination, const std::string& path,
                               const std::string& interface, const std::string& member,
                               int timeout_ms = kDefaultCallTimeoutMs,
                               const DbusArgAppender& append = nullptr,
-                              const DbusReplyReader& read_reply = nullptr);
+                              const DbusReplyReader& read_reply = nullptr,
+                              bool log_reply_error = true);
 
     void Shutdown();
 
@@ -339,7 +344,8 @@ private:
     void RunDispatch();
     bool OnDispatchThread() const;  // true inside a handler: blocking members refuse
     bool SendReply(DBusMessage* reply);
-    DbusCallResult SendWithReply(DBusMessage* call, int timeout_ms, const DbusReplyReader& read_reply);
+    DbusCallResult SendWithReply(DBusMessage* call, int timeout_ms, const DbusReplyReader& read_reply,
+                                 bool log_reply_error = true);
     bool SayHello(int timeout_ms);  // the org.freedesktop.DBus.Hello round trip
     bool ReleaseName(const std::string& name);
 

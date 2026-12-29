@@ -1094,7 +1094,7 @@ bool SessionBus::EmitSignal(const std::string& path, const std::string& interfac
 DbusCallResult SessionBus::CallMethod(const std::string& destination, const std::string& path,
                                       const std::string& interface, const std::string& member,
                                       int timeout_ms, const DbusArgAppender& append,
-                                      const DbusReplyReader& read_reply) {
+                                      const DbusReplyReader& read_reply, bool log_reply_error) {
     DbusCallResult result;
     if (OnDispatchThread()) {
         result.error_name = DBUS_ERROR_FAILED;
@@ -1136,7 +1136,7 @@ DbusCallResult SessionBus::CallMethod(const std::string& destination, const std:
         }
     }
     return SendWithReply(call.release(), timeout_ms <= 0 ? kDefaultCallTimeoutMs : timeout_ms,
-                         read_reply);
+                         read_reply, log_reply_error);
 }
 
 void SessionBus::Shutdown() {
@@ -1372,7 +1372,7 @@ bool SessionBus::SendReply(DBusMessage* reply) {
 }
 
 DbusCallResult SessionBus::SendWithReply(DBusMessage* call, int timeout_ms,
-                                         const DbusReplyReader& read_reply) {
+                                         const DbusReplyReader& read_reply, bool log_reply_error) {
     MessagePtr owner(call, dbus_message_unref);
     DbusCallResult result;
     const char* member = dbus_message_get_member(call);
@@ -1437,8 +1437,10 @@ DbusCallResult SessionBus::SendWithReply(DBusMessage* call, int timeout_ms,
         }
         // Both strings come from the peer: sanitised here so a message with
         // newlines cannot forge log lines. The caller gets them unchanged.
-        Warn(what + " returned an error: " + SanitizeBusText(result.error_name) + ": " +
-             SanitizeBusText(result.error_message));
+        if (log_reply_error) {
+            Warn(what + " returned an error: " + SanitizeBusText(result.error_name) + ": " +
+                 SanitizeBusText(result.error_message));
+        }
         return result;
     }
     if (read_reply) {
