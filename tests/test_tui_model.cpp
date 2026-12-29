@@ -2088,7 +2088,7 @@ TEST_CASE("test chord: the grab state first, then fired or not seen (#85)") {
         CHECK(h.model.test_state() == TestState::Testing);
         CHECK(h.model.test_detail() == "grabbed and ready");
         CHECK(h.model.TestStatusLine() ==
-              "Press the push-to-talk hotkey now - grabbed and ready (5 s left; Esc cancels)");
+              "Press the push-to-talk hotkey now - grabbed and ready (5 s left; Esc cancels, or fires the test when Esc is the chord being tested)");
         h.now_ms += 2'000;
         CHECK(h.model.TestStatusLine().find("(3 s left") != std::string::npos);
         h.reply = "ok: waiting 3";
@@ -2205,7 +2205,7 @@ TEST_CASE("test chord: Enter on the row tests the chord under it, Esc ends the w
     CHECK(h.sent_key == "hotkey_paste_last");
     REQUIRE(h.model.test_state() == TestState::Testing);
     CHECK(h.model.TestStatusLine() ==
-          "Press the paste-last hotkey now - grabbed and ready (5 s left; Esc cancels)");
+          "Press the paste-last hotkey now - grabbed and ready (5 s left; Esc cancels, or fires the test when Esc is the chord being tested)");
     // Swallowed while testing: the cursor does not move, no edit opens, and
     // the row shows the wait.
     const int cursor = h.model.item_cursor();
@@ -2336,7 +2336,7 @@ TEST_CASE("test chord: the cancel chord's not-grabbed state says it is grabbed o
     REQUIRE(h.model.test_state() == SettingsMenuModel::TestState::Testing);
     CHECK(h.model.test_detail() == "grabbed only while dictating - press it anyway");
     CHECK(h.model.TestStatusLine() == "Press the cancel hotkey now - grabbed only while dictating - "
-                                      "press it anyway (5 s left; Esc cancels)");
+                                      "press it anyway (5 s left; Esc cancels, or fires the test when Esc is the chord being tested)");
     h.model.Apply(SettingsMenuModel::Action::Down);
     h.model.BeginChordTest("hotkey_ptt");
     CHECK(h.model.test_detail() == "not grabbed (another app may own it, or the layout lacks the "
@@ -2364,7 +2364,7 @@ TEST_CASE("test chord: a first reply of waiting adopts the running test (#85)") 
     CHECK(h.model.test_state() == TestState::Testing);
     CHECK(h.model.test_detail() == "press the chord");
     CHECK(h.model.TestStatusLine() ==
-          "Press the hands-free hotkey now - press the chord (3 s left; Esc cancels)");
+          "Press the hands-free hotkey now - press the chord (3 s left; Esc cancels, or fires the test when Esc is the chord being tested)");
     // The window is the daemon's, not a fresh 5 s.
     h.now_ms += 2'500;
     h.reply = "ok: waiting 1";

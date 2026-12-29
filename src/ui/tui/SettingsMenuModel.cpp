@@ -953,11 +953,14 @@ std::string SettingsMenuModel::TestStatusLine() const {
         case TestState::Idle:
             return std::string();
         case TestState::Testing:
+            // The cancel chord is usually Escape, and the daemon grabs it for
+            // the test's window, so pressing it then fires the test instead
+            // of reaching the TUI; the hint has to be true in both cases.
             return std::string("Press the ") + lwf::linuxplatform::hotkey::ChordKeyLabel(test_key_) +
                    " now - " + test_detail_ + " (" +
                    std::to_string(SecondsLeft(
                        ClockNow(), test_armed_at_ms_ + lwf::linuxplatform::hotkey::kChordTestWindowMs)) +
-                   " s left; Esc cancels)";
+                   " s left; Esc cancels, or fires the test when Esc is the chord being tested)";
         case TestState::Fired:
             return "The chord fired";
         case TestState::NotSeen:
