@@ -86,8 +86,10 @@ public:
     // session bus, no tray host is registered (the watcher is absent or its
     // IsStatusNotifierHostRegistered property is false), the name is taken or
     // an object cannot be exported. Never retries: a later Start is the
-    // caller's decision. True once the item is exported and registered with
-    // the watcher (a failed registration is logged and reported as false).
+    // caller's decision. True once the item is exported, the tracker's current
+    // snapshot is published (every property answers from it at once) and the
+    // item is registered with the watcher (a failed registration is logged
+    // and reported as false).
     bool Start(TrayStateTracker& tracker, TrayActions&& actions);
 
     // Everything Start does except the tray-host check and the watcher
@@ -125,7 +127,8 @@ private:
 
     void RunWorker();
     // Emits the D-Bus signals that carry the change from the published view
-    // to `view`; the first call publishes every property.
+    // to `view`; the first call publishes every property, and a view that
+    // differs in nothing a host can see emits nothing and keeps the revision.
     void Publish(const TrayView& view);
 
     std::unique_ptr<lwf::dbus::SessionBus> bus_;

@@ -7,6 +7,7 @@
 #include <doctest/doctest.h>
 
 #include "core/DictationFSM.h"
+#include "core/ErrorCode.h"
 #include "os/LinuxDbus.h"
 #include "os/LinuxTray.h"
 #include "os/LinuxTrayModel.h"
@@ -511,11 +512,12 @@ public:
     LiveItem(const LiveItem&) = delete;
     LiveItem& operator=(const LiveItem&) = delete;
 
-    // Attaches and waits for the worker's first publish of the tracker's
-    // snapshot, so a case that reads a property never races it.
-    bool Attach() {
-        return tray.Attach(tracker, std::move(actions)) && tray.WaitUntilIdleFor(2000) &&
-               client.Connect();
+    // Attaches and, unless told otherwise, waits for the worker to publish
+    // the tracker's snapshot, so a case that drives the tracker and then
+    // reads the bus never races the worker.
+    bool Attach(bool wait_for_worker = true) {
+        return tray.Attach(tracker, std::move(actions)) &&
+               (!wait_for_worker || tray.WaitUntilIdleFor(2000)) && client.Connect();
     }
 
     // One method call on the exported item; `path` selects the object.
@@ -978,4 +980,207 @@ TEST_CASE("tray live: a trailing argument on any exported method is InvalidArgs 
     std::string status;
     REQUIRE(item.Get("Status", status).ok);
     CHECK(status == "Passive");
+}
+
+namespace {
+
+// Counts the change signals the item emits, from a raw connection that
+// subscribes to all of them.
+class SignalCounter {
+public:
+    explicit SignalCounter(const std::string& address) {
+        DBusError error;
+        dbus_error_init(&error);
+        connection_ = dbus_connection_open_private(address.c_str(), &error);
+        dbus_error_free(&error);
+        if (connection_ == nullptr) {
+            return;
+        }
+        dbus_connection_set_exit_on_disconnect(connection_, FALSE);
+        dbus_error_init(&error);
+        dbus_bus_register(connection_, &error);
+        dbus_error_free(&error);
+        for (const char* rule : {"type='signal',path='/StatusNotifierItem',"
+                                 "interface='org.freedesktop.DBus.Properties'",
+                                 "type='signal',path='/MenuBar',interface='com.canonical.dbusmenu'",
+                                 "type='signal',path='/StatusNotifierItem',"
+                                 "interface='org.kde.StatusNotifierItem'"}) {
+            dbus_error_init(&error);
+            dbus_bus_add_match(connection_, rule, &error);
+            if (dbus_error_is_set(&error)) {
+                match_error_ = error.message != nullptr ? error.message : "add_match failed";
+            }
+            dbus_error_free(&error);
+        }
+        if (!dbus_connection_add_filter(connection_, &SignalCounter::OnMessage, this, nullptr)) {
+            return;
+        }
+        ready_ = true;
+    }
+    ~SignalCounter() {
+        if (connection_ != nullptr) {
+            if (ready_) {
+                dbus_connection_remove_filter(connection_, &SignalCounter::OnMessage, this);
+            }
+            dbus_connection_close(connection_);
+            dbus_connection_unref(connection_);
+        }
+    }
+    SignalCounter(const SignalCounter&) = delete;
+    SignalCounter& operator=(const SignalCounter&) = delete;
+
+    bool ready() const { return ready_; }
+    const std::string& match_error() const { return match_error_; }
+
+    struct Counts {
+        int properties_changed = 0;
+        int layout_updated = 0;
+        int new_status = 0;
+    };
+    // Reads what arrives within `timeout_ms` and returns the counts so far.
+    Counts Pump(int timeout_ms) {
+        const auto deadline =
+            std::chrono::steady_clock::now() + std::chrono::milliseconds(timeout_ms);
+        while (std::chrono::steady_clock::now() < deadline) {
+            dbus_connection_read_write_dispatch(connection_, 20);
+        }
+        return counts_;
+    }
+    void Reset() { counts_ = Counts(); }
+
+private:
+    static DBusHandlerResult OnMessage(DBusConnection*, DBusMessage* message, void* user_data) {
+        auto* self = static_cast<SignalCounter*>(user_data);
+        if (dbus_message_is_signal(message, "org.freedesktop.DBus.Properties",
+                                   "PropertiesChanged")) {
+            ++self->counts_.properties_changed;
+        } else if (dbus_message_is_signal(message, "com.canonical.dbusmenu", "LayoutUpdated")) {
+            ++self->counts_.layout_updated;
+        } else if (dbus_message_is_signal(message, "org.kde.StatusNotifierItem", "NewStatus")) {
+            ++self->counts_.new_status;
+        }
+        return DBUS_HANDLER_RESULT_HANDLED;
+    }
+
+    DBusConnection* connection_ = nullptr;
+    bool ready_ = false;
+    std::string match_error_;
+    Counts counts_;
+};
+
+// The DBusMenu revision the item currently reports.
+std::uint32_t LayoutRevision(LiveItem& item) {
+    std::uint32_t revision = 0;
+    const DbusCallResult result = item.Call(
+        kMenuPath, kMenuInterface, "GetLayout",
+        [](DbusArgWriter& args) {
+            args.WriteInt32(0);
+            args.WriteInt32(0);
+            args.WriteStringArray({});
+        },
+        [&revision](DbusArgReader& reply) { reply.ReadUInt32(revision); });
+    INFO(Describe(result));
+    REQUIRE(result.ok);
+    return revision;
+}
+
+}  // namespace
+
+TEST_CASE("tray live: the item answers from a complete snapshot the moment it is attached") {
+    if (NoSessionBus()) {
+        MESSAGE("skipped: no session bus (run under dbus-run-session)");
+        return;
+    }
+    // The tracker is already in a state a host would have to see: an error
+    // latched while dictation is paused.
+    LiveItem item(false);
+    item.tracker.OnDegraded();
+    // No wait for the worker anywhere below: the very first replies are read.
+    REQUIRE(item.Attach(false));
+
+    std::string status;
+    std::string title;
+    REQUIRE(item.Get("Status", status).ok);
+    CHECK(status == "NeedsAttention");
+    REQUIRE(item.Get("Title", title).ok);
+    CHECK(title == "Local WisperFlow");
+    const DbusCallResult tooltip = item.Call(
+        kItemPath, kPropertiesInterface, "Get",
+        [](DbusArgWriter& args) {
+            args.WriteString(kItemInterface);
+            args.WriteString("ToolTip");
+        },
+        [](DbusArgReader& reply) {
+            // (sa(iiay)ss): the icon name and the two strings must be set.
+            std::string icon;
+            std::string tooltip_title;
+            std::string state;
+            reply.ReadVariant([&](DbusArgReader& v) {
+                v.ReadStruct([&](DbusArgReader& fields) {
+                    fields.ReadString(icon);
+                    fields.ReadArray([](DbusArgReader&) {});
+                    fields.ReadString(tooltip_title);
+                    fields.ReadString(state);
+                });
+            });
+            CHECK(icon == "audio-input-microphone");
+            CHECK(tooltip_title == "Local WisperFlow");
+            CHECK(state == "error");
+        });
+    INFO(Describe(tooltip));
+    REQUIRE(tooltip.ok);
+    CHECK(LayoutRevision(item) == 1);
+    std::string label;
+    const DbusCallResult row = item.Call(
+        kMenuPath, kMenuInterface, "GetProperty",
+        [](DbusArgWriter& args) {
+            args.WriteInt32(1);
+            args.WriteString("label");
+        },
+        [&label](DbusArgReader& reply) {
+            reply.ReadVariant([&label](DbusArgReader& v) { v.ReadString(label); });
+        });
+    INFO(Describe(row));
+    REQUIRE(row.ok);
+    CHECK(label == "Status: error");
+}
+
+TEST_CASE("tray live: a snapshot that changes nothing visible emits no signal and keeps the "
+          "revision") {
+    if (NoSessionBus()) {
+        MESSAGE("skipped: no session bus (run under dbus-run-session)");
+        return;
+    }
+    SignalCounter signals(lwf::dbus::ResolveSessionBusAddress());
+    INFO(signals.match_error());
+    REQUIRE(signals.ready());
+    LiveItem item;
+    REQUIRE(item.Attach());
+    // Let whatever the attach and its first publish emitted arrive before
+    // the counting starts.
+    signals.Pump(300);
+    signals.Reset();
+    const std::uint32_t attached_revision = LayoutRevision(item);
+
+    // A visible change (idle -> error) is signalled on every channel.
+    item.tracker.OnError(ErrorCode::SttFailed);
+    REQUIRE(item.tray.WaitUntilIdleFor(2000));
+    auto counts = signals.Pump(300);
+    CHECK(counts.properties_changed >= 1);
+    CHECK(counts.layout_updated >= 1);
+    CHECK(counts.new_status >= 1);
+    const std::uint32_t error_revision = LayoutRevision(item);
+    CHECK(error_revision == attached_revision + 1);
+
+    // A change the view does not render (the error's reason, Error -> Error):
+    // the tracker delivers a new snapshot and the worker publishes it, yet
+    // nothing is emitted and the revision stays.
+    signals.Reset();
+    item.tracker.OnError(ErrorCode::MicLost);
+    REQUIRE(item.tray.WaitUntilIdleFor(2000));
+    counts = signals.Pump(300);
+    CHECK(counts.properties_changed == 0);
+    CHECK(counts.layout_updated == 0);
+    CHECK(counts.new_status == 0);
+    CHECK(LayoutRevision(item) == error_revision);
 }

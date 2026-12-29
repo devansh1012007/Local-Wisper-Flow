@@ -634,6 +634,19 @@ bool LinuxTray::FinishAttach(TrayStateTracker& tracker, TrayActions&& actions) {
         lwf::Log::Error(std::string("tray: starting the worker failed: ") + e.what());
         return false;
     }
+    // The handlers answer from published_. Seed it from the tracker's current
+    // snapshot on this thread, so a host that calls Properties.Get or GetLayout
+    // the moment it learns of the item never reads the default-constructed
+    // view (an empty Status and Title). The sink attached below hands the
+    // tracker's snapshot to the worker; when that is the same view, the
+    // worker emits nothing for it.
+    {
+        const TraySnapshot current = tracker.Current();
+        std::lock_guard<std::mutex> lock(mutex_);
+        published_ = MakeTrayView(current.state, current.dictation_enabled, current.detail);
+        has_published_ = true;
+        revision_ = 1;
+    }
     // A non-owning reference: this object detaches itself in Stop() before
     // it is destroyed, and the tracker outlives it (daemon declaration order).
     tracker.SetSink(std::shared_ptr<TrayStateSink>(this, [](TrayStateSink*) {}));
@@ -707,6 +720,13 @@ void LinuxTray::Publish(const TrayView& view) {
         std::lock_guard<std::mutex> lock(mutex_);
         if (has_published_) {
             diff = DiffTrayViews(published_, view);
+            // A snapshot can differ from the published one in nothing the view
+            // renders (an error's reason changes while the state stays Error).
+            // Telling the host to refetch for that would be noise: no signal,
+            // no new revision.
+            if (!diff.status_changed && !diff.tooltip_changed && !diff.menu_changed) {
+                return;
+            }
         } else {
             diff.status_changed = true;
             diff.tooltip_changed = true;
