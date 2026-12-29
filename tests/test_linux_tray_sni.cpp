@@ -68,6 +68,10 @@ TEST_CASE("sni properties: status, icon and tooltip per tray state") {
         CHECK(props.tooltip_description == kWords[i]);
         CHECK(props.item_is_menu == false);
         CHECK(props.menu == "/MenuBar");
+        // The two properties the specification lists that carry no state for
+        // this item: it owns no window and has no animated icon.
+        CHECK(props.window_id == 0);
+        CHECK(props.attention_movie_name.empty());
     }
     // Only Status and the tooltip's state word differ between states.
     const auto idle = MakeSniProperties(MakeTrayView(TrayState::Idle, true));
@@ -84,6 +88,10 @@ TEST_CASE("dbusmenu layout: ids, labels, flags and nesting as data") {
     CHECK(root.id == 0);
     REQUIRE(root.Find("children-display") != nullptr);
     CHECK(root.Find("children-display")->text == "menu");
+    // Every node states its type; this menu has standard rows only (the
+    // specification's other type, "separator", is not used here).
+    REQUIRE(root.Find("type") != nullptr);
+    CHECK(root.Find("type")->text == "standard");
     REQUIRE(root.children.size() == 3);
     CHECK(root.children[0].children.empty());
     CHECK(root.children[1].children.empty());
@@ -117,6 +125,12 @@ TEST_CASE("dbusmenu layout: ids, labels, flags and nesting as data") {
     CHECK(settings.Find("label")->text == "Settings");
     CHECK(settings.Find("enabled")->boolean == true);
     CHECK(settings.Find("checkable") == nullptr);
+    for (const auto& row : root.children) {
+        INFO("row " << row.id);
+        REQUIRE(row.Find("type") != nullptr);
+        CHECK(row.Find("type")->text == "standard");
+        CHECK(row.Find("type")->kind == MenuValue::Kind::String);
+    }
 
     // Paused: the pause row reads Resume and is toggled; the status row
     // names the state. That is the whole difference between the two trees.
@@ -604,16 +618,17 @@ TEST_CASE("tray live: Properties.GetAll answers an a{sv} dictionary holding ever
     REQUIRE(result.ok);
     CHECK(signature == "a{sv}");
     // The specification's property set, each as one {key: variant} entry.
-    CHECK(all.keys == std::set<std::string>({"Category", "Id", "Title", "Status", "IconName",
-                                             "AttentionIconName", "OverlayIconName", "IconPixmap",
-                                             "AttentionIconPixmap", "OverlayIconPixmap", "ToolTip",
-                                             "ItemIsMenu", "Menu"}));
+    CHECK(all.keys == std::set<std::string>({"Category", "Id", "Title", "Status", "WindowId",
+                                             "IconName", "AttentionIconName", "OverlayIconName",
+                                             "IconPixmap", "AttentionIconPixmap", "OverlayIconPixmap",
+                                             "AttentionMovieName", "ToolTip", "ItemIsMenu", "Menu"}));
     CHECK(all.strings.at("Category") == "ApplicationStatus");
     CHECK(all.strings.at("Id") == "local-wisper-flow");
     CHECK(all.strings.at("Title") == "Local WisperFlow");
     CHECK(all.strings.at("Status") == "Passive");
     CHECK(all.strings.at("IconName") == "audio-input-microphone");
     CHECK(all.strings.at("OverlayIconName") == "");
+    CHECK(all.strings.at("AttentionMovieName") == "");
     CHECK(all.strings.at("Menu") == "/MenuBar");
 
     // An interface the object does not implement is UnknownInterface.
@@ -1183,4 +1198,68 @@ TEST_CASE("tray live: a snapshot that changes nothing visible emits no signal an
     CHECK(counts.layout_updated == 0);
     CHECK(counts.new_status == 0);
     CHECK(LayoutRevision(item) == error_revision);
+}
+
+
+TEST_CASE("tray live: WindowId, AttentionMovieName and the menu node type read back with their spec types") {
+    if (NoSessionBus()) {
+        MESSAGE("skipped: no session bus (run under dbus-run-session)");
+        return;
+    }
+    LiveItem item;
+    REQUIRE(item.Attach());
+
+    // WindowId is an int32 (0: the item owns no window).
+    std::int32_t window_id = -1;
+    const DbusCallResult window = item.Call(
+        kItemPath, kPropertiesInterface, "Get",
+        [](DbusArgWriter& args) {
+            args.WriteString(kItemInterface);
+            args.WriteString("WindowId");
+        },
+        [&window_id](DbusArgReader& reply) {
+            reply.ReadVariant([&window_id](DbusArgReader& v) {
+                CHECK(v.ArgType() == DBUS_TYPE_INT32);
+                v.ReadInt32(window_id);
+            });
+        });
+    INFO(Describe(window));
+    REQUIRE(window.ok);
+    CHECK(window_id == 0);
+
+    // AttentionMovieName is a string (empty: there is no animated icon).
+    std::string movie("untouched");
+    const DbusCallResult attention = item.Call(
+        kItemPath, kPropertiesInterface, "Get",
+        [](DbusArgWriter& args) {
+            args.WriteString(kItemInterface);
+            args.WriteString("AttentionMovieName");
+        },
+        [&movie](DbusArgReader& reply) {
+            reply.ReadVariant([&movie](DbusArgReader& v) {
+                CHECK(v.ArgType() == DBUS_TYPE_STRING);
+                v.ReadString(movie);
+            });
+        });
+    INFO(Describe(attention));
+    REQUIRE(attention.ok);
+    CHECK(movie.empty());
+
+    // Every layout node, the root included, is a "standard" item.
+    for (std::int32_t id : {0, 1, 2, 3}) {
+        INFO("id " << id);
+        std::string type;
+        const DbusCallResult node = item.Call(
+            kMenuPath, kMenuInterface, "GetProperty",
+            [id](DbusArgWriter& args) {
+                args.WriteInt32(id);
+                args.WriteString("type");
+            },
+            [&type](DbusArgReader& reply) {
+                reply.ReadVariant([&type](DbusArgReader& v) { v.ReadString(type); });
+            });
+        INFO(Describe(node));
+        REQUIRE(node.ok);
+        CHECK(type == "standard");
+    }
 }

@@ -6,12 +6,12 @@
 // (LinuxTrayModel.h). Two objects are exported on the session bus:
 //  - /StatusNotifierItem implements org.kde.StatusNotifierItem
 //    (https://www.freedesktop.org/wiki/Specifications/StatusNotifierItem/):
-//    properties Category, Id, Title, Status, IconName, AttentionIconName,
-//    OverlayIconName, IconPixmap, AttentionIconPixmap, OverlayIconPixmap,
-//    ToolTip, ItemIsMenu and Menu, read through org.freedesktop.DBus.Properties
-//    (read-only); methods Activate, SecondaryActivate, Scroll and
-//    ContextMenuEvent; signals PropertiesChanged plus the specification's
-//    NewStatus / NewToolTip.
+//    properties Category, Id, Title, Status, WindowId, IconName, IconPixmap,
+//    AttentionIconName, AttentionIconPixmap, AttentionMovieName,
+//    OverlayIconName, OverlayIconPixmap, ToolTip, ItemIsMenu and Menu, read
+//    through org.freedesktop.DBus.Properties (read-only); methods Activate,
+//    SecondaryActivate, Scroll and ContextMenuEvent; signals PropertiesChanged
+//    plus the specification's NewStatus / NewToolTip.
 //  - /MenuBar implements a minimal com.canonical.dbusmenu: GetLayout,
 //    GetGroupProperties, GetProperty, Event, AboutToShow, AboutToShowGroup;
 //    signals ItemsPropertiesUpdated and LayoutUpdated.

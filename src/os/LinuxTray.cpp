@@ -107,6 +107,16 @@ bool WriteSniProperty(DbusArgWriter& writer, const std::string& name, const SniP
         writer.WriteVariant("s", [copy](DbusArgWriter& v) { v.WriteString(copy); });
         return true;
     }
+    if (name == "AttentionMovieName") {
+        writer.WriteVariant("s", [&props](DbusArgWriter& v) {
+            v.WriteString(props.attention_movie_name);
+        });
+        return true;
+    }
+    if (name == "WindowId") {
+        writer.WriteVariant("i", [&props](DbusArgWriter& v) { v.WriteInt32(props.window_id); });
+        return true;
+    }
     if (name == "IconPixmap" || name == "AttentionIconPixmap" || name == "OverlayIconPixmap") {
         writer.WriteVariant("a(iiay)", [](DbusArgWriter& v) { WriteEmptyPixmapArray(v); });
         return true;
@@ -132,9 +142,14 @@ bool WriteSniProperty(DbusArgWriter& writer, const std::string& name, const SniP
 // value sits in a dict entry under its name (WriteSniProperty alone is the
 // bare variant Properties.Get answers with).
 void WriteAllSniProperties(DbusArgWriter& dict, const SniProperties& props) {
-    for (const char* name : {"Category", "Id", "Title", "Status", "IconName", "AttentionIconName",
-                             "OverlayIconName", "IconPixmap", "AttentionIconPixmap",
-                             "OverlayIconPixmap", "ToolTip", "ItemIsMenu", "Menu"}) {
+    // The specification's order: Category, Id, Title, Status, WindowId,
+    // IconName, IconPixmap, AttentionIconName, AttentionIconPixmap,
+    // AttentionMovieName, OverlayIconName, OverlayIconPixmap, ToolTip,
+    // ItemIsMenu, Menu.
+    for (const char* name : {"Category", "Id", "Title", "Status", "WindowId", "IconName",
+                             "IconPixmap", "AttentionIconName", "AttentionIconPixmap",
+                             "AttentionMovieName", "OverlayIconName", "OverlayIconPixmap",
+                             "ToolTip", "ItemIsMenu", "Menu"}) {
         dict.WriteDictEntry([&](DbusArgWriter& entry) {
             entry.WriteString(name);
             WriteSniProperty(entry, name, props);

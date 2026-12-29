@@ -173,10 +173,12 @@ bool MenuNode::operator==(const MenuNode& other) const {
 MenuNode BuildMenuLayout(const TrayView& view) {
     MenuNode root;
     root.id = 0;
+    root.properties.emplace_back("type", MenuValue::AsString(kMenuNodeTypeStandard));
     root.properties.emplace_back("children-display", MenuValue::AsString("menu"));
     for (const TrayMenuItem& item : MakeMenu(view)) {
         MenuNode node;
         node.id = item.id;
+        node.properties.emplace_back("type", MenuValue::AsString(kMenuNodeTypeStandard));
         node.properties.emplace_back("label", MenuValue::AsString(item.label));
         node.properties.emplace_back("enabled", MenuValue::AsBool(item.enabled));
         if (item.checkable) {
