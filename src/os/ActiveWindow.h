@@ -31,4 +31,19 @@ long ParseRealUidFromProcStatus(const std::string& proc_status);
 // Either field may be empty; with both empty the result is empty.
 std::string FormatWindowClass(const std::string& instance, const std::string& window_class);
 
+// Issue #87: the result of a WM_CLASS read (os/ActiveWindow.cpp) given what
+// went wrong while it ran. own_error: the read's own X connection raised an
+// error (the window died mid-read), so the window is unknown. Otherwise
+// <info> stands. foreign_error: an error from ANOTHER connection (the
+// listener's grab burst, the selection owner's event thread) was delegated
+// past the whole trap stack while this read's trap was installed and
+// recorded by the guard (os/X11ErrorTrap.h, FD2/N1). It says nothing about
+// the window whose class was read, so the class is kept and one fixed,
+// bounded warning line is logged - the guard records only the fact of the
+// error, never its text, and the class itself is never logged. A read whose
+// own connection failed logs nothing extra: its unknown result is the
+// documented best effort. Xlib-free, exposed for unit tests.
+ActiveWindowInfo FinishWindowClassRead(ActiveWindowInfo info, bool own_error,
+                                       bool foreign_error);
+
 IActiveWindow* CreateActiveWindow();

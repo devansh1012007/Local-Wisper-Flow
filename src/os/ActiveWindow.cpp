@@ -1,4 +1,5 @@
 #include "core/IActiveWindow.h"
+#include "core/Log.h"
 #include "os/ActiveWindow.h"
 
 #ifdef _WIN32
@@ -357,13 +358,27 @@ ActiveWindowInfo ReadActiveWindowX11() {
         guard_recorded_error = probe_trap.ForeignErrorRecorded();
     }
     XCloseDisplay(display);
-    if (g_probe_errors.bad_window || g_probe_errors.other || guard_recorded_error) {
-        return ActiveWindowInfo{};
-    }
-    return info;
+    // Only the read's own errors make the window unknown; an error from
+    // another connection leaves the class that was read in place
+    // (FinishWindowClassRead).
+    return FinishWindowClassRead(std::move(info),
+                                 g_probe_errors.bad_window || g_probe_errors.other,
+                                 guard_recorded_error);
 }
 
 #endif  // LWF_HAVE_X11
+
+ActiveWindowInfo FinishWindowClassRead(ActiveWindowInfo info, bool own_error,
+                                       bool foreign_error) {
+    if (own_error) {
+        return ActiveWindowInfo{};
+    }
+    if (foreign_error) {
+        lwf::Log::Warning("active window: an X error from another connection arrived during the "
+                          "window class read; keeping the class that was read");
+    }
+    return info;
+}
 
 std::string FormatWindowClass(const std::string& instance, const std::string& window_class) {
     if (instance.empty()) {

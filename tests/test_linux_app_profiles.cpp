@@ -4,6 +4,7 @@
 #include "core/AppContextResolver.h"
 #include "core/DictationCleanup.h"
 #include "core/IActiveWindow.h"
+#include "core/Log.h"
 #include "os/ActiveWindow.h"
 #include "os/LinuxAppProfiles.h"
 #include "os/LinuxTextInjector.h"
@@ -15,6 +16,28 @@
 namespace {
 
 using namespace lwf::linuxprofiles;
+
+// The lines logged after the most recent <sentinel> line.
+std::vector<std::string> LinesAfter(const std::string& sentinel) {
+    const std::vector<std::string> lines = lwf::Log::RecentLines(256);
+    std::size_t start = 0;
+    for (std::size_t i = 0; i < lines.size(); ++i) {
+        if (lines[i].find(sentinel) != std::string::npos) {
+            start = i + 1;
+        }
+    }
+    return std::vector<std::string>(lines.begin() + static_cast<std::ptrdiff_t>(start), lines.end());
+}
+
+std::size_t CountContaining(const std::vector<std::string>& lines, const std::string& needle) {
+    std::size_t count = 0;
+    for (const std::string& line : lines) {
+        if (line.find(needle) != std::string::npos) {
+            ++count;
+        }
+    }
+    return count;
+}
 
 class FakeActiveWindow final : public IActiveWindow {
 public:
@@ -39,6 +62,36 @@ void WriteProfiles(const std::string& path) {
 }
 
 }  // namespace
+
+TEST_CASE("a foreign X error keeps the class that was read and is logged once; a failed read stays unknown (issue #87)") {
+    // The class read's own connection failing means the window died
+    // mid-read; an error from ANOTHER connection, recorded by the shared
+    // trap guard while the read's trap was open, says nothing about that
+    // window - folding it into "unknown" silently dropped the per-app
+    // profile for that dictation (review round 1).
+    lwf::Log::SetLevel(lwf::LogLevel::Info);
+    const std::string sentinel = "lwf test: class read outcome probe";
+    lwf::Log::Info(sentinel);
+
+    ActiveWindowInfo info;
+    info.process_name = "kitty kitty";
+    const std::string foreign_note = "another connection arrived during the window class read";
+
+    CHECK(FinishWindowClassRead(info, false, false).process_name == "kitty kitty");
+    CHECK(FinishWindowClassRead(info, false, true).process_name == "kitty kitty");
+    CHECK(FinishWindowClassRead(info, true, false).process_name.empty());
+    CHECK(FinishWindowClassRead(info, true, true).process_name.empty());
+
+    // Exactly one line for the one foreign error, and none for the others;
+    // the line is fixed text: no error text and not the window class.
+    const std::vector<std::string> lines = LinesAfter(sentinel);
+    CHECK(CountContaining(lines, foreign_note) == 1);
+    CHECK(lines.size() == 1);
+    for (const std::string& line : lines) {
+        CHECK(line.find("kitty") == std::string::npos);
+        CHECK(line.size() < 160);
+    }
+}
 
 TEST_CASE("the window class is formatted as instance and class, either of which may be absent") {
     CHECK(FormatWindowClass("gnome-terminal-server", "Gnome-terminal") ==
