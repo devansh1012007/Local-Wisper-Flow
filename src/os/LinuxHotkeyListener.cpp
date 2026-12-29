@@ -13,10 +13,12 @@
 #include <poll.h>
 
 #include <fcntl.h>
+#include <sys/eventfd.h>
 #include <unistd.h>
 
 #include <algorithm>
 #include <atomic>
+#include <cerrno>
 #include <chrono>
 #include <condition_variable>
 #include <deque>
@@ -117,10 +119,11 @@ constexpr std::uint32_t kLearnEscapeKeysym = 0xff1b;  // XK_Escape
 static_assert(kLearnEscapeKeysym == XK_Escape, "learn escape keysym pin drifted");
 
 // Issue #85: how long GrabsFor waits for a re-grab the worker was asked
-// for. The worker polls every 100 ms and a re-grab is a few round-trips,
-// so a live worker answers well inside this; a dead one is caught by the
-// caller's WorkerAlive check, and the bound only keeps a stuck worker from
-// holding the daemon thread.
+// for. The request wakes the worker (Impl::WakeWorker), so a live worker
+// answers within the few round-trips of the re-grab itself; without a
+// wake-up fd it answers on its next poll timeout (100 ms), still well
+// inside this. A dead worker is caught by the caller's WorkerAlive check,
+// and the bound only keeps a stuck worker from holding the daemon thread.
 constexpr int kRegrabWaitMs = 1000;
 
 // P0-7 (audit H6): the pre-opened fd for the fatal X I/O marker. The Xlib
@@ -264,15 +267,15 @@ struct LinuxHotkeyListener::Impl {
     // `grabs` and never reads it under that lock).
     //
     // A re-grab is asynchronous: UpdateBindings and SetCancelArmed only
-    // request it (the worker runs it on its next pass, within ~100 ms). A
-    // Test Chord started in that gap used to look the NEW chord's label up
-    // in the OLD plan and answer "not grabbed". So every request bumps
-    // `grabs_wanted` (AFTER the bindings / cancel state it concerns are
-    // set, BEFORE the worker is told), the worker publishes the generation
-    // it planned for (read AFTER it takes the request and BEFORE it reads
-    // the state), and GrabsFor waits until the published generation has
-    // caught up - a published generation >= wanted therefore always
-    // describes the current bindings.
+    // request it (the worker runs it on its next pass, which the request
+    // wakes it into - see WakeWorker). A Test Chord started in that gap
+    // used to look the NEW chord's label up in the OLD plan and answer "not
+    // grabbed". So every request bumps `grabs_wanted` (AFTER the bindings /
+    // cancel state it concerns are set, BEFORE the worker is told), the
+    // worker publishes the generation it planned for (read AFTER it takes
+    // the request and BEFORE it reads the state), and GrabsFor waits until
+    // the published generation has caught up - a published generation >=
+    // wanted therefore always describes the current bindings.
     std::atomic<std::uint64_t> grabs_wanted{0};
     std::vector<HotkeyGrab> planned_grabs;
     std::vector<HotkeyGrab> published_grabs;
@@ -298,6 +301,62 @@ struct LinuxHotkeyListener::Impl {
     void RequestRegrab() {
         grabs_wanted.fetch_add(1, std::memory_order_seq_cst);
         regrab_requested.store(true);
+        WakeWorker();
+    }
+
+    // Issue #85 (optimizer pass): the worker's wake-up fd. Its poll of the X
+    // connection sleeps up to 100 ms, and a re-grab request that arrived in
+    // between used to wait that timeout out (GrabsFor blocked ~100 ms after
+    // every UpdateBindings / SetCancelArmed; measured 100.3 ms p50 on Xvfb).
+    // RequestRegrab writes one event, so the poll returns at once and the
+    // request runs on the pass that follows; the 100 ms timeout itself
+    // stays - it still paces the learn tick and the stuck-key guard when
+    // nothing happens. eventfd: one 8-byte counter, no reader can lose a
+    // wake (a second write before the worker drains only adds to the
+    // counter, and one read takes it all).
+    //
+    // Ownership: created in Start() before the thread exists and closed in
+    // Stop() (and on Start's failure path) after the join, so the worker
+    // only ever sees an open fd or -1; only the daemon thread writes to it
+    // and only the worker reads from it. -1 when eventfd() failed (EMFILE
+    // and the like): the loop then polls the X connection alone and the
+    // request waits for the timeout exactly as before.
+    int wake_fd = -1;
+
+    void WakeWorker() {
+        if (wake_fd < 0) {
+            return;
+        }
+        // EAGAIN (the counter is already at its maximum, 2^64-1) or a
+        // write shorter than 8 bytes cannot happen in practice; either way
+        // the poll timeout still runs the request.
+        const std::uint64_t one = 1;
+        const ssize_t ignored = ::write(wake_fd, &one, sizeof(one));
+        (void)ignored;
+    }
+
+    // The worker's half, after its poll reported the fd readable: takes the
+    // counter so the next poll sleeps again. A readable eventfd never blocks
+    // a read; the loop only retries an interrupted one.
+    void DrainWake() {
+        for (;;) {
+            std::uint64_t counter = 0;
+            const ssize_t got = ::read(wake_fd, &counter, sizeof(counter));
+            if (got == static_cast<ssize_t>(sizeof(counter))) {
+                return;
+            }
+            if (got < 0 && errno == EINTR) {
+                continue;
+            }
+            return;  // EAGAIN: the counter is empty - nothing left to take
+        }
+    }
+
+    void CloseWakeFd() {
+        if (wake_fd >= 0) {
+            ::close(wake_fd);
+            wake_fd = -1;
+        }
     }
 
     std::atomic<bool> stop{false};
@@ -413,6 +472,15 @@ void LinuxHotkeyListener::Start() {
         impl_->startup_done = false;
         impl_->start_error.clear();
     }
+    // Before the thread exists, so a request that sees worker_running can
+    // always wake it (Impl::wake_fd).
+    impl_->CloseWakeFd();
+    impl_->wake_fd = ::eventfd(0, EFD_CLOEXEC | EFD_NONBLOCK);
+    if (impl_->wake_fd < 0) {
+        lwf::Log::Warning("x11 hotkey: cannot create the worker wake-up fd (errno " +
+                          std::to_string(errno) +
+                          "); re-grabs wait for the worker's poll timeout instead");
+    }
     impl_->worker = std::thread([this] { RunLoop(); });
 
     // Fail fast on the worker's behalf: display unreachable or a chord
@@ -429,6 +497,7 @@ void LinuxHotkeyListener::Start() {
             impl_->worker.join();
         }
         impl_->worker_running.store(false);
+        impl_->CloseWakeFd();
         throw std::runtime_error(impl_->start_error);
     }
 }
@@ -448,6 +517,7 @@ void LinuxHotkeyListener::Stop() {
     }
     impl_->worker_running.store(false);
     impl_->hook_installed.store(false);
+    impl_->CloseWakeFd();  // after the join: the worker is done reading it
     impl_->RetireGrabState();  // the worker's plan is gone with its connection
 }
 
@@ -535,8 +605,8 @@ bool LinuxHotkeyListener::GrabsFor(const std::string& binding_name,
     std::unique_lock<std::mutex> lock(impl_->queue_mutex);
     // Wait for a re-grab the worker was asked for but has not run yet, so
     // the answer describes the current bindings (see Impl). Bounded: a
-    // worker that cannot run it (its poll is 100 ms) must not hold the
-    // daemon thread, and the stale plan is then the best answer there is.
+    // worker that cannot run it must not hold the daemon thread, and the
+    // stale plan is then the best answer there is.
     impl_->grabs_cv.wait_for(lock, std::chrono::milliseconds(kRegrabWaitMs), [this] {
         return !impl_->grabs_published ||
                impl_->grabs_published_generation >= impl_->grabs_wanted.load();
@@ -776,18 +846,25 @@ void LinuxHotkeyListener::RunLoop() {
         }
 
         // Poll the X socket with a timeout so stop/regrab/learn flags are
-        // honored even when no keys are pressed.
-        struct pollfd pfd{};
-        pfd.fd = fd;
-        pfd.events = POLLIN;
-        const int ready = ::poll(&pfd, 1, 100);
+        // honored even when no keys are pressed. The worker's wake-up fd
+        // (Impl::wake_fd) joins the set: a re-grab request ends the wait at
+        // once, and the drained counter lets the next poll sleep again.
+        struct pollfd pfds[2] = {};
+        pfds[0].fd = fd;
+        pfds[0].events = POLLIN;
+        pfds[1].fd = impl_->wake_fd;
+        pfds[1].events = POLLIN;
+        const int ready = ::poll(pfds, impl_->wake_fd >= 0 ? 2 : 1, 100);
+        if (impl_->wake_fd >= 0 && (pfds[1].revents & POLLIN) != 0) {
+            impl_->DrainWake();
+        }
         if (ready > 0) {
             // P0-7 (audit H6): POLLERR/POLLHUP on the X connection is fatal
             // but logged - break out cleanly instead of spinning on the dead
             // fd. The cleanup below hits Xlib's fatal I/O path, which the
             // installed handler turns into the marker + observable exit;
             // in-process reconnect with backoff is P2-11.
-            const XConnectionPollStatus poll_status = ClassifyXConnectionPoll(pfd.revents);
+            const XConnectionPollStatus poll_status = ClassifyXConnectionPoll(pfds[0].revents);
             if (poll_status == XConnectionPollStatus::EventsReady) {
                 HandlePendingEvents(display);
             } else if (poll_status == XConnectionPollStatus::ConnectionLost) {
