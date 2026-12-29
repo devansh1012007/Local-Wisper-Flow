@@ -89,6 +89,15 @@ jobs:
       - name: Test (G2)
         run: ctest --test-dir build --output-on-failure
 
+      # Issue #84: the D-Bus wrapper and tray cases that talk to a real
+      # session bus skip without one. A private bus from dbus-run-session
+      # makes them run here too (the package is already on the runner image
+      # in most cases, so the install is usually a no-op).
+      - name: "Test (G2 on a private session bus: live D-Bus cases)"
+        run: |
+          sudo apt-get install -y --no-install-recommends dbus-daemon
+          dbus-run-session -- ctest --test-dir build -R lwf-tests --output-on-failure
+
       - name: Hygiene gate (G4)
         run: sh scripts/check_hygiene.sh
 
@@ -404,6 +413,15 @@ jobs:
 
       - name: Test (G2 under TSan)
         run: ctest --test-dir build-tsan --output-on-failure
+
+      # Issue #84: the tray's dispatch and worker threads only meet a real
+      # bus in the live D-Bus cases, so this is the leg where a race between
+      # them would show; the reports land in the same tsan-reports/suite logs
+      # the findings step below counts.
+      - name: "Test (G2 under TSan on a private session bus: live D-Bus cases)"
+        run: |
+          sudo apt-get install -y --no-install-recommends dbus-daemon
+          dbus-run-session -- ctest --test-dir build-tsan -R lwf-tests --output-on-failure
 
       # Poll with a deadline instead of fixed sleeps (TSan slows the runtime;
       # same shape as the pending P1-14 patch) and accept the honest state
