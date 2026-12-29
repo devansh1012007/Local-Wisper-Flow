@@ -1774,13 +1774,23 @@ int RunDaemon() {
             lwf::Log::Info(std::string("tray: dictation ") + (next ? "resumed" : "paused"));
         }
         if (tray_settings_pending.exchange(false)) {
-            const std::vector<std::string> argv = lwf::tray::SettingsCommand();
+            // Issue #84 review: the TUI is the daemon's own binary, so it is
+            // launched by its absolute path next to the daemon executable
+            // (independent of PATH and of the daemon's working directory);
+            // PATH serves only when that sibling is missing.
+            const lwf::tray::SettingsApp settings_app =
+                lwf::tray::ResolveSettingsApp(GetExeDir());
+            const std::vector<std::string> argv = lwf::tray::SettingsCommand(settings_app.path);
             if (argv.empty()) {
                 notifier.Notify("Local WisperFlow",
-                                "cannot open settings: no terminal emulator found - run "
-                                "local-wisper-flow in a terminal",
+                                "cannot open settings: no terminal emulator found - run " +
+                                    settings_app.path + " in a terminal",
                                 6000, LinuxNotifier::Urgency::Normal);
             } else {
+                lwf::Log::Info("tray: opening settings from '" + settings_app.path +
+                               (settings_app.source == lwf::tray::SettingsAppSource::ExeSibling
+                                    ? "' (next to the daemon executable)"
+                                    : "' (resolved through PATH)"));
                 lwf::process::Command command;
                 command.executable = argv.front();
                 command.args.assign(argv.begin() + 1, argv.end());

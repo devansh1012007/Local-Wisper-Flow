@@ -153,6 +153,27 @@ MenuNode BuildMenuLayout(const TrayView& view);
 // The node with `id` (the root for 0), or nullptr when no row has that id.
 const MenuNode* FindMenuNode(const MenuNode& root, int id);
 
+// ---- settings app resolution ----------------------------------------------
+// How ResolveSettingsApp chose the settings binary (for the daemon's log line).
+enum class SettingsAppSource {
+    ExeSibling,  // <daemon executable dir>/local-wisper-flow: absolute, no PATH lookup
+    Path,        // the plain name; the terminal's exec resolves it through PATH
+};
+
+struct SettingsApp {
+    std::string path;
+    SettingsAppSource source = SettingsAppSource::Path;
+};
+
+// The settings TUI is the daemon's own binary run without arguments, so the
+// first choice is "local-wisper-flow" next to the daemon's executable: an
+// absolute path that depends on neither PATH nor the daemon's working
+// directory. The plain name - a PATH lookup by the terminal's exec, the
+// behaviour before the review - is the fallback when that sibling is missing
+// or not runnable. Pure: `exe_dir` is the daemon's executable directory; an
+// empty or relative one counts as unknown and never yields a relative path.
+SettingsApp ResolveSettingsApp(const std::string& exe_dir);
+
 // Best-effort argv that opens the settings TUI (`app`, by default the
 // installed binary name) in a new terminal, or an empty vector when no way is
 // known (the caller shows a notice). Resolution: `xdg-terminal-exec <app>`

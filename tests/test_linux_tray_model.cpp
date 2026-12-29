@@ -641,6 +641,90 @@ TEST_CASE("settings command launches the given app") {
     CHECK(argv[1] == "/proc/self/exe");
 }
 
+// ---- settings app resolution (issue #84 review, round 1) -------------------
+
+namespace {
+
+std::filesystem::path ScratchExeDir(const char* leaf) {
+    const std::filesystem::path dir = std::filesystem::temp_directory_path() /
+                                      ("lwf-tray-exe-dir-" + std::to_string(::getpid())) / leaf;
+    std::error_code ec;
+    std::filesystem::remove_all(dir, ec);
+    std::filesystem::create_directories(dir, ec);
+    return dir;
+}
+
+void WriteFile(const std::filesystem::path& path, std::filesystem::perms perms) {
+    std::ofstream(path) << "#!/bin/sh\nexit 0\n";
+    std::filesystem::permissions(path, perms);
+}
+
+const std::filesystem::perms kRunnable = std::filesystem::perms::owner_exec |
+                                         std::filesystem::perms::owner_read |
+                                         std::filesystem::perms::group_read |
+                                         std::filesystem::perms::others_read;
+
+}  // namespace
+
+TEST_CASE("settings app resolves to the daemon binary's sibling before PATH") {
+    using lwf::tray::ResolveSettingsApp;
+    using lwf::tray::SettingsAppSource;
+    // No sibling: the plain name, which the terminal's exec resolves through
+    // PATH - the behaviour before the review.
+    std::filesystem::path dir = ScratchExeDir("missing");
+    auto app = ResolveSettingsApp(dir.string());
+    CHECK(app.path == "local-wisper-flow");
+    CHECK(app.source == SettingsAppSource::Path);
+
+    // A runnable sibling is an absolute path that needs no PATH lookup.
+    const std::filesystem::path sibling = dir / "local-wisper-flow";
+    WriteFile(sibling, kRunnable);
+    app = ResolveSettingsApp(dir.string());
+    CHECK(app.path == sibling.string());
+    CHECK(app.source == SettingsAppSource::ExeSibling);
+
+    // A directory named like the binary is not runnable.
+    std::filesystem::remove(sibling);
+    REQUIRE(std::filesystem::create_directory(sibling));
+    app = ResolveSettingsApp(dir.string());
+    CHECK(app.path == "local-wisper-flow");
+    CHECK(app.source == SettingsAppSource::Path);
+
+    // Neither is a file without an execute bit.
+    std::filesystem::remove_all(dir);
+    dir = ScratchExeDir("not-executable");
+    WriteFile(dir / "local-wisper-flow", std::filesystem::perms::owner_read);
+    app = ResolveSettingsApp(dir.string());
+    CHECK(app.path == "local-wisper-flow");
+    CHECK(app.source == SettingsAppSource::Path);
+
+    // An unknown or relative executable directory never yields a relative
+    // path: that would make the launch depend on the daemon's working
+    // directory, the very thing the absolute path exists to avoid.
+    for (const char* unknown : {"", ".", "build", "./build"}) {
+        app = ResolveSettingsApp(unknown);
+        CHECK(app.path == "local-wisper-flow");
+        CHECK(app.source == SettingsAppSource::Path);
+    }
+    std::filesystem::remove_all(dir);
+}
+
+TEST_CASE("settings command carries the resolved absolute app path verbatim") {
+    FakeTerminalEnv env;
+    env.Plant("xdg-terminal-exec");
+    const std::filesystem::path dir = ScratchExeDir("command");
+    WriteFile(dir / "local-wisper-flow", kRunnable);
+    const auto app = lwf::tray::ResolveSettingsApp(dir.string());
+    const std::vector<std::string> argv = lwf::tray::SettingsCommand(app.path);
+    REQUIRE(argv.size() == 2);
+    CHECK(argv[0] == "xdg-terminal-exec");
+    CHECK(argv[1] == (dir / "local-wisper-flow").string());
+    for (const std::string& arg : argv) {
+        CHECK_FALSE(HasShellSyntax(arg));
+    }
+    std::filesystem::remove_all(dir);
+}
+
 // ---- integration review nits (issue #84, coder C) --------------------------
 
 namespace {

@@ -203,6 +203,20 @@ const MenuNode* FindMenuNode(const MenuNode& root, int id) {
     return nullptr;
 }
 
+SettingsApp ResolveSettingsApp(const std::string& exe_dir) {
+    SettingsApp app;
+    app.path = "local-wisper-flow";
+    if (!exe_dir.empty() && exe_dir.front() == '/') {
+        const std::string sibling = exe_dir.back() == '/' ? exe_dir + app.path
+                                                          : exe_dir + "/" + app.path;
+        if (lwf::process::Exists(sibling)) {
+            app.path = sibling;
+            app.source = SettingsAppSource::ExeSibling;
+        }
+    }
+    return app;
+}
+
 std::vector<std::string> SettingsCommand(const std::string& app) {
     if (lwf::process::Exists("xdg-terminal-exec")) {
         return {"xdg-terminal-exec", app};
