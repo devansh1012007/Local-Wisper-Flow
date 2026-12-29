@@ -134,7 +134,7 @@ Reply ParseReply(const std::string& line) {
         const std::size_t ms_key = rest.find(kMsKey);
         std::uint64_t words = 0;
         if (ms_key == std::string_view::npos || !ParseCount(rest.substr(0, ms_key), words) ||
-            words == 0) {
+            words == 0 || words > std::numeric_limits<std::size_t>::max()) {
             return reply;
         }
         const std::string_view ms = rest.substr(ms_key + kMsKey.size());

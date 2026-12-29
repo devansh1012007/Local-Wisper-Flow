@@ -88,7 +88,7 @@ microphone test and autostart. The command surface:
 |---|---|
 | `local-wisper-flow setup` | guided first run (FR-02) |
 | `local-wisper-flow calibrate` | one-click VAD + noise-floor calibration (records 3 s silence + 4 s speech on the configured mic, writes `vad_threshold`, SIGHUPs the daemon so it applies live) |
-| `local-wisper-flow doctor` | checks the setup, prints exact fix commands |
+| `local-wisper-flow doctor [--e2e]` | checks the setup, prints exact fix commands; `--e2e` runs one guided dictation through the live daemon as a dry run (see below) |
 | `local-wisper-flow status` | one-screen summary + today's counters |
 | `local-wisper-flow report [--out FILE]` | redacted local report for a maintainer |
 | `local-wisper-flow model install\|list\|remove` | model management (consent + hash check) |
@@ -129,6 +129,27 @@ configured file is present and readable, and names it if not. In a core
 (light) build, or when VAD support was not compiled in, both rows are
 informational and say so; the `speech model` row above them keeps the file-level
 checks (presence and the sha256 pin), which a load cannot replace.
+
+`doctor --e2e` (issue #88, part 2b) goes one step further and runs **one
+dictation** through the running daemon. Plain `doctor` never records audio; the
+flag opts in. It prints what will happen, asks the daemon over the trigger socket
+to listen for up to 10 s, and you speak a short sentence when the `listening`
+line appears. The daemon runs its ordinary dictation path - the microphone
+opens, its VAD gates the speech, its engine transcribes - but delivers the
+result as a **dry run**: the text is never typed, never pasted and never written
+to history, and doctor only ever receives a word count (the transcript never
+crosses the socket). The `dictation (e2e)` row then reads
+`<n> words recognised in <ms> ms (engine=..., injection=...)`, or names why the
+test failed from a fixed vocabulary - no speech detected (and how long the
+daemon listened), the daemon did not answer in time, transcription failed (the
+engine returned an error, returned no text, or the daemon has no speech
+engine), microphone unavailable, cancelled, busy, paused, no daemon running, or
+a daemon too old for the command - each with a fix. The row is required
+whenever `--e2e` is given, so a failed test fails doctor: a green
+`doctor --e2e` means one dictation works. Escape or the cancel chord ends the
+test like any dictation, and the test always ends by itself (no speech within
+the window, or no result within 30 s after it) - it never leaves the daemon
+armed. Without the flag the row is informational and says so.
 
 Every setting shows `[applies now]` (live on daemon reload) or `[restart]`.
 Known limits: Ubuntu 24.04 on amd64 and arm64 only; on Wayland the default

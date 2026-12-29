@@ -109,3 +109,138 @@ verification of the FULL-only load call (the FULL build - whisper/llama/miniaudi
 light gates ALL GREEN (final tree): G1 0 warnings; G2 1086 cases / 93886 assertions passed (ctest 1/1; lwf_tests run from the worktree root: 24 #88 cases / 42511 assertions); hygiene OK; no-network OK. The light binary's doctor output ends "required checks: FAILED - speech engine (build); fix commands above" with both new rows [info] - the CI pin is unchanged.
 
 not verifiable here: the FULL build is not linked and the real whisper / ONNX Runtime loaders never ran against real weights in this sandbox - the load call is established by the -fsyntax-only shapes and the stand-in-factory harness, and the reason classes for a real rejected load (which whisper failure maps to which class) rest on the pin inference above, not on observed loader behaviour; no real desktop, no running daemon; Windows is untouched (src/cli is Linux-only).
+
+=======================================================================================================================
+issue #88 - part 2b: `doctor --e2e` runs ONE dictation through the live daemon as a dry run - a green doctor means one dictation works
+date: 2026-12-29T02:30:01Z
+
+scope: coder B part 2b - the guided end-to-end dictation. Plain `doctor` never records audio; the flag opts in. src/core is untouched (the engine runs its ordinary hands-free path; every dry-run effect lives in the Linux lane); src/main.cpp's Windows branch is untouched.
+
+protocol (trigger socket, cli/E2eDictation.h; answered inline on the daemon main thread inside PollCommand like `status`, never queued, never blocking the loop):
+  request   "e2e <seconds>"   arm one test dictation; the window is clamped to [3, 15] s (saturating: 0..2 -> 3, >= 15 -> 15, overflow -> 15); strict otherwise - one unsigned decimal integer, no sign, no second token, a tab or a double space is refused; leading/trailing whitespace tolerated like ParseCommand
+            "e2e"             poll the armed test's verdict
+  reply     "ok: e2e armed"                       the test was armed
+            "ok: e2e pending"                     still running - poll again
+            "ok: e2e words=<n> ms=<ms>"           n >= 1 words recognised; ms = the transcription time (the CAPTURING->TRANSCRIBING transition to the result callback)
+            "err: no-speech ms=<ms>"              nothing was heard; ms = how long the daemon listened (the window, or less when the engine's own max_recording_ms ended the armed session first)
+            "err: timed-out"                     the engine never delivered (or never took the session-starting event within the 1 s claim grace)
+            "err: stt-error"                     the provider threw (ErrorCode::SttFailed)
+            "err: stt-empty"                     the VAD accepted speech, the engine produced no text (an empty or hallucination-only transcript, a too-short tap after onset, an empty pipeline result)
+            "err: no-engine"                     the daemon cannot transcribe (SpeechRuntimeReadiness != Ready) - refused at arm time
+            "err: mic-unavailable"               the microphone did not open (capture_available == false at arm time; ErrorCode::MicUnavailable / MicLost during the test)
+            "err: cancelled"                     Escape / the cancel chord / --trigger cancel
+            "err: busy"                          a dictation or a test is in flight (FSM not IDLE, or the controller is Armed/Running) - refused at arm time
+            "err: paused"                        dictation_enabled == false - refused at arm time
+            "err: no-test"                       the poll found no armed test (a daemon that restarted lost it)
+            "err: unknown command"               a daemon that predates the command (no providers set)
+  the reply is built from a count and two clock readings - there is no field a transcript could travel in (the parser refuses a non-digit in either count and anything after the fixed keys)
+
+daemon side (src/main.cpp, Linux lane):
+  - OneShot controller (cli/E2eDictation.cpp): Arm / Tick / Reply on the main thread, ObserveTransition / ObserveError / ObserveResult on the engine thread, one mutex. Phases Idle -> Armed (Arm) -> Running (the first transition out of IDLE claims the test) -> Done (the transition back to IDLE, or an expiry). The dry-run effects are ON exactly while Running: the result callback and the injection that follows it happen before the session's final transition on the same thread, so they always see the same verdict.
+  - the arm provider refuses, up front, everything the engine could only report as a misleading "no speech" (paused; no engine; capture unavailable; FSM not IDLE or a test in flight), then arms and posts the SAME EngineEventType::Toggle the --trigger toggle fallback posts: the engine runs its ordinary hands-free session (IDLE -> ARMED -> CAPTURING on VAD speech -> TRANSCRIBING -> POSTPROCESSING -> EMITTING -> IDLE), so `status`, the TUI and the tray see the same state= tokens
+  - DryRunInjector (ITextInjector decorator in front of the daemon's injector, shared with CommandModeController): InjectText is dropped while the test's session runs; LastOutcome passes the real injector's mode through for every other dictation (a Wayland "copied - paste manually" never reads as delivered)
+  - DryRunSink (IEngineSink decorator in front of DaemonBridge): OnDictationResult hands the text to the controller (which counts words and keeps the count) and never reaches history / stats; OnDictationInjected / OnDictationCopied / the delivery status lines between the result and the session end are suppressed (no "Done - text was delivered" toast, no RecordDelivery, no "injected: text ready" log line); OnError feeds the controller and still logs/toasts as before
+  - the main loop posts the controller's deadline actions into the same event stream as every other engine action: window closed and ARMED -> Cancel (no speech); window closed and CAPTURING -> one Toggle (stop and transcribe; a second would start a NEW session after this one ends - stop_posted_); no result within kResultGraceMs (30 s) after the window -> one Cancel; a session-starting event the engine did not take within kClaimGraceMs (1 s) -> the test expires AND a Cancel follows, so a late Toggle opens at most a session that is discarded before a word can be spoken into it (it would be a NORMAL session - the test is over - and must never inject)
+  - Escape and the cancel chord cancel the test through the hotkey loop's ordinary EngineEventType::Cancel; a pause landing mid-test cancels it the same way (the engine's own SetDictationEnabled edge)
+  - verdict precedence at the session's end: a result (words) > the main thread's deadline reason (no-speech / timed-out) > the first engine error (mic codes -> mic-unavailable, anything else -> stt-error) > the shape of the final transition (CANCEL -> cancelled; from ARMED -> no-speech with the listened time; from TRANSCRIBING / EMITTING without a result -> stt-empty)
+doctor side (src/cli/Mains.cpp, src/cli/Doctor.cpp):
+  - `doctor` parses argv[2..] through ParseDoctorArgs: --e2e (repeatable) opts in, anything else prints the usage line and exits 2 (`doctor --e2e 5` is a usage error, not a silent window)
+  - DoctorMain(e2e): prints what the test will do (a dry run; a word count comes back), sends "e2e 10" (kDefaultSeconds = 10, 1.5 s deadline), prints "listening - speak now (up to 10 s) ..." once the daemon answered "ok: e2e armed", polls "e2e" every 100 ms (1.5 s per poll) until a final reply, and stops at its own backstop (window + kResultGraceMs + 10 s - longer than the daemon's own expiry, so a stuck test is reported in the daemon's words); on the backstop it sends `cancel` on the way out and reports "the daemon did not answer in time". A stalled daemon's "no reply" during polling is retried until the backstop; "err: unknown command" is the too-old daemon
+  - the "dictation (e2e)" row is the last row. Without the flag: [info] "not run (opt in with: local-wisper-flow doctor --e2e)", not required - the plain summary line is byte-identical (the CI pin "required checks: FAILED - speech engine (build); fix commands above" verified on the light binary). With the flag: required; Words passes, every other outcome fails doctor
+  - e2e::Probe holds an outcome, two counts and (Malformed only) the daemon's raw reply - no text member; the Words row's engine=/injection= tokens come from the status probe doctor took moments before the arm (the engine token is fixed for the daemon's lifetime, the injection path for the session's); a Words outcome without a status (an input the gatherer cannot produce) renders without the parenthetical
+  - the report never runs the test (GatherDoctorInputs leaves the probe NotRun): "no change beyond the row"
+
+rendered rows (every case; the fix line follows a failing row):
+  [info] dictation (e2e): not run (opt in with: local-wisper-flow doctor --e2e)
+  [ok]   dictation (e2e): 3 words recognised in 1200 ms (engine=ready, injection=xtest)      (1 word recognised in 0 ms ... when n == 1)
+  [FAIL] dictation (e2e): no speech detected - speak after the prompt (VAD gated 10 s of audio)
+        fix: speak a short sentence right after the "listening" line, while the window is open; check the microphone is not muted and that the microphone row above is green      (4.3 s of audio when the ms is not a whole second)
+  [FAIL] dictation (e2e): the daemon did not answer in time
+        fix: the daemon did not finish the test - if this repeats, restart the daemon (systemctl --user restart localwisperflow.service, or relaunch local-wisper-flow --daemon) and run local-wisper-flow doctor --e2e again
+  [FAIL] dictation (e2e): transcription failed (the engine returned an error)
+        fix: the engine failed while transcribing - read the engine error line in the daemon's log (logs/lwf.log under the data dir), fix what it names, then run local-wisper-flow doctor --e2e again
+  [FAIL] dictation (e2e): transcription failed (the engine returned no text)
+        fix: speech was heard but nothing was recognised - speak a full sentence a little louder and run local-wisper-flow doctor --e2e again; if this repeats, try a larger model (local-wisper-flow model list)
+  [FAIL] dictation (e2e): transcription failed (the daemon has no speech engine)
+        fix: fix the daemon (live) row above first - it names why the daemon cannot transcribe - then run local-wisper-flow doctor --e2e again
+  [FAIL] dictation (e2e): microphone unavailable
+        fix: connect or unmute a microphone, restart the daemon (systemctl --user restart localwisperflow.service, or relaunch local-wisper-flow --daemon), then run local-wisper-flow doctor --e2e again
+  [FAIL] dictation (e2e): cancelled (Escape or the cancel chord)
+        fix: run local-wisper-flow doctor --e2e again and let the test finish - Escape or the cancel chord ends it like any dictation
+  [FAIL] dictation (e2e): the daemon was busy
+        fix: finish or cancel the dictation in progress, then run local-wisper-flow doctor --e2e again
+  [FAIL] dictation (e2e): dictation is paused in the daemon
+        fix: resume dictation in the settings TUI, then run local-wisper-flow doctor --e2e again
+  [FAIL] dictation (e2e): no daemon answered the trigger socket
+        fix: start the daemon (local-wisper-flow --daemon) and run local-wisper-flow doctor --e2e again
+  [FAIL] dictation (e2e): the daemon is too old to run a test dictation (it predates the e2e command)
+        fix: restart it so the new daemon takes over (systemctl --user restart localwisperflow.service, or relaunch local-wisper-flow --daemon), then run local-wisper-flow doctor --e2e again
+  [FAIL] dictation (e2e): the daemon sent a reply doctor could not use: err: no-test      (the raw reply; "an empty reply" when it is empty)
+        fix: restart the daemon (systemctl --user restart localwisperflow.service, or relaunch local-wisper-flow --daemon) and run local-wisper-flow doctor --e2e again; if this repeats, include the line above in a bug report
+
+decisions:
+  - the dry run is kept out of src/core: the engine has no dry-run switch, and the task can be done in the Linux lane through two existing interfaces (ITextInjector, IEngineSink) plus the FSM transition listener the daemon already registers - AGENTS.md condition (2) does not apply, so no core change (the Windows app is unaffected by construction)
+  - arm + poll rather than a deferred reply on the same connection: no long-lived waiter state in the server (nothing to leak when a client dies; the R29-3 idle reaper is untouched), and each poll is answered in microseconds on the daemon main thread. The verdict is held until the next arm, so a lost poll is not a lost verdict
+  - the arm is answered inline (not queued): arming is a flag plus one PostEvent - the engine's own event queue serialises it with the hotkey exactly as the queued path would
+  - the test is a hands-free Toggle (one event) rather than a press/release pair: the engine's own ARMED max_recording bound, the hands-free silence auto-stop and the VAD gating all apply unchanged, and the daemon's window deadline only adds the upper bound the task asks for (ARMED -> cancel, CAPTURING -> one stop-and-transcribe)
+  - refusals at arm time for paused / no engine / no microphone / busy: without them a light daemon or a daemon on the null capture would listen to nothing and answer "no speech", the wrong fix for every one of them; the live daemon row already names the cause, and the e2e row's fix points at it
+  - the engine's delivery callbacks and status lines are suppressed between the test's result and its session end (not by matching status strings): in that window they describe an injection that did not happen
+  - the word count is whitespace-separated tokens: language neutral (only ASCII whitespace separates, so a UTF-8 word is one word whatever its bytes - a letter test would count a Devanagari word as zero)
+  - ms on the ok line is the transcription time (stop listening -> text), not the whole test (which would include the user's thinking time); ms on no-speech is the listened time, so the row can say "VAD gated <s> s of audio" honestly when the engine's own limit ended the test early
+  - doctor's backstop is 10 s longer than the daemon's result grace, so the daemon's own expiry (and its cancel) is what doctor reports; doctor's cancel on the backstop is belt and braces
+  - a dry run still sets the engine's last_text_ (a later paste-last / --trigger paste-last would paste the test's text) and a failed dry run still fills the #53 retry holder (a later --trigger retry would inject it): both are the user's own explicit later actions on their own speech, left as they are; and debug_log_transcripts (the user's opt-in) still logs a dry run's text to lwf.log - doctor itself never receives or prints it
+  - a hotkey press in the same 50 ms tick as the arm is claimed by the test and then discarded by the arm's Toggle (the same thing --trigger toggle does to an armed session); the test then reports no speech. Pressing the dictation hotkey during a test is not a supported path
+  - Ctrl+C on doctor leaves the daemon's test running until its own expiry (<= window + 30 s); it is a dry run, so nothing can be typed or saved meanwhile
+
+tests added (all light build; lwf_tests run from the worktree root):
+  tests/test_e2e_dictation.cpp (16 cases) - the REAL DictationEngine driven through tests/EngineHarness.h with the daemon's exact wiring (OneShot fed by the FSM listener, DryRunInjector in front of the recording injector fake, DryRunSink in front of the recording sink fake):
+    "the e2e command arms with one clamped integer and polls bare, refusing everything else (#88)"
+    "the e2e reply is a strict grammar that round-trips every reason (#88)"
+    "a final e2e reply maps to one doctor outcome and a pending reply maps to none (#88)"
+    "the e2e word count counts whitespace-separated tokens in any language (#88)"
+    "a dry-run dictation through the real engine reports its words and never reaches the injector, history or delivery counters (#88)"   (asserts the injector and history fakes were never called, no delivery status, then a control dictation IS injected and recorded)
+    "the injection gate passes a normal dictation's delivery mode through untouched (#88)"
+    "a second e2e arm while one is running, or during a normal dictation, is refused as busy (#88)"
+    "an e2e arm is refused, and arms nothing, while dictation is paused, the daemon has no engine or the microphone is gone (#88)"
+    "an e2e one-shot with no speech expires at its window and reports how long it listened (#88)"
+    "an e2e one-shot the engine ends early (its own max recording) reports the shorter time it listened (#88)"
+    "an e2e one-shot stops a capture still running at its window and transcribes it (#88)"
+    "an e2e one-shot is cancelled like a normal dictation (#88)"
+    "an e2e one-shot times out a transcription that never answers and posts a cancel (#88)"   (the daemon's ticks run from inside the provider's Transcribe, the FSM reading TRANSCRIBING)
+    "an e2e one-shot classifies a provider error, an empty transcript and a dead microphone (#88)"   (+ a hallucination marker, a capture that cannot open, a mic lost while armed)
+    "an e2e one-shot the engine never takes expires instead of arming the next dictation (#88)"
+    "no e2e reply can carry the transcript (#88)"
+  tests/test_trigger_socket.cpp (+2):
+    "an e2e arm and poll round-trip through the real socket from inline providers and are never queued (#88)"
+    "a daemon without e2e providers answers both shapes like an old daemon (#88)"
+  tests/test_doctor.cpp (+4; row count pin 19 -> 20):
+    "#88: the dictation (e2e) row is informational when not run and required once doctor --e2e was given"
+    "#88: the dictation (e2e) row names every outcome from a fixed vocabulary and gates the exit code"
+    "#88: no dictation (e2e) line can carry transcript text"   (the probe's one string reaches a line only through the Malformed outcome)
+    "#88: doctor --e2e is opt-in and the argument parser refuses anything else"
+
+verification of the FULL-only glue (the FULL build - whisper/llama/miniaudio - cannot be configured in this sandbox):
+  syntax check, flags copied from /tmp/build-88a/CMakeFiles/local-wisper-flow.dir/flags.make (CXX_DEFINES / CXX_INCLUDES / CXX_FLAGS) plus the throwaway /tmp/f88a2_scratch/stub/miniaudio.h (the miniaudio type names src/audio/MiniaudioCapture.h spells); Run from the worktree root:
+    export CPLUS_INCLUDE_PATH=/tmp/sysroot/usr/include:/tmp/sysroot/usr/include/x86_64-linux-gnu
+    V='-DLWF_APP_VERSION="0.1.0"'
+    C='-DLWF_HAVE_CURL -DLWF_HAVE_CURSES -DLWF_HAVE_X11 -DLWF_HAVE_XTST -I<worktree>/src -I/tmp/build-88a/_deps/json-src/include -I/tmp/f88a2_scratch/stub -O3 -DNDEBUG -std=c++17 -Wall -Wextra -fsyntax-only -Werror'
+    for each of src/main.cpp, src/cli/Mains.cpp, src/cli/E2eDictation.cpp, src/cli/TriggerSocket.cpp, src/cli/Doctor.cpp:
+      g++ $V -DLWF_BUILD_FULL=1 $C <file>                   -> PASS, 0 warnings
+      g++ $V -DLWF_BUILD_FULL=1 -DLWF_HAVE_VAD $C <file>    -> PASS, 0 warnings   (the branch that constructs the engine with dry_injector / dry_bridge and the VAD provider)
+      g++ $V $C <file>                                      -> PASS, 0 warnings   (light: the shape the gates build for real)
+    15/15 PASS (log: /tmp/e2e_syntax.log in the session; commands and shapes as above)
+  runtime, beyond the syntax check: a throwaway mini daemon (/tmp/e2e_harness/fake_daemon.cpp, never committed) stands in for RunDaemon's wiring with the REAL trigger Server, the REAL OneShot, the REAL DictationEngine on a worker thread (tests/EngineHarness.h fakes, a fake clock advanced 10 ms per 10 ms of real time) and a scripted user who speaks 1 s after the arm; the REAL light binary's `doctor --e2e` ran against it over a real socket in 8 scenarios, each ending with the mini daemon's counters injected=0 history=0 delivered=0:
+    words      -> " [ok]   dictation (e2e): 5 words recognised in 0 ms (engine=ready, injection=wayland-manual)" in 3.6 s; the summary line lists only the light build's own engine row
+    silent     -> "no speech detected - speak after the prompt (VAD gated 10 s of audio)" in 10.2 s
+    escape     -> "cancelled (Escape or the cancel chord)" in 1.1 s
+    stt-error  -> "transcription failed (the engine returned an error)" in 3.5 s
+    stt-empty  -> "transcription failed (the engine returned no text)" in 3.6 s
+    paused     -> "dictation is paused in the daemon" in 44 ms
+    no-engine  -> "transcription failed (the daemon has no speech engine)" in 44 ms
+    no-mic     -> "microphone unavailable" in 44 ms
+    no daemon  -> "no daemon answered the trigger socket" and exit 1 on the light binary; `doctor --e2e 5` -> the usage line, exit 2; plain `doctor` -> " [info] dictation (e2e): not run (opt in with: local-wisper-flow doctor --e2e)" and the unchanged CI pin summary line
+  mutants (each built into lwf_tests, each failed the intended case, sources restored and rebuilt green afterwards): M1 the injector gate forwards -> "dry-run dictation through the real engine"; M2 the sink records history -> same; M3 Arm ignores busy -> "a second e2e arm ... is refused as busy"; M4 Finalize ignores the deadline reason -> "with no speech expires at its window"; M5 the window stop is not once-only -> "stops a capture still running at its window"; M6 the reply parser accepts words=0 -> "strict grammar"; M7 ClampSeconds is the identity -> "arms with one clamped integer"; M8 an untaken test expires without the cancel -> "the engine never takes expires"; M9 LastOutcome always Delivered -> "passes a normal dictation's delivery mode through"
+
+light gates ALL GREEN (final tree, 7677c5e + docs): G1 0 warnings; G2 1108 cases / 94862 assertions passed (ctest 1/1; lwf_tests run from the worktree root: 46 #88 cases / 43481 assertions); hygiene OK; no-network OK
+
+not verifiable here: no real desktop, no real microphone, no running RunDaemon - the daemon glue (src/main.cpp) is established by the -fsyntax-only shapes and the mini-daemon harness, not by a real dictation; the FULL build is not linked and whisper never ran against real weights for this test; the 1.5 s socket deadlines, the 50 ms loop cadence and the real VAD's behaviour on live audio were exercised only through the fakes; Windows is untouched (src/cli and the Linux daemon are Linux-only).
