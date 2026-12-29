@@ -95,7 +95,7 @@ microphone test and autostart. The command surface:
 | `local-wisper-flow model install\|list\|remove` | model management (consent + hash check) |
 | `local-wisper-flow autostart enable\|disable\|status` | systemd --user unit |
 | `local-wisper-flow --daemon` | run the daemon in the foreground |
-| `local-wisper-flow --trigger toggle\|cancel\|paste-last\|retry\|learn-hotkey\|status` | drive the running daemon (Wayland fallback; `retry` recovers the last failed dictation from memory - no re-speaking, no disk; `learn-hotkey` captures a new press-to-talk chord, see below; `status` prints the daemon's live backend line, see `doctor`; `paste-last` and `retry` answer `err: no-recent-dictation` right after a `doctor --e2e` test, until your next dictation) |
+| `local-wisper-flow --trigger toggle\|cancel\|paste-last\|retry\|learn-hotkey\|status` | drive the running daemon (Wayland fallback; `retry` recovers the last failed dictation from memory - no re-speaking, no disk; `learn-hotkey` captures a new press-to-talk chord, see below; `status` prints the daemon's live backend line, see `doctor`; `paste-last` and `retry` answer `err: no-recent-dictation` right after a `doctor --e2e` test, until a real dictation has replaced the holder each one acts on, see below) |
 | `local-wisper-flow` | the settings TUI (F2 saves + SIGHUPs the daemon) |
 
 `doctor` also carries a **daemon (live)** row (issue #88, part 1): instead of only
@@ -145,9 +145,12 @@ to history, and doctor only ever receives a word count (the transcript never
 crosses the socket). The engine still keeps the test's text - and, when the
 test's transcription fails or is cancelled while it runs, its audio - in the
 two places it keeps a dictation's, behind paste-last and `--trigger retry`,
-until your next real dictation replaces them; while they hold the test the
-daemon refuses both (`err: no-recent-dictation`), so the test's content is
-never typed or re-transcribed. The one exception is your own opt-in
+in place of whatever they held before - your previous text and clip are gone.
+A delivered real dictation makes paste-last available again; a real dictation
+that fails (or a successful real retry) makes retry available again. While
+one of them holds the test the daemon refuses that action
+(`err: no-recent-dictation`), so the test's content is never typed or
+re-transcribed. The one exception is your own opt-in
 `debug_log_transcripts`: it logs a dry run's text to the local log exactly as
 it logs any dictation. The `dictation (e2e)` row then reads
 `<n> words recognised in <ms> ms (engine=..., injection=...)`, or names why the

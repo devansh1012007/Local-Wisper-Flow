@@ -306,3 +306,35 @@ verification of the FULL-only glue (the FULL build cannot be configured here): -
 light gates ALL GREEN (merged tree 572ed00, scripts/lwf-local-gates.sh ... all): G1 0 warnings; G2 1187 cases / 96876 assertions passed (ctest 1/1; lwf_tests run from the worktree root); hygiene OK; no-network OK
 
 not verifiable here: no real desktop, no real microphone, no running RunDaemon - the daemon-loop gate (PostLastResultEvent) and the socket gate are established by the unit tests through the rig's mirror of the loop, by the real socket Server in tests/test_trigger_socket.cpp and by the -fsyntax-only shapes, not by a live daemon; the FULL build is not linked and whisper never ran against real weights for this test; the X11-less shape was syntax-checked, not linked; Windows is untouched.
+
+=======================================================================================================================
+issue #88 - optimisation pass: fewer allocations per doctor run on the pure path, output byte-identical; round-4 doc fixes
+date: 2026-12-29T04:30:51Z
+
+measured (throwaway harness, never committed: a counting global operator new linked against the real cli objects of the light build, 2000 iterations, Release -O3; identical counts across 3 baseline runs):
+  allocations per doctor run, before -> after (the FNV-1a hash of the rendered rows is identical in every shape before and after):
+    A light headless, no daemon (CI pin)     FormatChecks 115 -> 43, Diagnose 73 -> 73
+    B full X11, daemon up, all healthy       FormatChecks  87 -> 26, Diagnose 80 -> 77
+    C full X11, healthy daemon, e2e Words    FormatChecks  87 -> 26, Diagnose 83 -> 80
+    D full X11, sick paused daemon           FormatChecks  89 -> 27, Diagnose 97 -> 94
+    E full X11, no daemon, e2e Unreachable   FormatChecks  89 -> 27, Diagnose 73 -> 73
+    F full X11, daemon too old (NoStatus)    FormatChecks  89 -> 27, Diagnose 74 -> 74
+    G light Wayland, cloud row + mic rows    FormatChecks 108 -> 36, Diagnose 72 -> 72
+    H full Wayland, many red rows + fixes    FormatChecks 126 -> 45, Diagnose 92 -> 89
+  FormatDaemonStatus: 1.10 allocs/line (reserve 128; the longest line is 149 B, so one growth), ~210 ns/line. ParseDaemonStatus: 0 allocs/line (string_view only - no copy of the line), ~100 ns/line over the 3456-line round trip. WhatTheDaemonLoaded: 0 allocs, 2 ns
+  OneShot::Tick(IDLE): 0 allocs, ~6 ns. BlocksPasteLast + BlocksRetry: 0 allocs, ~12 ns. Server::PollCommand with no client: 0 allocs, ~1.0-1.2 us (one accept4 returning EAGAIN). PostLastResultEvent (src/main.cpp, read): two enum compares for any other event, one mutex lock for paste-last / retry
+  client Send(Status, 1500) to a missing socket: ~7.5 us average - connect() fails with ENOENT at once and never waits for the 1.5 s budget. doctor --e2e polls every 100 ms (sleep_for, one short-lived connection per poll) and stops at window + kResultGraceMs + 10 s plus at most one 1.5 s poll - no busy loop, no unbounded wait
+  Amdahl: the pure path is ~6 us of a doctor run that spends milliseconds in config and capability probes (and seconds in a model load), so the wall-clock gain is below measurement noise; the metric is allocations per run
+
+changes: src/cli/Doctor.cpp FormatChecks - one sized allocation per line (reserve, then append; the line is moved into the vector) instead of a temporary from `name + ": " + detail`, a second copy in `line +=` and a third in push_back; the fix line the same way. Diagnose "daemon (live)" - the headline and the seven field lines are appended into one reserved string instead of a 12-term operator+ chain that reallocated as it grew. Same pieces in the same order: byte-identical
+left as is (measured, no change worth its risk): WhatTheDaemonLoaded is asked twice in Diagnose (0 allocs, ~2 ns); ModelDisplayName builds a std::filesystem::path (3 allocs, FULL-build Loaded row only); ParseCommand copies a trigger command line twice (a human-rate path); doctor --e2e opens one connection per poll (~5 syscalls each, bounded); DoctorMain FULL block re-reads the config for the VAD threshold after GatherDoctorInputs (the documented read-only re-read: microseconds against a model load) and stats the model path once for the presence row and once in TriageModelFile (the triage is a fresh look after the hash)
+FULL load path (read, not linked here): the model is constructed at most once per doctor run - WhatTheDaemonLoaded is asked once in DoctorMain and its answer reused for both rows, Diagnose only re-derives the two booleans; the unique_ptr is scoped to the load block, so the provider is released before the VAD load and before e2e; a throwing constructor leaves the unique_ptr null (nothing to leak) and RunModelLoad maps the throw to Rejected / OutOfMemory
+
+syntax check after the change (-fsyntax-only -Werror, flags as above in this file):
+  src/cli/Doctor.cpp light -> PASS, 0 diagnostics
+  src/cli/Doctor.cpp FULL -> PASS, 0 diagnostics
+  src/cli/Doctor.cpp FULL+VAD -> PASS, 0 diagnostics
+
+docs (review round 4): README - the two holders are replaced (the previous text and clip are gone) and each is refused only while it holds the test; paste-last is available again after a delivered real dictation, retry after a real dictation that fails or a successful real retry. docs/PROGRESS.md IB-88 row - the vad load row is advisory in every shape, the model row is the one required in a FULL build
+
+light gates ALL GREEN (changed tree): G1 0 warnings; G2 ctest 1/1 Passed (26.5 s; the #88 files: 94 cases / 44068 assertions); hygiene OK; no-network OK
