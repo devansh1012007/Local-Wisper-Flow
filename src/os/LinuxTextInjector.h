@@ -123,9 +123,12 @@ public:
     // resolved by the daemon from the active window's AppProfile.
     struct InjectionOptions {
         // The profile's paste chord, in the Windows injector's vocabulary
-        // (ctrl, shift, alt, insert, v - e.g. "ctrl+shift+v", "shift+insert").
-        // Empty, or a chord with an unknown token, keeps the injector's own
-        // default: Ctrl+Shift+V for terminal window classes, Ctrl+V elsewhere.
+        // (ctrl, shift, alt, v - e.g. "ctrl+shift+v"). Empty, or a chord
+        // with a token the injector cannot press, keeps the injector's own
+        // default: Ctrl+Shift+V for terminal window classes, Ctrl+V
+        // elsewhere. "insert" is not part of the Linux vocabulary: the
+        // dictation is placed in the CLIPBOARD selection only, and
+        // Shift+Insert pastes the PRIMARY selection in xterm-like terminals.
         std::string paste_chord;
         // Replace line breaks with spaces before delivery, so the text is one
         // line - typed on X11, never a line break a terminal would run or an
@@ -137,13 +140,13 @@ public:
     void SetInjectionOptionsProvider(std::function<InjectionOptions()> provider);
 
     // Xlib-free paste-chord decisions, exposed for tests. ParsePasteChord
-    // mirrors the Windows injector's token vocabulary (os/WindowsTextInjector.cpp).
+    // mirrors the Windows injector's token vocabulary
+    // (os/WindowsTextInjector.cpp) minus "insert" (see InjectionOptions).
     struct ParsedPasteChord {
         bool empty = false;
         bool ctrl = false;
         bool shift = false;
         bool alt = false;
-        bool insert_key = false;
         bool unknown_token = false;
     };
     static ParsedPasteChord ParsePasteChord(const std::string& chord);

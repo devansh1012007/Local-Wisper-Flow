@@ -701,8 +701,6 @@ LinuxTextInjector::ParsedPasteChord LinuxTextInjector::ParsePasteChord(const std
             parsed.shift = true;
         } else if (token == "alt") {
             parsed.alt = true;
-        } else if (token == "insert") {
-            parsed.insert_key = true;
         } else if (token == "v") {
             // The default paste key; pressing it is implied by every chord.
         } else {
@@ -757,7 +755,7 @@ bool LinuxTextInjector::PasteViaXTest(const std::string& requested_chord) {
         }
         held.push_back(keycode);
     }
-    const KeyCode key = XKeysymToKeycode(display, chord.insert_key ? XK_Insert : XK_v);
+    const KeyCode key = XKeysymToKeycode(display, XK_v);
     if (key == 0) {
         return false;
     }

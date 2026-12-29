@@ -342,6 +342,9 @@ TEST_CASE("the paste chord follows the profile, else the terminal class, on a re
     injector.InjectText("first line\nsecond line");
     CHECK(KeyEvents(x.display) == ctrl_v);
 
+    // shift+insert is not pressable on Linux (the dictation is placed in
+    // CLIPBOARD only, while Shift+Insert pastes PRIMARY in xterm-like
+    // terminals): it falls back to the terminal-aware default.
     injector.SetInjectionOptionsProvider([] {
         LinuxTextInjector::InjectionOptions options;
         options.paste_chord = "shift+insert";
@@ -349,7 +352,10 @@ TEST_CASE("the paste chord follows the profile, else the terminal class, on a re
     });
     chat.Focus();
     injector.InjectText("first line\nsecond line");
-    CHECK(KeyEvents(x.display) == std::vector<std::string>{"+Shift_L", "+Insert", "-Insert", "-Shift_L"});
+    CHECK(KeyEvents(x.display) == ctrl_v);
+    terminal.Focus();
+    injector.InjectText("first line\nsecond line");
+    CHECK(KeyEvents(x.display) == ctrl_shift_v);
 
     // An unusable chord falls back to the terminal-aware default.
     injector.SetInjectionOptionsProvider([] {

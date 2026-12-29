@@ -1146,19 +1146,21 @@ TEST_CASE("proc status uid parsing takes the real uid (P1-3)") {
 
 // --- issue #87: per-application delivery options -------------------------
 
-TEST_CASE("paste chord parsing mirrors the Windows vocabulary (issue #87)") {
+// The Windows vocabulary minus "insert": the dictation is placed in the
+// CLIPBOARD selection only, and Shift+Insert pastes the PRIMARY selection in
+// xterm-like terminals and older toolkits, so the chord would paste the
+// user's last mouse selection instead of the dictation (review round 1).
+TEST_CASE("paste chord parsing accepts ctrl, shift, alt and v and refuses every other token (issue #87)") {
     using Injector = LinuxTextInjector;
     Injector::ParsedPasteChord parsed = Injector::ParsePasteChord("ctrl+shift+v");
     CHECK(parsed.ctrl);
     CHECK(parsed.shift);
     CHECK_FALSE(parsed.alt);
-    CHECK_FALSE(parsed.insert_key);
     CHECK_FALSE(parsed.unknown_token);
     CHECK_FALSE(parsed.empty);
     parsed = Injector::ParsePasteChord("Shift+Insert");
     CHECK(parsed.shift);
-    CHECK(parsed.insert_key);
-    CHECK_FALSE(parsed.unknown_token);
+    CHECK(parsed.unknown_token);
     parsed = Injector::ParsePasteChord("ctrl+alt+v");
     CHECK(parsed.ctrl);
     CHECK(parsed.alt);
@@ -1178,7 +1180,9 @@ TEST_CASE("the paste chord falls back to the terminal-aware default without a us
     CHECK(Injector::ResolvePasteChord("", false) == "ctrl+v");
     CHECK(Injector::ResolvePasteChord("", true) == "ctrl+shift+v");
     CHECK(Injector::ResolvePasteChord("bogus+v", true) == "ctrl+shift+v");
-    CHECK(Injector::ResolvePasteChord("shift+insert", true) == "shift+insert");
+    // Not pressable on Linux: the dictation is never placed in PRIMARY.
+    CHECK(Injector::ResolvePasteChord("shift+insert", true) == "ctrl+shift+v");
+    CHECK(Injector::ResolvePasteChord("shift+insert", false) == "ctrl+v");
     CHECK(Injector::ResolvePasteChord("ctrl+v", true) == "ctrl+v");
 }
 
