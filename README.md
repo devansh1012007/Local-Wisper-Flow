@@ -119,8 +119,13 @@ state word only - never transcripts, file paths or error details. The tray needs
 the optional libdbus-1 dependency at build time (`scripts/install_ubuntu_deps.sh`
 installs it; without it no tray code is compiled) and is controlled by
 `tray_enabled` (default true, applies on SIGHUP reload). Without a tray host the
-daemon logs `tray: no tray host` once and runs without the item; it never
-retries, and it never starts a session bus of its own.
+daemon logs `tray: no tray host` once and runs without the item, but keeps its
+session-bus connection: when `org.kde.StatusNotifierWatcher` appears later (a
+daemon autostarted at login can be up before the shell loads its tray
+extension) the item registers without a restart or SIGHUP, and when the
+watcher goes away and returns it registers again. The daemon never starts a
+session bus of its own; if the session bus itself is restarted, the item is
+gone until the daemon restarts.
 
 ## Windows build notes (integrated desktop release is not yet available)
 
