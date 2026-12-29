@@ -23,6 +23,10 @@
 #include <utility>
 #include <vector>
 
+#if defined(LWF_HAVE_SDBUS)
+#include <systemd/sd-bus.h>
+#endif
+
 namespace {
 
 constexpr int kToolTimeoutMs = 2000;
@@ -126,9 +130,9 @@ std::string ToLowerAscii(const std::string& input) {
     return out;
 }
 
-// SECURITY: D-Bus object paths returned from external tool output must stay
-// strictly within the RemoteDesktop portal session namespace and contain only
-// valid object-path characters before being passed back into gdbus argv.
+// SECURITY: D-Bus object paths returned from external portal responses must
+// stay strictly within the RemoteDesktop portal session namespace and contain
+// only valid object-path characters before being passed back over D-Bus.
 bool IsSafePortalSessionPath(const std::string& path) {
     constexpr const char* kPrefix = "/org/freedesktop/portal/desktop/session/";
     const std::size_t prefix_len = std::char_traits<char>::length(kPrefix);
@@ -152,15 +156,412 @@ bool IsSafePortalSessionPath(const std::string& path) {
     return true;
 }
 
-lwf::process::Command PortalCallBase(const std::string& method) {
-    lwf::process::Command cmd;
-    cmd.executable = "gdbus";
-    cmd.args = {"call", "--session",
-                "--dest", "org.freedesktop.portal.Desktop",
-                "--object-path", "/org/freedesktop/portal/desktop",
-                "--method", "org.freedesktop.portal.RemoteDesktop." + method};
-    return cmd;
-}
+#if defined(LWF_HAVE_SDBUS)
+// Native persistent D-Bus backend for org.freedesktop.portal.RemoteDesktop.
+// Holds one user-bus connection open across CreateSession, SelectDevices,
+// Start, NotifyKeyboardKeycode, and Session.Close so xdg-desktop-portal keeps
+// the session alive across dictations.
+class SdBusRemoteDesktopPortalBackend final
+    : public LinuxTextInjector::IRemoteDesktopPortalBackend {
+public:
+    SdBusRemoteDesktopPortalBackend() = default;
+    ~SdBusRemoteDesktopPortalBackend() override {
+        if (bus_ != nullptr) {
+            sd_bus_unref(bus_);
+            bus_ = nullptr;
+        }
+    }
+
+    bool Available() const override {
+        return EnsureBus() != nullptr;
+    }
+
+    LinuxTextInjector::PortalResponse CreateSession(
+        const std::string& handle_token, const std::string& session_token) override {
+        LinuxTextInjector::PortalResponse resp;
+        sd_bus* bus = EnsureBus();
+        if (bus == nullptr) {
+            resp.error = "failed to open user session D-Bus";
+            return resp;
+        }
+
+        const std::string expected_path = ExpectedRequestPath(bus, handle_token);
+        if (expected_path.empty()) {
+            resp.error = "cannot construct portal request object path";
+            return resp;
+        }
+
+        ResponseWait wait;
+        sd_bus_slot* slot = nullptr;
+        int rc = sd_bus_match_signal(
+            bus, &slot, "org.freedesktop.portal.Desktop", expected_path.c_str(),
+            "org.freedesktop.portal.Request", "Response", OnPortalResponse, &wait);
+        if (rc < 0) {
+            resp.error = "failed to subscribe to Request::Response";
+            return resp;
+        }
+
+        sd_bus_message* call = nullptr;
+        rc = sd_bus_message_new_method_call(
+            bus, &call, "org.freedesktop.portal.Desktop",
+            "/org/freedesktop/portal/desktop",
+            "org.freedesktop.portal.RemoteDesktop", "CreateSession");
+        if (rc >= 0) {
+            rc = sd_bus_message_open_container(call, 'a', "{sv}");
+            if (rc >= 0) {
+                rc = AppendDictString(call, "handle_token", handle_token);
+            }
+            if (rc >= 0) {
+                rc = AppendDictString(call, "session_handle_token", session_token);
+            }
+            if (rc >= 0) {
+                rc = sd_bus_message_close_container(call);
+            }
+        }
+        if (rc < 0) {
+            if (call != nullptr) sd_bus_message_unref(call);
+            sd_bus_slot_unref(slot);
+            resp.error = "failed to build CreateSession D-Bus message";
+            return resp;
+        }
+
+        resp = CallAndAwait(bus, call, slot, wait, /*timeout_ms=*/10000);
+        sd_bus_message_unref(call);
+        sd_bus_slot_unref(slot);
+        return resp;
+    }
+
+    LinuxTextInjector::PortalResponse SelectDevices(
+        const std::string& session_handle, const std::string& handle_token) override {
+        LinuxTextInjector::PortalResponse resp;
+        sd_bus* bus = EnsureBus();
+        if (bus == nullptr) {
+            resp.error = "failed to open user session D-Bus";
+            return resp;
+        }
+
+        const std::string expected_path = ExpectedRequestPath(bus, handle_token);
+        if (expected_path.empty()) {
+            resp.error = "cannot construct portal request object path";
+            return resp;
+        }
+
+        ResponseWait wait;
+        sd_bus_slot* slot = nullptr;
+        int rc = sd_bus_match_signal(
+            bus, &slot, "org.freedesktop.portal.Desktop", expected_path.c_str(),
+            "org.freedesktop.portal.Request", "Response", OnPortalResponse, &wait);
+        if (rc < 0) {
+            resp.error = "failed to subscribe to Request::Response";
+            return resp;
+        }
+
+        sd_bus_message* call = nullptr;
+        rc = sd_bus_message_new_method_call(
+            bus, &call, "org.freedesktop.portal.Desktop",
+            "/org/freedesktop/portal/desktop",
+            "org.freedesktop.portal.RemoteDesktop", "SelectDevices");
+        if (rc >= 0) {
+            rc = sd_bus_message_append(call, "o", session_handle.c_str());
+        }
+        if (rc >= 0) {
+            rc = sd_bus_message_open_container(call, 'a', "{sv}");
+            if (rc >= 0) {
+                rc = AppendDictString(call, "handle_token", handle_token);
+            }
+            if (rc >= 0) {
+                // types = 1 requests keyboard input only.
+                rc = AppendDictUint32(call, "types", 1u);
+            }
+            if (rc >= 0) {
+                rc = sd_bus_message_close_container(call);
+            }
+        }
+        if (rc < 0) {
+            if (call != nullptr) sd_bus_message_unref(call);
+            sd_bus_slot_unref(slot);
+            resp.error = "failed to build SelectDevices D-Bus message";
+            return resp;
+        }
+
+        resp = CallAndAwait(bus, call, slot, wait, /*timeout_ms=*/10000);
+        sd_bus_message_unref(call);
+        sd_bus_slot_unref(slot);
+        return resp;
+    }
+
+    LinuxTextInjector::PortalResponse Start(
+        const std::string& session_handle, const std::string& handle_token) override {
+        LinuxTextInjector::PortalResponse resp;
+        sd_bus* bus = EnsureBus();
+        if (bus == nullptr) {
+            resp.error = "failed to open user session D-Bus";
+            return resp;
+        }
+
+        const std::string expected_path = ExpectedRequestPath(bus, handle_token);
+        if (expected_path.empty()) {
+            resp.error = "cannot construct portal request object path";
+            return resp;
+        }
+
+        ResponseWait wait;
+        sd_bus_slot* slot = nullptr;
+        int rc = sd_bus_match_signal(
+            bus, &slot, "org.freedesktop.portal.Desktop", expected_path.c_str(),
+            "org.freedesktop.portal.Request", "Response", OnPortalResponse, &wait);
+        if (rc < 0) {
+            resp.error = "failed to subscribe to Request::Response";
+            return resp;
+        }
+
+        sd_bus_message* call = nullptr;
+        rc = sd_bus_message_new_method_call(
+            bus, &call, "org.freedesktop.portal.Desktop",
+            "/org/freedesktop/portal/desktop",
+            "org.freedesktop.portal.RemoteDesktop", "Start");
+        if (rc >= 0) {
+            rc = sd_bus_message_append(call, "os", session_handle.c_str(), "");
+        }
+        if (rc >= 0) {
+            rc = sd_bus_message_open_container(call, 'a', "{sv}");
+            if (rc >= 0) {
+                rc = AppendDictString(call, "handle_token", handle_token);
+            }
+            if (rc >= 0) {
+                rc = sd_bus_message_close_container(call);
+            }
+        }
+        if (rc < 0) {
+            if (call != nullptr) sd_bus_message_unref(call);
+            sd_bus_slot_unref(slot);
+            resp.error = "failed to build Start D-Bus message";
+            return resp;
+        }
+
+        // Allow extra time for interactive compositor permission dialog.
+        resp = CallAndAwait(bus, call, slot, wait, /*timeout_ms=*/30000);
+        sd_bus_message_unref(call);
+        sd_bus_slot_unref(slot);
+        return resp;
+    }
+
+    LinuxTextInjector::PortalResponse NotifyKeyboardKeycode(
+        const std::string& session_handle, int keycode, bool pressed) override {
+        LinuxTextInjector::PortalResponse resp;
+        sd_bus* bus = EnsureBus();
+        if (bus == nullptr) {
+            resp.error = "failed to open user session D-Bus";
+            return resp;
+        }
+
+        sd_bus_message* call = nullptr;
+        int rc = sd_bus_message_new_method_call(
+            bus, &call, "org.freedesktop.portal.Desktop",
+            "/org/freedesktop/portal/desktop",
+            "org.freedesktop.portal.RemoteDesktop", "NotifyKeyboardKeycode");
+        if (rc >= 0) {
+            rc = sd_bus_message_append(call, "o", session_handle.c_str());
+        }
+        if (rc >= 0) {
+            rc = sd_bus_message_open_container(call, 'a', "{sv}");
+            if (rc >= 0) {
+                rc = sd_bus_message_close_container(call);
+            }
+        }
+        if (rc >= 0) {
+            rc = sd_bus_message_append(call, "iu", static_cast<int32_t>(keycode),
+                                       static_cast<uint32_t>(pressed ? 1u : 0u));
+        }
+        if (rc < 0) {
+            if (call != nullptr) sd_bus_message_unref(call);
+            resp.error = "failed to build NotifyKeyboardKeycode D-Bus message";
+            return resp;
+        }
+
+        sd_bus_error error = SD_BUS_ERROR_NULL;
+        sd_bus_message* reply = nullptr;
+        rc = sd_bus_call(bus, call, /*usec=*/5000000, &error, &reply);
+        sd_bus_message_unref(call);
+        if (reply != nullptr) {
+            sd_bus_message_unref(reply);
+        }
+        if (rc < 0) {
+            resp.error = error.message != nullptr ? error.message
+                                                  : "NotifyKeyboardKeycode call failed";
+            sd_bus_error_free(&error);
+            return resp;
+        }
+        sd_bus_error_free(&error);
+        resp.ok = true;
+        resp.response_code = 0;
+        return resp;
+    }
+
+    void CloseSession(const std::string& session_handle) override {
+        if (bus_ == nullptr || session_handle.empty()) {
+            return;
+        }
+        sd_bus_error error = SD_BUS_ERROR_NULL;
+        sd_bus_message* reply = nullptr;
+        (void)sd_bus_call_method(bus_, "org.freedesktop.portal.Desktop",
+                                 session_handle.c_str(),
+                                 "org.freedesktop.portal.Session", "Close",
+                                 &error, &reply, "");
+        if (reply != nullptr) {
+            sd_bus_message_unref(reply);
+        }
+        sd_bus_error_free(&error);
+    }
+
+private:
+    struct ResponseWait {
+        bool received = false;
+        std::uint32_t response_code = 2;
+        std::string session_handle;
+    };
+
+    sd_bus* EnsureBus() const {
+        if (bus_ != nullptr) {
+            return bus_;
+        }
+        if (sd_bus_open_user(&bus_) < 0) {
+            bus_ = nullptr;
+        }
+        return bus_;
+    }
+
+    static std::string ExpectedRequestPath(sd_bus* bus, const std::string& token) {
+        const char* unique = nullptr;
+        if (sd_bus_get_unique_name(bus, &unique) < 0 || unique == nullptr) {
+            return std::string();
+        }
+        std::string sender(unique);
+        if (!sender.empty() && sender[0] == ':') {
+            sender.erase(sender.begin());
+        }
+        for (char& ch : sender) {
+            if (ch == '.') {
+                ch = '_';
+            }
+        }
+        return "/org/freedesktop/portal/desktop/request/" + sender + "/" + token;
+    }
+
+    static int AppendDictString(sd_bus_message* msg, const char* key,
+                                const std::string& value) {
+        int rc = sd_bus_message_open_container(msg, 'e', "sv");
+        if (rc >= 0) rc = sd_bus_message_append(msg, "s", key);
+        if (rc >= 0) rc = sd_bus_message_open_container(msg, 'v', "s");
+        if (rc >= 0) rc = sd_bus_message_append(msg, "s", value.c_str());
+        if (rc >= 0) rc = sd_bus_message_close_container(msg);
+        if (rc >= 0) rc = sd_bus_message_close_container(msg);
+        return rc;
+    }
+
+    static int AppendDictUint32(sd_bus_message* msg, const char* key, uint32_t value) {
+        int rc = sd_bus_message_open_container(msg, 'e', "sv");
+        if (rc >= 0) rc = sd_bus_message_append(msg, "s", key);
+        if (rc >= 0) rc = sd_bus_message_open_container(msg, 'v', "u");
+        if (rc >= 0) rc = sd_bus_message_append(msg, "u", value);
+        if (rc >= 0) rc = sd_bus_message_close_container(msg);
+        if (rc >= 0) rc = sd_bus_message_close_container(msg);
+        return rc;
+    }
+
+    static int OnPortalResponse(sd_bus_message* msg, void* userdata, sd_bus_error*) {
+        auto* wait = static_cast<ResponseWait*>(userdata);
+        uint32_t code = 2;
+        if (sd_bus_message_read(msg, "u", &code) < 0) {
+            wait->received = true;
+            wait->response_code = 2;
+            return 0;
+        }
+        wait->response_code = code;
+        if (sd_bus_message_enter_container(msg, 'a', "{sv}") >= 0) {
+            while (sd_bus_message_enter_container(msg, 'e', "sv") > 0) {
+                const char* key = nullptr;
+                if (sd_bus_message_read(msg, "s", &key) > 0 && key != nullptr &&
+                    std::string(key) == "session_handle") {
+                    const char* contents = nullptr;
+                    char type = 0;
+                    if (sd_bus_message_peek_type(msg, &type, &contents) > 0 &&
+                        type == 'v' && contents != nullptr &&
+                        (contents[0] == 's' || contents[0] == 'o')) {
+                        if (sd_bus_message_enter_container(msg, 'v', contents) >= 0) {
+                            const char* handle = nullptr;
+                            if (sd_bus_message_read(msg, contents, &handle) > 0 &&
+                                handle != nullptr) {
+                                wait->session_handle = handle;
+                            }
+                            sd_bus_message_exit_container(msg);
+                        }
+                    } else {
+                        sd_bus_message_skip(msg, "v");
+                    }
+                } else {
+                    sd_bus_message_skip(msg, "v");
+                }
+                sd_bus_message_exit_container(msg);
+            }
+            sd_bus_message_exit_container(msg);
+        }
+        wait->received = true;
+        return 0;
+    }
+
+    static LinuxTextInjector::PortalResponse CallAndAwait(
+        sd_bus* bus, sd_bus_message* call, sd_bus_slot* /*slot*/,
+        ResponseWait& wait, int timeout_ms) {
+        LinuxTextInjector::PortalResponse resp;
+        sd_bus_error error = SD_BUS_ERROR_NULL;
+        sd_bus_message* reply = nullptr;
+        int rc = sd_bus_call(bus, call, /*usec=*/5000000, &error, &reply);
+        if (reply != nullptr) {
+            sd_bus_message_unref(reply);
+        }
+        if (rc < 0) {
+            resp.error = error.message != nullptr ? error.message : "portal call failed";
+            sd_bus_error_free(&error);
+            return resp;
+        }
+        sd_bus_error_free(&error);
+
+        const auto deadline =
+            std::chrono::steady_clock::now() + std::chrono::milliseconds(timeout_ms);
+        while (!wait.received) {
+            rc = sd_bus_process(bus, nullptr);
+            if (rc < 0) {
+                resp.error = "error while processing D-Bus events";
+                return resp;
+            }
+            if (rc > 0) {
+                continue;
+            }
+            const auto now = std::chrono::steady_clock::now();
+            if (now >= deadline) {
+                resp.error = "timed out waiting for portal Request::Response";
+                return resp;
+            }
+            const uint64_t wait_us = static_cast<uint64_t>(
+                std::chrono::duration_cast<std::chrono::microseconds>(deadline - now)
+                    .count());
+            rc = sd_bus_wait(bus, wait_us);
+            if (rc < 0 && rc != -EINTR) {
+                resp.error = "sd_bus_wait failed";
+                return resp;
+            }
+        }
+
+        resp.response_code = wait.response_code;
+        resp.session_handle = wait.session_handle;
+        resp.ok = (wait.response_code == 0);
+        return resp;
+    }
+
+    mutable sd_bus* bus_ = nullptr;
+};
+#endif  // LWF_HAVE_SDBUS
 
 }  // namespace
 
@@ -202,7 +603,11 @@ struct LinuxTextInjector::Impl {
 
 LinuxTextInjector::LinuxTextInjector()
     : impl_(new Impl), runner_(lwf::process::RealRunner()),
-      focus_probe_(ResolveFocusedWindowOwner) {}
+      focus_probe_(ResolveFocusedWindowOwner) {
+#if defined(LWF_HAVE_SDBUS)
+    portal_backend_ = std::make_unique<SdBusRemoteDesktopPortalBackend>();
+#endif
+}
 
 LinuxTextInjector::~LinuxTextInjector() {
     // A pending restore may still be in its settling delay; join it so the
@@ -210,7 +615,23 @@ LinuxTextInjector::~LinuxTextInjector() {
     if (restore_thread_.joinable()) {
         restore_thread_.join();
     }
+    ClosePortalSession();
     delete impl_;
+}
+
+void LinuxTextInjector::SetPortalBackend(
+    std::unique_ptr<IRemoteDesktopPortalBackend> backend) {
+    ClosePortalSession();
+    portal_backend_ = std::move(backend);
+}
+
+void LinuxTextInjector::ClosePortalSession() {
+    if (!active_portal_session_.empty()) {
+        if (portal_backend_ != nullptr) {
+            portal_backend_->CloseSession(active_portal_session_);
+        }
+        active_portal_session_.clear();
+    }
 }
 
 void LinuxTextInjector::SetRunner(lwf::process::Runner runner) {
@@ -292,8 +713,8 @@ bool LinuxTextInjector::WaylandAutoPasteEnabled() const {
 }
 
 LinuxTextInjector::WaylandPasteBackend LinuxTextInjector::ChooseWaylandPasteBackend(
-    bool gdbus_available, bool ydotool_available) {
-    if (gdbus_available) {
+    bool portal_available, bool ydotool_available) {
+    if (portal_available) {
         return WaylandPasteBackend::RemoteDesktopPortal;
     }
     if (ydotool_available) {
@@ -302,60 +723,30 @@ LinuxTextInjector::WaylandPasteBackend LinuxTextInjector::ChooseWaylandPasteBack
     return WaylandPasteBackend::ClipboardOnly;
 }
 
-std::string LinuxTextInjector::ParsePortalSessionHandle(const std::string& gdbus_output) {
-    constexpr const char* kPrefix = "/org/freedesktop/portal/desktop/session/";
-    const std::size_t start = gdbus_output.find(kPrefix);
-    if (start == std::string::npos) {
-        return std::string();
+bool LinuxTextInjector::IsValidPortalSessionHandle(const std::string& path) {
+    return IsSafePortalSessionPath(path);
+}
+
+bool LinuxTextInjector::IsPortalResponseDenied(std::uint32_t response_code) {
+    // XDG Desktop Portal Request::Response codes:
+    //   0 = success, 1 = cancelled by user, 2 = ended/denied.
+    return response_code == 1u || response_code == 2u;
+}
+
+bool LinuxTextInjector::IsPortalPermissionDenied(const PortalResponse& response) {
+    if (response.ok) {
+        return false;
     }
-    std::size_t end = start;
-    while (end < gdbus_output.size()) {
-        const unsigned char c = static_cast<unsigned char>(gdbus_output[end]);
-        const bool is_delimiter = c == '\'' || c == '"' || c == ')' || c == ',' ||
-                                  c == '}' || c == '>' || std::isspace(c) != 0;
-        if (is_delimiter) {
-            break;
-        }
-        ++end;
+    if (response.error.empty() && IsPortalResponseDenied(response.response_code)) {
+        return true;
     }
-    const std::string candidate = gdbus_output.substr(start, end - start);
-    return IsSafePortalSessionPath(candidate) ? candidate : std::string();
-}
-
-lwf::process::Command LinuxTextInjector::BuildPortalCreateSessionCommand(
-    const std::string& handle_token, const std::string& session_token) {
-    lwf::process::Command cmd = PortalCallBase("CreateSession");
-    cmd.args.push_back("{'handle_token': <'" + handle_token + "'>, "
-                       "'session_handle_token': <'" + session_token + "'>}");
-    return cmd;
-}
-
-lwf::process::Command LinuxTextInjector::BuildPortalSelectDevicesCommand(
-    const std::string& session_handle, const std::string& handle_token) {
-    lwf::process::Command cmd = PortalCallBase("SelectDevices");
-    cmd.args.push_back(session_handle);
-    // types: <uint32 1> requests keyboard input only (no pointer/touchscreen).
-    cmd.args.push_back("{'handle_token': <'" + handle_token + "'>, 'types': <uint32 1>}");
-    return cmd;
-}
-
-lwf::process::Command LinuxTextInjector::BuildPortalStartCommand(
-    const std::string& session_handle, const std::string& handle_token) {
-    lwf::process::Command cmd = PortalCallBase("Start");
-    cmd.args.push_back(session_handle);
-    cmd.args.push_back("");  // parent_window: daemon has no top-level window
-    cmd.args.push_back("{'handle_token': <'" + handle_token + "'>}");
-    return cmd;
-}
-
-lwf::process::Command LinuxTextInjector::BuildPortalKeyCommand(
-    const std::string& session_handle, int keycode, bool pressed) {
-    lwf::process::Command cmd = PortalCallBase("NotifyKeyboardKeycode");
-    cmd.args.push_back(session_handle);
-    cmd.args.push_back("{}");
-    cmd.args.push_back(std::to_string(keycode));
-    cmd.args.push_back(pressed ? "1" : "0");
-    return cmd;
+    const std::string lower = ToLowerAscii(response.error);
+    return lower.find("accessdenied") != std::string::npos ||
+           lower.find("notallowed") != std::string::npos ||
+           lower.find("permission denied") != std::string::npos ||
+           lower.find("permissiondenied") != std::string::npos ||
+           lower.find("cancelled") != std::string::npos ||
+           lower.find("canceled") != std::string::npos;
 }
 
 lwf::process::Command LinuxTextInjector::BuildYdotoolPasteCommand() {
@@ -367,19 +758,6 @@ lwf::process::Command LinuxTextInjector::BuildYdotoolPasteCommand() {
                 std::to_string(kEvdevKeyV) + ":0",
                 std::to_string(kEvdevLeftCtrl) + ":0"};
     return cmd;
-}
-
-bool LinuxTextInjector::IsPortalPermissionDenied(const lwf::process::RunResult& result) {
-    if (result.launched && result.exit_code == 0) {
-        return false;
-    }
-    const std::string combined = ToLowerAscii(result.output + "\n" + result.error);
-    return combined.find("accessdenied") != std::string::npos ||
-           combined.find("notallowed") != std::string::npos ||
-           combined.find("permission denied") != std::string::npos ||
-           combined.find("permissiondenied") != std::string::npos ||
-           combined.find("cancelled") != std::string::npos ||
-           combined.find("canceled") != std::string::npos;
 }
 
 bool LinuxTextInjector::HasUnsafeModifiersDown(std::uint32_t depressed_mods) {
@@ -553,8 +931,12 @@ void LinuxTextInjector::InjectViaClipboard(const std::string& text) {
         }
         last_outcome_.store(InjectionOutcome::ClipboardOnly);
         if (notifier_ != nullptr) {
-            notifier_->Notify("Dictation ready",
-                              "Press Ctrl+V to paste (auto-paste unavailable)", 5000);
+            notifier_->Notify(
+                "Dictation ready",
+                paste.portal_denied
+                    ? "Press Ctrl+V to paste (portal permission denied)"
+                    : "Press Ctrl+V to paste (auto-paste unavailable)",
+                5000);
         }
         if (had_previous) {
             RestoreClipboardLater(previous, text);
@@ -575,73 +957,87 @@ void LinuxTextInjector::InjectViaClipboard(const std::string& text) {
 
 LinuxTextInjector::WaylandPasteResult LinuxTextInjector::PasteViaRemoteDesktopPortal() {
     WaylandPasteResult result;
-    static std::atomic<std::uint64_t> counter{0};
-    const std::string seq = std::to_string(++counter);
-    const std::string create_token = "lwf_create_" + seq;
-    const std::string session_token = "lwf_session_" + seq;
-
-    const lwf::process::RunResult created =
-        runner_(BuildPortalCreateSessionCommand(create_token, session_token), "", kToolTimeoutMs);
-    if (!created.launched || created.exit_code != 0) {
-        result.portal_denied = IsPortalPermissionDenied(created);
-        result.detail = result.portal_denied
-                            ? "XDG RemoteDesktop portal denied CreateSession"
-                            : "XDG RemoteDesktop portal CreateSession failed";
+    if (portal_backend_ == nullptr || !portal_backend_->Available()) {
+        result.detail = "XDG RemoteDesktop portal backend is unavailable";
         return result;
     }
 
-    const std::string session_handle = ParsePortalSessionHandle(created.output);
-    if (session_handle.empty()) {
-        result.detail = "XDG RemoteDesktop portal did not return a valid session handle";
-        return result;
-    }
+    if (active_portal_session_.empty()) {
+        const std::string seq = std::to_string(++portal_seq_);
+        const PortalResponse created =
+            portal_backend_->CreateSession("lwf_create_" + seq, "lwf_session_" + seq);
+        if (!created.ok) {
+            result.portal_denied = IsPortalPermissionDenied(created);
+            result.detail = result.portal_denied
+                                ? "XDG RemoteDesktop portal denied CreateSession"
+                                : ("XDG RemoteDesktop portal CreateSession failed" +
+                                   (created.error.empty() ? "" : (": " + created.error)));
+            return result;
+        }
 
-    const lwf::process::RunResult selected = runner_(
-        BuildPortalSelectDevicesCommand(session_handle, "lwf_select_" + seq), "", kToolTimeoutMs);
-    if (!selected.launched || selected.exit_code != 0) {
-        result.portal_denied = IsPortalPermissionDenied(selected);
-        result.detail = result.portal_denied
-                            ? "XDG RemoteDesktop portal denied keyboard access in SelectDevices"
-                            : "XDG RemoteDesktop portal SelectDevices failed";
-        return result;
-    }
+        if (!IsValidPortalSessionHandle(created.session_handle)) {
+            result.detail = "XDG RemoteDesktop portal did not return a valid session handle";
+            return result;
+        }
+        const std::string session_handle = created.session_handle;
 
-    const lwf::process::RunResult started = runner_(
-        BuildPortalStartCommand(session_handle, "lwf_start_" + seq), "", kToolTimeoutMs);
-    if (!started.launched || started.exit_code != 0) {
-        result.portal_denied = IsPortalPermissionDenied(started);
-        result.detail = result.portal_denied
-                            ? "XDG RemoteDesktop portal session was denied or cancelled"
-                            : "XDG RemoteDesktop portal Start failed";
-        return result;
+        const PortalResponse selected =
+            portal_backend_->SelectDevices(session_handle, "lwf_select_" + seq);
+        if (!selected.ok) {
+            portal_backend_->CloseSession(session_handle);
+            result.portal_denied = IsPortalPermissionDenied(selected);
+            result.detail = result.portal_denied
+                                ? "XDG RemoteDesktop portal denied keyboard access in SelectDevices"
+                                : ("XDG RemoteDesktop portal SelectDevices failed" +
+                                   (selected.error.empty() ? "" : (": " + selected.error)));
+            return result;
+        }
+
+        const PortalResponse started =
+            portal_backend_->Start(session_handle, "lwf_start_" + seq);
+        if (!started.ok) {
+            portal_backend_->CloseSession(session_handle);
+            result.portal_denied = IsPortalPermissionDenied(started);
+            result.detail = result.portal_denied
+                                ? "XDG RemoteDesktop portal session was denied or cancelled"
+                                : ("XDG RemoteDesktop portal Start failed" +
+                                   (started.error.empty() ? "" : (": " + started.error)));
+            return result;
+        }
+
+        active_portal_session_ = session_handle;
     }
 
     // Send Ctrl+V via evdev keycodes. Track pressed state so a mid-chord
-    // failure always attempts best-effort releases (never leave Ctrl stuck).
-    const lwf::process::RunResult ctrl_down =
-        runner_(BuildPortalKeyCommand(session_handle, kEvdevLeftCtrl, true), "", kToolTimeoutMs);
-    if (!ctrl_down.launched || ctrl_down.exit_code != 0) {
+    // failure always attempts best-effort releases (never leave Ctrl stuck),
+    // and close the session so the next dictation starts cleanly.
+    const PortalResponse ctrl_down =
+        portal_backend_->NotifyKeyboardKeycode(active_portal_session_, kEvdevLeftCtrl, true);
+    if (!ctrl_down.ok) {
         result.portal_denied = IsPortalPermissionDenied(ctrl_down);
         result.detail = "XDG RemoteDesktop portal rejected Ctrl key-down";
+        ClosePortalSession();
         return result;
     }
 
-    const lwf::process::RunResult v_down =
-        runner_(BuildPortalKeyCommand(session_handle, kEvdevKeyV, true), "", kToolTimeoutMs);
-    if (!v_down.launched || v_down.exit_code != 0) {
+    const PortalResponse v_down =
+        portal_backend_->NotifyKeyboardKeycode(active_portal_session_, kEvdevKeyV, true);
+    if (!v_down.ok) {
         result.portal_denied = IsPortalPermissionDenied(v_down);
-        (void)runner_(BuildPortalKeyCommand(session_handle, kEvdevLeftCtrl, false), "",
-                      kToolTimeoutMs);
+        (void)portal_backend_->NotifyKeyboardKeycode(active_portal_session_, kEvdevLeftCtrl,
+                                                     false);
         result.detail = "XDG RemoteDesktop portal rejected V key-down";
+        ClosePortalSession();
         return result;
     }
 
-    const lwf::process::RunResult v_up =
-        runner_(BuildPortalKeyCommand(session_handle, kEvdevKeyV, false), "", kToolTimeoutMs);
-    const lwf::process::RunResult ctrl_up =
-        runner_(BuildPortalKeyCommand(session_handle, kEvdevLeftCtrl, false), "", kToolTimeoutMs);
-    if (!v_up.launched || v_up.exit_code != 0 || !ctrl_up.launched || ctrl_up.exit_code != 0) {
+    const PortalResponse v_up =
+        portal_backend_->NotifyKeyboardKeycode(active_portal_session_, kEvdevKeyV, false);
+    const PortalResponse ctrl_up =
+        portal_backend_->NotifyKeyboardKeycode(active_portal_session_, kEvdevLeftCtrl, false);
+    if (!v_up.ok || !ctrl_up.ok) {
         result.detail = "XDG RemoteDesktop portal failed while releasing Ctrl+V";
+        ClosePortalSession();
         return result;
     }
 
@@ -668,40 +1064,44 @@ LinuxTextInjector::WaylandPasteResult LinuxTextInjector::PasteViaYdotool() {
 }
 
 LinuxTextInjector::WaylandPasteResult LinuxTextInjector::PasteOnWayland() {
-    const bool has_gdbus = lwf::process::Exists("gdbus");
+    const bool has_portal = portal_backend_ != nullptr && portal_backend_->Available();
     const bool has_ydotool = lwf::process::Exists("ydotool");
-    const WaylandPasteBackend primary = ChooseWaylandPasteBackend(has_gdbus, has_ydotool);
+    const WaylandPasteBackend primary = ChooseWaylandPasteBackend(has_portal, has_ydotool);
     if (primary == WaylandPasteBackend::ClipboardOnly) {
         return WaylandPasteResult{
             false, WaylandPasteBackend::ClipboardOnly, false,
-            "neither gdbus (XDG RemoteDesktop portal) nor ydotool is available on PATH; "
-            "install libglib2.0-bin or ydotool, or press Ctrl+V manually"};
+            "neither XDG RemoteDesktop portal (libsystemd/sd-bus) nor ydotool is available; "
+            "rebuild with libsystemd-dev or install ydotool, or press Ctrl+V manually"};
     }
 
-    bool portal_denied = false;
     std::string portal_error;
-    if (has_gdbus) {
+    if (has_portal) {
         const WaylandPasteResult portal = PasteViaRemoteDesktopPortal();
         if (portal.pasted) {
             return portal;
         }
-        portal_denied = portal.portal_denied;
+        // SECURITY: explicit user/compositor denial MUST NOT fall through to
+        // ydotool (/dev/uinput), which would bypass compositor consent.
+        if (portal.portal_denied) {
+            return WaylandPasteResult{
+                false, WaylandPasteBackend::ClipboardOnly, true,
+                portal.detail + " (press Ctrl+V manually)"};
+        }
         portal_error = portal.detail;
     }
 
     if (has_ydotool) {
         WaylandPasteResult ydotool = PasteViaYdotool();
-        ydotool.portal_denied = portal_denied;
         if (ydotool.pasted) {
             return ydotool;
         }
         std::string combined = portal_error.empty() ? ydotool.detail
                                                     : (portal_error + "; " + ydotool.detail);
-        return WaylandPasteResult{false, WaylandPasteBackend::ClipboardOnly, portal_denied, combined};
+        return WaylandPasteResult{false, WaylandPasteBackend::ClipboardOnly, false, combined};
     }
 
     return WaylandPasteResult{
-        false, WaylandPasteBackend::ClipboardOnly, portal_denied,
+        false, WaylandPasteBackend::ClipboardOnly, false,
         portal_error + " (install ydotool as a fallback or press Ctrl+V manually)"};
 }
 

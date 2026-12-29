@@ -39,6 +39,7 @@
 #include <atomic>
 #include <cstdint>
 #include <functional>
+#include <memory>
 #include <string>
 #include <thread>
 
@@ -48,6 +49,36 @@ class LinuxTextInjector final : public ITextInjector {
 public:
     enum class Session { X11, Wayland, Headless };
     enum class WaylandPasteBackend { ClipboardOnly, RemoteDesktopPortal, Ydotool };
+
+    // Result of one asynchronous XDG Desktop Portal call after awaiting
+    // org.freedesktop.portal.Request::Response(u response, a{sv} results).
+    // response_code follows the portal spec: 0 = success, 1 = cancelled by
+    // user, 2 = ended/denied.
+    struct PortalResponse {
+        bool ok = false;
+        std::uint32_t response_code = 2;
+        std::string session_handle;
+        std::string error;
+    };
+
+    // Persistent RemoteDesktop portal seam (issue #82). Implementations MUST
+    // keep a single D-Bus connection open across CreateSession, SelectDevices,
+    // Start, NotifyKeyboardKeycode, and CloseSession because xdg-desktop-portal
+    // destroys the session as soon as the caller's unique bus name disconnects.
+    class IRemoteDesktopPortalBackend {
+    public:
+        virtual ~IRemoteDesktopPortalBackend() = default;
+        virtual bool Available() const = 0;
+        virtual PortalResponse CreateSession(const std::string& handle_token,
+                                             const std::string& session_token) = 0;
+        virtual PortalResponse SelectDevices(const std::string& session_handle,
+                                             const std::string& handle_token) = 0;
+        virtual PortalResponse Start(const std::string& session_handle,
+                                     const std::string& handle_token) = 0;
+        virtual PortalResponse NotifyKeyboardKeycode(const std::string& session_handle,
+                                                     int keycode, bool pressed) = 0;
+        virtual void CloseSession(const std::string& session_handle) = 0;
+    };
 
     struct WaylandPasteResult {
         bool pasted = false;
@@ -72,6 +103,11 @@ public:
     // LWF_WAYLAND_AUTO_PASTE from the environment (default: disabled).
     void SetWaylandAutoPaste(bool enabled) { wayland_auto_paste_.store(enabled ? 1 : 0); }
     bool WaylandAutoPasteEnabled() const;
+
+    // Injectable RemoteDesktop portal backend for tests; production installs
+    // the native persistent sd-bus backend when built with LWF_HAVE_SDBUS.
+    // Closes any currently active session before swapping backends.
+    void SetPortalBackend(std::unique_ptr<IRemoteDesktopPortalBackend> backend);
 
     // Subprocess indirection for tests; defaults to the real runner.
     void SetRunner(lwf::process::Runner runner);
@@ -100,25 +136,18 @@ public:
     static std::string ChooseClipboardTool(Session session);
 
     // Pure seams for Wayland automatic paste (issue #82):
-    //   1. XDG Desktop Portal org.freedesktop.portal.RemoteDesktop (via gdbus)
+    //   1. XDG Desktop Portal org.freedesktop.portal.RemoteDesktop (persistent D-Bus)
     //   2. ydotool fallback (evdev KEY_LEFTCTRL=29, KEY_V=47)
-    //   3. None (clipboard-only with diagnostic guidance)
+    //   3. ClipboardOnly (with diagnostic guidance; also used on explicit denial)
     static constexpr int kEvdevLeftCtrl = 29;
     static constexpr int kEvdevKeyV = 47;
     static bool ParseWaylandAutoPasteEnv(const char* value);
-    static WaylandPasteBackend ChooseWaylandPasteBackend(bool gdbus_available,
+    static WaylandPasteBackend ChooseWaylandPasteBackend(bool portal_available,
                                                          bool ydotool_available);
-    static std::string ParsePortalSessionHandle(const std::string& gdbus_output);
-    static lwf::process::Command BuildPortalCreateSessionCommand(const std::string& handle_token,
-                                                                 const std::string& session_token);
-    static lwf::process::Command BuildPortalSelectDevicesCommand(const std::string& session_handle,
-                                                                 const std::string& handle_token);
-    static lwf::process::Command BuildPortalStartCommand(const std::string& session_handle,
-                                                         const std::string& handle_token);
-    static lwf::process::Command BuildPortalKeyCommand(const std::string& session_handle,
-                                                       int keycode, bool pressed);
+    static bool IsValidPortalSessionHandle(const std::string& path);
+    static bool IsPortalResponseDenied(std::uint32_t response_code);
+    static bool IsPortalPermissionDenied(const PortalResponse& response);
     static lwf::process::Command BuildYdotoolPasteCommand();
-    static bool IsPortalPermissionDenied(const lwf::process::RunResult& result);
 
     // XKB core modifier bits which can turn ordinary text into shortcuts.
     // Shift is included because a still-held Shift also changes typed text;
@@ -134,6 +163,7 @@ private:
     WaylandPasteResult PasteOnWayland();
     WaylandPasteResult PasteViaRemoteDesktopPortal();
     WaylandPasteResult PasteViaYdotool();
+    void ClosePortalSession();
     bool PasteViaXTest();
     void RestoreClipboardLater(const std::string& saved, const std::string& injected);
     bool RestoreClipboardIfOurs(const std::string& saved, const std::string& injected);
@@ -143,6 +173,9 @@ private:
     LinuxNotifier* notifier_ = nullptr;
     lwf::process::Runner runner_;
     std::function<FocusedWindowOwner()> focus_probe_;
+    std::unique_ptr<IRemoteDesktopPortalBackend> portal_backend_;
+    std::string active_portal_session_;
+    std::atomic<std::uint64_t> portal_seq_{0};
     std::thread restore_thread_;
     // P1-5: SetInjectDelayMs runs on the main thread (SIGHUP reload)
     // while the engine thread's Inject path reads it - atomic so the

@@ -611,6 +611,92 @@ TEST_CASE("proc status uid parsing takes the real uid (P1-3)") {
 
 // --- Issue #82: opt-in automatic paste on Wayland ------------------------
 
+namespace {
+
+class FakePortalBackend final : public LinuxTextInjector::IRemoteDesktopPortalBackend {
+public:
+    struct KeyCall {
+        std::string session_handle;
+        int keycode = 0;
+        bool pressed = false;
+    };
+
+    bool available = true;
+    int create_calls = 0;
+    int select_calls = 0;
+    int start_calls = 0;
+    std::vector<KeyCall> key_calls;
+    std::vector<std::string> close_calls;
+
+    LinuxTextInjector::PortalResponse create_response{
+        true, 0, "/org/freedesktop/portal/desktop/session/1_77/lwf_1", ""};
+    LinuxTextInjector::PortalResponse select_response{true, 0, "", ""};
+    LinuxTextInjector::PortalResponse start_response{true, 0, "", ""};
+    bool fail_v_down = false;
+
+    bool Available() const override { return available; }
+
+    LinuxTextInjector::PortalResponse CreateSession(const std::string&,
+                                                    const std::string&) override {
+        ++create_calls;
+        return create_response;
+    }
+
+    LinuxTextInjector::PortalResponse SelectDevices(const std::string&,
+                                                    const std::string&) override {
+        ++select_calls;
+        return select_response;
+    }
+
+    LinuxTextInjector::PortalResponse Start(const std::string&,
+                                            const std::string&) override {
+        ++start_calls;
+        return start_response;
+    }
+
+    LinuxTextInjector::PortalResponse NotifyKeyboardKeycode(
+        const std::string& session_handle, int keycode, bool pressed) override {
+        key_calls.push_back(KeyCall{session_handle, keycode, pressed});
+        if (fail_v_down && keycode == LinuxTextInjector::kEvdevKeyV && pressed) {
+            return LinuxTextInjector::PortalResponse{false, 2, "", "broken pipe"};
+        }
+        return LinuxTextInjector::PortalResponse{true, 0, "", ""};
+    }
+
+    void CloseSession(const std::string& session_handle) override {
+        close_calls.push_back(session_handle);
+    }
+};
+
+// Non-owning wrapper so tests can inspect FakePortalBackend after injector dtor.
+class PortalBackendProxy final : public LinuxTextInjector::IRemoteDesktopPortalBackend {
+public:
+    explicit PortalBackendProxy(FakePortalBackend* target) : target_(target) {}
+    bool Available() const override { return target_->Available(); }
+    LinuxTextInjector::PortalResponse CreateSession(const std::string& h,
+                                                    const std::string& s) override {
+        return target_->CreateSession(h, s);
+    }
+    LinuxTextInjector::PortalResponse SelectDevices(const std::string& sh,
+                                                    const std::string& h) override {
+        return target_->SelectDevices(sh, h);
+    }
+    LinuxTextInjector::PortalResponse Start(const std::string& sh,
+                                            const std::string& h) override {
+        return target_->Start(sh, h);
+    }
+    LinuxTextInjector::PortalResponse NotifyKeyboardKeycode(
+        const std::string& sh, int keycode, bool pressed) override {
+        return target_->NotifyKeyboardKeycode(sh, keycode, pressed);
+    }
+    void CloseSession(const std::string& sh) override { target_->CloseSession(sh); }
+
+private:
+    FakePortalBackend* target_;
+};
+
+}  // namespace
+
 TEST_CASE("wayland auto-paste env parsing and backend selection (IB-82)") {
     CHECK_FALSE(LinuxTextInjector::ParseWaylandAutoPasteEnv(nullptr));
     CHECK_FALSE(LinuxTextInjector::ParseWaylandAutoPasteEnv(""));
@@ -636,60 +722,45 @@ TEST_CASE("wayland auto-paste env parsing and backend selection (IB-82)") {
           LinuxTextInjector::WaylandPasteBackend::ClipboardOnly);
 }
 
-TEST_CASE("wayland portal handle parsing validates object path safely (IB-82)") {
-    const std::string valid_out =
-        "(<objectpath '/org/freedesktop/portal/desktop/session/1_42/lwf_session_1'>,)\n";
-    CHECK(LinuxTextInjector::ParsePortalSessionHandle(valid_out) ==
-          "/org/freedesktop/portal/desktop/session/1_42/lwf_session_1");
+TEST_CASE("wayland portal session handle validation enforces safe paths (IB-82)") {
+    CHECK(LinuxTextInjector::IsValidPortalSessionHandle(
+        "/org/freedesktop/portal/desktop/session/1_42/lwf_session_1"));
 
     // Request path (not a session path) must be rejected.
-    const std::string request_only =
-        "(objectpath '/org/freedesktop/portal/desktop/request/1_42/lwf_create_1',)\n";
-    CHECK(LinuxTextInjector::ParsePortalSessionHandle(request_only).empty());
+    CHECK_FALSE(LinuxTextInjector::IsValidPortalSessionHandle(
+        "/org/freedesktop/portal/desktop/request/1_42/lwf_create_1"));
 
     // Hostile/malformed characters inside session path must be rejected.
-    CHECK(LinuxTextInjector::ParsePortalSessionHandle(
-              "'/org/freedesktop/portal/desktop/session/1_42/bad;rm'")
-              .empty());
-    CHECK(LinuxTextInjector::ParsePortalSessionHandle(
-              "'/org/freedesktop/portal/desktop/session/1_42//double'")
-              .empty());
-    CHECK(LinuxTextInjector::ParsePortalSessionHandle(
-              "'/org/freedesktop/portal/desktop/session/'")
-              .empty());
-    CHECK(LinuxTextInjector::ParsePortalSessionHandle("").empty());
+    CHECK_FALSE(LinuxTextInjector::IsValidPortalSessionHandle(
+        "/org/freedesktop/portal/desktop/session/1_42/bad;rm"));
+    CHECK_FALSE(LinuxTextInjector::IsValidPortalSessionHandle(
+        "/org/freedesktop/portal/desktop/session/1_42//double"));
+    CHECK_FALSE(LinuxTextInjector::IsValidPortalSessionHandle(
+        "/org/freedesktop/portal/desktop/session/"));
+    CHECK_FALSE(LinuxTextInjector::IsValidPortalSessionHandle(""));
 }
 
-TEST_CASE("wayland portal and ydotool command builders construct clean argv (IB-82)") {
-    const std::string handle = "/org/freedesktop/portal/desktop/session/1_42/lwf_session_1";
+TEST_CASE("portal response denial detection and ydotool command builder (IB-82)") {
+    CHECK_FALSE(LinuxTextInjector::IsPortalResponseDenied(0));
+    CHECK(LinuxTextInjector::IsPortalResponseDenied(1));  // user cancelled
+    CHECK(LinuxTextInjector::IsPortalResponseDenied(2));  // ended/denied
 
-    const Command create = LinuxTextInjector::BuildPortalCreateSessionCommand("t1", "s1");
-    CHECK(create.executable == "gdbus");
-    CHECK(std::find(create.args.begin(), create.args.end(),
-                    "org.freedesktop.portal.RemoteDesktop.CreateSession") != create.args.end());
+    LinuxTextInjector::PortalResponse ok{true, 0, "", "AccessDenied"};
+    CHECK_FALSE(LinuxTextInjector::IsPortalPermissionDenied(ok));
 
-    const Command select = LinuxTextInjector::BuildPortalSelectDevicesCommand(handle, "t2");
-    CHECK(select.executable == "gdbus");
-    CHECK(std::find(select.args.begin(), select.args.end(),
-                    "org.freedesktop.portal.RemoteDesktop.SelectDevices") != select.args.end());
-    CHECK(std::find(select.args.begin(), select.args.end(), handle) != select.args.end());
+    LinuxTextInjector::PortalResponse cancelled{false, 1, "", ""};
+    CHECK(LinuxTextInjector::IsPortalPermissionDenied(cancelled));
 
-    const Command start = LinuxTextInjector::BuildPortalStartCommand(handle, "t3");
-    CHECK(start.executable == "gdbus");
-    CHECK(std::find(start.args.begin(), start.args.end(),
-                    "org.freedesktop.portal.RemoteDesktop.Start") != start.args.end());
+    LinuxTextInjector::PortalResponse denied{false, 2, "", ""};
+    CHECK(LinuxTextInjector::IsPortalPermissionDenied(denied));
 
-    const Command key_down = LinuxTextInjector::BuildPortalKeyCommand(
-        handle, LinuxTextInjector::kEvdevLeftCtrl, true);
-    CHECK(key_down.executable == "gdbus");
-    CHECK(key_down.args.size() >= 4);
-    CHECK(key_down.args[key_down.args.size() - 2] == "29");
-    CHECK(key_down.args.back() == "1");
+    LinuxTextInjector::PortalResponse error_denied{
+        false, 2, "", "org.freedesktop.portal.Error.AccessDenied"};
+    CHECK(LinuxTextInjector::IsPortalPermissionDenied(error_denied));
 
-    const Command key_up = LinuxTextInjector::BuildPortalKeyCommand(
-        handle, LinuxTextInjector::kEvdevKeyV, false);
-    CHECK(key_up.args[key_up.args.size() - 2] == "47");
-    CHECK(key_up.args.back() == "0");
+    LinuxTextInjector::PortalResponse transport_fail{
+        false, 2, "", "service unavailable"};
+    CHECK_FALSE(LinuxTextInjector::IsPortalPermissionDenied(transport_fail));
 
     const Command ydotool = LinuxTextInjector::BuildYdotoolPasteCommand();
     CHECK(ydotool.executable == "ydotool");
@@ -701,198 +772,246 @@ TEST_CASE("wayland portal and ydotool command builders construct clean argv (IB-
     CHECK(ydotool.args[4] == "29:0");
 }
 
-TEST_CASE("portal permission denial detection classifies failures accurately (IB-82)") {
-    RunResult ok;
-    ok.launched = true;
-    ok.exit_code = 0;
-    ok.error = "AccessDenied";  // ignored when exit 0
-    CHECK_FALSE(LinuxTextInjector::IsPortalPermissionDenied(ok));
-
-    RunResult denied;
-    denied.launched = true;
-    denied.exit_code = 1;
-    denied.error = "Error: GDBus.Error:org.freedesktop.portal.Error.NotAllowed: denied";
-    CHECK(LinuxTextInjector::IsPortalPermissionDenied(denied));
-
-    RunResult cancelled;
-    cancelled.launched = true;
-    cancelled.exit_code = 1;
-    cancelled.output = "user cancelled request";
-    CHECK(LinuxTextInjector::IsPortalPermissionDenied(cancelled));
-
-    RunResult generic_fail;
-    generic_fail.launched = true;
-    generic_fail.exit_code = 1;
-    generic_fail.error = "service unavailable";
-    CHECK_FALSE(LinuxTextInjector::IsPortalPermissionDenied(generic_fail));
-}
-
-TEST_CASE("wayland auto-paste uses RemoteDesktop portal first and preserves multiline stdin (IB-82)") {
+TEST_CASE("wayland portal reuses persistent session across dictations and closes on dtor (IB-82)") {
     EnvOverride mode("LWF_INJECT_MODE", "wayland");
     EnvOverride auto_env("LWF_WAYLAND_AUTO_PASTE", "1");
     FakePath path;
     path.Plant("wl-copy");
-    path.Plant("gdbus");
     path.Plant("ydotool");
 
-    struct Call {
-        Command command;
-        std::string stdin_data;
-    };
-    std::vector<Call> calls;
-    LinuxTextInjector injector;
-    injector.SetRunner([&calls](const Command& command, const std::string& stdin_data, int) {
-        calls.push_back(Call{command, stdin_data});
-        RunResult result;
-        result.launched = true;
-        result.exit_code = 0;
-        if (command.executable == "gdbus" &&
-            std::find(command.args.begin(), command.args.end(),
-                      "org.freedesktop.portal.RemoteDesktop.CreateSession") !=
-                command.args.end()) {
-            result.output =
-                "(<objectpath '/org/freedesktop/portal/desktop/session/1_77/lwf_1'>,)\n";
-        }
-        return result;
-    });
+    FakePortalBackend portal;
+    std::vector<std::string> copy_stdins;
+    int ydotool_calls = 0;
 
-    const std::string multiline = "line one\nline two; $(not-a-shell)\n";
-    injector.InjectText(multiline);
-    CHECK(injector.LastOutcome() == InjectionOutcome::Delivered);
+    {
+        LinuxTextInjector injector;
+        injector.SetPortalBackend(std::make_unique<PortalBackendProxy>(&portal));
+        injector.SetRunner([&copy_stdins, &ydotool_calls](const Command& command,
+                                                          const std::string& stdin_data, int) {
+            if (command.executable == "wl-copy") {
+                copy_stdins.push_back(stdin_data);
+            } else if (command.executable == "ydotool") {
+                ++ydotool_calls;
+            }
+            RunResult result;
+            result.launched = true;
+            result.exit_code = 0;
+            return result;
+        });
 
-    // 1 wl-copy + CreateSession + SelectDevices + Start + 4 NotifyKeyboardKeycode
-    REQUIRE(calls.size() == 8);
-    CHECK(calls[0].command.executable == "wl-copy");
-    CHECK(calls[0].stdin_data == multiline);
-    for (std::size_t i = 1; i < calls.size(); ++i) {
-        CHECK(calls[i].command.executable == "gdbus");
-        CHECK(calls[i].stdin_data.empty());
+        const std::string multiline = "line one\nline two; $(not-a-shell)\n";
+        injector.InjectText(multiline);
+        CHECK(injector.LastOutcome() == InjectionOutcome::Delivered);
+
+        injector.InjectText("second dictation");
+        CHECK(injector.LastOutcome() == InjectionOutcome::Delivered);
+
+        CHECK(portal.close_calls.empty());  // still alive across dictations
     }
+
+    // Session closed cleanly when injector is destroyed.
+    REQUIRE(portal.close_calls.size() == 1);
+    CHECK(portal.close_calls[0] == "/org/freedesktop/portal/desktop/session/1_77/lwf_1");
+
+    // Session created/selected/started exactly once; 4 key events per dictation.
+    CHECK(portal.create_calls == 1);
+    CHECK(portal.select_calls == 1);
+    CHECK(portal.start_calls == 1);
+    CHECK(portal.key_calls.size() == 8);
+    CHECK(ydotool_calls == 0);
+    REQUIRE(copy_stdins.size() == 2);
+    CHECK(copy_stdins[0] == "line one\nline two; $(not-a-shell)\n");
+    CHECK(copy_stdins[1] == "second dictation");
 }
 
-TEST_CASE("wayland auto-paste falls back to ydotool when portal is denied or drops mid-chord (IB-82)") {
+TEST_CASE("explicit portal denial blocks ydotool fallback and guides user (IB-82)") {
     EnvOverride mode("LWF_INJECT_MODE", "wayland");
     FakePath path;
     path.Plant("wl-copy");
-    path.Plant("gdbus");
+    path.Plant("ydotool");
+    path.Plant("notify-send");
+
+    for (const std::uint32_t code : {1u, 2u}) {
+        CAPTURE(code);
+        FakePortalBackend portal;
+        portal.start_response = LinuxTextInjector::PortalResponse{false, code, "", ""};
+
+        NotifierRecorder recorder;
+        LinuxNotifier notifier(recorder.runner());
+
+        int ydotool_calls = 0;
+        {
+            LinuxTextInjector injector;
+            injector.SetWaylandAutoPaste(true);
+            injector.SetNotifier(&notifier);
+            injector.SetPortalBackend(std::make_unique<PortalBackendProxy>(&portal));
+            injector.SetRunner([&ydotool_calls](const Command& command, const std::string&, int) {
+                if (command.executable == "ydotool") {
+                    ++ydotool_calls;
+                }
+                RunResult result;
+                result.launched = true;
+                result.exit_code = 0;
+                return result;
+            });
+
+            injector.InjectText("denied paste");
+            CHECK(injector.LastOutcome() == InjectionOutcome::ClipboardOnly);
+        }
+
+        // SECURITY: explicit denial MUST NOT invoke ydotool (/dev/uinput).
+        CHECK(ydotool_calls == 0);
+        // Session handle returned by CreateSession is closed on denied Start.
+        REQUIRE(portal.close_calls.size() == 1);
+
+        REQUIRE(notifier.WaitUntilIdleFor(3000));
+        bool saw_denied = false;
+        for (const Command& call : recorder.calls()) {
+            for (const std::string& arg : call.args) {
+                if (arg.find("portal permission denied") != std::string::npos) {
+                    saw_denied = true;
+                }
+            }
+        }
+        CHECK(saw_denied);
+    }
+}
+
+TEST_CASE("invalid session handle and mid-chord failure fall back to ydotool (IB-82)") {
+    EnvOverride mode("LWF_INJECT_MODE", "wayland");
+    FakePath path;
+    path.Plant("wl-copy");
     path.Plant("ydotool");
 
-    // Case 1: portal denies Start -> falls back to ydotool -> Delivered
+    // Case 1: missing/invalid session_handle -> falls back to ydotool
     {
-        std::vector<std::string> execs;
+        FakePortalBackend portal;
+        portal.create_response = LinuxTextInjector::PortalResponse{
+            true, 0, "/org/freedesktop/portal/desktop/request/1_77/not_a_session", ""};
+
+        int ydotool_calls = 0;
         LinuxTextInjector injector;
         injector.SetWaylandAutoPaste(true);
-        injector.SetRunner([&execs](const Command& command, const std::string&, int) {
-            execs.push_back(command.executable);
+        injector.SetPortalBackend(std::make_unique<PortalBackendProxy>(&portal));
+        injector.SetRunner([&ydotool_calls](const Command& command, const std::string&, int) {
+            if (command.executable == "ydotool") {
+                ++ydotool_calls;
+            }
             RunResult result;
             result.launched = true;
             result.exit_code = 0;
-            if (command.executable == "gdbus") {
-                if (std::find(command.args.begin(), command.args.end(),
-                              "org.freedesktop.portal.RemoteDesktop.CreateSession") !=
-                    command.args.end()) {
-                    result.output =
-                        "(<objectpath '/org/freedesktop/portal/desktop/session/1_77/lwf_2'>,)\n";
-                } else if (std::find(command.args.begin(), command.args.end(),
-                                     "org.freedesktop.portal.RemoteDesktop.Start") !=
-                           command.args.end()) {
-                    result.exit_code = 1;
-                    result.error = "org.freedesktop.portal.Error.AccessDenied";
-                }
-            }
             return result;
         });
 
-        injector.InjectText("hello fallback");
+        injector.InjectText("invalid handle");
         CHECK(injector.LastOutcome() == InjectionOutcome::Delivered);
-        REQUIRE_FALSE(execs.empty());
-        CHECK(execs.back() == "ydotool");
+        CHECK(ydotool_calls == 1);
+        CHECK(portal.select_calls == 0);
+        CHECK(portal.start_calls == 0);
     }
 
-    // Case 2: V key-down fails after Ctrl down -> sends Ctrl key-up before ydotool
+    // Case 2: V key-down fails mid-chord -> releases Ctrl, closes session, falls back
     {
-        std::vector<Command> calls;
+        FakePortalBackend portal;
+        portal.fail_v_down = true;
+
+        int ydotool_calls = 0;
         LinuxTextInjector injector;
         injector.SetWaylandAutoPaste(true);
-        injector.SetRunner([&calls](const Command& command, const std::string&, int) {
-            calls.push_back(command);
+        injector.SetPortalBackend(std::make_unique<PortalBackendProxy>(&portal));
+        injector.SetRunner([&ydotool_calls](const Command& command, const std::string&, int) {
+            if (command.executable == "ydotool") {
+                ++ydotool_calls;
+            }
             RunResult result;
             result.launched = true;
             result.exit_code = 0;
-            if (command.executable == "gdbus") {
-                if (std::find(command.args.begin(), command.args.end(),
-                              "org.freedesktop.portal.RemoteDesktop.CreateSession") !=
-                    command.args.end()) {
-                    result.output =
-                        "(<objectpath '/org/freedesktop/portal/desktop/session/1_77/lwf_3'>,)\n";
-                } else if (std::find(command.args.begin(), command.args.end(),
-                                     "org.freedesktop.portal.RemoteDesktop.NotifyKeyboardKeycode") !=
-                               command.args.end() &&
-                           command.args.size() >= 2 &&
-                           command.args[command.args.size() - 2] == "47" &&
-                           command.args.back() == "1") {
-                    result.exit_code = 1;
-                    result.error = "broken pipe";
-                }
-            }
             return result;
         });
 
-        injector.InjectText("hello release");
+        injector.InjectText("mid-chord drop");
         CHECK(injector.LastOutcome() == InjectionOutcome::Delivered);
+        CHECK(ydotool_calls == 1);
+        REQUIRE(portal.close_calls.size() == 1);
+
         bool saw_ctrl_release = false;
-        for (const Command& c : calls) {
-            if (c.executable == "gdbus" && c.args.size() >= 2 &&
-                c.args[c.args.size() - 2] == "29" && c.args.back() == "0") {
+        for (const auto& k : portal.key_calls) {
+            if (k.keycode == LinuxTextInjector::kEvdevLeftCtrl && !k.pressed) {
                 saw_ctrl_release = true;
             }
         }
         CHECK(saw_ctrl_release);
-        REQUIRE_FALSE(calls.empty());
-        CHECK(calls.back().executable == "ydotool");
     }
 }
 
-TEST_CASE("wayland auto-paste falls back to clipboard-only with guidance when unavailable (IB-82)") {
+TEST_CASE("wayland auto-paste uses ydotool when portal unavailable and clipboard-only when neither exists (IB-82)") {
     EnvOverride mode("LWF_INJECT_MODE", "wayland");
-    FakePath path;
-    path.Plant("wl-copy");
-    path.Plant("notify-send");
 
-    NotifierRecorder recorder;
-    LinuxNotifier notifier(recorder.runner());
+    // Portal absent, ydotool present -> Delivered via ydotool
+    {
+        FakePath path;
+        path.Plant("wl-copy");
+        path.Plant("ydotool");
 
-    LinuxTextInjector injector;
-    injector.SetWaylandAutoPaste(true);
-    injector.SetNotifier(&notifier);
-    int copy_calls = 0;
-    injector.SetRunner([&copy_calls](const Command& command, const std::string&, int) {
-        if (command.executable == "wl-copy") {
-            ++copy_calls;
-        }
-        RunResult result;
-        result.launched = true;
-        result.exit_code = 0;
-        return result;
-    });
+        int ydotool_calls = 0;
+        LinuxTextInjector injector;
+        injector.SetWaylandAutoPaste(true);
+        injector.SetRunner([&ydotool_calls](const Command& command, const std::string&, int) {
+            if (command.executable == "ydotool") {
+                ++ydotool_calls;
+            }
+            RunResult result;
+            result.launched = true;
+            result.exit_code = 0;
+            return result;
+        });
 
-    injector.InjectText("manual paste");
-    CHECK(copy_calls == 1);
-    CHECK(injector.LastOutcome() == InjectionOutcome::ClipboardOnly);
-    REQUIRE(notifier.WaitUntilIdleFor(3000));
-    bool saw_guidance = false;
-    for (const Command& call : recorder.calls()) {
-        for (const std::string& arg : call.args) {
-            if (arg.find("auto-paste unavailable") != std::string::npos) {
-                saw_guidance = true;
+        injector.InjectText("ydotool only");
+        CHECK(injector.LastOutcome() == InjectionOutcome::Delivered);
+        CHECK(ydotool_calls == 1);
+    }
+
+    // Neither portal nor ydotool present -> ClipboardOnly with guidance
+    {
+        FakePath path;
+        path.Plant("wl-copy");
+        path.Plant("notify-send");
+
+        NotifierRecorder recorder;
+        LinuxNotifier notifier(recorder.runner());
+
+        LinuxTextInjector injector;
+        injector.SetWaylandAutoPaste(true);
+        injector.SetNotifier(&notifier);
+        int copy_calls = 0;
+        injector.SetRunner([&copy_calls](const Command& command, const std::string&, int) {
+            if (command.executable == "wl-copy") {
+                ++copy_calls;
+            }
+            RunResult result;
+            result.launched = true;
+            result.exit_code = 0;
+            return result;
+        });
+
+        injector.InjectText("manual paste");
+        CHECK(copy_calls == 1);
+        CHECK(injector.LastOutcome() == InjectionOutcome::ClipboardOnly);
+        REQUIRE(notifier.WaitUntilIdleFor(3000));
+        bool saw_guidance = false;
+        for (const Command& call : recorder.calls()) {
+            for (const std::string& arg : call.args) {
+                if (arg.find("auto-paste unavailable") != std::string::npos) {
+                    saw_guidance = true;
+                }
             }
         }
-    }
-    CHECK(saw_guidance);
+        CHECK(saw_guidance);
 
-    // Empty text is a no-op with zero subprocess calls.
-    copy_calls = 0;
-    injector.InjectText("");
-    CHECK(copy_calls == 0);
-    CHECK(injector.LastOutcome() == InjectionOutcome::Delivered);
+        // Empty text is a no-op with zero subprocess calls.
+        copy_calls = 0;
+        injector.InjectText("");
+        CHECK(copy_calls == 0);
+        CHECK(injector.LastOutcome() == InjectionOutcome::Delivered);
+    }
 }
