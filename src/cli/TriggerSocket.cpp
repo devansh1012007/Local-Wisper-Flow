@@ -1,3 +1,4 @@
+#include "cli/E2eDictation.h"
 #include "cli/TriggerSocket.h"
 
 #include "core/Log.h"
@@ -203,6 +204,12 @@ void Server::SetStatusProvider(std::function<std::string()> provider) {
     status_provider_ = std::move(provider);
 }
 
+void Server::SetE2eProviders(std::function<std::string(int)> arm,
+                             std::function<std::string()> poll) {
+    e2e_arm_ = std::move(arm);
+    e2e_poll_ = std::move(poll);
+}
+
 bool Server::PollCommand(Command& out) {
     if (listen_fd_ < 0) {
         return false;
@@ -214,12 +221,25 @@ bool Server::PollCommand(Command& out) {
     // `status` line (Issue #88) is answered here from the live provider on
     // this thread instead - it is a query, never an engine action, so it
     // must not enter the queue or wait behind a burst of commands.
-    const auto ack = [this](int fd, const std::optional<Command>& parsed) {
+    const auto ack = [this](int fd, const std::string& line) {
         std::string reply;
+        const std::optional<Command> parsed = ParseCommand(line);
         const bool status = parsed.has_value() && *parsed == Command::Status;
-        if (!parsed.has_value() || (status && !status_provider_)) {
-            // No provider: answer exactly like a daemon that predates the
-            // command, so the client side sees one honest "unknown".
+        // Issue #88 (part 2b): the one-shot dictation's lines are not queued
+        // commands; they are answered inline from their providers exactly
+        // like `status`, on this thread.
+        const e2e::Request request =
+            parsed.has_value() ? e2e::Request{} : e2e::ParseRequest(line);
+        const bool e2e_arm = request.kind == e2e::Request::Kind::Arm && e2e_arm_;
+        const bool e2e_poll = request.kind == e2e::Request::Kind::Poll && e2e_poll_;
+        if (e2e_arm) {
+            reply = e2e_arm_(request.seconds) + "\n";
+        } else if (e2e_poll) {
+            reply = e2e_poll_() + "\n";
+        } else if (!parsed.has_value() || (status && !status_provider_)) {
+            // No provider (or no such command): answer exactly like a daemon
+            // that predates the command, so the client side sees one honest
+            // "unknown".
             reply = std::string(kErrUnknownCommand) + "\n";
         } else if (status) {
             reply = "ok: " + status_provider_() + "\n";
@@ -311,7 +331,7 @@ bool Server::PollCommand(Command& out) {
                 }
                 const std::string line = client.pending.substr(0, newline);
                 client.pending.erase(0, newline + 1);
-                ack(client.fd, ParseCommand(line));
+                ack(client.fd, line);
             }
             if (client.pending.size() > 256) {
                 // Abuse guard: no newline within 256 bytes.
@@ -328,7 +348,7 @@ bool Server::PollCommand(Command& out) {
         if (n == 0) {
             // EOF: serve any final unterminated line, then close.
             if (client.pending.find_first_not_of(" \t\r\n") != std::string::npos) {
-                ack(client.fd, ParseCommand(client.pending));
+                ack(client.fd, client.pending);
             }
             drop();
             continue;
@@ -360,6 +380,10 @@ bool Server::PollCommand(Command& out) {
 }
 
 ClientResult Send(Command command, int timeout_ms) {
+    return SendLine(CommandName(command), timeout_ms);
+}
+
+ClientResult SendLine(const std::string& request, int timeout_ms) {
     ClientResult result;
     const std::string path = SocketPath();
     const int fd = ::socket(AF_UNIX, SOCK_STREAM | SOCK_CLOEXEC, 0);
@@ -402,11 +426,11 @@ ClientResult Send(Command command, int timeout_ms) {
         }
     }
     result.connected = true;
-    const std::string request = std::string(CommandName(command)) + "\n";
+    const std::string line = request + "\n";
     std::size_t sent = 0;
     const auto deadline = std::chrono::steady_clock::now() + std::chrono::milliseconds(timeout_ms);
-    while (sent < request.size()) {
-        const ssize_t n = ::send(fd, request.data() + sent, request.size() - sent, MSG_NOSIGNAL);
+    while (sent < line.size()) {
+        const ssize_t n = ::send(fd, line.data() + sent, line.size() - sent, MSG_NOSIGNAL);
         if (n > 0) {
             sent += static_cast<std::size_t>(n);
             continue;

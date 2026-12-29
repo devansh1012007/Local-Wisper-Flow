@@ -30,6 +30,15 @@
 // starting, or any daemon predating the command) answers "err: unknown
 // command", so doctor can tell a daemon too old to probe from a healthy
 // one; old clients are unaffected because every other reply is unchanged.
+//
+// Issue #88 (part 2b) added the one-shot dictation's two lines, `e2e
+// <seconds>` (arm) and `e2e` (poll), with the same inline shape: the arm
+// provider runs on the daemon main thread, arms the test and posts the
+// engine event that starts its session (never blocking - the engine's event
+// queue is the same one the hotkey feeds), and the poll provider answers
+// the test's fixed-vocabulary verdict (cli/E2eDictation.h). Neither line
+// enters the command queue. Without providers both answer "err: unknown
+// command" like every other command a daemon predates.
 
 #include <chrono>
 #include <deque>
@@ -93,15 +102,25 @@ public:
     // server answers `status` exactly like a daemon that predates it.
     void SetStatusProvider(std::function<std::string()> provider);
 
+    // Issue #88 (part 2b): the providers behind the one-shot dictation's
+    // two lines (cli/E2eDictation.h). Both run on the daemon main thread
+    // from inside PollCommand, once per line, and must return ONE line with
+    // no newline built from the e2e vocabulary. `arm` receives the clamped
+    // window and answers "ok: e2e armed" or an "err: <reason>" refusal; it
+    // must not block (it arms the test and posts the engine event). `poll`
+    // answers the test's verdict. Without providers the server answers both
+    // lines exactly like a daemon that predates them.
+    void SetE2eProviders(std::function<std::string(int)> arm, std::function<std::string()> poll);
+
     // True when a queued command is ready; `out` receives it (one command
     // per call - a burst drains over successive calls, in order). Must run
     // on the daemon main thread (it drives the engine). Clients are answered
     // "ok: <command> queued" when their command actually entered the queue,
     // "err: busy" when the queue is full, "err: unknown command" for
-    // unparseable lines. A `status` line is answered "ok: <status line>"
-    // straight from the provider and never queued, so it never reaches
-    // `out` (Issue #88). The engine action happens in this call's caller,
-    // on this thread.
+    // unparseable lines. A `status` line (Issue #88) and the two `e2e` lines
+    // (Issue #88, part 2b) are answered "ok: ..." straight from their
+    // providers and never queued, so they never reach `out`. The engine
+    // action happens in this call's caller, on this thread.
     bool PollCommand(Command& out);
 
 private:
@@ -117,6 +136,8 @@ private:
     std::vector<Client> clients_;
     std::deque<Command> queue_;  // acked commands awaiting their engine tick
     std::function<std::string()> status_provider_;  // Issue #88; empty = no status
+    std::function<std::string(int)> e2e_arm_;       // Issue #88 part 2b; empty = none
+    std::function<std::string()> e2e_poll_;         // Issue #88 part 2b; empty = none
 };
 
 struct ClientResult {
@@ -132,5 +153,11 @@ struct ClientResult {
 // The `--trigger` client: connects to SocketPath() with a deadline, sends
 // the command, reads the one-line reply. ok=false carries the reason.
 ClientResult Send(Command command, int timeout_ms);
+
+// Issue #88 (part 2b): the same client for a request line that is not a
+// queued command - `request` is the exact line the server parses (what
+// cli/e2e::FormatRequest builds), sent with one newline appended. Doctor
+// uses it for the one-shot dictation's arm and poll.
+ClientResult SendLine(const std::string& request, int timeout_ms);
 
 }  // namespace lwf::cli::trigger

@@ -11,6 +11,7 @@
 // loaded the models, and never a path.
 
 #include "cli/Doctor.h"
+#include "cli/E2eDictation.h"
 #include "cli/ModelLoad.h"
 #include "cli/TriggerSocket.h"
 
@@ -88,12 +89,12 @@ TEST_CASE("a configured desktop passes every required check") {
                              "silence gating (VAD)", "vad", "clipboard tool",
                              "notifications", "data dir permissions", "config",
                              "systemd user manager", "daemon", "terminal (TERM)",
-                             "daemon (live)"}) {
+                             "daemon (live)", "dictation (e2e)"}) {
         CHECK(Find(rows, name) != nullptr);
     }
     // 14 original rows + microphone selection + test device + daemon (live)
-    // (#88 part 1) + model + vad (#88 part 2a).
-    CHECK(rows.size() == 19);
+    // (#88 part 1) + model + vad (#88 part 2a) + dictation (e2e) (#88 part 2b).
+    CHECK(rows.size() == 20);
 }
 
 TEST_CASE("light build fails the required engine row with E-01") {
@@ -1297,4 +1298,266 @@ TEST_CASE("#88: no model or vad line renders a file path") {
     no_vad.build_has_vad = false;
     sweep(no_vad);
     sweep(NotProbed(LiveDaemon(HealthyX11())));
+}
+
+// ---- Issue #88 (part 2b): the "dictation (e2e)" row -----------------------
+namespace {
+
+using lwf::cli::e2e::Outcome;
+
+// A doctor --e2e run whose test ended with the given outcome.
+lwf::cli::DoctorInputs E2eRun(Outcome outcome, std::size_t words = 0, std::uint64_t ms = 0,
+                              const std::string& error = "") {
+    lwf::cli::DoctorInputs in = LiveDaemon(HealthyX11());
+    in.e2e.outcome = outcome;
+    in.e2e.words = words;
+    in.e2e.ms = ms;
+    in.e2e.error = error;
+    return in;
+}
+
+}  // namespace
+
+TEST_CASE("#88: the dictation (e2e) row is informational when not run and required once doctor --e2e was given") {
+    using lwf::cli::DoctorInputs;
+    // Plain doctor, the report, the TUI: no test was asked for, so the row
+    // says so and never gates - and never counts as a red advisory row.
+    {
+        const auto rows = lwf::cli::Diagnose(BaseInputs());
+        const auto* row = Find(rows, "dictation (e2e)");
+        REQUIRE(row != nullptr);
+        CHECK(row->informational);
+        CHECK(row->ok);
+        CHECK_FALSE(row->required);
+        CHECK(row->fix.empty());
+        CHECK(RenderedRow(rows, "dictation (e2e)") ==
+              " [info] dictation (e2e): not run (opt in with: local-wisper-flow doctor --e2e)");
+        CHECK(lwf::cli::AllRequiredPass(rows));
+    }
+    // The report's shape (a full build that never loaded) carries the same row.
+    {
+        const auto rows = lwf::cli::Diagnose(NotProbed(LiveDaemon(HealthyX11())));
+        CHECK(RenderedRow(rows, "dictation (e2e)").find(" [info] ") == 0);
+    }
+    // doctor --e2e: the row is required - a green test passes it...
+    {
+        const auto rows = lwf::cli::Diagnose(E2eRun(Outcome::Words, 3, 1200));
+        const auto* row = Find(rows, "dictation (e2e)");
+        REQUIRE(row != nullptr);
+        CHECK(row->required);
+        CHECK_FALSE(row->informational);
+        CHECK(row->ok);
+        CHECK(row->fix.empty());
+        CHECK(lwf::cli::AllRequiredPass(rows));
+        CHECK(RenderedRow(rows, "dictation (e2e)").find(" [ok]   ") == 0);
+    }
+    // ... and every other outcome fails it, whatever the rest of the
+    // diagnosis says (a healthy daemon and desktop otherwise).
+    for (const Outcome outcome : {Outcome::Unreachable, Outcome::TooOld, Outcome::Malformed,
+                                  Outcome::NoSpeech, Outcome::TimedOut, Outcome::SttError,
+                                  Outcome::SttEmpty, Outcome::NoEngine, Outcome::MicUnavailable,
+                                  Outcome::Cancelled, Outcome::Busy, Outcome::Paused}) {
+        const auto rows = lwf::cli::Diagnose(E2eRun(outcome, 0, 10000, "err: no-test"));
+        const auto* row = Find(rows, "dictation (e2e)");
+        REQUIRE(row != nullptr);
+        CHECK(row->required);
+        CHECK_FALSE(row->ok);
+        CHECK_FALSE(row->fix.empty());
+        CHECK(RenderedRow(rows, "dictation (e2e)").find(" [FAIL] ") == 0);
+        CHECK_FALSE(lwf::cli::AllRequiredPass(rows));
+        // No "(optional)" on a required failure.
+        CHECK(RenderedRow(rows, "dictation (e2e)").find("(optional)") == std::string::npos);
+    }
+}
+
+TEST_CASE("#88: the dictation (e2e) row names every outcome from a fixed vocabulary and gates the exit code") {
+    using lwf::cli::DoctorInputs;
+    struct Case {
+        Outcome outcome;
+        std::size_t words;
+        std::uint64_t ms;
+        const char* error;
+        const char* line;
+        const char* fix;
+    };
+    const Case cases[] = {
+        {Outcome::Words, 3, 1200, "",
+         " [ok]   dictation (e2e): 3 words recognised in 1200 ms (engine=ready, injection=xtest)",
+         ""},
+        {Outcome::Words, 1, 0, "",
+         " [ok]   dictation (e2e): 1 word recognised in 0 ms (engine=ready, injection=xtest)",
+         ""},
+        {Outcome::NoSpeech, 0, 10000, "",
+         " [FAIL] dictation (e2e): no speech detected - speak after the prompt (VAD gated 10 s of audio)",
+         "speak a short sentence right after the \"listening\" line, while the window is open; check "
+         "the microphone is not muted and that the microphone row above is green"},
+        {Outcome::NoSpeech, 0, 4300, "",
+         " [FAIL] dictation (e2e): no speech detected - speak after the prompt (VAD gated 4.3 s of audio)",
+         "speak a short sentence right after the \"listening\" line, while the window is open; check "
+         "the microphone is not muted and that the microphone row above is green"},
+        {Outcome::TimedOut, 0, 0, "",
+         " [FAIL] dictation (e2e): the daemon did not answer in time",
+         "the daemon did not finish the test - if this repeats, restart the daemon (systemctl --user "
+         "restart localwisperflow.service, or relaunch local-wisper-flow --daemon) and run "
+         "local-wisper-flow doctor --e2e again"},
+        {Outcome::SttError, 0, 0, "",
+         " [FAIL] dictation (e2e): transcription failed (the engine returned an error)",
+         "the engine failed while transcribing - read the engine error line in the daemon's log "
+         "(logs/lwf.log under the data dir), fix what it names, then run local-wisper-flow doctor "
+         "--e2e again"},
+        {Outcome::SttEmpty, 0, 0, "",
+         " [FAIL] dictation (e2e): transcription failed (the engine returned no text)",
+         "speech was heard but nothing was recognised - speak a full sentence a little louder and "
+         "run local-wisper-flow doctor --e2e again; if this repeats, try a larger model "
+         "(local-wisper-flow model list)"},
+        {Outcome::NoEngine, 0, 0, "",
+         " [FAIL] dictation (e2e): transcription failed (the daemon has no speech engine)",
+         "fix the daemon (live) row above first - it names why the daemon cannot transcribe - then "
+         "run local-wisper-flow doctor --e2e again"},
+        {Outcome::MicUnavailable, 0, 0, "",
+         " [FAIL] dictation (e2e): microphone unavailable",
+         "connect or unmute a microphone, restart the daemon (systemctl --user restart "
+         "localwisperflow.service, or relaunch local-wisper-flow --daemon), then run "
+         "local-wisper-flow doctor --e2e again"},
+        {Outcome::Cancelled, 0, 0, "",
+         " [FAIL] dictation (e2e): cancelled (Escape or the cancel chord)",
+         "run local-wisper-flow doctor --e2e again and let the test finish - Escape or the cancel "
+         "chord ends it like any dictation"},
+        {Outcome::Busy, 0, 0, "",
+         " [FAIL] dictation (e2e): the daemon was busy",
+         "finish or cancel the dictation in progress, then run local-wisper-flow doctor --e2e again"},
+        {Outcome::Paused, 0, 0, "",
+         " [FAIL] dictation (e2e): dictation is paused in the daemon",
+         "resume dictation in the settings TUI, then run local-wisper-flow doctor --e2e again"},
+        {Outcome::Unreachable, 0, 0, "",
+         " [FAIL] dictation (e2e): no daemon answered the trigger socket",
+         "start the daemon (local-wisper-flow --daemon) and run local-wisper-flow doctor --e2e again"},
+        {Outcome::TooOld, 0, 0, "",
+         " [FAIL] dictation (e2e): the daemon is too old to run a test dictation (it predates the "
+         "e2e command)",
+         "restart it so the new daemon takes over (systemctl --user restart "
+         "localwisperflow.service, or relaunch local-wisper-flow --daemon), then run "
+         "local-wisper-flow doctor --e2e again"},
+        {Outcome::Malformed, 0, 0, "err: no-test",
+         " [FAIL] dictation (e2e): the daemon sent a reply doctor could not use: err: no-test",
+         "restart the daemon (systemctl --user restart localwisperflow.service, or relaunch "
+         "local-wisper-flow --daemon) and run local-wisper-flow doctor --e2e again; if this "
+         "repeats, include the line above in a bug report"},
+        // An empty reply is named, never rendered as a double space.
+        {Outcome::Malformed, 0, 0, "",
+         " [FAIL] dictation (e2e): the daemon sent a reply doctor could not use: an empty reply",
+         "restart the daemon (systemctl --user restart localwisperflow.service, or relaunch "
+         "local-wisper-flow --daemon) and run local-wisper-flow doctor --e2e again; if this "
+         "repeats, include the line above in a bug report"},
+    };
+    for (const Case& c : cases) {
+        const auto rows = lwf::cli::Diagnose(E2eRun(c.outcome, c.words, c.ms, c.error));
+        const auto lines = lwf::cli::FormatChecks(rows);
+        const std::string rendered = RenderedRow(rows, "dictation (e2e)");
+        CHECK_MESSAGE(rendered == c.line, rendered);
+        const auto it = std::find(lines.begin(), lines.end(), rendered);
+        REQUIRE(it != lines.end());
+        const auto fix = std::next(it);
+        if (c.fix[0] == '\0') {
+            // A passing row prints no fix line (the row is the last one, so
+            // nothing follows it).
+            CHECK(fix == lines.end());
+        } else {
+            REQUIRE(fix != lines.end());
+            CHECK(*fix == std::string("        fix: ") + c.fix);
+        }
+        const bool expect_pass = c.outcome == Outcome::Words;
+        CHECK(lwf::cli::AllRequiredPass(rows) == expect_pass);
+    }
+    // The engine and injection tokens come from the daemon's status line:
+    // a cloud-routed Wayland daemon is named as what it is.
+    {
+        DoctorInputs in = E2eRun(Outcome::Words, 5, 900);
+        in.daemon_probe.status = DaemonStatus{lwf::cli::trigger::status::kEngineReady,
+                                              lwf::cli::trigger::status::kVadOff,
+                                              lwf::cli::trigger::status::kCaptureOk,
+                                              lwf::cli::trigger::status::kHotkeyEvdev,
+                                              lwf::cli::trigger::status::kInjectionWaylandManual,
+                                              lwf::cli::trigger::status::kStateIdle,
+                                              lwf::cli::trigger::status::kDictationEnabled};
+        CHECK(RenderedRow(lwf::cli::Diagnose(in), "dictation (e2e)") ==
+              " [ok]   dictation (e2e): 5 words recognised in 900 ms (engine=ready, "
+              "injection=wayland-manual)");
+    }
+    // A recognised dictation with no status to name (an input the gatherer
+    // cannot produce: the arm needs the daemon the status came from) still
+    // renders its verdict, without inventing tokens.
+    {
+        DoctorInputs in = E2eRun(Outcome::Words, 2, 50);
+        in.daemon_probe = DoctorInputs::DaemonProbeResult{};
+        CHECK(RenderedRow(lwf::cli::Diagnose(in), "dictation (e2e)") ==
+              " [ok]   dictation (e2e): 2 words recognised in 50 ms");
+    }
+}
+
+TEST_CASE("#88: no dictation (e2e) line can carry transcript text") {
+    // The probe the row renders from holds an outcome, two counts and the
+    // daemon's raw reply for the one case doctor cannot classify - nothing
+    // else. A transcript has nowhere to live: it never crosses the socket
+    // (the reply grammar has words= and ms= only, pinned in
+    // test_e2e_dictation.cpp) and the row never reads one.
+    static_assert(std::is_same<decltype(lwf::cli::e2e::Probe::words), std::size_t>::value,
+                  "words is a count");
+    static_assert(std::is_same<decltype(lwf::cli::e2e::Probe::ms), std::uint64_t>::value,
+                  "ms is a count");
+    static_assert(std::is_same<decltype(lwf::cli::e2e::Probe::outcome), lwf::cli::e2e::Outcome>::value,
+                  "outcome is the fixed vocabulary");
+    static_assert(std::is_same<decltype(lwf::cli::e2e::Probe::error), std::string>::value,
+                  "error is the daemon's raw reply, the one string a probe can hold");
+    // The one string a probe holds is read by exactly one outcome: feed a
+    // transcript-shaped string through `error` under every OTHER outcome
+    // and no rendered line may carry it (the row builds from the vocabulary
+    // and the counts alone). Malformed is the exception by design - it echoes
+    // the daemon's reply, which the grammar keeps transcript-free.
+    const std::string transcript = "the quick brown fox jumps over the lazy dog";
+    for (const Outcome outcome : {Outcome::NotRun, Outcome::Unreachable, Outcome::TooOld,
+                                  Outcome::Words, Outcome::NoSpeech, Outcome::TimedOut,
+                                  Outcome::SttError, Outcome::SttEmpty, Outcome::NoEngine,
+                                  Outcome::MicUnavailable, Outcome::Cancelled, Outcome::Busy,
+                                  Outcome::Paused}) {
+        for (const std::string& line :
+             lwf::cli::FormatChecks(lwf::cli::Diagnose(E2eRun(outcome, 9, 1200, transcript)))) {
+            CHECK_MESSAGE(line.find("brown fox") == std::string::npos, line);
+        }
+    }
+    // End to end at the doctor's edge: the daemon's reply to a dictated
+    // transcript parses into an outcome and two counts, and the row renders
+    // the count - the text was never in the reply to begin with.
+    const std::string reply = lwf::cli::e2e::FormatOk(9, 1200);
+    const auto outcome = lwf::cli::e2e::FinalOutcome(lwf::cli::e2e::ParseReply(reply));
+    REQUIRE(outcome.has_value());
+    CHECK(*outcome == Outcome::Words);
+    const auto parsed_reply = lwf::cli::e2e::ParseReply(reply);
+    const auto rows = lwf::cli::Diagnose(E2eRun(*outcome, parsed_reply.words, parsed_reply.ms));
+    const std::string rendered = RenderedRow(rows, "dictation (e2e)");
+    CHECK(rendered.find("fox") == std::string::npos);
+    CHECK(rendered.find("9 words recognised in 1200 ms") != std::string::npos);
+}
+
+TEST_CASE("#88: doctor --e2e is opt-in and the argument parser refuses anything else") {
+    using lwf::cli::ParseDoctorArgs;
+    CHECK_FALSE(ParseDoctorArgs({}).e2e);
+    CHECK(ParseDoctorArgs({}).error.empty());
+    CHECK(ParseDoctorArgs({"--e2e"}).e2e);
+    CHECK(ParseDoctorArgs({"--e2e"}).error.empty());
+    // A repeated flag is still just the flag.
+    CHECK(ParseDoctorArgs({"--e2e", "--e2e"}).e2e);
+    // A window argument, a spelling variant, a stray token, an unknown flag.
+    for (const std::vector<std::string>& bad : {std::vector<std::string>{"-e"},
+                                                std::vector<std::string>{"--e2e=5"},
+                                                std::vector<std::string>{"--e2e", "5"},
+                                                std::vector<std::string>{"--E2E"},
+                                                std::vector<std::string>{"e2e"},
+                                                std::vector<std::string>{"foo"},
+                                                std::vector<std::string>{"--verbose"}}) {
+        const auto args = ParseDoctorArgs(bad);
+        CHECK_FALSE(args.e2e);
+        CHECK_FALSE(args.error.empty());
+        CHECK(args.error.find("usage: local-wisper-flow doctor [--e2e]") != std::string::npos);
+    }
 }

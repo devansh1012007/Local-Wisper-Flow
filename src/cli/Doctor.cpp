@@ -52,6 +52,18 @@ std::string ModelDisplayName(const std::string& model_path) {
     return name.empty() ? std::string("the speech model") : name;
 }
 
+// Issue #88 (part 2b): a listened time in seconds for the no-speech row -
+// whole seconds when the window was heard out to the second, one decimal
+// otherwise (the engine's own recording limit can end the test between
+// seconds).
+std::string FormatSeconds(std::uint64_t ms) {
+    const std::uint64_t seconds = ms / 1000;
+    if (ms % 1000 == 0) {
+        return std::to_string(seconds) + " s";
+    }
+    return std::to_string(seconds) + "." + std::to_string((ms % 1000) / 100) + " s";
+}
+
 // Issue #88 (part 2a): the words for a load the gatherer could not run on
 // this surface - the report, which must stay fast. Informational, never a
 // claim either way.
@@ -65,6 +77,28 @@ CheckResult NotCheckedOnThisSurface(const char* name) {
 }
 
 }  // namespace
+
+DoctorArgs ParseDoctorArgs(const std::vector<std::string>& args) {
+    DoctorArgs parsed;
+    for (const std::string& arg : args) {
+        if (arg == "--e2e") {
+            parsed.e2e = true;
+            continue;
+        }
+        // R16-4's rule: a value the surface does not take is named, not
+        // ignored - `doctor --e2e 5` must not silently run a test with a
+        // window the user did not get.
+        parsed.e2e = false;
+        parsed.error = "usage: local-wisper-flow doctor [--e2e]\n"
+                       "  --e2e: run one guided dictation through the live daemon (it records\n"
+                       "         audio; nothing is typed, pasted or saved to history - doctor reads\n"
+                       "         back a word count)\n"
+                       "  unknown argument: " +
+                       arg + "\n";
+        return parsed;
+    }
+    return parsed;
+}
 
 DaemonLoadedModels WhatTheDaemonLoaded(const DoctorInputs::DaemonProbeResult& probe) {
     DaemonLoadedModels loaded;
@@ -853,6 +887,139 @@ std::vector<CheckResult> Diagnose(const DoctorInputs& in) {
                 row.detail = who + " but sent no usable status: " + reason;
                 row.fix = "restart the daemon (" + restart + ")";
             }
+        }
+        add(row);
+    }
+
+    // Dictation (e2e) - Issue #88 part 2b: one guided dictation through the
+    // LIVE daemon, as a dry run. The row is the test's verdict in a fixed
+    // vocabulary: a word count and the transcription time on success, or
+    // one named reason with its fix. It is required whenever doctor was
+    // asked to run the test, so a failed test fails doctor; without --e2e
+    // it is informational and says so (plain doctor never records audio).
+    // The transcript itself never reaches doctor: the daemon's reply is the
+    // count and two clock readings (cli/E2eDictation.h), and the row is
+    // built from the probe's outcome and counts alone.
+    {
+        using lwf::cli::e2e::Outcome;
+        const auto& e2e = in.e2e;
+        CheckResult row;
+        row.name = "dictation (e2e)";
+        const bool ran = e2e.outcome != Outcome::NotRun;
+        row.required = ran;
+        row.ok = true;
+        switch (e2e.outcome) {
+            case Outcome::NotRun:
+                row.informational = true;
+                row.detail = "not run (opt in with: local-wisper-flow doctor --e2e)";
+                break;
+            case Outcome::Words: {
+                row.detail = std::to_string(e2e.words) +
+                             (e2e.words == 1 ? " word recognised in " : " words recognised in ") +
+                             std::to_string(e2e.ms) + " ms";
+                // Which engine recognised the words and how a real dictation
+                // would deliver them come from the daemon's status line:
+                // the engine token is fixed for the daemon's lifetime and
+                // the injection path for the session's, so the probe doctor
+                // took moments earlier is the honest source. (An input with
+                // a recognised dictation but no status cannot come from the
+                // gatherer - the arm needs the daemon the status came from -
+                // and renders its verdict without inventing tokens.)
+                if (in.daemon_probe.status.has_value()) {
+                    row.detail += " (engine=" + std::string(in.daemon_probe.status->engine) +
+                                  ", injection=" + std::string(in.daemon_probe.status->injection) +
+                                  ")";
+                }
+                break;
+            }
+            case Outcome::NoSpeech:
+                row.ok = false;
+                row.detail = "no speech detected - speak after the prompt (VAD gated " +
+                             FormatSeconds(e2e.ms) + " of audio)";
+                row.fix = "speak a short sentence right after the \"listening\" line, while the "
+                          "window is open; check the microphone is not muted and that the "
+                          "microphone row above is green";
+                break;
+            case Outcome::TimedOut:
+                row.ok = false;
+                row.detail = "the daemon did not answer in time";
+                row.fix = "the daemon did not finish the test - if this repeats, restart the "
+                          "daemon (systemctl --user restart localwisperflow.service, or relaunch "
+                          "local-wisper-flow --daemon) and run local-wisper-flow doctor --e2e "
+                          "again";
+                break;
+            case Outcome::SttError:
+                row.ok = false;
+                row.detail = "transcription failed (the engine returned an error)";
+                row.fix = "the engine failed while transcribing - read the engine error line in "
+                          "the daemon's log (logs/lwf.log under the data dir), fix what it names, "
+                          "then run local-wisper-flow doctor --e2e again";
+                break;
+            case Outcome::SttEmpty:
+                row.ok = false;
+                row.detail = "transcription failed (the engine returned no text)";
+                row.fix = "speech was heard but nothing was recognised - speak a full sentence a "
+                          "little louder and run local-wisper-flow doctor --e2e again; if this "
+                          "repeats, try a larger model (local-wisper-flow model list)";
+                break;
+            case Outcome::NoEngine:
+                row.ok = false;
+                row.detail = "transcription failed (the daemon has no speech engine)";
+                row.fix = "fix the daemon (live) row above first - it names why the daemon cannot "
+                          "transcribe - then run local-wisper-flow doctor --e2e again";
+                break;
+            case Outcome::MicUnavailable:
+                row.ok = false;
+                row.detail = "microphone unavailable";
+                row.fix = "connect or unmute a microphone, restart the daemon (systemctl --user "
+                          "restart localwisperflow.service, or relaunch local-wisper-flow "
+                          "--daemon), then run local-wisper-flow doctor --e2e again";
+                break;
+            case Outcome::Cancelled:
+                row.ok = false;
+                row.detail = "cancelled (Escape or the cancel chord)";
+                row.fix = "run local-wisper-flow doctor --e2e again and let the test finish - "
+                          "Escape or the cancel chord ends it like any dictation";
+                break;
+            case Outcome::Busy:
+                row.ok = false;
+                row.detail = "the daemon was busy";
+                row.fix = "finish or cancel the dictation in progress, then run "
+                          "local-wisper-flow doctor --e2e again";
+                break;
+            case Outcome::Paused:
+                row.ok = false;
+                row.detail = "dictation is paused in the daemon";
+                row.fix = "resume dictation in the settings TUI, then run local-wisper-flow doctor "
+                          "--e2e again";
+                break;
+            case Outcome::Unreachable:
+                row.ok = false;
+                row.detail = "no daemon answered the trigger socket";
+                row.fix = "start the daemon (local-wisper-flow --daemon) and run "
+                          "local-wisper-flow doctor --e2e again";
+                break;
+            case Outcome::TooOld:
+                row.ok = false;
+                row.detail = "the daemon is too old to run a test dictation (it predates the e2e "
+                             "command)";
+                row.fix = "restart it so the new daemon takes over (systemctl --user restart "
+                          "localwisperflow.service, or relaunch local-wisper-flow --daemon), then "
+                          "run local-wisper-flow doctor --e2e again";
+                break;
+            case Outcome::Malformed:
+                row.ok = false;
+                // The one place the probe's raw reply is read: a line doctor
+                // could not classify (a daemon that lost the test, or a reply
+                // outside the vocabulary). An empty reply would render a
+                // double space - name it instead.
+                row.detail = "the daemon sent a reply doctor could not use: " +
+                             (e2e.error.empty() ? std::string("an empty reply") : e2e.error);
+                row.fix = "restart the daemon (systemctl --user restart localwisperflow.service, "
+                          "or relaunch local-wisper-flow --daemon) and run local-wisper-flow "
+                          "doctor --e2e again; if this repeats, include the line above in a bug "
+                          "report";
+                break;
         }
         add(row);
     }

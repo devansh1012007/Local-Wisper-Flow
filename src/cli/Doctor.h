@@ -8,6 +8,7 @@
 // doctor, because dictation still works without them.
 
 #include "cli/DaemonStatus.h"
+#include "cli/E2eDictation.h"
 #include "os/LinuxPlatform.h"
 
 #include <cstdint>
@@ -16,6 +17,16 @@
 #include <vector>
 
 namespace lwf::cli {
+
+// Issue #88 (part 2b): `doctor --e2e`. Opt-in because it records audio: the
+// daemon runs one guided dictation as a dry run and doctor reads back a
+// word count (cli/E2eDictation.h). The parse is pure - pinned by tests -
+// and the glue (main) only prints the usage line it fills.
+struct DoctorArgs {
+    bool e2e = false;
+    std::string error;  // usage line when an argument was not understood
+};
+DoctorArgs ParseDoctorArgs(const std::vector<std::string>& args);
 
 // Issue #88 (part 2a): one model load check - what happened when this
 // binary tried to LOAD a model file through the daemon's own factory, as
@@ -146,6 +157,14 @@ struct DoctorInputs {
         std::optional<lwf::cli::trigger::DaemonStatus> status;
     };
     DaemonProbeResult daemon_probe;
+    // Issue #88 (part 2b): the verdict of `doctor --e2e`'s one guided
+    // dictation through the live daemon. NotRun on every surface that did
+    // not ask for it (plain doctor, the report); then the row is
+    // informational and never gates. Any other outcome makes the row
+    // required. The probe holds an outcome, two counts and - for the one
+    // reply doctor cannot classify - the daemon's raw reply: a transcript
+    // has nowhere to live in it.
+    e2e::Probe e2e;
 };
 
 // Issue #88 (part 2a): the no-double-load rule. Which models the RUNNING
@@ -179,7 +198,11 @@ std::vector<std::string> FormatChecks(const std::vector<CheckResult>& results);
 // Collects the real inputs (config, session, models.json pin, hashes) and
 // prints the diagnosis; returns the process exit code. `model_sha` is
 // computed here (streamed SHA-256 over the model file) only when a pin
-// exists - the pure layer never hashes.
-int DoctorMain();
+// exists - the pure layer never hashes. With `e2e` (issue #88, part 2b) it
+// first prints what the test will do, then asks the running daemon for one
+// dry-run dictation over the trigger socket and waits for its verdict; the
+// daemon's own engine does the work - doctor never loads an engine for it,
+// never receives the transcript, and plain doctor never records audio.
+int DoctorMain(bool e2e = false);
 
 }  // namespace lwf::cli

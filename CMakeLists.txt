@@ -215,6 +215,10 @@ if(CMAKE_SYSTEM_NAME STREQUAL "Linux")
         src/cli/Autostart.cpp
         src/cli/CalibrateCommand.cpp
         src/cli/Doctor.cpp
+        # Issue #88 (part 2b): the one-shot dictation behind `doctor --e2e`
+        # (the wire grammar, the daemon-side controller, the injector gate
+        # and the sink decorator) - also registered into lwf_tests below.
+        src/cli/E2eDictation.cpp
         # Issue #86: dictionary/snippet/history CLI (the library command
         # layer) - also registered into lwf_tests below.
         src/cli/LibraryCommand.cpp
@@ -510,6 +514,10 @@ if(CMAKE_SYSTEM_NAME STREQUAL "Linux")
         src/cli/Autostart.cpp
         src/cli/CalibrateCommand.cpp
         src/cli/Doctor.cpp
+        # Issue #88 (part 2b): the one-shot dictation's pure layers - the
+        # grammar, the controller driven through the real DictationEngine
+        # with the test fakes (tests/test_e2e_dictation.cpp below).
+        src/cli/E2eDictation.cpp
         # Issue #86: the library command layer links from the test binary
         # (DictionaryStore/HistoryStore/SnippetStore are lwf_core subjects).
         src/cli/LibraryCommand.cpp
@@ -543,6 +551,10 @@ if(CMAKE_SYSTEM_NAME STREQUAL "Linux")
         tests/test_setup_flow.cpp
         tests/test_library_command.cpp
         tests/test_trigger_socket.cpp
+        # Issue #88 (part 2b): `doctor --e2e` - the one-shot dictation's
+        # grammar, its controller through the real engine (never injecting,
+        # never recording), and the dry-run wiring.
+        tests/test_e2e_dictation.cpp
         src/os/LinuxKeysym.cpp
         src/os/LinuxHotkeyBindings.cpp
         src/os/LinuxProcess.cpp

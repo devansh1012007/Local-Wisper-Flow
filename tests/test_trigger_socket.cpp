@@ -7,6 +7,7 @@
 // idle connections can be driven deliberately.
 
 #include "cli/DaemonStatus.h"
+#include "cli/E2eDictation.h"
 #include "cli/TriggerSocket.h"
 #include "test_env.h"
 
@@ -670,6 +671,98 @@ TEST_CASE("a daemon without a status provider answers like an old daemon (#88)")
         CHECK_FALSE(server.PollCommand(received));
     }
     CHECK(client.ReadAll(200).find(lwf::cli::trigger::kErrUnknownCommand) != std::string::npos);
+
+    server.Stop();
+}
+
+// Issue #88 (part 2b): the one-shot dictation's arm and poll are answered
+// inline from their providers on the thread that polls (the daemon main
+// thread) and never enter the command queue, exactly like `status`. The
+// arm provider receives the clamped window, the poll provider's line is
+// the reply verbatim, and a server without providers answers both shapes
+// like a daemon that predates the command.
+TEST_CASE("an e2e arm and poll round-trip through the real socket from inline providers and are never queued (#88)") {
+    using lwf::cli::trigger::Command;
+    ScopedRuntime runtime;
+    lwf::cli::trigger::Server server;
+    REQUIRE(server.Start());
+
+    std::thread::id arm_thread;
+    int arm_calls = 0;
+    int armed_seconds = 0;
+    std::string poll_reply(lwf::cli::e2e::kOkPending);
+    server.SetE2eProviders(
+        [&arm_thread, &arm_calls, &armed_seconds](int seconds) {
+            arm_thread = std::this_thread::get_id();
+            ++arm_calls;
+            armed_seconds = seconds;
+            return std::string(lwf::cli::e2e::kOkArmed);
+        },
+        [&poll_reply]() { return poll_reply; });
+
+    Command received = Command::Toggle;  // sentinel: no e2e line may be queued
+    int queued = 0;
+    std::thread daemon_loop([&server, &received, &queued]() {
+        for (int i = 0; i < 300; ++i) {
+            if (server.PollCommand(received)) {
+                ++queued;
+            }
+            std::this_thread::sleep_for(std::chrono::milliseconds(10));
+        }
+    });
+
+    // The client's arm line carries a clamped window to the provider.
+    const lwf::cli::trigger::ClientResult arm =
+        lwf::cli::trigger::SendLine(lwf::cli::e2e::FormatRequest({lwf::cli::e2e::Request::Kind::Arm, 99}),
+                                    3000);
+    poll_reply = lwf::cli::e2e::FormatOk(3, 1200);
+    const lwf::cli::trigger::ClientResult poll = lwf::cli::trigger::SendLine("e2e", 3000);
+    const std::thread::id loop_thread = daemon_loop.get_id();  // read before the join
+    daemon_loop.join();
+
+    REQUIRE(arm.ok);
+    CHECK(arm.connected);
+    CHECK(arm.response == lwf::cli::e2e::kOkArmed);
+    CHECK(arm_calls == 1);
+    CHECK(armed_seconds == 15);
+    CHECK(arm_thread == loop_thread);
+    REQUIRE(poll.ok);
+    CHECK(poll.response == "ok: e2e words=3 ms=1200");
+    // Neither line reached the engine side.
+    CHECK(queued == 0);
+    CHECK(received == Command::Toggle);
+
+    // Raw lines take the same route, and a malformed arm is refused.
+    RawClient raw(lwf::cli::trigger::SocketPath());
+    REQUIRE(raw.Send("e2e 4\n"));
+    for (int i = 0; i < 20; ++i) {
+        CHECK_FALSE(server.PollCommand(received));
+    }
+    CHECK(raw.ReadAll(200) == "ok: e2e armed\n");
+    CHECK(armed_seconds == 4);
+    REQUIRE(raw.Send("e2e x\n"));
+    for (int i = 0; i < 20; ++i) {
+        CHECK_FALSE(server.PollCommand(received));
+    }
+    CHECK(raw.ReadAll(200).find(lwf::cli::trigger::kErrUnknownCommand) != std::string::npos);
+
+    server.Stop();
+}
+
+// A daemon that predates the command knows neither the arm nor the poll.
+TEST_CASE("a daemon without e2e providers answers both shapes like an old daemon (#88)") {
+    using lwf::cli::trigger::Command;
+    ScopedRuntime runtime;
+    lwf::cli::trigger::Server server;
+    REQUIRE(server.Start());
+    RawClient client(lwf::cli::trigger::SocketPath());
+    REQUIRE(client.Send("e2e 10\ne2e\n"));
+
+    Command received = Command::Toggle;  // sentinel: nothing may be queued
+    for (int i = 0; i < 20; ++i) {
+        CHECK_FALSE(server.PollCommand(received));
+    }
+    CHECK(CountLines(client.ReadAll(200), lwf::cli::trigger::kErrUnknownCommand) == 2);
 
     server.Stop();
 }
