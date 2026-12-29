@@ -58,6 +58,27 @@ TEST_CASE("every chord setting maps to its binding role and nothing else does (#
     CHECK(lwf::linuxplatform::hotkey::BindingGrabName(chord) == "PushToTalk (Ctrl+F13)");
 }
 
+// Review round 1, major 1: the daemon saves a captured chord under whatever
+// config key the client names, so `learn-hotkey hotkey_keysym` (or any
+// other token) must be refused before a session starts - nothing may reach
+// config.json. The gate is the same IsChordKey list test-hotkey uses.
+TEST_CASE("a learn request for a key that is not a chord setting is refused (#85)") {
+    using lwf::linuxplatform::hotkey::LearnKeyRefusal;
+    for (const char* key : lwf::linuxplatform::hotkey::kChordKeys) {
+        INFO(key);
+        CHECK_FALSE(LearnKeyRefusal(key).has_value());
+    }
+    for (const char* key : {"hotkey_keysym", "hotkey_code", "stt_provider", "hotkey_pt",
+                            "hotkey_bogus", "HOTKEY_PTT", " hotkey_ptt", "hotkey_ptt ", "",
+                            "whisper_model_path", "hotkey_evdev_enabled"}) {
+        INFO(key);
+        const std::optional<std::string> refusal = LearnKeyRefusal(key);
+        REQUIRE(refusal.has_value());
+        // A fixed reason: never the client's token echoed back.
+        CHECK(*refusal == "unknown chord key");
+    }
+}
+
 TEST_CASE("the shadowing rule: same keys and a subset or superset of modifiers (#85)") {
     using lwf::linuxplatform::hotkey::ChordsShadow;
     CHECK(ChordsShadow(Chord("Ctrl+F13"), Chord("Ctrl+F13")));

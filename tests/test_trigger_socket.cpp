@@ -8,6 +8,7 @@
 
 #include "cli/TriggerSocket.h"
 #include "os/LinuxHotkeyRules.h"
+#include "os/LinuxLearnStatus.h"
 #include "test_env.h"
 
 #include <doctest/doctest.h>
@@ -20,6 +21,7 @@
 #include <fcntl.h>
 #include <filesystem>
 #include <fstream>
+#include <iterator>
 #include <memory>
 #include <poll.h>
 #include <string>
@@ -875,4 +877,69 @@ TEST_CASE("the resolver answers test-hotkey synchronously from the one-shot sess
     CHECK(queued == Command::LearnHotkey);
     CHECK(queued_argument == "hotkey_command");
     server.Stop();
+}
+
+// Review round 1, major 1: the daemon saves a captured chord under the key
+// the client names, so `learn-hotkey <key>` for a key outside the chord
+// settings is refused at the daemon gate - published as `ignored` through
+// the real learn.status writer, with nothing written to the store. The gate
+// itself is LearnKeyRefusal (pinned in test_linux_hotkey_rules.cpp); this
+// pins the wire path around it: the argument arrives verbatim, the daemon
+// loop answers through the status file, and the config key stays untouched.
+TEST_CASE("learn-hotkey for a key that is not a chord is ignored and writes nothing (#85)") {
+    using lwf::cli::trigger::Command;
+    using lwf::linuxplatform::LearnOutcome;
+    ScopedRuntime runtime;
+    const std::string config_path = runtime.dir() + "/config.json";
+    const std::string status_path = runtime.dir() + "/learn.status";
+    SettingsStore store(config_path.c_str());
+    store.SetString("hotkey_ptt", "Ctrl+F13");
+    REQUIRE(store.Save());
+    lwf::cli::trigger::Server server;
+    REQUIRE(server.Start());
+
+    // The daemon loop: the queued command's argument goes through the same
+    // gate RequestHotkeyLearn applies; a refusal is published through the
+    // real status writer and no session starts.
+    std::thread daemon_loop([&server, &status_path] {
+        for (int i = 0; i < 300; ++i) {
+            Command command = Command::Toggle;
+            std::string argument;
+            if (!server.PollCommand(command, argument)) {
+                std::this_thread::sleep_for(std::chrono::milliseconds(10));
+                continue;
+            }
+            REQUIRE(command == Command::LearnHotkey);
+            REQUIRE(argument == "hotkey_keysym");
+            const std::optional<std::string> refusal =
+                lwf::linuxplatform::hotkey::LearnKeyRefusal(argument);
+            REQUIRE(refusal.has_value());
+            CHECK(lwf::linuxplatform::WriteLearnStatus(
+                status_path, {lwf::linuxplatform::SteadyNowMs(), LearnOutcome::Ignored, *refusal}));
+            return;
+        }
+        FAIL("the daemon loop never drained the learn-hotkey command");
+    });
+    const lwf::cli::trigger::ClientResult result =
+        lwf::cli::trigger::Send(Command::LearnHotkey, "hotkey_keysym", 3000);
+    daemon_loop.join();
+    server.Stop();
+
+    // The client saw the ordinary ack (the refusal arrives through the
+    // status file, like every learn outcome) ...
+    CHECK(result.ok);
+    CHECK(result.response.find("ok: learn-hotkey queued") != std::string::npos);
+    // ... and the status says ignored, with the fixed reason.
+    const std::optional<lwf::linuxplatform::LearnStatus> status =
+        lwf::linuxplatform::ReadLearnStatus(status_path);
+    REQUIRE(status.has_value());
+    CHECK(status->outcome == LearnOutcome::Ignored);
+    CHECK(status->detail == "unknown chord key");
+    // Nothing reached config.json: the chord keys are exactly what was saved
+    // and the file holds no string value for the int key.
+    std::ifstream file(config_path);
+    const std::string text((std::istreambuf_iterator<char>(file)), std::istreambuf_iterator<char>());
+    CHECK(text.find("\"hotkey_ptt\": \"Ctrl+F13\"") != std::string::npos);
+    CHECK(text.find("\"hotkey_keysym\": \"") == std::string::npos);
+    CHECK(text.find("RightAlt") == std::string::npos);
 }

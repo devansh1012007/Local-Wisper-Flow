@@ -1256,8 +1256,20 @@ void PublishLearnStatus(const std::string& status_path,
 // session records the chord key the captured chord is saved under.
 void RequestHotkeyLearn(IHotkeyListener* hotkey, const std::string& status_path,
                         lwf::linuxplatform::LearnSession& session, const std::string& target_key) {
-    lwf::Log::Info("hotkey learn mode requested for " + target_key);
+    namespace rules = lwf::linuxplatform::hotkey;
     const std::int64_t now = lwf::linuxplatform::SteadyNowMs();
+    // Review round 1: the chord is saved under whatever key the client named
+    // (TakeLearnedHotkey), so the key is validated before a session can
+    // start - exactly like test-hotkey's "err: unknown key". Nothing is
+    // logged of the token: it is up to ~245 bytes of client text.
+    const std::optional<std::string> key_refusal = rules::LearnKeyRefusal(target_key);
+    if (key_refusal.has_value()) {
+        lwf::Log::Warning("hotkey learn mode ignored: " + *key_refusal);
+        PublishLearnStatus(status_path,
+                           {now, lwf::linuxplatform::LearnOutcome::Ignored, *key_refusal});
+        return;
+    }
+    lwf::Log::Info("hotkey learn mode requested for " + target_key);
     LinuxHotkeyListener* x11 = X11Listener(hotkey);
     // Issue #81 (round 3): the gate is worker LIVENESS (WorkerAlive), not
     // HookInstalled - that flag only says a chord is grabbed, and a daemon
@@ -1475,12 +1487,20 @@ void TakeLearnedHotkey(IHotkeyListener& hotkey, ConfigManager& config,
 // a minimal box still produces a working daemon") - failed to compile
 // main.cpp.
 void RequestHotkeyLearn(IHotkeyListener*, const std::string& status_path,
-                        lwf::linuxplatform::LearnSession&, const std::string&) {
-    lwf::Log::Info("hotkey learn mode requested");
-    lwf::Log::Warning("built without X11: hotkey capture ignored");
+                        lwf::linuxplatform::LearnSession&, const std::string& target_key) {
+    // The key gate comes first, as in the X11 path: a bogus key is reported
+    // as such, not as a missing X11 backend.
+    const std::optional<std::string> key_refusal =
+        lwf::linuxplatform::hotkey::LearnKeyRefusal(target_key);
+    if (key_refusal.has_value()) {
+        lwf::Log::Warning("hotkey learn mode ignored: " + *key_refusal);
+    } else {
+        lwf::Log::Info("hotkey learn mode requested");
+        lwf::Log::Warning("built without X11: hotkey capture ignored");
+    }
     PublishLearnStatus(status_path, {lwf::linuxplatform::SteadyNowMs(),
                                      lwf::linuxplatform::LearnOutcome::Ignored,
-                                     "built without X11"});
+                                     key_refusal.value_or("built without X11")});
 }
 
 // Issue #85: no X11 listener exists in this build, so no chord can be tested.

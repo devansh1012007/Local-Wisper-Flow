@@ -44,6 +44,22 @@ inline bool IsChordKey(const std::string& key) {
     return false;
 }
 
+// The `ignored` reason a `learn-hotkey <key>` request is refused with, or
+// nullopt when the key is one the daemon may save a chord under. The daemon
+// writes the captured chord under the key the client names, so a key outside
+// kChordKeys (hotkey_keysym, stt_provider, a typo) must never start a
+// session: `learn-hotkey stt_provider` would otherwise put "RightAlt" where
+// a provider name is expected. The same IsChordKey list gates `test-hotkey`
+// ("err: unknown key"). The reason is a fixed sentence - the client's token
+// is never echoed into learn.status or the log. Pure - the daemon's
+// RequestHotkeyLearn decides through it.
+inline std::optional<std::string> LearnKeyRefusal(const std::string& key) {
+    if (IsChordKey(key)) {
+        return std::nullopt;
+    }
+    return std::string("unknown chord key");
+}
+
 inline std::optional<BindingRole> RoleForChordKey(const std::string& key) {
     if (key == "hotkey_ptt") {
         return BindingRole::PushToTalk;
