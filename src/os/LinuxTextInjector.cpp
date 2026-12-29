@@ -3,16 +3,25 @@
 #include "core/InjectionException.h"
 #include "core/Log.h"
 #include "os/LinuxNotifier.h"
+#include "os/X11SelectionPolicy.h"
 
 #include <cstdlib>
+#include <algorithm>
+#include <cctype>
 #include <memory>
 #include <thread>
+#include <sstream>
 #include <unistd.h>
+
+#ifdef LWF_HAVE_X11
+#include "os/X11SelectionOwner.h"
+#endif
 
 #ifdef LWF_HAVE_XTST
 #include <X11/XKBlib.h>
 #include <X11/Xlib.h>
 #include <X11/keysym.h>
+#include <X11/Xutil.h>
 #include <X11/extensions/XKB.h>  // XkbUseCoreKbd (W04-2)
 #include <X11/extensions/XTest.h>
 #endif
@@ -30,6 +39,51 @@
 namespace {
 
 constexpr int kToolTimeoutMs = 2000;
+
+#ifdef LWF_HAVE_XTST
+bool FocusedWindowIsTerminal(Display* display) {
+    Window focused = None;
+    int revert_to = 0;
+    if (XGetInputFocus(display, &focused, &revert_to) == 0 ||
+        focused == None || focused == PointerRoot) {
+        return false;
+    }
+    const Window root = DefaultRootWindow(display);
+    for (int depth = 0; depth < 12 && focused != None && focused != root; ++depth) {
+        XClassHint hint{};
+        if (XGetClassHint(display, focused, &hint)) {
+            std::string names;
+            if (hint.res_name != nullptr) {
+                names += hint.res_name;
+            }
+            if (hint.res_class != nullptr) {
+                if (!names.empty()) names += " ";
+                names += hint.res_class;
+            }
+            if (hint.res_name != nullptr) XFree(hint.res_name);
+            if (hint.res_class != nullptr) XFree(hint.res_class);
+            if (LinuxTextInjector::IsTerminalWindowClass(names)) {
+                return true;
+            }
+        }
+
+        Window query_root = None;
+        Window parent = None;
+        Window* children = nullptr;
+        unsigned int child_count = 0;
+        if (!XQueryTree(display, focused, &query_root, &parent, &children, &child_count)) {
+            if (children != nullptr) XFree(children);
+            break;
+        }
+        if (children != nullptr) XFree(children);
+        if (parent == None || parent == focused || parent == root) {
+            break;
+        }
+        focused = parent;
+    }
+    return false;
+}
+#endif
 
 // [[maybe_unused]]: only called from the LWF_HAVE_XTST injection path - the
 // non-XTST build would otherwise flag it unused (analyzer sweep 2026-12-20).
@@ -64,11 +118,12 @@ constexpr int kToolTimeoutMs = 2000;
 
 // Readback command for the clipboard tool: wl-copy pairs with wl-paste on
 // Wayland (xclip otherwise), xclip/xsel read back themselves.
-lwf::process::Command ClipboardReadbackCommand(const std::string& tool,
-                                               LinuxTextInjector::Session session) {
+lwf::process::Command ClipboardReadbackCommand(const std::string& tool) {
     lwf::process::Command command;
     if (tool == "wl-copy") {
-        command.executable = session == LinuxTextInjector::Session::Wayland ? "wl-paste" : "xclip";
+        // wl-copy and wl-paste are a pair regardless of the detected desktop
+        // session (wl-copy may be the last-resort tool on X11 too).
+        command.executable = "wl-paste";
     } else {
         command.executable = tool;
     }
@@ -78,6 +133,21 @@ lwf::process::Command ClipboardReadbackCommand(const std::string& tool,
         command.args = {"-selection", "clipboard", "-o"};
     } else if (command.executable == "xsel") {
         command.args = {"--clipboard", "--output"};
+    }
+    return command;
+}
+
+// Enumerate offered data formats BEFORE replacing a clipboard. xsel cannot
+// reliably expose TARGETS, so the injector refuses that path rather than risk
+// overwriting an image, file list or rich-text payload.
+lwf::process::Command ClipboardTargetsCommand(const std::string& tool) {
+    lwf::process::Command command;
+    if (tool == "wl-copy") {
+        command.executable = "wl-paste";
+        command.args = {"--list-types"};
+    } else if (tool == "xclip") {
+        command.executable = "xclip";
+        command.args = {"-selection", "clipboard", "-o", "-t", "TARGETS"};
     }
     return command;
 }
@@ -422,6 +492,10 @@ private:
     };
 
     sd_bus* EnsureBus() const {
+        if (bus_ != nullptr && sd_bus_is_open(bus_) == 0) {
+            sd_bus_unref(bus_);
+            bus_ = nullptr;
+        }
         if (bus_ != nullptr) {
             return bus_;
         }
@@ -563,6 +637,32 @@ private:
 };
 #endif  // LWF_HAVE_SDBUS
 
+// Issue #63: how often the paste-observed restore polls the owner.
+// DECISION: polling, not an event hand-off from the owner. Measured
+// (2026-12-28, through the RestoreClock seam): a paste costs 30 wakeups
+// (the restore fires at kMinElapsedBeforePasteRestoreMs), a dictation
+// nobody pastes 150 at the default delay and 1000 at the 10 s maximum,
+// each 9-16 us of thread CPU - the sleep itself; the poll's reads cost
+// 0.04 us - so 0.3-0.5 ms of CPU per paste. A condition-variable hand-off
+// would save that for a blocking wait on the LinuxSelectionOwner seam and
+// a signal path from the owner's event thread, and would move the restore
+// at most one poll interval earlier.
+constexpr int kRestorePollMs = 10;
+// Bound (in kRestorePollMs steps) on the wait for the SelectionClear that
+// announces the restore copy's xclip has taken the selection over, so the
+// clipboard is not left unowned between the in-process owner and xclip.
+constexpr int kTakeoverWaitMs = 500;
+
+// The production owner exists only in builds with X11; an empty factory
+// (no X11, and lwf_tests) keeps the xclip path unchanged.
+LinuxTextInjector::SelectionOwnerFactory DefaultSelectionOwnerFactory() {
+#ifdef LWF_HAVE_X11
+    return [] { return std::make_shared<X11SelectionOwner>(); };
+#else
+    return nullptr;
+#endif
+}
+
 }  // namespace
 
 struct LinuxTextInjector::Impl {
@@ -603,15 +703,18 @@ struct LinuxTextInjector::Impl {
 
 LinuxTextInjector::LinuxTextInjector()
     : impl_(new Impl), runner_(lwf::process::RealRunner()),
-      focus_probe_(ResolveFocusedWindowOwner) {
+      focus_probe_(ResolveFocusedWindowOwner),
+      selection_owner_factory_(DefaultSelectionOwnerFactory()) {
 #if defined(LWF_HAVE_SDBUS)
     portal_backend_ = std::make_unique<SdBusRemoteDesktopPortalBackend>();
 #endif
 }
 
 LinuxTextInjector::~LinuxTextInjector() {
-    // A pending restore may still be in its settling delay; join it so the
-    // thread never touches a destroyed injector (or its runner/notifier).
+    // A pending restore may still be waiting for the paste or the delay;
+    // join it so the thread never touches a destroyed injector (or its
+    // runner/notifier) and so the in-process owner it may hold is released
+    // only after the thread is gone.
     if (restore_thread_.joinable()) {
         restore_thread_.join();
     }
@@ -636,6 +739,10 @@ void LinuxTextInjector::ClosePortalSession() {
 
 void LinuxTextInjector::SetRunner(lwf::process::Runner runner) {
     runner_ = std::move(runner);
+}
+
+void LinuxTextInjector::SetSelectionOwnerFactory(SelectionOwnerFactory factory) {
+    selection_owner_factory_ = std::move(factory);
 }
 
 void LinuxTextInjector::SetFocusedWindowProbe(std::function<FocusedWindowOwner()> probe) {
@@ -679,6 +786,83 @@ std::uint32_t LinuxTextInjector::CharToKeysym(std::uint32_t codepoint) {
         return codepoint;  // Latin-1 keysyms are the codepoints themselves
     }
     return 0x01000000u | codepoint;  // Unicode keysym range
+}
+
+bool LinuxTextInjector::HasNonTextClipboardTargets(const std::string& targets) {
+    std::istringstream lines(targets);
+    std::string target;
+    while (std::getline(lines, target)) {
+        const auto first = target.find_first_not_of(" \t\r");
+        if (first == std::string::npos) {
+            continue;
+        }
+        target = target.substr(first);
+        const auto last = target.find_last_not_of(" \t\r");
+        target.resize(last + 1);
+        std::transform(target.begin(), target.end(), target.begin(),
+                       [](unsigned char c) { return static_cast<char>(std::tolower(c)); });
+
+        // X11 protocol bookkeeping targets are not user payloads.
+        if (target == "targets" || target == "timestamp" || target == "multiple" ||
+            target == "save_targets" || target == "atom" || target == "integer") {
+            continue;
+        }
+        if (target == "utf8_string" || target == "string" || target == "text" ||
+            target == "compound_text" || target.rfind("text/plain", 0) == 0) {
+            continue;
+        }
+        // Includes image/*, text/html, text/uri-list (copied files/URLs),
+        // application/* and vendor-specific clipboard formats.
+        return true;
+    }
+    return false;
+}
+
+bool LinuxTextInjector::HasPlainTextClipboardTarget(const std::string& targets) {
+    std::istringstream lines(targets);
+    std::string target;
+    while (std::getline(lines, target)) {
+        const auto first = target.find_first_not_of(" \t\r");
+        if (first == std::string::npos) {
+            continue;
+        }
+        target = target.substr(first);
+        const auto last = target.find_last_not_of(" \t\r");
+        target.resize(last + 1);
+        std::transform(target.begin(), target.end(), target.begin(),
+                       [](unsigned char c) { return static_cast<char>(std::tolower(c)); });
+        if (target == "utf8_string" || target == "string" || target == "text" ||
+            target == "compound_text" || target.rfind("text/plain", 0) == 0) {
+            return true;
+        }
+    }
+    return false;
+}
+
+bool LinuxTextInjector::RequiresClipboardPaste(const std::string& text) {
+    return text.find_first_of("\r\n") != std::string::npos;
+}
+
+bool LinuxTextInjector::IsTerminalWindowClass(const std::string& window_class) {
+    std::string lowered = window_class;
+    std::transform(lowered.begin(), lowered.end(), lowered.begin(),
+                   [](unsigned char c) { return static_cast<char>(std::tolower(c)); });
+    static const char* const terminal_classes[] = {
+        // "org.gnome.terminal" is the dotted WM_CLASS instance GNOME
+        // Terminal reports on X11 (res_name "gnome-terminal-server",
+        // res_class "Gnome-terminal") - the hyphenated entry alone never
+        // matched it, so the multiline-paste fallback never engaged there.
+        "xterm", "urxvt", "rxvt", "gnome-terminal", "org.gnome.terminal",
+        "konsole", "xfce4-terminal", "tilix", "terminator", "alacritty",
+        "kitty", "wezterm", "foot", "sakura", "mate-terminal",
+        "deepin-terminal", "qterminal", "lxterminal", "st-256color", "stterm"
+    };
+    for (const char* name : terminal_classes) {
+        if (lowered.find(name) != std::string::npos) {
+            return true;
+        }
+    }
+    return false;
 }
 
 std::string LinuxTextInjector::ChooseClipboardTool(Session session) {
@@ -819,6 +1003,15 @@ bool LinuxTextInjector::InjectViaTyping(const std::string& text) {
         }
     }
 
+    // A literal newline must be inserted as document text, not as a Return
+    // key event (which can submit chat messages or execute terminal lines).
+    // DECISION: evaluated after the modifier guard so the synthetic paste
+    // chord the clipboard path sends (Ctrl+V / Ctrl+Shift+V) is never
+    // synthesized while a modifier is held or the XKB state is untrusted
+    // (#60) - the same ordering as the group/untypable fallbacks below.
+    if (RequiresClipboardPaste(text)) {
+        return false;
+    }
     if (xkb_state.group != 0) {
         lwf::Log::Info("active keyboard group is not the base group; using the "
                       "clipboard path so the injected text is layout-independent");
@@ -876,6 +1069,7 @@ bool LinuxTextInjector::InjectViaTyping(const std::string& text) {
 
 void LinuxTextInjector::InjectViaClipboard(const std::string& text) {
     const Session session = DetectSession();
+    last_paste_target_terminal_ = false;
     const std::string tool = ChooseClipboardTool(session);
     if (tool.empty()) {
         throw InjectionException(
@@ -883,25 +1077,119 @@ void LinuxTextInjector::InjectViaClipboard(const std::string& text) {
             "no clipboard helper found (install wl-clipboard or xclip)");
     }
 
-    const lwf::process::Command readback = ClipboardReadbackCommand(tool, session);
-    std::string previous;
-    bool had_previous = false;
-    if (!readback.executable.empty() && lwf::process::Exists(readback.executable)) {
-        const lwf::process::RunResult saved = runner_(readback, "", kToolTimeoutMs);
-        if (saved.launched && saved.exit_code == 0) {
-            previous = saved.output;
-            had_previous = true;
-        }
+    const lwf::process::Command targets_command = ClipboardTargetsCommand(tool);
+    if (targets_command.executable.empty() ||
+        !lwf::process::Exists(targets_command.executable)) {
+        throw InjectionException(
+            ErrorCode::ClipboardBusy,
+            "cannot inspect clipboard formats safely (install xclip or wl-clipboard); "
+            "refusing to overwrite existing clipboard contents");
+    }
+    const lwf::process::RunResult targets =
+        runner_(targets_command, "", kToolTimeoutMs);
+    if (!targets.launched) {
+        throw InjectionException(
+            ErrorCode::ClipboardBusy,
+            "could not launch clipboard format inspection; refusing to overwrite clipboard");
+    }
+    // wl-paste reports an empty Wayland clipboard as exit 1 with one of these
+    // explicit diagnostics. Treat only those known-empty results as an empty
+    // target list; every other non-zero exit is an inspection failure.
+    std::string target_diagnostic = targets.output;
+    std::transform(target_diagnostic.begin(), target_diagnostic.end(),
+                   target_diagnostic.begin(),
+                   [](unsigned char ch) { return static_cast<char>(std::tolower(ch)); });
+    const bool empty_wayland_clipboard =
+        tool == "wl-copy" && targets.exit_code == 1 &&
+        (target_diagnostic.find("no selection") != std::string::npos ||
+         target_diagnostic.find("nothing is copied") != std::string::npos);
+    const bool empty_x11_clipboard =
+        tool == "xclip" && targets.exit_code == 1 &&
+        (target_diagnostic.find("target targets not available") != std::string::npos ||
+         target_diagnostic.find("no owner for the clipboard selection") !=
+             std::string::npos);
+    if (targets.exit_code != 0 &&
+        !empty_wayland_clipboard && !empty_x11_clipboard) {
+        throw InjectionException(
+            ErrorCode::ClipboardBusy,
+            "could not inspect existing clipboard formats; refusing to overwrite clipboard");
+    }
+    const std::string available_targets =
+        (empty_wayland_clipboard || empty_x11_clipboard) ? std::string() : targets.output;
+    if (HasNonTextClipboardTargets(available_targets)) {
+        throw InjectionException(
+            ErrorCode::ClipboardBusy,
+            "clipboard contains non-plain-text data (for example an image or copied file); "
+            "clear it before dictating so its contents are preserved");
     }
 
-    const lwf::process::Command copy = ClipboardCopyCommand(tool);
-    const lwf::process::RunResult copied = runner_(copy, text, kToolTimeoutMs);
-    if (!copied.launched || copied.exit_code != 0) {
-        throw InjectionException(ErrorCode::ClipboardBusy,
-                                 "clipboard copy failed: " +
-                                     (copied.error.empty()
-                                          ? ("exit " + std::to_string(copied.exit_code))
-                                          : copied.error));
+    const bool has_previous_text = HasPlainTextClipboardTarget(available_targets);
+    const lwf::process::Command readback = ClipboardReadbackCommand(tool);
+    std::string previous;
+    bool had_previous = false;
+    if (has_previous_text) {
+        if (readback.executable.empty() || !lwf::process::Exists(readback.executable)) {
+            throw InjectionException(
+                ErrorCode::ClipboardBusy,
+                "cannot preserve the current text clipboard; refusing to replace it");
+        }
+        const lwf::process::RunResult saved = runner_(readback, "", kToolTimeoutMs);
+        if (!saved.launched || saved.exit_code != 0) {
+            throw InjectionException(
+                ErrorCode::ClipboardBusy,
+                "could not save the current text clipboard; refusing to replace it");
+        }
+        previous = saved.output;
+        had_previous = true;
+    }
+
+    // Issue #63: on X11 the dictation is placed by owning the CLIPBOARD
+    // selection in-process, which makes the paste observable and lets the
+    // restore follow the application's request instead of a timer. xclip is
+    // the X11 clipboard tool here; with another tool, without a factory
+    // (no X11 build) or when the selection cannot be owned, the copy below
+    // runs unchanged and the restore stays the timed one.
+    //
+    // INVARIANT: a restore thread left over from an earlier dictation is
+    // finished before the selection is owned again - its restore copy must
+    // not interleave with the new ownership - and at most one owner is
+    // alive at a time (the X error trap has one layer per owner).
+    std::shared_ptr<LinuxSelectionOwner> owner;
+    if (session == Session::X11 && tool == "xclip" && selection_owner_factory_) {
+        JoinPendingRestore();
+        clipboard_owner_.reset();
+        std::shared_ptr<LinuxSelectionOwner> candidate = selection_owner_factory_();
+        if (candidate != nullptr) {
+            bool owned = false;
+            try {
+                owned = candidate->Own(text);
+            } catch (const std::exception& error) {
+                // Starting the owner's event thread can fail under thread
+                // exhaustion; that is the same degradation as a refused
+                // ownership.
+                lwf::Log::Warning(std::string("x11 clipboard owner could not start (") +
+                                  error.what() + "); using xclip");
+            }
+            if (owned) {
+                owner = std::move(candidate);
+            } else {
+                // Not adopted: whatever the candidate took hold of is
+                // released here, whether or not anything else shares it.
+                candidate->Release();
+            }
+        }
+        clipboard_owner_ = owner;
+    }
+    if (owner == nullptr) {
+        const lwf::process::Command copy = ClipboardCopyCommand(tool);
+        const lwf::process::RunResult copied = runner_(copy, text, kToolTimeoutMs);
+        if (!copied.launched || copied.exit_code != 0) {
+            throw InjectionException(ErrorCode::ClipboardBusy,
+                                     "clipboard copy failed: " +
+                                         (copied.error.empty()
+                                              ? ("exit " + std::to_string(copied.exit_code))
+                                              : copied.error));
+        }
     }
 
     if (inject_delay_ms_ > 0) {
@@ -912,7 +1200,7 @@ void LinuxTextInjector::InjectViaClipboard(const std::string& text) {
     if (session == Session::X11 && PasteViaXTest()) {
         last_outcome_.store(InjectionOutcome::Delivered);
         if (had_previous) {
-            RestoreClipboardLater(previous, text);
+            ScheduleRestore(owner, previous, text);
         }
         return;
     }
@@ -948,10 +1236,13 @@ void LinuxTextInjector::InjectViaClipboard(const std::string& text) {
     // needs to paste manually; this is not a delivered dictation.
     last_outcome_.store(InjectionOutcome::ClipboardOnly);
     if (notifier_ != nullptr) {
-        notifier_->Notify("Dictation ready", "Press Ctrl+V to paste", 5000);
+        notifier_->Notify("Dictation ready",
+                          last_paste_target_terminal_ ? "Press Ctrl+Shift+V to paste"
+                                                      : "Press Ctrl+V to paste",
+                          5000);
     }
     if (had_previous) {
-        RestoreClipboardLater(previous, text);
+        ScheduleRestore(owner, previous, text);
     }
 }
 
@@ -1111,19 +1402,144 @@ bool LinuxTextInjector::PasteViaXTest() {
     if (display == nullptr) {
         return false;
     }
+    last_paste_target_terminal_ = FocusedWindowIsTerminal(display);
     const KeyCode control = XKeysymToKeycode(display, XK_Control_L);
+    const KeyCode shift = XKeysymToKeycode(display, XK_Shift_L);
     const KeyCode v = XKeysymToKeycode(display, XK_v);
-    if (control == 0 || v == 0) {
+    if (control == 0 || v == 0 || (last_paste_target_terminal_ && shift == 0)) {
         return false;
     }
     XTestFakeKeyEvent(display, control, True, CurrentTime);
+    if (last_paste_target_terminal_) {
+        XTestFakeKeyEvent(display, shift, True, CurrentTime);
+    }
     impl_->TapKey(v);
+    if (last_paste_target_terminal_) {
+        XTestFakeKeyEvent(display, shift, False, CurrentTime);
+    }
     XTestFakeKeyEvent(display, control, False, CurrentTime);
     XSync(display, False);
     return true;
 #else
     return false;
 #endif
+}
+
+void LinuxTextInjector::JoinPendingRestore() {
+    if (restore_thread_.joinable()) {
+        // A pending restore from an earlier dictation finishes first: on
+        // the xclip path it re-reads the clipboard, sees the newer injection
+        // is not its own text, and stands down without clobbering anything;
+        // on the in-process path it must be done before the selection is
+        // owned again (see InjectViaClipboard).
+        restore_thread_.join();
+    }
+}
+
+void LinuxTextInjector::ScheduleRestore(const std::shared_ptr<LinuxSelectionOwner>& owner,
+                                        const std::string& saved,
+                                        const std::string& injected) {
+    if (owner == nullptr) {
+        RestoreClipboardLater(saved, injected);
+        return;
+    }
+    JoinPendingRestore();
+    if (!restore_async_) {
+        // Test seam: run the restore decision inline so it is deterministic.
+        RestoreAfterPasteObserved(owner, saved, injected);
+        return;
+    }
+    restore_thread_ = std::thread(
+        [this, owner, saved, injected]() { RestoreAfterPasteObserved(owner, saved, injected); });
+}
+
+bool LinuxTextInjector::RestoreAfterPasteObserved(
+    const std::shared_ptr<LinuxSelectionOwner>& owner, const std::string& saved,
+    const std::string& injected) {
+    // Issue #63: with the selection owned in-process the paste is
+    // observable, so the restore follows it: as soon as the application has
+    // requested the text, at the earliest after the policy's minimum elapsed
+    // time, and then been quiet for the settle window; at the latest after
+    // the configured delay; and never over a copy made elsewhere (the owner
+    // loses the selection to the copy; FR-11). The owner's view of the
+    // clipboard replaces the readback-and-compare of the timed path. The
+    // loop is bounded by the policy itself: at elapsed_ms >= delay_ms it no
+    // longer answers Wait. Time comes from restore_clock_ (a seam).
+    const std::chrono::steady_clock::time_point paste_time = restore_clock_.now();
+    const int delay_ms = restore_delay_ms_.load();
+    lwf::x11sel::RestoreDecision decision = lwf::x11sel::RestoreDecision::Wait;
+    while (decision == lwf::x11sel::RestoreDecision::Wait) {
+        const std::chrono::steady_clock::time_point now = restore_clock_.now();
+        const LinuxSelectionOwner::RequestStats stats = owner->RequestsServed();
+        const int elapsed_ms = static_cast<int>(
+            std::chrono::duration_cast<std::chrono::milliseconds>(now - paste_time).count());
+        int since_last_request = -1;
+        if (stats.served > 0) {
+            since_last_request = std::max(0, static_cast<int>(std::chrono::duration_cast<
+                std::chrono::milliseconds>(now - stats.last).count()));
+        }
+        decision = lwf::x11sel::DecideRestore(owner->OwnershipHeld(), stats.served, elapsed_ms,
+                                              delay_ms, owner->LostToAnotherClient(),
+                                              since_last_request);
+        if (decision != lwf::x11sel::RestoreDecision::Wait) {
+            break;
+        }
+        restore_clock_.sleep_for(std::chrono::milliseconds(kRestorePollMs));
+    }
+
+    if (decision == lwf::x11sel::RestoreDecision::GiveUp) {
+        // The owner no longer holds the selection: it can neither observe
+        // the paste nor vouch for what the clipboard holds now. A
+        // SelectionClear cannot tell a clipboard manager that fetched the
+        // dictation and set itself as owner (Klipper, CopyQ) from a copy the
+        // user made elsewhere, so the restore degrades to the timed
+        // readback-and-compare of the xclip path: after the configured delay
+        // - the paste is not observable any more, so the dictation stays
+        // available exactly as long as it would have through xclip - the
+        // previous text goes back only if the clipboard still holds the
+        // dictation (FR-11); only a mismatch there is a copy made elsewhere.
+        lwf::Log::Info("x11 clipboard owner lost the selection; using the timed restore");
+        owner->Release();
+        for (;;) {
+            const int elapsed_ms = static_cast<int>(std::chrono::duration_cast<
+                std::chrono::milliseconds>(restore_clock_.now() - paste_time).count());
+            const int wait_ms = lwf::x11sel::TimedFallbackWaitMs(elapsed_ms, delay_ms);
+            if (wait_ms == 0) {
+                break;
+            }
+            restore_clock_.sleep_for(std::chrono::milliseconds(wait_ms));
+        }
+        return RestoreClipboardIfOurs(saved, injected);
+    }
+
+    // Put the previous text back exactly like the timed path: through the
+    // clipboard tool, which takes the selection over from the owner.
+    const std::string tool = ChooseClipboardTool(Session::X11);
+    if (tool.empty()) {
+        lwf::Log::Info("no clipboard helper; cannot restore the previous clipboard");
+        return false;
+    }
+    const lwf::process::Command copy = ClipboardCopyCommand(tool);
+    const lwf::process::RunResult restored = runner_(copy, saved, kToolTimeoutMs);
+    if (!restored.launched || restored.exit_code != 0) {
+        // Keep serving rather than dropping the selection: an empty
+        // clipboard would lose the dictation as well as the previous text.
+        lwf::Log::Info("clipboard restore copy failed");
+        return false;
+    }
+    // The hand-over is complete when the owner receives the SelectionClear;
+    // releasing it earlier would leave the clipboard unowned in between.
+    for (int waited_ms = 0; waited_ms < kTakeoverWaitMs && owner->OwnershipHeld();
+         waited_ms += kRestorePollMs) {
+        restore_clock_.sleep_for(std::chrono::milliseconds(kRestorePollMs));
+    }
+    if (owner->OwnershipHeld()) {
+        lwf::Log::Warning("x11 clipboard owner: the restore copy did not take over the "
+                          "selection; the dictation stays served in-process");
+        return false;
+    }
+    owner->Release();
+    return true;
 }
 
 void LinuxTextInjector::RestoreClipboardLater(const std::string& saved,
@@ -1134,20 +1550,16 @@ void LinuxTextInjector::RestoreClipboardLater(const std::string& saved,
     // (FR-11, P1-6/audit H10). The thread is joinable (joined by the
     // destructor and before a new restore is scheduled) so it can safely use
     // the injector's members and never outlives the injector.
-    if (restore_thread_.joinable()) {
-        // A pending restore from an earlier dictation finishes first; it
-        // re-reads the clipboard, sees the newer injection is not its own
-        // text, and stands down without clobbering anything.
-        restore_thread_.join();
-    }
+    JoinPendingRestore();
     if (!restore_async_) {
         // Test seam: run the restore decision inline so it is deterministic.
-        // The 150ms settling delay exists only for the real async path.
+        // The configurable settling delay exists only for the real async path.
         RestoreClipboardIfOurs(saved, injected);
         return;
     }
     restore_thread_ = std::thread([this, saved, injected]() {
-        std::this_thread::sleep_for(std::chrono::milliseconds(150));
+        std::this_thread::sleep_for(
+            std::chrono::milliseconds(restore_delay_ms_.load()));
         RestoreClipboardIfOurs(saved, injected);
     });
 }
@@ -1176,7 +1588,7 @@ bool LinuxTextInjector::RestoreClipboardIfOurs(const std::string& saved,
         lwf::Log::Info("no clipboard helper; cannot restore the previous clipboard");
         return false;
     }
-    const lwf::process::Command readback = ClipboardReadbackCommand(tool, session);
+    const lwf::process::Command readback = ClipboardReadbackCommand(tool);
     if (readback.executable.empty() || !lwf::process::Exists(readback.executable)) {
         lwf::Log::Info("clipboard readback unavailable; cannot verify, restore skipped");
         return false;

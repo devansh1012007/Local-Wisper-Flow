@@ -69,6 +69,13 @@ std::optional<Command> ParseCommand(const std::string& text) {
     if (trimmed == "retry") {
         return Command::Retry;
     }
+    // Issue #81: start X11 learn mode on the daemon - the settings TUI's
+    // "Capture Hotkey" row and `--trigger learn-hotkey` both send this. The
+    // daemon answers "ok: learn-hotkey queued" when it enters the queue; a
+    // daemon built before the command answers "err: unknown command".
+    if (trimmed == "learn-hotkey") {
+        return Command::LearnHotkey;
+    }
     return std::nullopt;
 }
 
@@ -82,8 +89,25 @@ const char* CommandName(Command command) {
             return "paste-last";
         case Command::Retry:
             return "retry";
+        case Command::LearnHotkey:
+            return "learn-hotkey";
     }
     return "unknown";
+}
+
+std::string LearnHotkeyRefusalReason(const ClientResult& result) {
+    if (result.ok) {
+        return std::string();
+    }
+    // The server's exact refusal for a token ParseCommand does not know
+    // (see PollCommand's ack): the only way a reachable same-uid daemon
+    // says this to a client that just sent "learn-hotkey" is that it was
+    // built before the command existed.
+    if (result.response == "err: unknown command") {
+        return "the running daemon is too old for hotkey capture "
+               "(learn-hotkey) - restart it after upgrading";
+    }
+    return result.response;
 }
 
 // N-4 (2026-12-21 review): mirrors SingleInstance's ResolveLockDir check

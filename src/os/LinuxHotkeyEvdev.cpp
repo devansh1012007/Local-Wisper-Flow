@@ -396,6 +396,10 @@ EvdevDevicePoller::StepResult EvdevDevicePoller::StepOnce() {
             result.dropped_devices.push_back(devices_[i]);
             ::close(pfd.fd);
             result.dropped_dead = true;
+            // Issue #67: each closed fd returns one device-open budget slot
+            // (see EvdevReplenishCumulativeOpens) so replug cycles stay
+            // budget-neutral.
+            ++result.closed_dead;
             continue;
         }
         alive.push_back(devices_[i]);
@@ -573,10 +577,21 @@ void LinuxHotkeyEvdev::RunLoop(std::vector<EvdevDevicePoller::Device> devices) {
 
     while (!impl_->stop.load()) {
         const EvdevDevicePoller::StepResult step = poller.StepOnce();
+        // Issue #67: return one device-open slot for every fd this step
+        // closed as dead (POLLERR/POLLHUP/POLLNVAL). The ceiling counts live
+        // descriptors only, so a replug cycle (open -> dies -> fd closed ->
+        // replug -> open) is budget-neutral and a long-running daemon with
+        // repeated dock/Bluetooth reconnects keeps picking up new keyboards;
+        // only a live fd holds its slot. EvdevReplenishCumulativeOpens floors
+        // at 0. This is the ONE accounting point for closed fds: the loop
+        // below must not decrement again (closed_dead == dropped_devices
+        // size, see StepResult). The worker thread is the sole writer of
+        // active_device_opens between Start and Stop (Start resets it before
+        // the worker exists, Stop joins the worker before returning), so
+        // this decrement races nothing.
+        impl_->active_device_opens = EvdevReplenishCumulativeOpens(
+            impl_->active_device_opens, step.closed_dead);
         for (const EvdevDevicePoller::Device& dropped : step.dropped_devices) {
-            if (impl_->active_device_opens > 0) {
-                --impl_->active_device_opens;
-            }
             // Closing an evdev node loses any key-up not yet read. Convert
             // every key still attributed to this fd into a release.
             release_device_keys(dropped.fd);

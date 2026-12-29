@@ -8,28 +8,32 @@
 # bottom of CMakeLists.txt) and publishes the .deb + SHA256SUMS.txt to the
 # GitHub release.
 #
-# R24-1 / KINK-10 (review 2026-12-21): the Windows GUI frontend does not
-# compile at HEAD - the Linux port removed 14 store APIs the src/ui pages
-# still call, and src/main.cpp's _WIN32 entry is GUI-coupled (see the LWF_GUI
-# option in CMakeLists.txt) - so no LocalWisperFlow.exe can be produced.
-# windows-release is therefore the release-time MSVC validation leg (the
-# same surface as ci.yml's windows-2022 leg: configure the full tree, build
-# lwf_tests, run the suite). The Windows packaging - the portable zip
-# (scripts/package_windows.ps1), the Inno installers, the conditional
-# Authenticode signing and the Windows SHA256SUMS.txt/latest.json emission -
-# is PARKED with the GUI until the KINK-10 revival (checklist: docs/
-# PROGRESS.md KINK-10 row); the proven step sequence lives in this file's
-# history (pre-2026-12-21) and scripts/package_windows.ps1 + installer/lwf.iss
-# are kept ready for it. latest.json is not emitted while there is no
-# Windows app to update.
+# R24-1 / KINK-10 REVIVED (2026-12-28): the Windows GUI frontend compiles
+# again at HEAD (KINK-10 compile revival + the page wiring - the
+# IB-KINK10/IB-KINK10-W rows in docs/PROGRESS.md), so windows-release is
+# back to building LocalWisperFlow.exe and packaging it: the full MSVC app
+# (LWF_GUI=ON, the same two-phase llama_ext bootstrap as ci.yml's
+# windows-gui leg), the suite on the same build, the portable zip
+# (scripts/package_windows.ps1, import-table audit included), the model
+# staging (prepare_full_bundle.ps1), the Inno installers (online + full),
+# the conditional Authenticode signing, the Windows manifest
+# (SHA256SUMS-windows.txt) and the latest.json emission. Two-job split:
+# ubuntu-release OWNS the GitHub release creation (it publishes the
+# production .deb); windows-release ATTACHES its artifacts to the same
+# tag's release, waiting for it to exist first - the two platforms never
+# race the release object. The per-platform manifests keep distinct names:
+# ubuntu's SHA256SUMS.txt (the .deb) and the Windows SHA256SUMS-windows.txt
+# (zip + both installers). latest.json (the in-app update check's
+# redirect-stable file) is emitted again now that there is a Windows app to
+# update; its notes_url points at the release page (the pre-park job
+# pointed at a RELEASE_NOTES.md asset it never actually published).
 #
-# Signing (Windows, dormant while the packaging is parked): with the
-# SIGNING_CERT_B64 (base64 of the PFX) and SIGNING_CERT_PASSWORD secrets
-# present, the exe and both installers were Authenticode-signed (SHA-256,
-# RFC 3161 timestamp). Without them the release shipped unsigned and
-# SmartScreen warned - documented, not hidden. The zero-cost path to real
-# signing is the SignPath Foundation OSS program (see docs/RELEASE.md
-# "Code signing without paying").
+# Signing (Windows): with the SIGNING_CERT_B64 (base64 of the PFX) and
+# SIGNING_CERT_PASSWORD secrets present, the exe and both installers are
+# Authenticode-signed (SHA-256, RFC 3161 timestamp). Without them the
+# release ships unsigned and SmartScreen warns - documented, not hidden.
+# The zero-cost path to real signing is the SignPath Foundation OSS
+# program (see docs/RELEASE.md "Code signing without paying").
 
 name: Release
 
@@ -58,60 +62,197 @@ concurrency:
 
 jobs:
   windows-release:
-    name: windows-2022 (MSVC core validation; GUI parked, KINK-10/R24-1)
+    name: windows-2022 (MSVC GUI app + Windows packaging)
     runs-on: windows-2022
-    # W10-5: sized like ci.yml's identical windows-2022 leg (~2x its
-    # observed runtime) instead of the 360-min GitHub default.
-    timeout-minutes: 90
+    # W10-5: the pre-park full-app leg ran 31-42 min and the GUI + the
+    # packaging/installer/signing steps add on top - sized like ci.yml's
+    # windows-gui leg (150 min) with that headroom inside it, instead of
+    # the 360-min GitHub default.
+    timeout-minutes: 150
     steps:
       - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
 
       # R25-3 (review 2026-12-21): per-workflow key prefix - ci.yml's
-      # windows-2022 leg caches the same path set under its own key; the
+      # windows legs cache the same path set under their own keys; the
       # old shared `windows-deps-` key was one mutable namespace for two
       # workflows, so whichever job saved first starved the other.
       # W10-6: the whisper patch is hashed for the same reason the
       # ubuntu key below documents - FetchContent applies it at populate
       # time, so a changed patch with a restored cache would silently skip
       # re-population of the patched whisper source.
+      # llama-ext/llama-install are cached so the phase-1 bootstrap is
+      # paid once (the same shape as ci.yml's windows-gui leg).
       - name: Cache vendored deps
         uses: actions/cache@55cc8345863c7cc4c66a329aec7e433d2d1c52a9 # v6.1.0
         with:
           path: |
             build/_deps
             _deps-cache
+            build/llama-ext
+            build/llama-install
           key: release-windows-deps-${{ runner.os }}-${{ hashFiles('CMakeLists.txt', 'scripts/fetch_deps.ps1', 'patches/whisper-v1.9.3-ggml-alias.patch') }}
 
       - name: Fetch dependencies (tarballs + grpc submodules at pinned SHAs)
         run: pwsh scripts/fetch_deps.ps1
 
-      - name: Configure (VS 2022, vendored tarball overrides)
+      - name: Configure (phase 1, VS 2022 + LWF_GUI=ON)
         run: |
           $ws = $env:GITHUB_WORKSPACE -replace '\\','/'
-          cmake -S . -B build -G "Visual Studio 17 2022" -A x64 "-DGRPC_URL=file://$ws/_deps-cache/grpc-v1.71.0-full.tar.gz" "-DLLAMA_URL=file://$ws/_deps-cache/llama-b10603.tar.gz"
+          cmake -S . -B build -G "Visual Studio 17 2022" -A x64 "-DGRPC_URL=file://$ws/_deps-cache/grpc-v1.71.0-full.tar.gz" "-DLLAMA_URL=file://$ws/_deps-cache/llama-b10603.tar.gz" -DLWF_GUI=ON
 
-      # R24-1/KINK-10: this job builds ONLY the portable core + test suite
-      # under MSVC (ci.yml's windows-2022 leg's proven surface). The full app
-      # target cannot build on Windows until the GUI revival - see the
-      # workflow header and the LWF_GUI option in CMakeLists.txt.
-      - name: Build lwf_tests (portable core under MSVC)
+      - name: Build llama_ext (phase 1, bootstrap only)
+        run: cmake --build build --config Release --target llama_ext -j 4
+
+      - name: Configure (phase 2, closure re-configure + LWF_GUI=ON)
+        run: |
+          $ws = $env:GITHUB_WORKSPACE -replace '\\','/'
+          cmake -S . -B build -G "Visual Studio 17 2022" -A x64 "-DGRPC_URL=file://$ws/_deps-cache/grpc-v1.71.0-full.tar.gz" "-DLLAMA_URL=file://$ws/_deps-cache/llama-b10603.tar.gz" -DLWF_GUI=ON
+
+      # KINK-10 revival: the app AND the suite from the SAME build (the
+      # pre-park release promise). Only these two targets are built - the
+      # vendored grpc/re2 self-tests stay unbuilt, which is why the test
+      # step below selects -R lwf-tests (the same reasoning as every other
+      # Windows leg).
+      - name: Build the GUI app + tests (local-wisper-flow, lwf_tests)
         shell: bash
         run: |
           set -o pipefail
-          cmake --build build --config Release --target lwf_tests 2>&1 | tee build-msvc-tests.log
+          cmake --build build --config Release --target local-wisper-flow lwf_tests -j 4 2>&1 | tee build-msvc-release.log
 
-      - name: Upload MSVC test build log (failure diagnostics)
+      - name: Upload MSVC app build log (failure diagnostics)
         if: failure()
         uses: actions/upload-artifact@cf430e030ddbb5b0abf93d22962f4752f3646cd9 # v7.0.2
         with:
-          name: build-msvc-release-tests-log
-          path: build-msvc-tests.log
+          name: build-msvc-release-app-log
+          path: build-msvc-release.log
 
       # -R lwf-tests: the full config also registers the vendored grpc/re2
-      # self-tests, which this tests-only leg deliberately does not build
-      # (they showed up as "Not Run" = failures in the first round).
+      # self-tests, which this leg deliberately does not build (they showed
+      # up as "Not Run" = failures in the first round).
       - name: Test (G2 under MSVC)
         run: ctest --test-dir build -C Release -R lwf-tests --output-on-failure
+
+      # ---- Windows packaging (KINK-10 revival; the pre-park proven
+      # sequence) ----
+      - name: Package portable zip (import-table audit included)
+        run: pwsh scripts/package_windows.ps1
+
+      - name: Stage model weights for the full bundle (hash-verified)
+        run: pwsh scripts/prepare_full_bundle.ps1
+
+      - name: Compile installers (online + full)
+        run: |
+          $version = $env:GITHUB_REF_NAME -replace '^v', ''
+          $iscc = "${env:ProgramFiles(x86)}\Inno Setup 6\ISCC.exe"
+          if (-not (Test-Path $iscc)) { throw "ISCC.exe not found - Inno Setup 6 missing on the runner image" }
+          & $iscc "/DAppVersion=$version" installer/lwf.iss
+          if ($LASTEXITCODE -ne 0) { throw "online installer compilation failed" }
+          & $iscc "/DAppVersion=$version" "/DFullBundle" installer/lwf.iss
+          if ($LASTEXITCODE -ne 0) { throw "full installer compilation failed" }
+
+      - name: Sign artifacts (skipped when signing secrets are absent)
+        env:
+          SIGNING_CERT_B64: ${{ secrets.SIGNING_CERT_B64 }}
+          SIGNING_CERT_PASSWORD: ${{ secrets.SIGNING_CERT_PASSWORD }}
+        shell: pwsh
+        run: |
+          if (-not $env:SIGNING_CERT_B64 -or -not $env:SIGNING_CERT_PASSWORD) {
+            Write-Host "[sign] signing secrets not set - publishing UNSIGNED artifacts"
+            Write-Host "[sign] SmartScreen will warn ('More info' -> 'Run anyway')"
+            exit 0
+          }
+          $signtool = Get-ChildItem "${env:ProgramFiles(x86)}\Windows Kits\10\bin" -Recurse -Filter signtool.exe |
+            Where-Object { $_.FullName -match 'x64' } |
+            Sort-Object FullName -Descending | Select-Object -First 1
+          if ($null -eq $signtool) { throw "signtool.exe not found in the Windows Kits" }
+          $pfx = Join-Path $env:RUNNER_TEMP "release.pfx"
+          [IO.File]::WriteAllBytes($pfx, [Convert]::FromBase64String($env:SIGNING_CERT_B64))
+          $targets = @(
+            "build/Release/LocalWisperFlow.exe",
+            (Get-ChildItem dist -Filter "LocalWisperFlowSetup-*-full.exe" | Select-Object -First 1).FullName,
+            (Get-ChildItem dist -Filter "LocalWisperFlowSetup-*.exe" | Where-Object { $_.Name -notlike "*-full*" } | Select-Object -First 1).FullName
+          ) | Where-Object { $_ -and (Test-Path $_) }
+          foreach ($target in $targets) {
+            & $signtool.FullName sign /fd SHA256 /tr http://timestamp.digicert.com /td SHA256 `
+              /f $pfx /p $env:SIGNING_CERT_PASSWORD $target
+            if ($LASTEXITCODE -ne 0) { throw "signing failed for $target" }
+            & $signtool.FullName verify /pa $target
+            if ($LASTEXITCODE -ne 0) { throw "signature verification failed for $target" }
+          }
+          Remove-Item -Force $pfx
+          Write-Host "[sign] signed: $($targets -join ', ')"
+
+      - name: Generate SHA256SUMS-windows.txt and latest.json
+        shell: pwsh
+        env:
+          REPO: ${{ github.repository }}
+          TAG: ${{ github.ref_name }}
+        run: |
+          $ErrorActionPreference = "Stop"
+          $version = $env:TAG -replace '^v', ''
+          $zip = Get-ChildItem dist -Filter "LocalWisperFlow-$version-win64.zip" | Select-Object -First 1
+          $setupOnline = Get-ChildItem dist -Filter "LocalWisperFlowSetup-$version.exe" | Select-Object -First 1
+          $setupFull = Get-ChildItem dist -Filter "LocalWisperFlowSetup-$version-full.exe" | Select-Object -First 1
+          # R25-2 class: throw on a missing artifact BEFORE anything is
+          # attached - never let a green run publish a partial Windows set.
+          if (-not $zip) { throw "portable zip LocalWisperFlow-$version-win64.zip not found in dist/" }
+          if (-not $setupOnline) { throw "online installer LocalWisperFlowSetup-$version.exe not found in dist/" }
+          if (-not $setupFull) { throw "full installer LocalWisperFlowSetup-$version-full.exe not found in dist/" }
+          $base = "https://github.com/$($env:REPO)/releases/download/$($env:TAG)"
+          $lines = @()
+          foreach ($f in @($zip, $setupOnline, $setupFull)) {
+            $hash = (Get-FileHash -Algorithm SHA256 $f.FullName).Hash.ToLowerInvariant()
+            $lines += "$hash  $($f.Name)"
+          }
+          $lines -join "`n" | Out-File -FilePath dist/SHA256SUMS-windows.txt -Encoding ascii
+          # notes_url: the release page. The pre-park job pointed at a
+          # RELEASE_NOTES.md release asset that it never actually uploaded.
+          $latest = [ordered]@{
+            version       = $version
+            released_at   = (Get-Date).ToUniversalTime().ToString("yyyy-MM-ddTHH:mm:ssZ")
+            installer_url = "$base/$($setupOnline.Name)"
+            portable_url  = "$base/$($zip.Name)"
+            full_installer_url = "$base/$($setupFull.Name)"
+            installer_sha256   = (Get-FileHash -Algorithm SHA256 $setupOnline.FullName).Hash.ToLowerInvariant()
+            portable_sha256    = (Get-FileHash -Algorithm SHA256 $zip.FullName).Hash.ToLowerInvariant()
+            notes_url     = "https://github.com/$($env:REPO)/releases/tag/$($env:TAG)"
+          }
+          $latest | ConvertTo-Json | Out-File -FilePath dist/latest.json -Encoding utf8
+          Write-Host "[release] SHA256SUMS-windows.txt + latest.json generated"
+          Get-Content dist/latest.json
+
+      - name: Attach Windows artifacts to the tag's release
+        env:
+          GH_TOKEN: ${{ github.token }}
+          TAG: ${{ github.ref_name }}
+        shell: pwsh
+        run: |
+          $ErrorActionPreference = "Stop"
+          # Two-job split: ubuntu-release OWNS the release creation (the
+          # production .deb); this job waits for the release to exist and
+          # then attaches, so the two platform jobs never race the release
+          # object. A release that never appears within 30 minutes means
+          # the ubuntu leg failed - fail loudly instead of silently
+          # dropping the Windows artifacts from a green-looking run.
+          $deadline = (Get-Date).AddMinutes(30)
+          while ($true) {
+            gh release view $env:TAG *> $null
+            if ($LASTEXITCODE -eq 0) { break }
+            if ((Get-Date) -ge $deadline) {
+              throw "release $env:TAG was not created by ubuntu-release within 30 minutes - cannot attach the Windows artifacts"
+            }
+            Write-Host "[release] waiting for ubuntu-release to create $env:TAG ..."
+            Start-Sleep -Seconds 60
+          }
+          $assets = @()
+          $assets += Get-ChildItem dist -Filter "LocalWisperFlow-*.zip" | ForEach-Object { $_.FullName }
+          $assets += Get-ChildItem dist -Filter "LocalWisperFlowSetup-*.exe" | ForEach-Object { $_.FullName }
+          $assets += "dist/SHA256SUMS-windows.txt", "dist/latest.json"
+          # --clobber: a re-pushed tag re-attaches over the previous run's
+          # assets instead of failing on name collisions.
+          gh release upload $env:TAG $assets --clobber
+          if ($LASTEXITCODE -ne 0) { throw "Windows artifact upload failed" }
+          Write-Host "[release] attached: $($assets -join ', ')"
 
   # R25-1 (review 2026-12-21): the production deliverable. Mirrors ci.yml's
   # proven linux-ubuntu-24 full-build leg (apt deps, two-phase llama_ext
@@ -173,8 +314,13 @@ jobs:
             build-full/llama-install
           key: release-ubuntu-deps-${{ runner.os }}-${{ hashFiles('CMakeLists.txt', 'patches/whisper-v1.9.3-ggml-alias.patch') }}
 
+      - name: Install pinned ONNX Runtime and Silero VAD model
+        env:
+          LWF_HOME: ${{ github.workspace }}
+        run: sh scripts/install_ubuntu_deps.sh
+
       - name: Configure full build (whisper/llama/miniaudio/grpc fetch)
-        run: cmake -S . -B build-full -DCMAKE_BUILD_TYPE=Release -DLWF_BUILD_FULL=ON
+        run: cmake -S . -B build-full -DCMAKE_BUILD_TYPE=Release -DLWF_BUILD_FULL=ON -DLWF_REQUIRE_VAD=ON
 
       # UP-B4: the full build is two-phase by design (phase 1 builds llama
       # via ExternalProject and the app link fails on the ggml version
@@ -199,7 +345,7 @@ jobs:
       - name: Build full phase 2 (closure re-configure + build)
         shell: bash
         run: |
-          cmake -S . -B build-full -DCMAKE_BUILD_TYPE=Release -DLWF_BUILD_FULL=ON
+          cmake -S . -B build-full -DCMAKE_BUILD_TYPE=Release -DLWF_BUILD_FULL=ON -DLWF_REQUIRE_VAD=ON
           cmake --build build-full -j4 2>&1 | tee build-full.log
 
       # W10-7: same G1 gate as ci.yml's full leg - the production package
@@ -245,9 +391,51 @@ jobs:
           if [ "v$deb_version" != "$GITHUB_REF_NAME" ]; then
             echo "::warning::deb version ($deb_version) != tag ($GITHUB_REF_NAME) - the .deb is named after the CMake project VERSION"
           fi
+          # Verify the installed layout, not just the build tree. The
+          # daemon must carry both the ONNX runtime and its model, resolve
+          # the runtime through $ORIGIN, and have no unresolved ELF deps.
+          package_root=$(mktemp -d)
+          trap 'rm -rf "$package_root"' EXIT
+          dpkg-deb -x "${debs[0]}" "$package_root"
+          app_dir="$package_root/usr/lib/local-wisper-flow"
+          test -f "$app_dir/silero_vad.onnx"
+          test -f "$app_dir/libonnxruntime.so"
+          find "$app_dir" -maxdepth 1 -name 'libonnxruntime.so.*' -print -quit | grep -q .
+          test -f "$package_root/usr/share/doc/local-wisper-flow/NOTICE.md"
+          readelf -d "$app_dir/local-wisper-flow" | grep -E 'RUNPATH|RPATH' | grep -F '$ORIGIN'
+          if ldd "$app_dir/local-wisper-flow" | grep -q 'not found'; then
+            echo "::error::packaged daemon has unresolved shared-library dependencies"
+            ldd "$app_dir/local-wisper-flow"
+            exit 1
+          fi
+          package_depends=$(dpkg-deb -f "${debs[0]}" Depends)
+          for dependency in libx11-6 libxtst6 libstdc++6 libc6; do
+            case "$package_depends" in
+              *"$dependency"*) ;;
+              *) echo "::error::deb Depends does not include $dependency: $package_depends"; exit 1 ;;
+            esac
+          done
           sha256sum "${debs[0]}" > SHA256SUMS.txt
           echo "packaged: ${debs[0]}"
+          echo "Depends: $package_depends"
           cat SHA256SUMS.txt
+
+      # Issue #90: block release publication if the production .deb cannot
+      # install, start (--smoke / doctor), retain LWF_HOME data across
+      # reinstall/upgrade, and remove cleanly inside a minimal ubuntu:24.04
+      # container (avoiding host -dev packages masking missing runtime deps).
+      - name: Smoke-test .deb in clean ubuntu:24.04 (Issue #90)
+        shell: bash
+        run: |
+          set -euo pipefail
+          shopt -s nullglob
+          debs=(build-full/local-wisper-flow_*_amd64.deb)
+          if [ "${#debs[@]}" -ne 1 ]; then
+            echo "::error::expected exactly one local-wisper-flow_*_amd64.deb in build-full, found ${#debs[@]}"
+            exit 1
+          fi
+          docker run --rm -v "$PWD:/work:ro" -w /work ubuntu:24.04 \
+            bash scripts/deb_install_smoke.sh --deb "${debs[0]}"
 
       - name: Publish GitHub Release
         env:
@@ -280,3 +468,179 @@ jobs:
           echo "publishing $TAG with: ${release_flags[*]}"
           gh release create "$TAG" "${debs[0]}" build-full/SHA256SUMS.txt "${release_flags[@]}" \
             --title "Local WisperFlow $TAG" --generate-notes --verify-tag
+
+  # Issue #89: the arm64 twin of ubuntu-release, on GitHub's free arm64 hosted
+  # runner - a faithful mirror of the amd64 job above: the same two-phase
+  # full build, the same G1/ctest gates, cpack with the arm64 package name
+  # (CMakeLists.txt derives it from CMAKE_SYSTEM_PROCESSOR on this runner),
+  # the same exactly-one-package and version-drift checks. Two-job split as
+  # with windows-release: ubuntu-release OWNS the release creation and this
+  # job waits for the release to exist, then ATTACHES - the two Ubuntu jobs
+  # never race the release object, and the manifests keep distinct names
+  # (SHA256SUMS.txt is the amd64 .deb's, SHA256SUMS-arm64.txt this one's).
+  #
+  # Deliberately NOT mirrored from ubuntu-release: nothing - it has no ONNX
+  # Runtime step today (the .deb does not ship libonnxruntime). When
+  # ubuntu-release gains one, mirror it here unchanged:
+  # scripts/install_ubuntu_deps.sh already selects the aarch64 tarball on
+  # this runner.
+  ubuntu-release-arm64:
+    name: ubuntu-24.04-arm (production .deb)
+    runs-on: ubuntu-24.04-arm
+    # The attach step polls the amd64 job's conclusion through the Actions
+    # API (gh run view), which the workflow-level contents: write alone does
+    # not grant (the jobs endpoint needs actions: read). Scoped to this job;
+    # gh release upload keeps contents: write.
+    permissions:
+      contents: write
+      actions: read
+    # W10-5 sizing: the amd64 leg's 90 min plus the attach wait below (the
+    # arm64 build can finish long before ubuntu-release creates the release).
+    timeout-minutes: 150
+    steps:
+      - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
+
+      # Same per-tag reproducibility anchor as ubuntu-release (W10-15).
+      - name: Set SOURCE_DATE_EPOCH from the tagged commit (reproducibility)
+        run: |
+          epoch=$(git log -1 --pretty=%ct)
+          if [ -z "$epoch" ] || [ "$epoch" -le 0 ]; then
+            echo "::error::could not read the tagged commit's date for SOURCE_DATE_EPOCH"
+            exit 1
+          fi
+          echo "SOURCE_DATE_EPOCH=$epoch" >> "$GITHUB_ENV"
+          echo "SOURCE_DATE_EPOCH=$epoch (committer date of $GITHUB_SHA)"
+
+      - name: Install platform dependencies
+        run: |
+          sudo apt-get update -qq
+          # Same six packages as ubuntu-release (W10-2).
+          sudo apt-get install -y --no-install-recommends \
+            libx11-dev libxtst-dev libxi-dev libncurses-dev libnotify-bin libcurl4-openssl-dev
+
+      # R25-3 per-workflow prefix, and runner.arch in the key: the amd64 job's
+      # cache (release-ubuntu-deps-Linux-<hash>) holds x86_64 build products
+      # under the very same paths - restoring it here would poison the arm64
+      # build. No restore-keys, so only an exact arm64 key can be restored.
+      - name: Cache vendored deps
+        uses: actions/cache@55cc8345863c7cc4c66a329aec7e433d2d1c52a9 # v6.1.0
+        with:
+          path: |
+            build-full/_deps
+            build-full/llama-ext
+            build-full/llama-install
+          key: release-ubuntu-deps-${{ runner.os }}-${{ runner.arch }}-${{ hashFiles('CMakeLists.txt', 'patches/whisper-v1.9.3-ggml-alias.patch') }}
+
+      - name: Configure full build (whisper/llama/miniaudio/grpc fetch)
+        run: cmake -S . -B build-full -DCMAKE_BUILD_TYPE=Release -DLWF_BUILD_FULL=ON
+
+      # UP-B4: same expected-failure two-phase build as ubuntu-release.
+      - name: Build full phase 1 (llama_ext bootstrap)
+        shell: bash
+        run: |
+          set +e
+          cmake --build build-full -j4 2>&1 | tee build-full-phase1.log | tail -5
+          phase1=${PIPESTATUS[0]}
+          set -e
+          if [ "$phase1" -ne 0 ]; then
+            echo "phase 1 exit $phase1 - must be the expected llama-closure link failure"
+            grep -qE "undefined reference to .?ggml_" build-full-phase1.log \
+              || { echo "::error::phase-1 failure is NOT the expected ggml/llama closure failure - inspect build-full-phase1.log"; exit 1; }
+            echo "expected closure failure confirmed; re-configuring for phase 2"
+          fi
+
+      - name: Build full phase 2 (closure re-configure + build)
+        shell: bash
+        run: |
+          cmake -S . -B build-full -DCMAKE_BUILD_TYPE=Release -DLWF_BUILD_FULL=ON
+          cmake --build build-full -j4 2>&1 | tee build-full.log
+
+      # W10-7: same G1 gate and carve-outs as ubuntu-release.
+      - name: Check for warnings (G1, full build)
+        run: |
+          test -s build-full.log
+          if grep -iE "warning:" build-full.log | grep -v "_deps" | grep -vi "deprecat" | grep -v "build-full/generated" | grep -v "llama-install"; then
+            echo "::error::new warnings in the full build"
+            exit 1
+          fi
+
+      - name: Test full
+        run: ctest --test-dir build-full --output-on-failure
+
+      # Same package step as ubuntu-release with the arm64 file name; the
+      # Architecture control field is asserted because a mislabelled package
+      # must never reach a release (R25-2 class: fail before publishing).
+      - name: Package .deb (cpack -G DEB)
+        shell: bash
+        run: |
+          set -euo pipefail
+          cd build-full
+          cpack -G DEB
+          shopt -s nullglob
+          debs=(local-wisper-flow_*_arm64.deb)
+          if [ "${#debs[@]}" -ne 1 ]; then
+            echo "::error::expected exactly one local-wisper-flow_*_arm64.deb in build-full, found ${#debs[@]}"
+            exit 1
+          fi
+          if ! dpkg-deb -I "${debs[0]}" | grep -q '^ Architecture: arm64$'; then
+            echo "::error::${debs[0]} is not stamped Architecture: arm64"
+            exit 1
+          fi
+          deb_version=$(basename "${debs[0]}" | sed -E 's/^local-wisper-flow_(.+)_arm64\.deb$/\1/')
+          if [ "v$deb_version" != "$GITHUB_REF_NAME" ]; then
+            echo "::warning::deb version ($deb_version) != tag ($GITHUB_REF_NAME) - the .deb is named after the CMake project VERSION"
+          fi
+          sha256sum "${debs[0]}" > SHA256SUMS-arm64.txt
+          echo "packaged: ${debs[0]}"
+          cat SHA256SUMS-arm64.txt
+
+      - name: Attach arm64 artifacts to the tag's release
+        env:
+          GH_TOKEN: ${{ github.token }}
+          TAG: ${{ github.ref_name }}
+        shell: bash
+        run: |
+          set -euo pipefail
+          # R25-2: throw on missing artifacts BEFORE waiting - never let a
+          # green run attach nothing.
+          shopt -s nullglob
+          debs=(build-full/local-wisper-flow_*_arm64.deb)
+          if [ "${#debs[@]}" -ne 1 ]; then
+            echo "::error::expected exactly one local-wisper-flow_*_arm64.deb, found ${#debs[@]}"
+            exit 1
+          fi
+          test -s build-full/SHA256SUMS-arm64.txt || { echo "::error::SHA256SUMS-arm64.txt is missing or empty"; exit 1; }
+          # Two-job split: ubuntu-release owns the release creation; this job
+          # waits for it (deadline-bounded poll, the windows-release shape)
+          # and then attaches, so the two Ubuntu jobs never race the release
+          # object. 60 minutes: the arm64 build can finish well before the
+          # amd64 one; a release that never appears means ubuntu-release
+          # failed, and a red job here is the honest outcome.
+          deadline=$(( $(date +%s) + 60 * 60 ))
+          until gh release view "$TAG" > /dev/null 2>&1; do
+            if [ "$(date +%s)" -ge "$deadline" ]; then
+              echo "::error::release $TAG was not created by ubuntu-release within 60 minutes - cannot attach the arm64 artifacts"
+              exit 1
+            fi
+            # Fail fast instead of burning the arm64 runner for the rest of
+            # the hour: once ubuntu-release has ended without creating the
+            # release, it never will. A probe error of its own (API hiccup)
+            # is logged and the deadline-bounded wait continues - it must not
+            # fail a finished arm64 build over a transient read.
+            if ! amd64_conclusion="$(gh run view "$GITHUB_RUN_ID" --json jobs \
+                --jq '.jobs[] | select(.name=="ubuntu-24.04 (production .deb)") | .conclusion')"; then
+              echo "::warning::could not read the ubuntu-release job's conclusion - still waiting for $TAG"
+              amd64_conclusion=""
+            fi
+            case "$amd64_conclusion" in
+              failure|cancelled)
+                echo "::error::ubuntu-release concluded '${amd64_conclusion}' - $TAG will not be created; not attaching the arm64 artifacts"
+                exit 1 ;;
+            esac
+            echo "waiting for ubuntu-release to create $TAG ..."
+            sleep 60
+          done
+          # --clobber: a re-pushed tag re-attaches over the previous run's
+          # assets instead of failing on name collisions.
+          gh release upload "$TAG" "${debs[0]}" build-full/SHA256SUMS-arm64.txt --clobber
+          echo "attached: ${debs[0]}, build-full/SHA256SUMS-arm64.txt"
