@@ -1385,3 +1385,406 @@ TEST_CASE("tray live: the rendered pause row reads Paused, ticked exactly while 
     CHECK(rows.at(lwf::tray::kMenuIdTogglePause).at("type") == "standard");
     CHECK(rows.at(lwf::tray::kMenuIdStatus).at("label") == "Status: paused");
 }
+
+namespace {
+
+const char kInvalidArgs[] = "org.freedesktop.DBus.Error.InvalidArgs";
+
+// A call with the wrong type in one argument: what the handler must refuse.
+struct WrongTypeCall {
+    const char* what;
+    const char* path;
+    const char* interface;
+    const char* member;
+    void (*append)(DbusArgWriter&);
+};
+
+const WrongTypeCall kWrongTypeCalls[] = {
+    {"Activate with one coordinate", kItemPath, kItemInterface, "Activate",
+     [](DbusArgWriter& a) { a.WriteInt32(0); }},
+    {"Activate with string coordinates", kItemPath, kItemInterface, "Activate",
+     [](DbusArgWriter& a) {
+         a.WriteString("0");
+         a.WriteString("0");
+     }},
+    {"SecondaryActivate with one coordinate", kItemPath, kItemInterface, "SecondaryActivate",
+     [](DbusArgWriter& a) { a.WriteInt32(0); }},
+    {"Scroll without the orientation", kItemPath, kItemInterface, "Scroll",
+     [](DbusArgWriter& a) { a.WriteInt32(1); }},
+    {"Scroll with an int32 orientation", kItemPath, kItemInterface, "Scroll",
+     [](DbusArgWriter& a) {
+         a.WriteInt32(1);
+         a.WriteInt32(0);
+     }},
+    {"ContextMenuEvent with one coordinate", kItemPath, kItemInterface, "ContextMenuEvent",
+     [](DbusArgWriter& a) { a.WriteInt32(0); }},
+    {"Get with an int32 interface", kItemPath, kPropertiesInterface, "Get",
+     [](DbusArgWriter& a) {
+         a.WriteInt32(0);
+         a.WriteString("Status");
+     }},
+    {"Get without the property name", kItemPath, kPropertiesInterface, "Get",
+     [](DbusArgWriter& a) { a.WriteString(kItemInterface); }},
+    {"Set without the value", kItemPath, kPropertiesInterface, "Set",
+     [](DbusArgWriter& a) {
+         a.WriteString(kItemInterface);
+         a.WriteString("Status");
+     }},
+    {"Set with a bare value instead of a variant", kItemPath, kPropertiesInterface, "Set",
+     [](DbusArgWriter& a) {
+         a.WriteString(kItemInterface);
+         a.WriteString("Status");
+         a.WriteString("Passive");
+     }},
+    {"GetAll without an argument", kItemPath, kPropertiesInterface, "GetAll",
+     [](DbusArgWriter&) {}},
+    {"GetAll with an int32 interface", kItemPath, kPropertiesInterface, "GetAll",
+     [](DbusArgWriter& a) { a.WriteInt32(0); }},
+    {"GetLayout with a string parent id", kMenuPath, kMenuInterface, "GetLayout",
+     [](DbusArgWriter& a) {
+         a.WriteString("0");
+         a.WriteInt32(-1);
+         a.WriteStringArray({});
+     }},
+    {"GetLayout with an int32 name list", kMenuPath, kMenuInterface, "GetLayout",
+     [](DbusArgWriter& a) {
+         a.WriteInt32(0);
+         a.WriteInt32(-1);
+         a.WriteInt32(0);
+     }},
+    {"GetLayout with an ai name list", kMenuPath, kMenuInterface, "GetLayout",
+     [](DbusArgWriter& a) {
+         a.WriteInt32(0);
+         a.WriteInt32(-1);
+         a.WriteArray("i", [](DbusArgWriter&) {});
+     }},
+    {"GetGroupProperties with an as id list", kMenuPath, kMenuInterface, "GetGroupProperties",
+     [](DbusArgWriter& a) {
+         a.WriteArray("s", [](DbusArgWriter&) {});
+         a.WriteStringArray({});
+     }},
+    {"GetGroupProperties with an empty untyped array", kMenuPath, kMenuInterface,
+     "GetGroupProperties",
+     [](DbusArgWriter& a) {
+         a.WriteArray("i", [](DbusArgWriter&) {});
+         a.WriteArray("ai", [](DbusArgWriter&) {});
+     }},
+    {"GetProperty with a string id", kMenuPath, kMenuInterface, "GetProperty",
+     [](DbusArgWriter& a) {
+         a.WriteString("1");
+         a.WriteString("label");
+     }},
+    {"GetProperty with an int32 name", kMenuPath, kMenuInterface, "GetProperty",
+     [](DbusArgWriter& a) {
+         a.WriteInt32(1);
+         a.WriteInt32(0);
+     }},
+    {"Event with an int32 event id", kMenuPath, kMenuInterface, "Event",
+     [](DbusArgWriter& a) {
+         a.WriteInt32(2);
+         a.WriteInt32(0);
+         a.WriteVariant("s", [](DbusArgWriter& v) { v.WriteString(""); });
+         a.WriteUInt32(0);
+     }},
+    {"Event with an array instead of the variant", kMenuPath, kMenuInterface, "Event",
+     [](DbusArgWriter& a) {
+         a.WriteInt32(2);
+         a.WriteString("clicked");
+         a.WriteArray("s", [](DbusArgWriter&) {});
+         a.WriteUInt32(0);
+     }},
+    {"Event without the timestamp", kMenuPath, kMenuInterface, "Event",
+     [](DbusArgWriter& a) {
+         a.WriteInt32(2);
+         a.WriteString("clicked");
+         a.WriteVariant("s", [](DbusArgWriter& v) { v.WriteString(""); });
+     }},
+    {"Event with an int32 timestamp", kMenuPath, kMenuInterface, "Event",
+     [](DbusArgWriter& a) {
+         a.WriteInt32(2);
+         a.WriteString("clicked");
+         a.WriteVariant("s", [](DbusArgWriter& v) { v.WriteString(""); });
+         a.WriteInt32(0);
+     }},
+    {"AboutToShow with a string id", kMenuPath, kMenuInterface, "AboutToShow",
+     [](DbusArgWriter& a) { a.WriteString("0"); }},
+    {"AboutToShow without an argument", kMenuPath, kMenuInterface, "AboutToShow",
+     [](DbusArgWriter&) {}},
+    {"AboutToShowGroup with an as id list", kMenuPath, kMenuInterface, "AboutToShowGroup",
+     [](DbusArgWriter& a) { a.WriteArray("s", [](DbusArgWriter&) {}); }},
+    {"AboutToShowGroup with a bare id", kMenuPath, kMenuInterface, "AboutToShowGroup",
+     [](DbusArgWriter& a) { a.WriteInt32(0); }},
+};
+
+}  // namespace
+
+TEST_CASE("tray live: a wrong-type argument on any exported method is InvalidArgs and runs "
+          "nothing") {
+    if (NoSessionBus()) {
+        MESSAGE("skipped: no session bus (run under dbus-run-session)");
+        return;
+    }
+    LiveItem item;
+    REQUIRE(item.Attach());
+
+    for (const WrongTypeCall& call : kWrongTypeCalls) {
+        INFO(call.what);
+        item.toggled.store(false);
+        item.settings.store(false);
+        const DbusCallResult result = item.Call(call.path, call.interface, call.member, call.append);
+        CHECK_FALSE(result.ok);
+        CHECK(result.error_name == kInvalidArgs);
+        CHECK_FALSE(item.toggled.load());
+        CHECK_FALSE(item.settings.load());
+    }
+
+    // The item still answers after every refused call.
+    std::string status;
+    REQUIRE(item.Get("Status", status).ok);
+    CHECK(status == "Passive");
+}
+
+TEST_CASE("tray live: unknown ids, properties and interfaces answer with the named error") {
+    if (NoSessionBus()) {
+        MESSAGE("skipped: no session bus (run under dbus-run-session)");
+        return;
+    }
+    LiveItem item;
+    REQUIRE(item.Attach());
+    const DbusCallResult layout = item.Call(
+        kMenuPath, kMenuInterface, "GetLayout",
+        [](DbusArgWriter& args) {
+            args.WriteInt32(99);
+            args.WriteInt32(-1);
+            args.WriteStringArray({});
+        });
+    INFO(Describe(layout));
+    CHECK_FALSE(layout.ok);
+    CHECK(layout.error_name == kInvalidArgs);
+    for (std::int32_t id : {-1, 99, 2147483647}) {
+        INFO("id " << id);
+        const DbusCallResult property = item.Call(
+            kMenuPath, kMenuInterface, "GetProperty",
+            [id](DbusArgWriter& args) {
+                args.WriteInt32(id);
+                args.WriteString("label");
+            });
+        CHECK_FALSE(property.ok);
+        CHECK(property.error_name == kInvalidArgs);
+        const DbusCallResult about = item.Call(
+            kMenuPath, kMenuInterface, "AboutToShow",
+            [id](DbusArgWriter& args) { args.WriteInt32(id); });
+        CHECK_FALSE(about.ok);
+        CHECK(about.error_name == kInvalidArgs);
+    }
+    // A known id with an unknown menu property.
+    const DbusCallResult no_menu_property = item.Call(
+        kMenuPath, kMenuInterface, "GetProperty",
+        [](DbusArgWriter& args) {
+            args.WriteInt32(1);
+            args.WriteString("nope");
+        });
+    INFO(Describe(no_menu_property));
+    CHECK_FALSE(no_menu_property.ok);
+    CHECK(no_menu_property.error_name == kInvalidArgs);
+
+    // The item's own properties.
+    const DbusCallResult no_property = item.Call(
+        kItemPath, kPropertiesInterface, "Get",
+        [](DbusArgWriter& args) {
+            args.WriteString(kItemInterface);
+            args.WriteString("NoSuchProperty");
+        });
+    INFO(Describe(no_property));
+    CHECK_FALSE(no_property.ok);
+    CHECK(no_property.error_name == "org.freedesktop.DBus.Error.UnknownProperty");
+    const DbusCallResult no_interface = item.Call(
+        kItemPath, kPropertiesInterface, "Get",
+        [](DbusArgWriter& args) {
+            args.WriteString("org.example.Other");
+            args.WriteString("Status");
+        });
+    INFO(Describe(no_interface));
+    CHECK_FALSE(no_interface.ok);
+    CHECK(no_interface.error_name == "org.freedesktop.DBus.Error.UnknownInterface");
+
+    // An Event on an unknown id is accepted and runs nothing (the action
+    // routing of the menu, unchanged by the error reports above).
+    item.toggled.store(false);
+    item.settings.store(false);
+    const DbusCallResult event = item.Call(
+        kMenuPath, kMenuInterface, "Event",
+        [](DbusArgWriter& args) {
+            args.WriteInt32(99);
+            args.WriteString("clicked");
+            args.WriteVariant("s", [](DbusArgWriter& v) { v.WriteString(""); });
+            args.WriteUInt32(0);
+        });
+    INFO(Describe(event));
+    REQUIRE(event.ok);
+    CHECK_FALSE(item.toggled.load());
+    CHECK_FALSE(item.settings.load());
+}
+
+TEST_CASE("tray live: Set is refused as read-only for a known property and as unknown for any other") {
+    if (NoSessionBus()) {
+        MESSAGE("skipped: no session bus (run under dbus-run-session)");
+        return;
+    }
+    LiveItem item;
+    REQUIRE(item.Attach());
+    const auto set = [&](const std::string& name) {
+        return item.Call(
+            kItemPath, kPropertiesInterface, "Set",
+            [&name](DbusArgWriter& args) {
+                args.WriteString(kItemInterface);
+                args.WriteString(name);
+                args.WriteVariant("s", [](DbusArgWriter& v) { v.WriteString("Passive"); });
+            });
+    };
+    // Every property of the item is read-only.
+    for (const char* name : {"Category", "Id", "Title", "Status", "WindowId", "IconName",
+                             "IconPixmap", "AttentionIconName", "AttentionIconPixmap",
+                             "AttentionMovieName", "OverlayIconName", "OverlayIconPixmap",
+                             "ToolTip", "ItemIsMenu", "Menu"}) {
+        INFO(name);
+        const DbusCallResult result = set(name);
+        CHECK_FALSE(result.ok);
+        CHECK(result.error_name == "org.freedesktop.DBus.Error.PropertyReadOnly");
+    }
+    // A property the item does not have is unknown, not read-only.
+    const DbusCallResult unknown = set("NoSuchProperty");
+    INFO(Describe(unknown));
+    CHECK_FALSE(unknown.ok);
+    CHECK(unknown.error_name == "org.freedesktop.DBus.Error.UnknownProperty");
+    // An interface the object does not implement is unknown too.
+    const DbusCallResult no_interface = item.Call(
+        kItemPath, kPropertiesInterface, "Set",
+        [](DbusArgWriter& args) {
+            args.WriteString("org.example.Other");
+            args.WriteString("Status");
+            args.WriteVariant("s", [](DbusArgWriter& v) { v.WriteString("Passive"); });
+        });
+    INFO(Describe(no_interface));
+    CHECK_FALSE(no_interface.ok);
+    CHECK(no_interface.error_name == "org.freedesktop.DBus.Error.UnknownInterface");
+    // Nothing changed.
+    std::string status;
+    REQUIRE(item.Get("Status", status).ok);
+    CHECK(status == "Passive");
+}
+
+TEST_CASE("tray live: Scroll and ContextMenuEvent answer with an empty body and run nothing") {
+    if (NoSessionBus()) {
+        MESSAGE("skipped: no session bus (run under dbus-run-session)");
+        return;
+    }
+    LiveItem item;
+    REQUIRE(item.Attach());
+    std::string signature = "unread";
+    const DbusCallResult scroll = item.Call(
+        kItemPath, kItemInterface, "Scroll",
+        [](DbusArgWriter& args) {
+            args.WriteInt32(-3);
+            args.WriteString("horizontal");
+        },
+        [&signature](DbusArgReader& reply) { signature = reply.Signature(); });
+    INFO(Describe(scroll));
+    REQUIRE(scroll.ok);
+    CHECK(signature.empty());
+    signature = "unread";
+    const DbusCallResult menu = item.Call(
+        kItemPath, kItemInterface, "ContextMenuEvent",
+        [](DbusArgWriter& args) {
+            args.WriteInt32(12);
+            args.WriteInt32(34);
+        },
+        [&signature](DbusArgReader& reply) { signature = reply.Signature(); });
+    INFO(Describe(menu));
+    REQUIRE(menu.ok);
+    CHECK(signature.empty());
+    CHECK_FALSE(item.toggled.load());
+    CHECK_FALSE(item.settings.load());
+}
+
+TEST_CASE("tray live: an oversized string argument is refused before it is copied and the item "
+          "answers on") {
+    if (NoSessionBus()) {
+        MESSAGE("skipped: no session bus (run under dbus-run-session)");
+        return;
+    }
+    LiveItem item;
+    REQUIRE(item.Attach());
+    // One past the bound, and a size the reviewer's probe aimed at (1 MiB).
+    const std::string big(lwf::tray::kMaxNameBytes + 1, 'a');
+    const std::string huge(1024 * 1024, 'b');
+    for (const std::string* text : {&big, &huge}) {
+        INFO("length " << text->size());
+        const DbusCallResult get = item.Call(
+            kItemPath, kPropertiesInterface, "Get",
+            [text](DbusArgWriter& args) {
+                args.WriteString(*text);
+                args.WriteString("Status");
+            });
+        CHECK_FALSE(get.ok);
+        CHECK(get.error_name == kInvalidArgs);
+        const DbusCallResult name = item.Call(
+            kItemPath, kPropertiesInterface, "Get",
+            [text](DbusArgWriter& args) {
+                args.WriteString(kItemInterface);
+                args.WriteString(*text);
+            });
+        CHECK_FALSE(name.ok);
+        CHECK(name.error_name == kInvalidArgs);
+        const DbusCallResult all = item.Call(
+            kItemPath, kPropertiesInterface, "GetAll",
+            [text](DbusArgWriter& args) { args.WriteString(*text); });
+        CHECK_FALSE(all.ok);
+        CHECK(all.error_name == kInvalidArgs);
+        const DbusCallResult property = item.Call(
+            kMenuPath, kMenuInterface, "GetProperty",
+            [text](DbusArgWriter& args) {
+                args.WriteInt32(1);
+                args.WriteString(*text);
+            });
+        CHECK_FALSE(property.ok);
+        CHECK(property.error_name == kInvalidArgs);
+        item.toggled.store(false);
+        item.settings.store(false);
+        const DbusCallResult event = item.Call(
+            kMenuPath, kMenuInterface, "Event",
+            [text](DbusArgWriter& args) {
+                args.WriteInt32(2);
+                args.WriteString(*text);
+                args.WriteVariant("s", [](DbusArgWriter& v) { v.WriteString(""); });
+                args.WriteUInt32(0);
+            });
+        CHECK_FALSE(event.ok);
+        CHECK(event.error_name == kInvalidArgs);
+        CHECK_FALSE(item.toggled.load());
+        CHECK_FALSE(item.settings.load());
+        const DbusCallResult scroll = item.Call(
+            kItemPath, kItemInterface, "Scroll",
+            [text](DbusArgWriter& args) {
+                args.WriteInt32(1);
+                args.WriteString(*text);
+            });
+        CHECK_FALSE(scroll.ok);
+        CHECK(scroll.error_name == kInvalidArgs);
+        // The bound itself is a valid (if unknown) name: it is read, then
+        // answered on its merits.
+        std::string value;
+        const DbusCallResult at_bound = item.Call(
+            kItemPath, kPropertiesInterface, "Get",
+            [](DbusArgWriter& args) {
+                args.WriteString(kItemInterface);
+                args.WriteString(std::string(lwf::tray::kMaxNameBytes, 'c'));
+            });
+        CHECK_FALSE(at_bound.ok);
+        CHECK(at_bound.error_name == "org.freedesktop.DBus.Error.UnknownProperty");
+    }
+    // The item still answers after every oversized call.
+    std::string status;
+    REQUIRE(item.Get("Status", status).ok);
+    CHECK(status == "Passive");
+}

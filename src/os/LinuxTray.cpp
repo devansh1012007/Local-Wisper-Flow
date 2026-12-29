@@ -138,18 +138,28 @@ bool WriteSniProperty(DbusArgWriter& writer, const std::string& name, const SniP
     return false;
 }
 
+// Every property the specification defines on the item, in its order.
+constexpr const char* kSniPropertyNames[] = {
+    "Category",  "Id",          "Title",          "Status",       "WindowId",
+    "IconName",  "IconPixmap",  "AttentionIconName", "AttentionIconPixmap",
+    "AttentionMovieName", "OverlayIconName", "OverlayIconPixmap", "ToolTip",
+    "ItemIsMenu", "Menu",
+};
+
+bool IsSniProperty(const std::string& name) {
+    for (const char* known : kSniPropertyNames) {
+        if (name == known) {
+            return true;
+        }
+    }
+    return false;
+}
+
 // The whole property set as Properties.GetAll returns it: a{sv}, so every
 // value sits in a dict entry under its name (WriteSniProperty alone is the
 // bare variant Properties.Get answers with).
 void WriteAllSniProperties(DbusArgWriter& dict, const SniProperties& props) {
-    // The specification's order: Category, Id, Title, Status, WindowId,
-    // IconName, IconPixmap, AttentionIconName, AttentionIconPixmap,
-    // AttentionMovieName, OverlayIconName, OverlayIconPixmap, ToolTip,
-    // ItemIsMenu, Menu.
-    for (const char* name : {"Category", "Id", "Title", "Status", "WindowId", "IconName",
-                             "IconPixmap", "AttentionIconName", "AttentionIconPixmap",
-                             "AttentionMovieName", "OverlayIconName", "OverlayIconPixmap",
-                             "ToolTip", "ItemIsMenu", "Menu"}) {
+    for (const char* name : kSniPropertyNames) {
         dict.WriteDictEntry([&](DbusArgWriter& entry) {
             entry.WriteString(name);
             WriteSniProperty(entry, name, props);
@@ -449,10 +459,21 @@ bool LinuxTray::FinishAttach(TrayStateTracker& tracker, TrayActions&& actions) {
     properties.methods.emplace("Set", [](DbusArgReader& args, DbusArgWriter&) {
         std::string interface;
         std::string name;
+        // The value must be the variant the signature asks for: skipping any
+        // type would accept a malformed call as a well-formed one.
         if (!args.ReadString(interface, kMaxNameBytes) || !args.ReadString(name, kMaxNameBytes) ||
-            !args.Skip() || !args.AtEnd()) {
+            args.ArgType() != DBUS_TYPE_VARIANT || !args.Skip() || !args.AtEnd()) {
             return DbusMethodResult::InvalidArgs("Set takes an interface, a property name and a "
-                                                 "value");
+                                                 "variant value");
+        }
+        if (interface != kItemInterface) {
+            return DbusMethodResult::Error("org.freedesktop.DBus.Error.UnknownInterface",
+                                           "no such interface '" + interface + "'");
+        }
+        // The two refusals the Properties specification names, told apart.
+        if (!IsSniProperty(name)) {
+            return DbusMethodResult::Error("org.freedesktop.DBus.Error.UnknownProperty",
+                                           "no such property '" + name + "'");
         }
         return DbusMethodResult::Error(kPropertyReadOnlyError,
                                        "StatusNotifierItem properties are read-only");
