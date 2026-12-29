@@ -119,6 +119,22 @@ Display* OpenDisplayWithRetry() {
     return nullptr;
 }
 
+// The skip decision gets the same bounded retry as every other connection in
+// this file. A single XOpenDisplay can land in one of the server's reset
+// bursts, and a false SKIP exits 77 - ctest then shows "Not Run" for the only
+// real-grab target inside a green run. The probe still goes through the
+// listener's static so XInitThreads and the fatal I/O handler run before the
+// first connection, exactly as the listener itself will use it.
+bool DisplayAvailableWithRetry() {
+    for (int attempt = 0; attempt < kConnectAttempts; ++attempt) {
+        if (LinuxHotkeyListener::DisplayAvailable()) {
+            return true;
+        }
+        std::this_thread::sleep_for(std::chrono::milliseconds(25));
+    }
+    return false;
+}
+
 // Starts the listener; a refused display (the same transient server reset)
 // is retried like the test's own connections, every other Start failure is
 // real and propagates.
@@ -230,13 +246,17 @@ bool NextEvent(LinuxHotkeyListener& listener, EngineEvent& out, int timeout_ms) 
     }
 }
 
-// A synthesized key is released after a human-scale hold, never in the
-// same instant as its press: Xvfb's XTest path intermittently delivers no
-// release at all to the grab owner when the two requests arrive back to
-// back (observed with the worker instrumented - the press is delivered and
-// read, the release never reaches the connection), and a physical tap is
-// never that fast anyway. Subcase "an armed test consumes the press and its
-// release" holds 250 ms to outlast the TUI's 200 ms poll on purpose.
+// A synthesized key is released after a human-scale hold rather than right
+// after the test has observed its press. With no hold the KeyRelease was
+// measured not to reach the listener's connection at all (7 of 12 runs; the
+// worker trace shows the press and then no release until the next test
+// case), so the test waits out its 3 s on a release that never comes. The
+// release is only synthesized after the press has been observed, so this is
+// not a press/release pair arriving back to back; the cause at the server is
+// not established, and a physical tap is never that fast anyway. The
+// assertions still require the release, so the hold cannot hide a loss.
+// Subcase "an armed test consumes the press and its release" holds 250 ms
+// on purpose, to outlast the TUI's 200 ms poll.
 void HoldLikeATap() {
     std::this_thread::sleep_for(std::chrono::milliseconds(40));
 }
@@ -599,8 +619,9 @@ int main(int argc, char** argv) {
 
     // The probe goes through the listener's own static (XInitThreads and
     // the I/O handler first, then the connection), so a server that is up
-    // is probed in the same order the listener will use it.
-    if (!LinuxHotkeyListener::DisplayAvailable()) {
+    // is probed in the same order the listener will use it; the retry gives
+    // the skip decision the same budget as the test's other connections.
+    if (!DisplayAvailableWithRetry()) {
         std::cout << "[x11-tests] SKIP (77): no X display - DISPLAY is unset or the server is "
                      "unreachable\n";
         std::filesystem::remove_all(scratch, ec);
