@@ -94,7 +94,7 @@ microphone test and autostart. The command surface:
 | `local-wisper-flow model install\|list\|remove` | model management (consent + hash check) |
 | `local-wisper-flow autostart enable\|disable\|status` | systemd --user unit |
 | `local-wisper-flow --daemon` | run the daemon in the foreground |
-| `local-wisper-flow --trigger toggle\|cancel\|paste-last\|retry\|status` | drive the running daemon (Wayland fallback; `retry` recovers the last failed dictation from memory - no re-speaking, no disk; `status` prints the daemon's live backend line, see `doctor`) |
+| `local-wisper-flow --trigger toggle\|cancel\|paste-last\|retry\|status` | drive the running daemon (Wayland fallback; `retry` recovers the last failed dictation from memory - no re-speaking, no disk; `status` prints the daemon's live backend line, see `doctor`; `paste-last` and `retry` answer `err: no-recent-dictation` right after a `doctor --e2e` test, until your next dictation) |
 | `local-wisper-flow` | the settings TUI (F2 saves + SIGHUPs the daemon) |
 
 `doctor` also carries a **daemon (live)** row (issue #88, part 1): instead of only
@@ -125,7 +125,11 @@ When the running daemon already reports `engine=ready` (its speech model is
 loaded) the `model` row reads `loaded by the running daemon` and doctor does not
 load a second copy - the same for `vad=active` and the `vad` row. The daemon
 vouches for the load, never for the file: doctor still checks that its own
-configured file is present and readable, and names it if not. In a core
+configured file is present and readable, and names it if not. The `vad` row is
+advisory: dictation works without silence gating, so a missing, unreadable or
+rejected VAD model is a warning with its fix command - never a failed doctor -
+in step with the presence row above it and the daemon (live) row's `vad: off`.
+In a core
 (light) build, or when VAD support was not compiled in, both rows are
 informational and say so; the `speech model` row above them keeps the file-level
 checks (presence and the sha256 pin), which a load cannot replace.
@@ -138,18 +142,29 @@ line appears. The daemon runs its ordinary dictation path - the microphone
 opens, its VAD gates the speech, its engine transcribes - but delivers the
 result as a **dry run**: the text is never typed, never pasted and never written
 to history, and doctor only ever receives a word count (the transcript never
-crosses the socket). The `dictation (e2e)` row then reads
+crosses the socket). The engine still keeps the test's text - and, when the
+test's transcription fails or is cancelled while it runs, its audio - in the
+two places it keeps a dictation's, behind paste-last and `--trigger retry`,
+until your next real dictation replaces them; while they hold the test the
+daemon refuses both (`err: no-recent-dictation`), so the test's content is
+never typed or re-transcribed. The one exception is your own opt-in
+`debug_log_transcripts`: it logs a dry run's text to the local log exactly as
+it logs any dictation. The `dictation (e2e)` row then reads
 `<n> words recognised in <ms> ms (engine=..., injection=...)`, or names why the
 test failed from a fixed vocabulary - no speech detected (and how long the
 daemon listened), the daemon did not answer in time, transcription failed (the
 engine returned an error, returned no text, or the daemon has no speech
-engine), microphone unavailable, cancelled, busy, paused, no daemon running, or
-a daemon too old for the command - each with a fix. The row is required
+engine), microphone unavailable, cancelled, a dictation in progress, paused,
+no daemon running, or a daemon too old for the command - each with a fix. The
+row is required
 whenever `--e2e` is given, so a failed test fails doctor: a green
 `doctor --e2e` means one dictation works. Escape or the cancel chord ends the
-test like any dictation, and the test always ends by itself (no speech within
+test like any dictation (and is reported as `cancelled`, even while the
+engine is transcribing), and the test always ends by itself (no speech within
 the window, or no result within 30 s after it) - it never leaves the daemon
-armed. Without the flag the row is informational and says so.
+armed. Pressing the dictation hotkey in the same instant the test starts is
+not supported: the test claims that session and stops it, and reports no
+speech. Without the flag the row is informational and says so.
 
 Every setting shows `[applies now]` (live on daemon reload) or `[restart]`.
 Known limits: Ubuntu 24.04 on amd64 and arm64 only; on Wayland the default
