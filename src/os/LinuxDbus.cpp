@@ -9,6 +9,7 @@
 #include <cstdlib>
 #include <cstring>
 #include <exception>
+#include <limits>
 #include <memory>
 #include <utility>
 
@@ -599,6 +600,26 @@ bool DbusArgReader::ReadString(std::string& value) {
     const char* text = nullptr;
     if (!ReadBasic(DBUS_TYPE_STRING, &text) || text == nullptr) {
         return false;
+    }
+    value = text;
+    return true;
+}
+
+bool DbusArgReader::ReadString(std::string& value, std::size_t max_bytes) {
+    if (state_.failed) {
+        return false;
+    }
+    const char* text = nullptr;
+    if (!ReadBasic(DBUS_TYPE_STRING, &text) || text == nullptr) {
+        return false;
+    }
+    // ReadBasic hands back a pointer into the message, not a copy, so the
+    // length is known before anything is allocated for the value. The probe
+    // stops one byte past the bound (a bound of SIZE_MAX means any length).
+    const std::size_t probe = max_bytes < std::numeric_limits<std::size_t>::max() ? max_bytes + 1
+                                                                                 : max_bytes;
+    if (::strnlen(text, probe) > max_bytes) {
+        return Fail("a string longer than " + std::to_string(max_bytes) + " bytes was refused");
     }
     value = text;
     return true;

@@ -16,10 +16,12 @@
 #include <chrono>
 #include <cstdlib>
 #include <dbus/dbus.h>
+#include <iterator>
 #include <map>
 #include <set>
 #include <string>
 #include <thread>
+#include <tuple>
 #include <vector>
 
 using lwf::tray::ActionForMenuEvent;
@@ -509,14 +511,21 @@ public:
     LiveItem(const LiveItem&) = delete;
     LiveItem& operator=(const LiveItem&) = delete;
 
-    bool Attach() { return tray.Attach(tracker, std::move(actions)) && client.Connect(); }
+    // Attaches and waits for the worker's first publish of the tracker's
+    // snapshot, so a case that reads a property never races it.
+    bool Attach() {
+        return tray.Attach(tracker, std::move(actions)) && tray.WaitUntilIdleFor(2000) &&
+               client.Connect();
+    }
 
     // One method call on the exported item; `path` selects the object.
     DbusCallResult Call(const std::string& path, const std::string& interface,
-                        const std::string& member, const lwf::dbus::DbusArgAppender& append = nullptr,
+                        const std::string& member,
+                        const lwf::dbus::DbusArgAppender& append = nullptr,
                         const lwf::dbus::DbusReplyReader& read_reply = nullptr,
                         int timeout_ms = 2000) {
-        return client.CallMethod(destination, path, interface, member, timeout_ms, append, read_reply);
+        return client.CallMethod(destination, path, interface, member, timeout_ms, append,
+                                 read_reply);
     }
 
     DbusCallResult Get(const std::string& name, std::string& value) {
@@ -611,4 +620,362 @@ TEST_CASE("tray live: Properties.GetAll answers an a{sv} dictionary holding ever
                   [](DbusArgWriter& args) { args.WriteString("org.example.Other"); });
     CHECK_FALSE(other.ok);
     CHECK(other.error_name == "org.freedesktop.DBus.Error.UnknownInterface");
+}
+
+namespace {
+
+// A duration in whole milliseconds, for the assertion output.
+long Millis(std::chrono::steady_clock::duration elapsed) {
+    return std::chrono::duration_cast<std::chrono::milliseconds>(elapsed).count();
+}
+
+// Appends an "ai" of `count` entries, all `value`.
+void AppendInt32Array(DbusArgWriter& args, std::size_t count, std::int32_t value) {
+    args.WriteArray("i", [&](DbusArgWriter& array) {
+        for (std::size_t i = 0; i < count; ++i) {
+            array.WriteInt32(value);
+        }
+    });
+}
+
+// Appends an "as" of `count` distinct names.
+void AppendStringArray(DbusArgWriter& args, std::size_t count) {
+    args.WriteArray("s", [&](DbusArgWriter& array) {
+        for (std::size_t i = 0; i < count; ++i) {
+            array.WriteString("p" + std::to_string(i));
+        }
+    });
+}
+
+// Reads an a(ia{sv}) reply into "id: sorted property names".
+std::map<std::int32_t, std::set<std::string>> ReadGroup(DbusArgReader& reply) {
+    std::map<std::int32_t, std::set<std::string>> group;
+    reply.ReadArray([&](DbusArgReader& items) {
+        while (!items.AtEnd() && !items.Failed()) {
+            items.ReadStruct([&](DbusArgReader& item) {
+                std::int32_t id = 0;
+                item.ReadInt32(id);
+                group[id];  // the entry counts even when no property was asked for
+                item.ReadArray([&](DbusArgReader& properties) {
+                    while (!properties.AtEnd() && !properties.Failed()) {
+                        properties.ReadDictEntry([&](DbusArgReader& entry) {
+                            std::string key;
+                            entry.ReadString(key);
+                            entry.ReadVariant([](DbusArgReader& value) { value.Skip(); });
+                            group[id].insert(key);
+                        });
+                    }
+                });
+            });
+        }
+    });
+    return group;
+}
+
+}  // namespace
+
+TEST_CASE("tray live: GetGroupProperties answers the asked rows and refuses oversized lists at "
+          "once") {
+    if (NoSessionBus()) {
+        MESSAGE("skipped: no session bus (run under dbus-run-session)");
+        return;
+    }
+    LiveItem item;
+    REQUIRE(item.Attach());
+
+    const auto group = [&](std::size_t id_count, std::size_t name_count, std::int32_t id) {
+        std::map<std::int32_t, std::set<std::string>> entries;
+        const auto start = std::chrono::steady_clock::now();
+        const DbusCallResult result =
+            item.Call(kMenuPath, kMenuInterface, "GetGroupProperties",
+                      [&](DbusArgWriter& args) {
+                          AppendInt32Array(args, id_count, id);
+                          AppendStringArray(args, name_count);
+                      },
+                      [&entries](DbusArgReader& reply) { entries = ReadGroup(reply); });
+        const auto elapsed = std::chrono::steady_clock::now() - start;
+        INFO(Describe(result) << " after " << Millis(elapsed) << " ms");
+        return std::make_tuple(result, entries, elapsed);
+    };
+
+    // The legitimate shape: known ids answer, unknown ones are left out, and
+    // only the asked properties travel.
+    {
+        std::map<std::int32_t, std::set<std::string>> entries;
+        const DbusCallResult result = item.Call(
+            kMenuPath, kMenuInterface, "GetGroupProperties",
+            [](DbusArgWriter& args) {
+                args.WriteArray("i", [](DbusArgWriter& array) {
+                    array.WriteInt32(1);
+                    array.WriteInt32(2);
+                    array.WriteInt32(99);
+                });
+                args.WriteStringArray({"label"});
+            },
+            [&entries](DbusArgReader& reply) { entries = ReadGroup(reply); });
+        INFO(Describe(result));
+        REQUIRE(result.ok);
+        CHECK(entries.size() == 2);
+        REQUIRE(entries.count(1) != 0);
+        CHECK(entries.at(1) == std::set<std::string>({"label"}));
+        REQUIRE(entries.count(2) != 0);
+        CHECK(entries.at(2) == std::set<std::string>({"label"}));
+        CHECK(entries.count(99) == 0);
+    }
+    // An empty id list means every item of the layout (root included).
+    {
+        std::map<std::int32_t, std::set<std::string>> entries;
+        const DbusCallResult result = item.Call(
+            kMenuPath, kMenuInterface, "GetGroupProperties",
+            [](DbusArgWriter& args) {
+                args.WriteArray("i", [](DbusArgWriter&) {});
+                args.WriteArray("s", [](DbusArgWriter&) {});
+            },
+            [&entries](DbusArgReader& reply) { entries = ReadGroup(reply); });
+        INFO(Describe(result));
+        REQUIRE(result.ok);
+        CHECK(entries.size() == 4);
+        for (std::int32_t id = 0; id <= 3; ++id) {
+            INFO("id " << id);
+            CHECK(entries.count(id) != 0);
+        }
+        CHECK(entries.at(0).count("children-display") != 0);
+        CHECK(entries.at(2).count("label") != 0);
+        CHECK(entries.at(2).count("toggle-state") != 0);
+    }
+
+    // Exactly the caps is still answered; one more id or one more name is
+    // InvalidArgs. The caps are the exported contract, so the test reads them.
+    {
+        auto [result, entries, elapsed] = group(lwf::tray::kMaxGroupIds, 1, 1);
+        INFO(Describe(result));
+        CHECK(result.ok);
+        CHECK(entries.size() == 1);  // every entry names the same row
+        CHECK(Millis(elapsed) < 1000);
+    }
+    {
+        auto [result, entries, elapsed] = group(lwf::tray::kMaxGroupIds + 1, 0, 1);
+        INFO(Describe(result));
+        CHECK_FALSE(result.ok);
+        CHECK(result.error_name == "org.freedesktop.DBus.Error.InvalidArgs");
+        CHECK(entries.empty());
+    }
+    {
+        auto [result, entries, elapsed] = group(1, lwf::tray::kMaxPropertyNames + 1, 1);
+        INFO(Describe(result));
+        CHECK_FALSE(result.ok);
+        CHECK(result.error_name == "org.freedesktop.DBus.Error.InvalidArgs");
+        CHECK(entries.empty());
+    }
+
+    // The amplification probe: a six-digit id list and a five-digit name list
+    // (what took the dispatch thread minutes before the caps) is refused
+    // at once, and the item keeps answering.
+    {
+        auto [result, entries, elapsed] = group(100000, 20000, 1);
+        INFO(Describe(result) << " elapsed " << Millis(elapsed) << " ms");
+        CHECK_FALSE(result.ok);
+        CHECK(result.error_name == "org.freedesktop.DBus.Error.InvalidArgs");
+        CHECK(Millis(elapsed) < 1000);
+    }
+    {
+        bool need_update = true;
+        const DbusCallResult about =
+            item.Call(kMenuPath, kMenuInterface, "AboutToShow",
+                      [](DbusArgWriter& args) { args.WriteInt32(0); },
+                      [&need_update](DbusArgReader& reply) { reply.ReadBoolean(need_update); });
+        INFO(Describe(about));
+        REQUIRE(about.ok);
+        CHECK_FALSE(need_update);
+    }
+
+    // The other list-taking methods are bounded the same way.
+    {
+        const DbusCallResult layout = item.Call(
+            kMenuPath, kMenuInterface, "GetLayout",
+            [](DbusArgWriter& args) {
+                args.WriteInt32(0);
+                args.WriteInt32(-1);
+                AppendStringArray(args, lwf::tray::kMaxPropertyNames + 1);
+            });
+        INFO(Describe(layout));
+        CHECK_FALSE(layout.ok);
+        CHECK(layout.error_name == "org.freedesktop.DBus.Error.InvalidArgs");
+        const DbusCallResult about_group = item.Call(
+            kMenuPath, kMenuInterface, "AboutToShowGroup",
+            [&](DbusArgWriter& args) { AppendInt32Array(args, lwf::tray::kMaxGroupIds + 1, 0); });
+        INFO(Describe(about_group));
+        CHECK_FALSE(about_group.ok);
+        CHECK(about_group.error_name == "org.freedesktop.DBus.Error.InvalidArgs");
+    }
+}
+
+TEST_CASE("tray live: AboutToShow and AboutToShowGroup name the ids they do not know") {
+    if (NoSessionBus()) {
+        MESSAGE("skipped: no session bus (run under dbus-run-session)");
+        return;
+    }
+    LiveItem item;
+    REQUIRE(item.Attach());
+
+    bool need_update = true;
+    const DbusCallResult root = item.Call(
+        kMenuPath, kMenuInterface, "AboutToShow",
+        [](DbusArgWriter& args) { args.WriteInt32(0); },
+        [&need_update](DbusArgReader& reply) { reply.ReadBoolean(need_update); });
+    INFO(Describe(root));
+    REQUIRE(root.ok);
+    CHECK_FALSE(need_update);  // the layout is always current
+
+    const DbusCallResult unknown = item.Call(
+        kMenuPath, kMenuInterface, "AboutToShow",
+        [](DbusArgWriter& args) { args.WriteInt32(99); });
+    INFO(Describe(unknown));
+    CHECK_FALSE(unknown.ok);
+    CHECK(unknown.error_name == "org.freedesktop.DBus.Error.InvalidArgs");
+
+    const auto about_group = [&](std::vector<std::int32_t> ids) {
+        std::vector<std::int32_t> updates;
+        std::vector<std::int32_t> errors;
+        const DbusCallResult result = item.Call(
+            kMenuPath, kMenuInterface, "AboutToShowGroup",
+            [&ids](DbusArgWriter& args) {
+                args.WriteArray("i", [&ids](DbusArgWriter& array) {
+                    for (std::int32_t id : ids) {
+                        array.WriteInt32(id);
+                    }
+                });
+            },
+            [&updates, &errors](DbusArgReader& reply) {
+                const auto read = [](std::vector<std::int32_t>& into) {
+                    return [&into](DbusArgReader& array) {
+                        while (!array.AtEnd() && !array.Failed()) {
+                            std::int32_t value = 0;
+                            if (!array.ReadInt32(value)) {
+                                return;
+                            }
+                            into.push_back(value);
+                        }
+                    };
+                };
+                reply.ReadArray(read(updates));
+                reply.ReadArray(read(errors));
+            });
+        INFO(Describe(result));
+        return std::make_tuple(result, updates, errors);
+    };
+
+    // Unknown ids are listed as errors; a mix still answers.
+    {
+        auto [result, updates, errors] = about_group({0, 99, 2, -1});
+        REQUIRE(result.ok);
+        CHECK(updates.empty());
+        CHECK(errors == std::vector<std::int32_t>({99, -1}));
+    }
+    // When no id is known the call itself is an error.
+    {
+        auto [result, updates, errors] = about_group({99, 98});
+        CHECK_FALSE(result.ok);
+        CHECK(result.error_name == "org.freedesktop.DBus.Error.InvalidArgs");
+    }
+    // No ids: nothing to show, nothing to report.
+    {
+        auto [result, updates, errors] = about_group({});
+        REQUIRE(result.ok);
+        CHECK(updates.empty());
+        CHECK(errors.empty());
+    }
+}
+
+namespace {
+
+// Every exported method with its valid arguments; the trailing-argument test
+// appends one more value to each. `valid_error` names the error the VALID
+// call answers with (Set is read-only by design); empty means it succeeds.
+struct ExportedMethod {
+    const char* path;
+    const char* interface;
+    const char* member;
+    const char* valid_error;
+    void (*append)(DbusArgWriter&);
+};
+
+const ExportedMethod kExportedMethods[] = {
+    {kItemPath, kItemInterface, "Activate", "",
+     [](DbusArgWriter& a) { a.WriteInt32(0); a.WriteInt32(0); }},
+    {kItemPath, kItemInterface, "SecondaryActivate", "",
+     [](DbusArgWriter& a) { a.WriteInt32(0); a.WriteInt32(0); }},
+    {kItemPath, kItemInterface, "Scroll", "",
+     [](DbusArgWriter& a) { a.WriteInt32(1); a.WriteString("vertical"); }},
+    {kItemPath, kItemInterface, "ContextMenuEvent", "",
+     [](DbusArgWriter& a) { a.WriteInt32(0); a.WriteInt32(0); }},
+    {kItemPath, kPropertiesInterface, "Get", "",
+     [](DbusArgWriter& a) { a.WriteString(kItemInterface); a.WriteString("Status"); }},
+    {kItemPath, kPropertiesInterface, "Set", "org.freedesktop.DBus.Error.PropertyReadOnly",
+     [](DbusArgWriter& a) {
+         a.WriteString(kItemInterface);
+         a.WriteString("Status");
+         a.WriteVariant("s", [](DbusArgWriter& v) { v.WriteString("Passive"); });
+     }},
+    {kItemPath, kPropertiesInterface, "GetAll", "",
+     [](DbusArgWriter& a) { a.WriteString(kItemInterface); }},
+    {kMenuPath, kMenuInterface, "GetLayout", "",
+     [](DbusArgWriter& a) { a.WriteInt32(0); a.WriteInt32(0); a.WriteStringArray({}); }},
+    {kMenuPath, kMenuInterface, "GetGroupProperties", "",
+     [](DbusArgWriter& a) {
+         a.WriteArray("i", [](DbusArgWriter&) {});
+         a.WriteStringArray({});
+     }},
+    {kMenuPath, kMenuInterface, "GetProperty", "",
+     [](DbusArgWriter& a) { a.WriteInt32(1); a.WriteString("label"); }},
+    {kMenuPath, kMenuInterface, "Event", "",
+     [](DbusArgWriter& a) {
+         a.WriteInt32(2);
+         a.WriteString("clicked");
+         a.WriteVariant("s", [](DbusArgWriter& v) { v.WriteString(""); });
+         a.WriteUInt32(0);
+     }},
+    {kMenuPath, kMenuInterface, "AboutToShow", "", [](DbusArgWriter& a) { a.WriteInt32(0); }},
+    {kMenuPath, kMenuInterface, "AboutToShowGroup", "",
+     [](DbusArgWriter& a) { a.WriteArray("i", [](DbusArgWriter&) {}); }},
+};
+
+}  // namespace
+
+TEST_CASE("tray live: a trailing argument on any exported method is InvalidArgs and runs nothing") {
+    if (NoSessionBus()) {
+        MESSAGE("skipped: no session bus (run under dbus-run-session)");
+        return;
+    }
+    LiveItem item;
+    REQUIRE(item.Attach());
+    REQUIRE(std::size(kExportedMethods) == 13);  // every handler the item exports
+
+    for (const ExportedMethod& method : kExportedMethods) {
+        INFO(method.member);
+        // The valid call alone: answered as the method promises.
+        const DbusCallResult valid = item.Call(method.path, method.interface, method.member,
+                                               method.append);
+        CHECK(valid.ok == (method.valid_error[0] == '\0'));
+        if (method.valid_error[0] != '\0') {
+            CHECK(valid.error_name == method.valid_error);
+        }
+        // One value too many: refused, and no action runs for it.
+        item.toggled.store(false);
+        item.settings.store(false);
+        const DbusCallResult trailing = item.Call(
+            method.path, method.interface, method.member, [&method](DbusArgWriter& args) {
+                method.append(args);
+                args.WriteInt32(0);
+            });
+        CHECK_FALSE(trailing.ok);
+        CHECK(trailing.error_name == "org.freedesktop.DBus.Error.InvalidArgs");
+        CHECK_FALSE(item.toggled.load());
+        CHECK_FALSE(item.settings.load());
+    }
+
+    // The item still answers after thirteen refused calls.
+    std::string status;
+    REQUIRE(item.Get("Status", status).ok);
+    CHECK(status == "Passive");
 }

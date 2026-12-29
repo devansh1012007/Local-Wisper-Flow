@@ -33,6 +33,7 @@
 
 #include <atomic>
 #include <condition_variable>
+#include <cstddef>
 #include <cstdint>
 #include <deque>
 #include <functional>
@@ -53,6 +54,22 @@ struct TrayActions {
     std::function<void()> toggle_pause;
     std::function<void()> open_settings;
 };
+
+// SECURITY: what the exported DBusMenu methods accept before doing any work.
+// Both lists of a call are chosen by the caller, so reading them unbounded
+// let one message keep the dispatch thread busy for as long as the caller
+// liked (measured before these caps: a 17 MB GetGroupProperties ran for
+// minutes and SIGTERM was not honoured). A host asks for a handful of rows
+// and names at a time - this menu has four nodes and at most six properties
+// on one - so a longer list is refused with InvalidArgs before an entry is
+// stored for it; the handler's work never grows with the caller's numbers.
+constexpr std::size_t kMaxGroupIds = 64;       // ids per GetGroupProperties / AboutToShowGroup
+constexpr std::size_t kMaxPropertyNames = 16;  // names per GetLayout / GetGroupProperties
+
+// The longest string the tray compares a caller's argument against is an
+// interface name (31 bytes). D-Bus caps every name at 255 bytes, so a longer
+// argument is refused before a copy is made for it.
+constexpr std::size_t kMaxNameBytes = 255;
 
 class LinuxTray final : public TrayStateSink {
 public:

@@ -38,6 +38,7 @@
 
 #include <atomic>
 #include <condition_variable>
+#include <cstddef>
 #include <cstdint>
 #include <functional>
 #include <map>
@@ -171,6 +172,10 @@ public:
     std::string Signature() const; // signature of the current argument ("as", "i"), "" at the end
 
     bool ReadString(std::string& value);
+    // A string of at most `max_bytes` bytes: a longer one fails (sticky)
+    // before a copy is made for it, so a handler can bound what a caller's
+    // string costs it.
+    bool ReadString(std::string& value, std::size_t max_bytes);
     bool ReadObjectPath(std::string& value);
     bool ReadInt32(std::int32_t& value);
     bool ReadUInt32(std::uint32_t& value);

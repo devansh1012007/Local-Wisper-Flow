@@ -726,6 +726,24 @@ TEST_CASE("dbus argument reader reports mismatches instead of returning garbage"
     }
 }
 
+TEST_CASE("dbus argument reader refuses a string past a byte bound before copying it") {
+    RawCall call;
+    DbusArgWriter writer(call.get());
+    REQUIRE(writer.WriteString(OfLength(100, 'a')));
+    REQUIRE(writer.WriteString(OfLength(101, 'b')));
+    DbusArgReader reader(call.get());
+    std::string value;
+    // Exactly the bound is read; the unbounded read still copies anything.
+    REQUIRE(reader.ReadString(value, 100));
+    CHECK(value == OfLength(100, 'a'));
+    // One byte past the bound fails and leaves the destination untouched.
+    value = "untouched";
+    CHECK_FALSE(reader.ReadString(value, 100));
+    CHECK(value == "untouched");
+    CHECK(reader.Failed());
+    CHECK(reader.Error().find("longer than 100 bytes") != std::string::npos);
+}
+
 TEST_CASE("dbus session address prefers the environment and falls back to the runtime dir socket") {
     const std::filesystem::path base =
         std::filesystem::temp_directory_path() / ("lwf-dbus-" + lwf_test::PidToken());
