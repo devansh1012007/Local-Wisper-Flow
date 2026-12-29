@@ -830,17 +830,39 @@ std::vector<CheckResult> Diagnose(const DoctorInputs& in) {
             if (paused) {
                 headline += "; dictation is PAUSED (advisory)";
             }
-            row.detail = headline +
-                         "\n        " + engine_line +
-                         "\n        " + vad_line +
-                         "\n        " + capture_line +
-                         "\n        " + hotkey_line +
-                         "\n        " + injection_line +
-                         "\n        state: " + std::string(s.state) +
-                         "\n        dictation: " + (paused
-                             ? "paused - the hotkey and --trigger toggle are ignored until you "
-                               "resume it (settings TUI)"
-                             : "enabled");
+            // One allocation: sized for the headline and every field line
+            // before the first append (the pieces are byte-identical to the
+            // concatenation they replace).
+            constexpr std::string_view kIndent = "\n        ";
+            constexpr std::string_view kStateKey = "state: ";
+            constexpr std::string_view kDictationKey = "dictation: ";
+            const std::string_view dictation_line =
+                paused ? "paused - the hotkey and --trigger toggle are ignored until you "
+                         "resume it (settings TUI)"
+                       : "enabled";
+            std::string detail;
+            detail.reserve(headline.size() + 7 * kIndent.size() + engine_line.size() +
+                           vad_line.size() + capture_line.size() + hotkey_line.size() +
+                           injection_line.size() + kStateKey.size() + s.state.size() +
+                           kDictationKey.size() + dictation_line.size());
+            detail += headline;
+            detail += kIndent;
+            detail += engine_line;
+            detail += kIndent;
+            detail += vad_line;
+            detail += kIndent;
+            detail += capture_line;
+            detail += kIndent;
+            detail += hotkey_line;
+            detail += kIndent;
+            detail += injection_line;
+            detail += kIndent;
+            detail += kStateKey;
+            detail += s.state;
+            detail += kIndent;
+            detail += kDictationKey;
+            detail += dictation_line;
+            row.detail = std::move(detail);
         } else {
             // No answer. [info] only when there is demonstrably nothing to
             // report on: this surface did not probe, or nothing listens and
@@ -1050,11 +1072,16 @@ bool AllRequiredPass(const std::vector<CheckResult>& results) {
 
 std::vector<std::string> FormatChecks(const std::vector<CheckResult>& results) {
     std::vector<std::string> lines;
+    lines.reserve(results.size());
     for (const CheckResult& row : results) {
         // U6 (2026-12-21 review): "[FAIL] ... (optional)" read as a
         // contradiction. A failing REQUIRED row is [FAIL]; a failing
         // advisory row is [warn]; a state row is [info] and never red.
         std::string line;
+        // One allocation per row: sized for everything that can be appended
+        // (prefix, name, separator, detail, suffix) before the first append.
+        constexpr std::string_view kOptional = " (optional)";
+        line.reserve(8 + row.name.size() + 2 + row.detail.size() + kOptional.size());
         if (row.informational) {
             line = " [info] ";
         } else if (row.ok) {
@@ -1064,27 +1091,35 @@ std::vector<std::string> FormatChecks(const std::vector<CheckResult>& results) {
         } else {
             line = " [warn] ";
         }
-        line += row.name + ": " + row.detail;
+        line += row.name;
+        line += ": ";
+        line += row.detail;
         // The suffix says "dictation works without this"; a row that is not
         // about such a feature (#88: a daemon that is up but cannot report)
         // opts out.
         if (!row.required && !row.informational && row.optional_suffix) {
-            line += " (optional)";
+            line += kOptional;
         }
-        lines.push_back(line);
+        lines.push_back(std::move(line));
         if (!row.ok && !row.fix.empty()) {
-            std::string fix_line = "        fix: " + row.fix;
+            std::string fix_line;
+            fix_line.reserve(13 + row.fix.size());
+            fix_line += "        fix: ";
+            fix_line += row.fix;
             // U7 (2026-12-21 review): decode the E-code on the fix line -
             // the catalog already holds the human text, the fix line
             // already IS the next step.
             if (!row.catalog_id.empty()) {
                 const auto entry = lwf::catalog::Find(row.catalog_id);
                 if (entry.has_value()) {
-                    fix_line += " [" + std::string(row.catalog_id) + ": " +
-                                std::string(entry->message) + "]";
+                    fix_line += " [";
+                    fix_line += row.catalog_id;
+                    fix_line += ": ";
+                    fix_line += std::string(entry->message);
+                    fix_line += "]";
                 }
             }
-            lines.push_back(fix_line);
+            lines.push_back(std::move(fix_line));
         }
     }
     return lines;
