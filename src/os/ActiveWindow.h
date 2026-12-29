@@ -25,4 +25,10 @@ FocusedWindowOwner ResolveFocusedWindowOwner();
 // helper, exposed for unit tests.
 long ParseRealUidFromProcStatus(const std::string& proc_status);
 
+// Issue #87: the resolver's process name for an X11 window - its WM_CLASS
+// instance and class, space-separated ("gnome-terminal-server
+// Gnome-terminal"), so a profile rule's process regex matches either field.
+// Either field may be empty; with both empty the result is empty.
+std::string FormatWindowClass(const std::string& instance, const std::string& window_class);
+
 IActiveWindow* CreateActiveWindow();

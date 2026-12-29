@@ -8,11 +8,15 @@
 #ifdef LWF_HAVE_X11
 #include <X11/Xlib.h>
 #include "os/X11ErrorTrap.h"
+#include "os/X11WindowChain.h"
 #endif
 #include <unistd.h>
 
+#include <cstdlib>
 #include <fstream>
 #include <sstream>
+#include <string>
+#include <utility>
 #endif
 
 #include <algorithm>
@@ -81,11 +85,6 @@ IActiveWindow* CreateActiveWindow() {
 }
 
 #else
-
-class PosixActiveWindow : public IActiveWindow {
-public:
-    ActiveWindowInfo Get() override { return {}; }
-};
 
 long ParseRealUidFromProcStatus(const std::string& proc_status) {
     // /proc/<pid>/status carries four uids on one tab-separated line:
@@ -183,6 +182,32 @@ bool ReadFirstPropertyItem32(Display* display, Window window, Atom atom, long* v
     return ok;
 }
 
+// The window that would receive keyboard input: the WM's _NET_ACTIVE_WINDOW,
+// or the server's own focus tracking when the WM does not maintain it. None
+// when neither is available. Runs under the caller's error trap.
+Window FocusedWindowOf(Display* display) {
+    Window focused = None;
+    long value = 0;
+    const Atom net_active_window = XInternAtom(display, "_NET_ACTIVE_WINDOW", False);
+    if (net_active_window != None &&
+        ReadFirstPropertyItem32(display, DefaultRootWindow(display), net_active_window,
+                                &value) &&
+        value != 0) {
+        focused = static_cast<Window>(value);
+    }
+    if (focused == None) {
+        // Fallback for window managers that do not maintain
+        // _NET_ACTIVE_WINDOW: the X server's own focus tracking.
+        int revert_to = 0;
+        Window focus_window = None;
+        if (XGetInputFocus(display, &focus_window, &revert_to) != 0 &&
+            focus_window != None && focus_window != PointerRoot) {
+            focused = focus_window;
+        }
+    }
+    return focused;
+}
+
 // Real uid of the process owning <pid>, or -1 when /proc is unreadable or
 // the status file has no uid line (kernel threads, races).
 long OwnerUidOfPid(long pid) {
@@ -240,23 +265,7 @@ FocusedWindowOwner ResolveFocusedWindowOwner() {
     {
         const lwf::x11trap::X11ErrorTrap probe_trap(&ProbeErrorHandler, display);
 
-        const Atom net_active_window = XInternAtom(display, "_NET_ACTIVE_WINDOW", False);
-        if (net_active_window != None &&
-            ReadFirstPropertyItem32(display, DefaultRootWindow(display), net_active_window,
-                                     &value) &&
-            value != 0) {
-            focused = static_cast<Window>(value);
-        }
-        if (focused == None) {
-            // Fallback for window managers that do not maintain
-            // _NET_ACTIVE_WINDOW: the X server's own focus tracking.
-            int revert_to = 0;
-            Window focus_window = None;
-            if (XGetInputFocus(display, &focus_window, &revert_to) != 0 &&
-                focus_window != None && focus_window != PointerRoot) {
-                focused = focus_window;
-            }
-        }
+        focused = FocusedWindowOf(display);
 
         if (focused != None) {
             const Atom net_wm_pid = XInternAtom(display, "_NET_WM_PID", False);
@@ -305,6 +314,81 @@ FocusedWindowOwner ResolveFocusedWindowOwner() {
 }
 
 #endif  // LWF_HAVE_X11
+
+#ifdef LWF_HAVE_X11
+
+// Issue #87: WM_CLASS of the focused window for the app-profile resolver.
+// Best effort like the owner probe above: no display (headless), a Wayland
+// session (XWayland would only ever name X11 clients, so profiles would apply
+// to some windows and silently not to others - the daemon reports the session
+// instead), no focused window, a window without WM_CLASS or a window
+// destroyed mid-read all yield the empty info, which the resolver maps to its
+// default profile.
+ActiveWindowInfo ReadActiveWindowX11() {
+    ActiveWindowInfo info;
+    if (std::getenv("WAYLAND_DISPLAY") != nullptr) {
+        return info;
+    }
+    Display* display = XOpenDisplay(nullptr);
+    if (display == nullptr) {
+        return info;
+    }
+    g_probe_errors = ProbeErrorState{};
+    bool guard_recorded_error = false;
+    {
+        const lwf::x11trap::X11ErrorTrap probe_trap(&ProbeErrorHandler, display);
+        const Window focused = FocusedWindowOf(display);
+        if (focused != None) {
+            lwf::x11::WindowClassHint hint;
+            const bool found = lwf::x11::WalkWindowChain(display, focused, [&](Window window) {
+                lwf::x11::WindowClassHint candidate;
+                if (!lwf::x11::ReadWindowClassHint(display, window, candidate) ||
+                    candidate.empty()) {
+                    return false;
+                }
+                hint = std::move(candidate);
+                return true;
+            });
+            if (found) {
+                info.process_name = FormatWindowClass(hint.instance, hint.window_class);
+            }
+        }
+        XSync(display, False);
+        guard_recorded_error = probe_trap.ForeignErrorRecorded();
+    }
+    XCloseDisplay(display);
+    if (g_probe_errors.bad_window || g_probe_errors.other || guard_recorded_error) {
+        return ActiveWindowInfo{};
+    }
+    return info;
+}
+
+#endif  // LWF_HAVE_X11
+
+std::string FormatWindowClass(const std::string& instance, const std::string& window_class) {
+    if (instance.empty()) {
+        return window_class;
+    }
+    if (window_class.empty()) {
+        return instance;
+    }
+    return instance + " " + window_class;
+}
+
+// Issue #87: on X11 the WM_CLASS instance and class of the focused window;
+// the title stays empty (Linux profile rules match the window class, never a
+// title). Built without X11 the window is unknown and every dictation
+// resolves to the default profile.
+class PosixActiveWindow : public IActiveWindow {
+public:
+    ActiveWindowInfo Get() override {
+#ifdef LWF_HAVE_X11
+        return ReadActiveWindowX11();
+#else
+        return {};
+#endif
+    }
+};
 
 IActiveWindow* CreateActiveWindow() {
     static PosixActiveWindow instance;

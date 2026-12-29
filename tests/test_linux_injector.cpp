@@ -1143,3 +1143,90 @@ TEST_CASE("proc status uid parsing takes the real uid (P1-3)") {
     CHECK(ParseRealUidFromProcStatus("Name:\tx\nGid:\t0\t0\t0\t0\n") == -1);
     CHECK(ParseRealUidFromProcStatus("") == -1);
 }
+
+// --- issue #87: per-application delivery options -------------------------
+
+TEST_CASE("paste chord parsing mirrors the Windows vocabulary (issue #87)") {
+    using Injector = LinuxTextInjector;
+    Injector::ParsedPasteChord parsed = Injector::ParsePasteChord("ctrl+shift+v");
+    CHECK(parsed.ctrl);
+    CHECK(parsed.shift);
+    CHECK_FALSE(parsed.alt);
+    CHECK_FALSE(parsed.insert_key);
+    CHECK_FALSE(parsed.unknown_token);
+    CHECK_FALSE(parsed.empty);
+    parsed = Injector::ParsePasteChord("Shift+Insert");
+    CHECK(parsed.shift);
+    CHECK(parsed.insert_key);
+    CHECK_FALSE(parsed.unknown_token);
+    parsed = Injector::ParsePasteChord("ctrl+alt+v");
+    CHECK(parsed.ctrl);
+    CHECK(parsed.alt);
+    CHECK_FALSE(parsed.unknown_token);
+    parsed = Injector::ParsePasteChord("v");
+    CHECK_FALSE(parsed.unknown_token);
+    parsed = Injector::ParsePasteChord("super+v");
+    CHECK(parsed.unknown_token);
+    parsed = Injector::ParsePasteChord("ctrl+");
+    CHECK(parsed.unknown_token);
+    parsed = Injector::ParsePasteChord("");
+    CHECK(parsed.empty);
+}
+
+TEST_CASE("the paste chord falls back to the terminal-aware default without a usable profile chord (issue #87)") {
+    using Injector = LinuxTextInjector;
+    CHECK(Injector::ResolvePasteChord("", false) == "ctrl+v");
+    CHECK(Injector::ResolvePasteChord("", true) == "ctrl+shift+v");
+    CHECK(Injector::ResolvePasteChord("bogus+v", true) == "ctrl+shift+v");
+    CHECK(Injector::ResolvePasteChord("shift+insert", true) == "shift+insert");
+    CHECK(Injector::ResolvePasteChord("ctrl+v", true) == "ctrl+v");
+}
+
+TEST_CASE("a profile's newline policy joins lines before delivery and the paste hint names the chord (issue #87)") {
+    ClipboardHarness clip;
+    clip.empty_clipboard = true;
+    NotifierRecorder recorder;
+    LinuxNotifier notifier(recorder.runner());
+
+    LinuxTextInjector injector;
+    injector.SetRunner(clip.runner());
+    injector.SetNotifier(&notifier);
+    injector.SetInjectionOptionsProvider([] {
+        LinuxTextInjector::InjectionOptions options;
+        options.join_lines = true;
+        options.paste_chord = "ctrl+shift+v";
+        return options;
+    });
+
+    EnvOverride mode("LWF_INJECT_MODE", "wayland");
+    FakePath path;
+    path.Plant("wl-copy");
+    path.Plant("wl-paste");
+    path.Plant("notify-send");
+
+    injector.InjectText("first line\nsecond line");
+    CHECK(clip.saw_copy_of("first line second line"));
+    CHECK_FALSE(clip.saw_copy_of("first line\nsecond line"));
+    REQUIRE(recorder.WaitForCalls(1, 3000));
+    REQUIRE(notifier.WaitUntilIdleFor(3000));
+    bool hint = false;
+    for (const Command& call : recorder.calls()) {
+        for (const std::string& arg : call.args) {
+            hint |= arg.find("Press Ctrl+Shift+V to paste") != std::string::npos;
+        }
+    }
+    CHECK(hint);
+}
+
+TEST_CASE("without a newline policy line breaks are delivered as text (issue #87)") {
+    ClipboardHarness clip;
+    clip.empty_clipboard = true;
+    LinuxTextInjector injector;
+    injector.SetRunner(clip.runner());
+    EnvOverride mode("LWF_INJECT_MODE", "wayland");
+    FakePath path;
+    path.Plant("wl-copy");
+    path.Plant("wl-paste");
+    injector.InjectText("first line\nsecond line");
+    CHECK(clip.saw_copy_of("first line\nsecond line"));
+}
