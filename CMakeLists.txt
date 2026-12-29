@@ -605,6 +605,38 @@ if(CMAKE_SYSTEM_NAME STREQUAL "Linux")
     # The cmake that configured this build, for tests/test_deb_package_arch.cpp
     # (resolved at build time, not through the test-time PATH).
     target_compile_definitions(lwf_tests PRIVATE LWF_CMAKE_COMMAND="${CMAKE_COMMAND}")
+
+    # Issue #85: the real X11 grab tests - LinuxHotkeyListener against a live
+    # X server (GrabsFor / the re-grab generation / the cancel chord's D-6
+    # grab / a synthesized chord consumed by the one-shot test session).
+    # lwf_tests is built WITHOUT LWF_HAVE_X11 by design (the pure seams are
+    # tested there), so this is the only target that compiles
+    # LinuxHotkeyListener.cpp into a test. Built when X11 and Xtst are found;
+    # the binary exits 77 without a reachable DISPLAY (SKIP_RETURN_CODE: the
+    # CI legs have no X server and report it as "Not Run", never as a
+    # failure). Run it for real with Xvfb: DISPLAY=:99 ctest -R hotkey-x11.
+    if(X11_FOUND AND X11_Xtst_FOUND)
+        add_executable(lwf_hotkey_x11_tests
+            tests/test_linux_hotkey_grabs_x11.cpp
+            src/os/LinuxHotkeyListener.cpp
+            src/os/LinuxKeysym.cpp
+            src/os/LinuxHotkeyBindings.cpp
+            src/os/DataDir.cpp
+        )
+        target_include_directories(lwf_hotkey_x11_tests PRIVATE
+            "${CMAKE_CURRENT_SOURCE_DIR}/src" "${CMAKE_CURRENT_SOURCE_DIR}"
+            ${X11_INCLUDE_DIR} ${X11_Xtst_INCLUDE_PATH})
+        target_compile_definitions(lwf_hotkey_x11_tests PRIVATE LWF_HAVE_X11 LWF_HAVE_XTST)
+        target_link_libraries(lwf_hotkey_x11_tests PRIVATE lwf_core doctest::doctest
+            ${X11_LIBRARIES} ${X11_Xtst_LIB})
+        lwf_enable_warnings(lwf_hotkey_x11_tests)
+        add_test(NAME lwf-hotkey-x11-tests COMMAND lwf_hotkey_x11_tests
+                 WORKING_DIRECTORY "${CMAKE_CURRENT_SOURCE_DIR}")
+        set_tests_properties(lwf-hotkey-x11-tests PROPERTIES SKIP_RETURN_CODE 77)
+    else()
+        message(STATUS "X11/Xtst not found: the live X11 hotkey grab tests (lwf_hotkey_x11_tests) "
+                       "are not built")
+    endif()
 endif()
 
 add_executable(lwf-bench bench/lwf_bench.cpp)
