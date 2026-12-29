@@ -4,7 +4,10 @@
 #include "core/MessageCatalog.h"
 
 #include <algorithm>
+#include <cstdint>
 #include <cstdio>
+#include <cstring>
+#include <fstream>
 
 namespace lwf::cli {
 namespace {
@@ -27,6 +30,97 @@ std::string HumanSize(std::uint64_t bytes) {
 }
 
 }  // namespace
+
+DoctorArgs ParseDoctorArgs(const std::vector<std::string>& args) {
+    DoctorArgs parsed;
+    const std::string usage = "usage: local-wisper-flow doctor [--e2e]";
+    for (const std::string& arg : args) {
+        if (arg == "--e2e") {
+            parsed.e2e = true;
+        } else {
+            parsed.error = "unknown argument: " + arg + "\n" + usage;
+            return parsed;
+        }
+    }
+    return parsed;
+}
+
+bool ValidateGgmlHeader(const std::string& path, std::string& detail) {
+    std::ifstream file(path, std::ios::binary);
+    if (!file.is_open()) {
+        detail = "unreadable file";
+        return false;
+    }
+    unsigned char header[4] = {};
+    file.read(reinterpret_cast<char*>(header), sizeof(header));
+    if (file.gcount() < 4) {
+        detail = "truncated model file (< 4 bytes)";
+        return false;
+    }
+    const std::uint32_t magic =
+        static_cast<std::uint32_t>(header[0]) |
+        (static_cast<std::uint32_t>(header[1]) << 8) |
+        (static_cast<std::uint32_t>(header[2]) << 16) |
+        (static_cast<std::uint32_t>(header[3]) << 24);
+    // Whisper.cpp accepts little-endian GGML/GGUF magic constants
+    // (ggml, ggmf, ggjt, ggla, GGUF).
+    if (magic == 0x67676d6cu || magic == 0x67676d66u ||
+        magic == 0x67676a74u || magic == 0x67676c61u ||
+        magic == 0x46554747u) {
+        detail = "ggml header valid";
+        return true;
+    }
+    if (header[0] == '<' || header[0] == '{') {
+        detail = "invalid model file (text/HTML instead of ggml binary)";
+        return false;
+    }
+    detail = "invalid ggml magic header";
+    return false;
+}
+
+bool ValidateOnnxSanity(const std::string& path, std::string& detail) {
+    std::ifstream file(path, std::ios::binary | std::ios::ate);
+    if (!file.is_open()) {
+        detail = "unreadable file";
+        return false;
+    }
+    const std::streamoff size = file.tellg();
+    if (size < 16) {
+        detail = "truncated ONNX file (< 16 bytes)";
+        return false;
+    }
+    file.seekg(0, std::ios::beg);
+    unsigned char prefix[64] = {};
+    file.read(reinterpret_cast<char*>(prefix), sizeof(prefix));
+    const std::streamsize count = file.gcount();
+    if (count < 16) {
+        detail = "failed reading ONNX header";
+        return false;
+    }
+    // Skip leading ASCII whitespace to catch indented HTML/JSON/text error pages.
+    std::streamsize first_non_ws = 0;
+    while (first_non_ws < count &&
+           (prefix[first_non_ws] == ' ' || prefix[first_non_ws] == '\t' ||
+            prefix[first_non_ws] == '\r' || prefix[first_non_ws] == '\n')) {
+        ++first_non_ws;
+    }
+    if (first_non_ws >= count || prefix[first_non_ws] == '<' ||
+        prefix[first_non_ws] == '{') {
+        detail = "invalid ONNX file (text/HTML instead of protobuf binary)";
+        return false;
+    }
+    // Verify the first byte is a plausible protobuf ModelProto field tag:
+    // field number in [1, 14] and wire type 0 (varint) or 2 (length-delimited).
+    const unsigned char first = prefix[0];
+    const unsigned int wire_type = first & 0x07u;
+    const unsigned int field_number = first >> 3;
+    if (field_number < 1 || field_number > 14 || (wire_type != 0 && wire_type != 2)) {
+        detail = "invalid ONNX file (unexpected protobuf header)";
+        return false;
+    }
+    detail = "ONNX file sanity OK";
+    return true;
+}
 
 std::vector<CheckResult> Diagnose(const DoctorInputs& in) {
     std::vector<CheckResult> results;
@@ -79,13 +173,39 @@ std::vector<CheckResult> Diagnose(const DoctorInputs& in) {
                          ")";
             row.fix = "local-wisper-flow model install  # re-download and verify";
             row.catalog_id = "E-03";
+        } else if (in.model_load_probe == ProbeStatus::Failed) {
+            row.ok = false;
+            row.detail = "load probe failed (" +
+                         (in.model_load_detail.empty() ? std::string("unloadable or corrupt")
+                                                       : in.model_load_detail) +
+                         "): " + in.model_path;
+            row.fix = "local-wisper-flow model install  # re-download and verify";
+            row.catalog_id = "E-03";
         } else if (!in.model_expected_sha.empty()) {
             row.ok = true;
             row.detail = "present, sha256 verified (" +
-                         HumanSize(in.model_size_bytes) + "): " + in.model_path;
+                         HumanSize(in.model_size_bytes) + ")";
+            if (in.model_load_probe == ProbeStatus::Ok) {
+                row.detail += ", " + (in.model_load_detail.empty()
+                                          ? std::string("load verified")
+                                          : in.model_load_detail);
+            } else if (in.model_load_probe == ProbeStatus::Skipped &&
+                       !in.model_load_detail.empty()) {
+                row.detail += ", " + in.model_load_detail;
+            }
+            row.detail += ": " + in.model_path;
         } else {
             row.ok = true;
-            row.detail = "present (no catalog pin - unverified): " + in.model_path;
+            row.detail = "present (no catalog pin - unverified)";
+            if (in.model_load_probe == ProbeStatus::Ok) {
+                row.detail += ", " + (in.model_load_detail.empty()
+                                          ? std::string("load verified")
+                                          : in.model_load_detail);
+            } else if (in.model_load_probe == ProbeStatus::Skipped &&
+                       !in.model_load_detail.empty()) {
+                row.detail += ", " + in.model_load_detail;
+            }
+            row.detail += ": " + in.model_path;
         }
         add(row);
     }
@@ -276,15 +396,35 @@ std::vector<CheckResult> Diagnose(const DoctorInputs& in) {
         CheckResult row;
         row.name = "silence gating (VAD)";
         row.required = false;
-        row.ok = in.build_has_vad && in.vad_model_present;
         if (!in.build_has_vad) {
+            row.ok = false;
             row.detail = "this binary was built without ONNX VAD support";
             row.fix = "install ONNX Runtime, then rebuild with LWF_REQUIRE_VAD=ON";
-        } else if (in.vad_model_present) {
-            row.detail = "Silero VAD provider and model available";
-        } else {
+        } else if (!in.vad_model_present) {
+            row.ok = false;
             row.detail = "Silero VAD provider built, but silero_vad.onnx is missing";
             row.fix = "scripts/install_ubuntu_deps.sh  # fetches the pinned model";
+        } else if (in.vad_load_probe == ProbeStatus::Failed) {
+            row.ok = false;
+            row.detail = "silero_vad.onnx load probe failed (" +
+                         (in.vad_load_detail.empty() ? std::string("unloadable or corrupt")
+                                                     : in.vad_load_detail) +
+                         ") - silence gating degraded";
+            row.fix = "scripts/install_ubuntu_deps.sh  # re-fetch silero_vad.onnx";
+        } else if (in.vad_load_probe == ProbeStatus::Ok) {
+            row.ok = true;
+            row.detail = "silero_vad.onnx " +
+                         (in.vad_load_detail.empty() ? std::string("load verified")
+                                                     : in.vad_load_detail);
+        } else if (in.vad_load_probe == ProbeStatus::Skipped) {
+            row.ok = true;
+            row.detail = "silero_vad.onnx present (" +
+                         (in.vad_load_detail.empty() ? std::string("load probe skipped")
+                                                     : in.vad_load_detail) +
+                         ")";
+        } else {
+            row.ok = true;
+            row.detail = "Silero VAD provider and model available";
         }
         add(row);
     }
@@ -416,7 +556,8 @@ std::vector<CheckResult> Diagnose(const DoctorInputs& in) {
         add(row);
     }
 
-    // Daemon state (informational - status owns the live view).
+    // Daemon state (informational when not running or not probed; warns with
+    // an actionable fix when running PID fails the live backend probe).
     {
         CheckResult row;
         row.name = "daemon";
@@ -427,7 +568,27 @@ std::vector<CheckResult> Diagnose(const DoctorInputs& in) {
         row.informational = true;
         row.ok = true;
         if (in.daemon_pid > 0) {
-            row.detail = "running (pid " + std::to_string(in.daemon_pid) + ")";
+            if (in.daemon_probe == ProbeStatus::Failed) {
+                row.informational = false;
+                row.required = false;
+                row.ok = false;
+                row.detail = "running (pid " + std::to_string(in.daemon_pid) +
+                             ") but live probe failed: " +
+                             (in.daemon_probe_detail.empty()
+                                  ? std::string("backend unreachable or degraded")
+                                  : in.daemon_probe_detail);
+                row.fix = "restart the daemon (pkill -x local-wisper-flow && "
+                          "local-wisper-flow --daemon) and inspect "
+                          "local-wisper-flow report";
+            } else if (in.daemon_probe == ProbeStatus::Ok) {
+                row.detail = "running (pid " + std::to_string(in.daemon_pid) +
+                             ") - responsive";
+                if (!in.daemon_probe_detail.empty()) {
+                    row.detail += " (" + in.daemon_probe_detail + ")";
+                }
+            } else {
+                row.detail = "running (pid " + std::to_string(in.daemon_pid) + ")";
+            }
         } else if (in.autostart_unit_exists && in.autostart_state == "enabled") {
             row.detail = "not running - autostart is enabled, so it starts with the "
                          "next graphical session (or run: local-wisper-flow --daemon)";
@@ -436,6 +597,38 @@ std::vector<CheckResult> Diagnose(const DoctorInputs& in) {
                          "autostart unit is present but not enabled)";
         } else {
             row.detail = "not running (start: local-wisper-flow --daemon)";
+        }
+        add(row);
+    }
+
+    // Guided end-to-end dictation check (issue #88) - emitted only when
+    // explicitly requested (--e2e) or populated by tests so existing doctor
+    // output and fast reports stay unchanged.
+    if (in.e2e_probe != ProbeStatus::NotProbed) {
+        CheckResult row;
+        row.name = "end-to-end dictation";
+        row.required = true;
+        if (in.e2e_probe == ProbeStatus::Ok) {
+            row.ok = true;
+            row.detail = in.e2e_probe_detail.empty()
+                             ? "guided dictation confirmed"
+                             : in.e2e_probe_detail;
+        } else if (in.e2e_probe == ProbeStatus::Skipped) {
+            row.required = false;
+            row.informational = true;
+            row.ok = true;
+            row.detail = "skipped (" +
+                         (in.e2e_probe_detail.empty() ? std::string("non-interactive")
+                                                      : in.e2e_probe_detail) +
+                         ")";
+        } else {
+            row.ok = false;
+            row.detail = in.e2e_probe_detail.empty()
+                             ? "dictation did not complete"
+                             : in.e2e_probe_detail;
+            row.fix = "run `local-wisper-flow status`, inspect "
+                      "`local-wisper-flow report`, and retry `local-wisper-flow "
+                      "doctor --e2e`";
         }
         add(row);
     }
