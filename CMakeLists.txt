@@ -235,6 +235,7 @@ if(CMAKE_SYSTEM_NAME STREQUAL "Linux")
         src/os/LinuxDownloader.cpp
         src/os/LinuxKeysym.cpp
         src/os/LinuxHotkeyBindings.cpp
+        src/os/LinuxHotkeyCapture.cpp
         # Issue #81: the daemon -> TUI learn-outcome file (Xlib-free; the
         # daemon writes it, the TUI reads it).
         src/os/LinuxLearnStatus.cpp
@@ -579,6 +580,7 @@ if(CMAKE_SYSTEM_NAME STREQUAL "Linux")
         tests/test_trigger_socket.cpp
         src/os/LinuxKeysym.cpp
         src/os/LinuxHotkeyBindings.cpp
+        src/os/LinuxHotkeyCapture.cpp
         src/os/LinuxProcess.cpp
         src/os/LinuxNotifier.cpp
         src/os/LinuxHotkeyEvdev.cpp
@@ -605,6 +607,7 @@ if(CMAKE_SYSTEM_NAME STREQUAL "Linux")
         src/os/LinuxSelectionCapture.cpp
         tests/test_linux_selection_capture.cpp
         tests/test_linux_hotkey_bindings.cpp
+        tests/test_linux_hotkey_capture.cpp
         tests/test_linux_process.cpp
         # Issue #78: the Xlib-free "binary replaced on disk" probe behind the
         # daemon's upgrade restart hint plus its predicate pins, and the

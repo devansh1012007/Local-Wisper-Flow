@@ -1103,6 +1103,93 @@ TEST_CASE("reload from disk asks before discarding unsaved edits (W06-5)") {
     std::remove(path.c_str());
 }
 
+TEST_CASE("hotkey capture: opens capture page when available and commits canonical chord (#85)") {
+    const std::string path = TempConfigPath("hk-capture-ok");
+    std::remove(path.c_str());
+    SettingsStore store(path);
+    auto model = FocusRow(store, "hotkey_ptt");
+    REQUIRE(model != nullptr);
+    model->SetHotkeyCaptureAvailable(true);
+    CHECK(model->HasHotkeyCapture());
+
+    model->Apply(SettingsMenuModel::Action::Enter);
+    REQUIRE(model->page() == SettingsMenuModel::Page::HotkeyCapture);
+    CHECK(model->capture_key() == "hotkey_ptt");
+    CHECK_FALSE(model->capture_has_result());
+
+    model->SetCapturedChord("Shift+Ctrl+F9");
+    CHECK(model->capture_has_result());
+    CHECK(model->capture_error().empty());
+    CHECK(model->capture_chord() == "Ctrl+F9+Shift");
+    CHECK(model->capture_warnings().empty());
+
+    model->Apply(SettingsMenuModel::Action::Enter);
+    CHECK(model->page() == SettingsMenuModel::Page::Items);
+    CHECK(store.GetString("hotkey_ptt") == "Ctrl+F9+Shift");
+    CHECK(model->dirty());
+    std::remove(path.c_str());
+}
+
+TEST_CASE("hotkey capture: warns on conflict, blocks invalid chord, and allows cancel (#85)") {
+    const std::string path = TempConfigPath("hk-capture-warn");
+    std::remove(path.c_str());
+    SettingsStore store(path);
+    store.SetString("hotkey_ptt", "Ctrl+Win");
+    store.SetString("hotkey_handsfree", "Ctrl+Shift+F9");
+
+    auto model = FocusRow(store, "hotkey_command");
+    REQUIRE(model != nullptr);
+    model->SetHotkeyCaptureAvailable(true);
+    model->Apply(SettingsMenuModel::Action::Enter);
+    REQUIRE(model->page() == SettingsMenuModel::Page::HotkeyCapture);
+
+    // Invalid chord blocks commit and keeps the capture page open.
+    model->SetCapturedChord("BogusKey");
+    CHECK_FALSE(model->capture_error().empty());
+    model->Apply(SettingsMenuModel::Action::Enter);
+    CHECK(model->page() == SettingsMenuModel::Page::HotkeyCapture);
+    CHECK(store.GetString("hotkey_command").empty());
+    CHECK_FALSE(model->dirty());
+
+    // Conflicting chord surfaces warnings.
+    model->SetCapturedChord("Win+Ctrl");
+    CHECK(model->capture_error().empty());
+    REQUIRE_FALSE(model->capture_warnings().empty());
+    CHECK(model->capture_warnings()[0].kind == lwf::linuxhotkey::ConflictKind::ExistingBinding);
+
+    // Back / Esc cancels without writing or marking dirty.
+    model->Apply(SettingsMenuModel::Action::Back);
+    CHECK(model->page() == SettingsMenuModel::Page::Items);
+    CHECK(store.GetString("hotkey_command").empty());
+    CHECK_FALSE(model->dirty());
+    std::remove(path.c_str());
+}
+
+TEST_CASE("hotkey capture: headless fallback and switch to text editor (#85)") {
+    const std::string path = TempConfigPath("hk-capture-headless");
+    std::remove(path.c_str());
+    SettingsStore store(path);
+
+    // When capture is unavailable (headless), Enter opens free-text Editor.
+    auto headless = FocusRow(store, "hotkey_ptt");
+    REQUIRE(headless != nullptr);
+    headless->SetHotkeyCaptureAvailable(false);
+    headless->Apply(SettingsMenuModel::Action::Enter);
+    CHECK(headless->page() == SettingsMenuModel::Page::Editor);
+    CHECK(headless->status().find("no display backend") != std::string::npos);
+
+    // When capture IS available, user can still switch to text editor.
+    auto interactive = FocusRow(store, "hotkey_cancel");
+    REQUIRE(interactive != nullptr);
+    interactive->SetHotkeyCaptureAvailable(true);
+    interactive->Apply(SettingsMenuModel::Action::Enter);
+    REQUIRE(interactive->page() == SettingsMenuModel::Page::HotkeyCapture);
+    interactive->SwitchCaptureToTextEditor();
+    CHECK(interactive->page() == SettingsMenuModel::Page::Editor);
+    CHECK_FALSE(interactive->dirty());
+    std::remove(path.c_str());
+}
+
 // --- Issue #81: hotkey capture (daemon learn mode) ----------------------------
 //
 // The TUI cannot capture a chord itself: it asks the daemon over the trigger

@@ -38,6 +38,50 @@ int EffectiveHotkeyChoice(int choice, int current_keysym) {
     return choice;
 }
 
+std::vector<std::string> HotkeyMenuLines(int current_keysym,
+                                         const std::string& current_ptt,
+                                         bool capture_available) {
+    std::vector<std::string> lines;
+    lines.push_back("1) Right Alt (recommended on most keyboards)");
+    lines.push_back("2) Caps Lock");
+    const bool has_current = current_keysym > 0 || !current_ptt.empty();
+    if (has_current) {
+        lines.push_back("3) Keep the current key");
+    }
+    if (capture_available) {
+        lines.push_back("4) Press to capture a hotkey chord (Escape cancels)");
+    } else {
+        lines.push_back("4) Press to capture a hotkey chord (unavailable headless - falls back to text entry)");
+    }
+    lines.push_back("5) Type a hotkey chord (e.g. Ctrl+Shift+F9)");
+    return lines;
+}
+
+std::pair<bool, std::string> ResolveTypedChord(const std::string& input, BindingRole role) {
+    const std::size_t begin = input.find_first_not_of(" \t\r\n");
+    if (begin == std::string::npos) {
+        return {false, "no chord entered"};
+    }
+    const std::size_t end = input.find_last_not_of(" \t\r\n");
+    const std::string trimmed = input.substr(begin, end - begin + 1);
+    return lwf::linuxhotkey::TestChordSupport(trimmed, role);
+}
+
+std::vector<std::string> FormatCaptureSummary(
+    const std::string& chord,
+    const std::vector<lwf::linuxhotkey::ConflictWarning>& warnings) {
+    std::vector<std::string> lines;
+    lines.push_back("captured chord: " + chord);
+    if (warnings.empty()) {
+        lines.push_back("conflict check: OK (no conflicts detected)");
+    } else {
+        for (const lwf::linuxhotkey::ConflictWarning& warning : warnings) {
+            lines.push_back("WARNING: " + warning.message);
+        }
+    }
+    return lines;
+}
+
 std::vector<std::string> ModelMenu(const std::vector<model::Row>& rows) {
     std::vector<std::string> lines;
     int index = 1;
