@@ -244,3 +244,65 @@ verification of the FULL-only glue (the FULL build - whisper/llama/miniaudio - c
 light gates ALL GREEN (final tree, 7677c5e + docs): G1 0 warnings; G2 1108 cases / 94862 assertions passed (ctest 1/1; lwf_tests run from the worktree root: 46 #88 cases / 43481 assertions); hygiene OK; no-network OK
 
 not verifiable here: no real desktop, no real microphone, no running RunDaemon - the daemon glue (src/main.cpp) is established by the -fsyntax-only shapes and the mini-daemon harness, not by a real dictation; the FULL build is not linked and whisper never ran against real weights for this test; the 1.5 s socket deadlines, the 50 ms loop cadence and the real VAD's behaviour on live audio were exercised only through the fakes; Windows is untouched (src/cli and the Linux daemon are Linux-only).
+
+=======================================================================================================================
+issue #88 - review round 3: the dry run no longer survives in the daemon's last-result holders; the window stop cannot open a session
+date: 2026-12-29T03:54:39Z
+
+findings fixed (round3.md; all in the daemon lane, src/core untouched - git diff --stat -- src/core is empty on the branch):
+  MAJOR 1  the dry run survived in the engine's holders: last_text_ (the paste-last text, written after the injection the gate dropped) and the #53 retry clip (written whenever Transcribe throws - which includes every cancel posted while the provider works, since PostEvent(Cancel) -> RequestCancel -> the provider's abort -> a throw). The engine has no dry-run switch and no API to clear either holder, so the daemon refuses the action that would act on one until a REAL dictation replaces the content.
+  MAJOR 2  OneShot::Tick handed out Action::Stop from a CAPTURING read that can be a moment stale (the engine keeps CAPTURING through its session-end prologue) and the loop posted a Toggle for it; popped at IDLE that opened a new hands-free session with the dry-run gate off. The loop now posts PttRelease: a no-op at IDLE, drained as a no-op when it lands while the engine is busy finishing, and in CAPTURING it ends the session through the release hangover like a real key release.
+  MINOR a  a user cancel while the provider works aborted it, the engine reported SttFailed and doctor printed "transcription failed" (it sent the user to the daemon log). OneShot::ObserveUserCancel is recorded by the hotkey loop and the trigger cancel case before the cancel is posted; Finalize ranks it above the engine error -> "cancelled". The daemon's own deadline cancels never pass through it (a deadline already outranks it).
+  MINOR b  the vad LOAD row was required in a FULL build with VAD support, so a missing silero_vad.onnx failed doctor (exit 1) while the presence row above it called the same file optional and the daemon (live) row treats vad=off as a state. DECISION: the row is advisory in every shape (required = false, the load verdict and fix line kept) - dictation works without silence gating (the engine degrades to no gating; push-to-talk ends on the release; the guided dictation ends on its window), so "a green doctor means a dictation works" stays true and doctor no longer goes red for a setup that dictates. The presence row (main's #159 text) and the daemon row already agreed with this choice.
+  MINOR c  "err: busy" meant two things (the socket's queue-full / client-cap reply, and the e2e arm refusal). The e2e reason is now "err: dictation-in-progress" (Reason / Outcome::DictationInProgress). A single token on purpose: the reply grammar allows a space only after no-speech. The socket's own "err: busy" is now outside the e2e vocabulary - doctor shows it as an unusable reply (the raw line) instead of reading eight idle clients as a dictation in progress.
+  MINOR d  README: debug_log_transcripts (the user's opt-in) still logs a dry run's text to lwf.log like any dictation; the README also states what the engine keeps after a dry run and that paste-last / retry are refused meanwhile.
+  NIT     Mains.cpp includes <memory> directly.
+
+the holder gate (src/cli/E2eDictation.h/.cpp, src/main.cpp, src/cli/TriggerSocket.*):
+  OneShot tracks the two holders APART - last_text_is_test_ and retry_clip_is_test_ - because a dry run that succeeded replaces the paste-last text but leaves the retry clip as it was (possibly the user's own failed dictation), and a dry run that failed does the reverse; a refusal must never hide a holder that is real.
+  set:    ObserveResult (the engine assigns last_text_ right after the gated injection); ObserveError(SttFailed) and ObserveTestRetryClip(true) (the engine holds the clip unconditionally after that error - belt and braces, so the flag cannot lag the holder).
+  cleared: ObserveRealDelivery - a REAL OnDictationInjected / OnDictationCopied reached the daemon's sink (the engine writes last_text_ right before it fires the callback; also the only signal on the RETRY path, which rewrites the text without an FSM transition); a real session's (EMITTING, SST_COMPLETE, IDLE) transition - the command-mode exit rewrites the text but fires no delivery callback; ObserveRealRetryState - a REAL OnRetryAvailable (a real dictation's failure holds its clip, or a retry consumed a real clip).
+  never reset by Arm, an expiry or the test's own end: they describe the engine's holders, which a new test leaves as they are.
+  BlocksPasteLast() / BlocksRetry(): true while a test is Armed or Running (an action posted now would pop inside the test's session and be swallowed by it, or act on a holder the test is about to overwrite) or while THAT holder holds a test.
+  the daemon loop (PostLastResultEvent in src/main.cpp) drops the PasteLast / Retry hotkey event and trigger command with one fixed log line; the trigger socket refuses both at ack time with "err: no-recent-dictation" (Server::SetLastResultGate, asked per command on the daemon main thread) so a client is never told "queued" for an action the loop would drop; the loop re-checks when it posts (the state can change between the ack and the post).
+  DryRunSink::OnRetryAvailable no longer forwards the daemon's "retry available" toast while a test runs (it would invite a retry of the test).
+  not fixable in the daemon lane: the engine still overwrites the user's previous paste-last text / held clip with the test's content, which stays in memory (bounded by max_recording_ms) until a real dictation replaces it or the daemon stops. Restoring the previous content would need an additive core API (e.g. a way to clear or skip the holders); not requested, because the exposure the review described (typing or re-transcribing the test) is closed.
+
+tests added (tests/test_e2e_dictation.cpp unless noted; all drive the REAL DictationEngine with the daemon's wiring):
+  "an e2e window stop that read a stale CAPTURING never opens a second session (#88)"
+  "a user cancel while the test's transcription runs is reported as cancelled (#88)"   (the fake answers normally / throws like LocalWhisperProvider; a cancel with no test in flight is ignored)
+  "after a dry run paste-last is refused until a real dictation delivers text (#88)"   (+ a control: without the gate the engine WOULD type the test's text)
+  "a dry run that fails, is cancelled or times out while transcribing leaves nothing a later retry can act on (#88)"   (stt-error, the user's Escape, the daemon's result-grace cancel; + control)
+  "a real failed dictation after a dry run restores retry (#88)"
+  "a successful real retry after a dry run restores paste-last (#88)"
+  "paste-last and retry are refused while a test is in flight, and a cancelled armed test leaves the holders as they were (#88)"
+  "a real command-mode session after a dry run restores paste-last (#88)"
+  "a re-arm after a finished test answers pending, not the previous verdict (#88)"
+  "a hotkey toggle queued ahead of the arm is claimed by the test and stopped by the arm's toggle (#88)"   (documented behaviour, see below)
+  tests/test_trigger_socket.cpp: "paste-last and retry are refused with a fixed reply while the last-result gate is closed (#88)", "a daemon without the last-result gate queues paste-last and retry as before (#88)"
+  changed: "an e2e one-shot stops a capture still running at its window and transcribes it (#88)" now ends through the release hangover; "a second e2e arm ... is refused as a dictation in progress (#88)"; tests/test_doctor.cpp re-pins the vad shapes ([warn], doctor stays green, the "(optional)" suffix) and the rename; RenderedRow is byte-identical to FormatChecks (it now appends the suffix for advisory rows).
+
+documented, not changed: a hands-free hotkey press queued ahead of the arm's own Toggle opens the session the test then claims, and the arm's Toggle stops it before any speech - the verdict is "no speech" and the user's press is consumed. The engine's event queue is FIFO and opaque to the daemon (no event identity, no withdrawal), so the daemon lane can neither tell the two Toggles apart nor withdraw either. Pinned by the test above (one capture, nothing injected or saved) and stated in the README.
+
+mutants (each applied alone to the final tree, lwf_tests rebuilt, the intended case run with -tc, source restored and rebuilt green afterwards; a run that executed zero cases is reported as "no case ran", never as caught):
+  M1 the rig's stop posts Toggle  -> CAUGHT by "stale CAPTURING never opens a second session"
+  M2 Finalize ignores user_cancel_seen_  -> CAUGHT by "user cancel while ... transcription runs"
+  M3 ObserveResult does not set the paste-last flag  -> CAUGHT by "after a dry run paste-last is refused"
+  M4 neither SttFailed nor the hold notification sets the retry flag  -> CAUGHT by "leaves nothing a later retry can act on"
+  M5 the in-flight phases do not block  -> CAUGHT by "refused while a test is in flight"
+  M6 the SST_COMPLETE clear is removed  -> CAUGHT by "command-mode session ... restores paste-last"
+  M7 the socket ignores the gate  -> CAUGHT by "refused with a fixed reply"
+  M8 the vad row is required again  -> CAUGHT by "the vad row names each reason class"
+  M9 the token is "busy" again  -> CAUGHT by "the e2e reply is a strict grammar"
+  M10 ObserveRealDelivery does not clear  -> SURVIVED the first time (a normal real dictation's completion transition clears the flag anyway), which showed the retry path was untested; "a successful real retry after a dry run restores paste-last" was added for it and now CAUGHT it (unmutated: passes)
+
+merge origin/main (091297c: #81 learn-hotkey, #159 VAD packaging, #202, #205 tray): conflicts composed, nothing dropped - Command carries LearnHotkey and Status; ParseCommand / CommandName / usage / the daemon switch handle both; the ack order is e2e -> unknown -> status -> last-result gate -> queue; Doctor.h keeps build_has_vad once; main's learn-mode helpers and loop steps stay; the status provider's dynamic_cast to the X11 listener is guarded by LWF_HAVE_X11 like main's own (main compiles that listener only when X11 was found, so an X11-less build could not link the typeinfo - the guard is new in this merge); the branch's stale "learn-hotkey is not a command" test assertion is removed; PROGRESS by union with main's rows first.
+
+verification of the FULL-only glue (the FULL build cannot be configured here): -fsyntax-only -Werror, flags from /tmp/build-88a/CMakeFiles/local-wisper-flow.dir/flags.make plus the /tmp/f88a2_scratch/stub/miniaudio.h stub, run from the worktree root on the merged tree:
+  for each of src/main.cpp, src/cli/Mains.cpp, src/cli/E2eDictation.cpp, src/cli/TriggerSocket.cpp, src/cli/Doctor.cpp: light; -DLWF_BUILD_FULL=1; -DLWF_BUILD_FULL=1 -DLWF_HAVE_VAD  -> 15/15 PASS, 0 diagnostics
+  src/main.cpp without -DLWF_HAVE_X11 / -DLWF_HAVE_XTST: light; -DLWF_BUILD_FULL=1; -DLWF_BUILD_FULL=1 -DLWF_HAVE_VAD  -> 3/3 PASS (the LWF_HAVE_X11 guard above compiles in the X11-less shape)
+  18/18 PASS
+
+light gates ALL GREEN (merged tree 572ed00, scripts/lwf-local-gates.sh ... all): G1 0 warnings; G2 1187 cases / 96876 assertions passed (ctest 1/1; lwf_tests run from the worktree root); hygiene OK; no-network OK
+
+not verifiable here: no real desktop, no real microphone, no running RunDaemon - the daemon-loop gate (PostLastResultEvent) and the socket gate are established by the unit tests through the rig's mirror of the loop, by the real socket Server in tests/test_trigger_socket.cpp and by the -fsyntax-only shapes, not by a live daemon; the FULL build is not linked and whisper never ran against real weights for this test; the X11-less shape was syntax-checked, not linked; Windows is untouched.
