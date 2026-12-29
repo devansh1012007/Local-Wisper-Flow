@@ -379,6 +379,121 @@ TEST_CASE("the test-chord reply vocabulary is fixed and the parser refuses every
     }
 }
 
+// Review round 1, major 4: the resolver used to switch on the session's
+// state before looking at which chord key was asked for, so a request could
+// be answered from another chord's test - "waiting" for a test of another
+// role (whose chord was then NOT consumed, so testing hands-free started a
+// hands-free recording), or a stale "fired"/"notseen" for a chord the user
+// was never asked to press. The whole decision is AnswerChordTest, pure:
+// the Xlib lookups (the chord's grab coverage) are passed in.
+TEST_CASE("the test-hotkey answer belongs to the requested chord, never to another session (#85)") {
+    using Status = ChordTestSession::Status;
+    using lwf::linuxplatform::hotkey::AnswerChordTest;
+    using lwf::linuxplatform::hotkey::ChordTestAnswer;
+    using lwf::linuxplatform::hotkey::CoverageOfGrabs;
+    using lwf::linuxplatform::hotkey::GrabCoverage;
+    const GrabCoverage complete = CoverageOfGrabs({{45, 0x04, "x", 0x4b}}, {{45, 0x04, "x", 0x4b}});
+    REQUIRE(complete.complete);
+    const GrabCoverage conflict = CoverageOfGrabs({{45, 0x04, "x", 0x4b}}, {});
+    const GrabCoverage nothing_planned = CoverageOfGrabs({}, {});  // the cancel chord while idle (D-6)
+    using Kind = ChordTestAnswer::Kind;
+
+    SUBCASE("a request for another role than the armed one drops it and arms its own") {
+        ChordTestSession test;
+        REQUIRE(test.Arm(BindingRole::PushToTalk, 1'000));
+        // Esc in the TUI ended its wait; Enter on Test under hands-free.
+        const ChordTestAnswer answer =
+            AnswerChordTest(test, BindingRole::HandsFreeToggle, 2'000, complete);
+        CHECK(answer.kind == Kind::Armed);
+        CHECK(answer.reply == "ok: testing grabbed");
+        CHECK(answer.grab == TestGrab::Grabbed);
+        CHECK(test.armed());
+        CHECK(test.role() == BindingRole::HandsFreeToggle);
+        // The hands-free chord is consumed by its own test: no recording
+        // starts, and the old test's chord is no longer swallowed.
+        CHECK_FALSE(test.ConsumeEvent(EngineEventType::PttPress, 2'100));
+        REQUIRE(test.ConsumeEvent(EngineEventType::Toggle, 2'200));
+    }
+    SUBCASE("a terminal result of another role is never handed out") {
+        for (const Status retained : {Status::Fired, Status::NotSeen}) {
+            CAPTURE(static_cast<int>(retained));
+            ChordTestSession test;
+            REQUIRE(test.Arm(BindingRole::PushToTalk, 1'000));
+            if (retained == Status::Fired) {
+                REQUIRE(test.ConsumeEvent(EngineEventType::PttPress, 1'500));
+            } else {
+                CHECK(test.Poll(6'000) == Status::NotSeen);
+            }
+            const ChordTestAnswer answer =
+                AnswerChordTest(test, BindingRole::CommandMode, 6'100, complete);
+            CHECK(answer.kind == Kind::Armed);
+            CHECK(answer.reply == "ok: testing grabbed");
+            CHECK(test.role() == BindingRole::CommandMode);
+            CHECK(test.armed());
+        }
+    }
+    SUBCASE("the same role adopts the running test and reads its result once") {
+        ChordTestSession test;
+        REQUIRE(test.Arm(BindingRole::PasteLast, 1'000));
+        const ChordTestAnswer waiting =
+            AnswerChordTest(test, BindingRole::PasteLast, 2'000, complete);
+        CHECK(waiting.kind == Kind::Waiting);
+        CHECK(waiting.reply == "ok: waiting 4");
+        CHECK(test.armed());
+        REQUIRE(test.ConsumeEvent(EngineEventType::PasteLast, 2'500));
+        const ChordTestAnswer fired = AnswerChordTest(test, BindingRole::PasteLast, 2'600, complete);
+        CHECK(fired.kind == Kind::Fired);
+        CHECK(fired.reply == "ok: fired");
+        CHECK_FALSE(test.armed());
+        CHECK(test.Poll(2'700) == Status::Idle);  // handed out exactly once
+        // The next request arms afresh.
+        CHECK(AnswerChordTest(test, BindingRole::PasteLast, 2'800, complete).kind == Kind::Armed);
+    }
+    SUBCASE("a window that passed unpolled ends by the request, and the request arms afresh") {
+        ChordTestSession test;
+        REQUIRE(test.Arm(BindingRole::PushToTalk, 1'000));
+        const ChordTestAnswer answer =
+            AnswerChordTest(test, BindingRole::PushToTalk, 6'001, complete);
+        CHECK(answer.kind == Kind::NotSeen);
+        CHECK(answer.reply == "ok: notseen");
+        CHECK_FALSE(test.armed());
+        CHECK(test.Poll(6'002) == Status::Idle);
+    }
+    SUBCASE("the grab state rides on a fresh arm only") {
+        ChordTestSession idle_cancel;
+        // The documented state of the cancel chord while idle: D-6 keeps it
+        // out of the plan, so nothing is planned and the reply says not
+        // grabbed - the TUI explains that it is grabbed only while
+        // dictating. The session is armed all the same (the loop grabs it).
+        const ChordTestAnswer cancel =
+            AnswerChordTest(idle_cancel, BindingRole::Cancel, 0, nothing_planned);
+        CHECK(cancel.kind == Kind::Armed);
+        CHECK(cancel.reply == "ok: testing notgrabbed");
+        CHECK(cancel.grab == TestGrab::NotGrabbed);
+        CHECK(cancel.conflict_keys.empty());
+        CHECK(idle_cancel.armed());
+        CHECK(idle_cancel.role() == BindingRole::Cancel);
+
+        ChordTestSession partial;
+        const ChordTestAnswer conflicting =
+            AnswerChordTest(partial, BindingRole::PushToTalk, 0, conflict);
+        CHECK(conflicting.kind == Kind::Armed);
+        CHECK(conflicting.grab == TestGrab::Conflict);
+        CHECK(conflicting.conflict_keys == "K");
+        CHECK(conflicting.reply == "ok: testing conflict K");
+
+        ChordTestSession no_state;
+        const ChordTestAnswer ungrabbed =
+            AnswerChordTest(no_state, BindingRole::PushToTalk, 0, std::nullopt);
+        CHECK(ungrabbed.reply == "ok: testing notgrabbed");
+        CHECK(no_state.armed());
+        // Every reply parses back on the client side.
+        CHECK(lwf::linuxplatform::hotkey::ParseTestReply(cancel.reply).has_value());
+        CHECK(lwf::linuxplatform::hotkey::ParseTestReply(conflicting.reply).has_value());
+        CHECK(lwf::linuxplatform::hotkey::ParseTestReply(ungrabbed.reply).has_value());
+    }
+}
+
 TEST_CASE("the one-shot chord test session: arm, fire or time out, consume the press (#85)") {
     using Status = ChordTestSession::Status;
     ChordTestSession test;

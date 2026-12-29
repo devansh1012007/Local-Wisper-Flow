@@ -1295,14 +1295,14 @@ void RequestHotkeyLearn(IHotkeyListener* hotkey, const std::string& status_path,
 
 // Issue #85: the resolver behind `test-hotkey <chord key>` (the TUI's "Test
 // Chord" row): answered on the daemon thread inside PollCommand, never
-// queued. The first call arms the one-shot session for the key's role and
-// replies with the chord's grab state - every planned variant installed
-// ("testing grabbed"), or the keys whose variants another client owns
-// ("testing conflict <keys>") - or "testing notgrabbed" when nothing is
-// installed; later calls report the running test ("waiting <s>", "fired",
-// "notseen") and end it. The cancel chord is grabbed only while dictating
-// (D-6); the loop keeps it armed for the test's window, so its grab state
-// read here (idle) is reported as not grabbed - press it anyway.
+// queued. The decision itself is the pure AnswerChordTest
+// (os/LinuxHotkeyRules.h); this glue resolves the key to the chord's grab
+// state - every planned variant installed ("testing grabbed"), or the keys
+// whose variants another client owns ("testing conflict <keys>"), or
+// "testing notgrabbed" when nothing is installed - and logs what happened.
+// The cancel chord is grabbed only while dictating (D-6); the loop keeps it
+// armed for the test's window, so its grab state read here (idle) is
+// reported as not grabbed - press it anyway (the TUI explains).
 std::string AnswerHotkeyTest(IHotkeyListener* hotkey, ConfigManager& config,
                              lwf::linuxplatform::hotkey::ChordTestSession& test,
                              const std::string& key) {
@@ -1315,21 +1315,6 @@ std::string AnswerHotkeyTest(IHotkeyListener* hotkey, ConfigManager& config,
         return "err: no hotkey backend";
     }
     const std::int64_t now = lwf::linuxplatform::SteadyNowMs();
-    using Status = rules::ChordTestSession::Status;
-    switch (test.Poll(now)) {
-        case Status::Idle:
-            break;
-        case Status::Fired:
-            test.Disarm();
-            lwf::Log::Info("hotkey test: the chord fired (" + key + ")");
-            return "ok: fired";
-        case Status::NotSeen:
-            test.Disarm();
-            lwf::Log::Info("hotkey test: the chord was not seen within the window (" + key + ")");
-            return "ok: notseen";
-        case Status::Waiting:
-            return rules::FormatWaitingReply(test.SecondsLeft(now));
-    }
     // The EFFECTIVE binding: an empty hotkey_ptt falls back to the legacy
     // single key (LoadBindingsLinux), which is what the listener grabbed.
     const std::optional<BindingRole> role = rules::RoleForChordKey(key);
@@ -1344,28 +1329,37 @@ std::string AnswerHotkeyTest(IHotkeyListener* hotkey, ConfigManager& config,
     if (binding == nullptr) {
         return "err: no binding";
     }
-    if (!test.Arm(*role, now)) {
-        return rules::FormatWaitingReply(test.SecondsLeft(now));
-    }
     std::vector<X11KeyGrab> planned;
     std::vector<X11KeyGrab> installed;
-    rules::TestGrab grab = rules::TestGrab::NotGrabbed;
-    std::string keys;
+    std::optional<rules::GrabCoverage> coverage;
     if (x11->GrabsFor(rules::BindingGrabName(*binding), planned, installed)) {
-        const rules::GrabCoverage coverage = rules::CoverageOfGrabs(planned, installed);
-        if (coverage.complete) {
-            grab = rules::TestGrab::Grabbed;
-        } else if (!coverage.missing_keysyms.empty()) {
-            grab = rules::TestGrab::Conflict;
-            keys = rules::JoinMissingKeys(coverage.missing_keysyms);
-        }
+        coverage = rules::CoverageOfGrabs(planned, installed);
     }
-    lwf::Log::Info("hotkey test: armed for " + key + " (" +
-                   std::string(grab == rules::TestGrab::Grabbed ? "grabbed"
-                                   : grab == rules::TestGrab::Conflict ? "conflict"
-                                                                       : "not grabbed") +
-                   (keys.empty() ? std::string() : " " + keys) + ")");
-    return rules::FormatTestingReply(grab, keys);
+    const rules::ChordTestAnswer answer =
+        rules::AnswerChordTest(test, *role, now, coverage);
+    using Kind = rules::ChordTestAnswer::Kind;
+    switch (answer.kind) {
+        case Kind::Armed:
+            lwf::Log::Info("hotkey test: armed for " + key + " (" +
+                           std::string(answer.grab == rules::TestGrab::Grabbed
+                                           ? "grabbed"
+                                           : answer.grab == rules::TestGrab::Conflict
+                                                 ? "conflict"
+                                                 : "not grabbed") +
+                           (answer.conflict_keys.empty() ? std::string()
+                                                         : " " + answer.conflict_keys) +
+                           ")");
+            break;
+        case Kind::Fired:
+            lwf::Log::Info("hotkey test: the chord fired (" + key + ")");
+            break;
+        case Kind::NotSeen:
+            lwf::Log::Info("hotkey test: the chord was not seen within the window (" + key + ")");
+            break;
+        case Kind::Waiting:
+            break;  // the TUI polls at 5 Hz: a line per poll would drown the log
+    }
+    return answer.reply;
 }
 
 // Issue #81: a chord captured in learn mode is persisted as hotkey_ptt and

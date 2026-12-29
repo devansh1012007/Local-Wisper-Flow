@@ -801,38 +801,52 @@ TEST_CASE("a command line is one verb plus an optional chord key for two verbs o
 // exactly how the daemon's loop feeds it from the listener's event queue.
 TEST_CASE("the resolver answers test-hotkey synchronously from the one-shot session (#85)") {
     using lwf::cli::trigger::Command;
+    using lwf::linuxplatform::hotkey::AnswerChordTest;
+    using lwf::linuxplatform::hotkey::ChordTestAnswer;
     using lwf::linuxplatform::hotkey::ChordTestSession;
-    using lwf::linuxplatform::hotkey::FormatTestingReply;
+    using lwf::linuxplatform::hotkey::CoverageOfGrabs;
     using lwf::linuxplatform::hotkey::ParseTestReply;
+    using lwf::linuxplatform::hotkey::RoleForChordKey;
     using lwf::linuxplatform::hotkey::TestGrab;
+    using lwf::linuxplatform::hotkey::TestReplyKind;
     ScopedRuntime runtime;
     lwf::cli::trigger::Server server;
     REQUIRE(server.Start());
     ChordTestSession test;
     std::int64_t now = 1'000;
-    server.SetResolver([&test, &now](Command command, const std::string& key)
-                           -> std::optional<std::string> {
+    // The daemon's resolver: AnswerHotkeyTest's pure core with a fake grab
+    // state (every planned variant installed), fed the way the daemon's
+    // event path feeds the session (fake events below).
+    const auto complete = CoverageOfGrabs({{45, 0x04, "x", 0x4b}}, {{45, 0x04, "x", 0x4b}});
+    std::vector<EngineEventType> engine_events;  // what would reach the engine
+    server.SetResolver([&](Command command, const std::string& key) -> std::optional<std::string> {
         if (command != Command::TestHotkey) {
             return std::nullopt;
         }
-        if (key != "hotkey_ptt") {
+        const std::optional<BindingRole> role = RoleForChordKey(key);
+        if (!role.has_value()) {
             return std::string("err: unknown key");
         }
-        if (test.Poll(now) == ChordTestSession::Status::Idle) {
-            test.Arm(BindingRole::PushToTalk, now);
-            return FormatTestingReply(TestGrab::Grabbed, "");
-        }
-        return std::string("ok: waiting ") + std::to_string(test.SecondsLeft(now));
+        return AnswerChordTest(test, *role, now, complete).reply;
     });
 
     // The resolver runs inside PollCommand (the daemon thread), so a daemon
-    // loop must be polling while the client waits for its reply.
+    // loop must be polling while the client waits for its reply. The same
+    // pass is the daemon's event path: a fake chord event of the armed
+    // role is offered to the session before the "engine".
     std::atomic<bool> stop_loop{false};
-    std::thread daemon_poll([&server, &stop_loop]() {
+    std::atomic<bool> press_toggle{false};
+    std::thread daemon_poll([&server, &stop_loop, &test, &press_toggle, &engine_events, &now]() {
         Command drained = Command::Toggle;
         std::string drained_argument;
         while (!stop_loop.load()) {
             server.PollCommand(drained, drained_argument);
+            if (press_toggle.exchange(false)) {
+                if (!test.ConsumeEvent(EngineEventType::Toggle, now)) {
+                    engine_events.push_back(EngineEventType::Toggle);  // starts hands-free
+                }
+            }
+            test.Poll(now);
             std::this_thread::sleep_for(std::chrono::milliseconds(5));
         }
     });
@@ -851,8 +865,26 @@ TEST_CASE("the resolver answers test-hotkey synchronously from the one-shot sess
     const lwf::cli::trigger::ClientResult waiting = lwf::cli::trigger::Send(
         Command::TestHotkey, "hotkey_ptt", 3000);
     CHECK(waiting.ok);
-    CHECK(ParseTestReply(waiting.response)->kind ==
-          lwf::linuxplatform::hotkey::TestReplyKind::Waiting);
+    CHECK(ParseTestReply(waiting.response)->kind == TestReplyKind::Waiting);
+
+    // Review round 1, major 4, over the wire: Esc in the TUI ended its wait
+    // for the push-to-talk test; within the window Enter on Test under
+    // hands-free must test hands-free - its chord is consumed and no
+    // hands-free recording starts.
+    const lwf::cli::trigger::ClientResult handsfree = lwf::cli::trigger::Send(
+        Command::TestHotkey, "hotkey_handsfree", 3000);
+    CHECK(handsfree.ok);
+    CHECK(ParseTestReply(handsfree.response)->kind == TestReplyKind::Testing);
+    CHECK(ParseTestReply(handsfree.response)->grab == TestGrab::Grabbed);
+    CHECK(test.role() == BindingRole::HandsFreeToggle);
+    press_toggle.store(true);
+    for (int i = 0; i < 100 && test.Poll(now) == ChordTestSession::Status::Waiting; ++i) {
+        std::this_thread::sleep_for(std::chrono::milliseconds(5));
+    }
+    CHECK(engine_events.empty());
+    const lwf::cli::trigger::ClientResult fired = lwf::cli::trigger::Send(
+        Command::TestHotkey, "hotkey_handsfree", 3000);
+    CHECK(ParseTestReply(fired.response)->kind == TestReplyKind::Fired);
     stop_loop.store(true);
     daemon_poll.join();
     // Nothing the resolver answered ever entered the queue.

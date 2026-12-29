@@ -552,4 +552,65 @@ inline bool ServiceChordTest(ChordTestSession& test, std::int64_t now_ms) {
     return test.armed() && test.role() == BindingRole::Cancel;
 }
 
+// What the daemon did with one `test-hotkey <key>` request.
+struct ChordTestAnswer {
+    enum class Kind {
+        Armed,    // a fresh test was armed for the requested role; grab is its grab state
+        Waiting,  // the running test of that role continues
+        Fired,    // the chord fired; the result was handed out and forgotten
+        NotSeen,  // the window passed without the chord; likewise
+    };
+    Kind kind = Kind::Waiting;
+    std::string reply;              // the wire line (ParseTestReply reads it back)
+    TestGrab grab = TestGrab::Grabbed;  // Armed only
+    std::string conflict_keys;          // Armed + Conflict only
+};
+
+// The whole decision behind the daemon's answer to `test-hotkey <key>`,
+// except the Xlib lookups: `coverage` is the requested chord's grab coverage
+// (CoverageOfGrabs of what GrabsFor returned; nullopt when the listener
+// holds no grab state). The caller has already resolved the key to `role`
+// and made sure the role has a binding.
+// INVARIANT: the answer belongs to the requested role and to nothing else.
+// A session of another role - running, or a result nobody collected - is
+// dropped before anything is read from it (review round 1, major 4): the
+// request arms its own test, so the chord the user is asked to press is the
+// chord that is consumed. Pure (the clock is passed in).
+inline ChordTestAnswer AnswerChordTest(ChordTestSession& test, BindingRole role, std::int64_t now_ms,
+                                       const std::optional<GrabCoverage>& coverage) {
+    using Status = ChordTestSession::Status;
+    if (test.role() != role && test.Poll(now_ms) != Status::Idle) {
+        test.Disarm();
+    }
+    switch (test.Poll(now_ms)) {
+        case Status::Fired:
+            test.Disarm();
+            return {ChordTestAnswer::Kind::Fired, "ok: fired", TestGrab::Grabbed, std::string()};
+        case Status::NotSeen:
+            test.Disarm();
+            return {ChordTestAnswer::Kind::NotSeen, "ok: notseen", TestGrab::Grabbed, std::string()};
+        case Status::Waiting:
+            return {ChordTestAnswer::Kind::Waiting, FormatWaitingReply(test.SecondsLeft(now_ms)),
+                    TestGrab::Grabbed, std::string()};
+        case Status::Idle:
+            break;
+    }
+    // Nothing is armed and no result waits (Poll above ended a passed
+    // window), so the arm cannot fail.
+    test.Arm(role, now_ms);
+    ChordTestAnswer answer;
+    answer.kind = ChordTestAnswer::Kind::Armed;
+    answer.grab = TestGrab::NotGrabbed;
+    if (coverage.has_value()) {
+        if (coverage->complete) {
+            answer.grab = TestGrab::Grabbed;
+        } else if (!coverage->missing_keysyms.empty()) {
+            answer.grab = TestGrab::Conflict;
+            answer.conflict_keys = JoinMissingKeys(coverage->missing_keysyms);
+        }
+    }
+    answer.reply = FormatTestingReply(answer.grab, answer.conflict_keys);
+    return answer;
+}
+
 }  // namespace lwf::linuxplatform::hotkey
