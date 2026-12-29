@@ -179,6 +179,12 @@ void SettingsMenuModel::RefreshItemRows() {
                 row.hot_apply = entry.hot_apply;
                 row.linux_applies_now = LinuxKeyAppliesOnReload(entry.key);
                 row.value = FormatValue(store_, entry);
+                // Issue #85: a chord setting shows the keys the user pressed
+                // (hotkey::DisplayChord) while `value` keeps the stored text
+                // the editor starts from.
+                if (lwf::linuxplatform::hotkey::IsChordKey(key)) {
+                    row.display_value = lwf::linuxplatform::hotkey::DisplayChord(row.value);
+                }
                 item_rows_.push_back(std::move(row));
                 // Issue #81 / #85: the capture and test action rows ride
                 // right under the chord they act on - under every chord
@@ -728,7 +734,11 @@ std::string SettingsMenuModel::ComposeItemRow(const ItemRow& row, bool selected,
                                // gate (kMinCols = 80) already replaced the UI
     }
     std::string label = FitEllipsis(row.label, kLabelCols);
-    std::string value = row.value.empty() ? std::string("(empty)") : row.value;
+    // Issue #85: a chord row shows its key names (display_value) and keeps
+    // the stored text only for the editor; an empty chord still reads
+    // "(empty)".
+    const std::string& shown = row.display_value.empty() ? row.value : row.display_value;
+    std::string value = shown.empty() ? std::string("(empty)") : shown;
     value = FitEllipsis(value, value_cols);
     std::string line;
     line.reserve(static_cast<std::size_t>(kCursorCols + kLabelCols + 1 + value_cols + 1 +
@@ -804,7 +814,11 @@ int SecondsLeft(std::int64_t now_ms, std::int64_t deadline_ms) {
 }
 
 // Issue #85: the grab state of an armed test, for the row and the status line.
-std::string TestingText(const lwf::linuxplatform::hotkey::TestReply& reply) {
+// The cancel chord is grabbed only while dictating (D-6), so while idle its
+// reply is always "not grabbed" - for that chord the text says so instead of
+// blaming another application or the keyboard layout (review round 1).
+std::string TestingText(const lwf::linuxplatform::hotkey::TestReply& reply,
+                        const std::string& key) {
     using lwf::linuxplatform::hotkey::TestGrab;
     switch (reply.grab) {
         case TestGrab::Grabbed:
@@ -812,13 +826,16 @@ std::string TestingText(const lwf::linuxplatform::hotkey::TestReply& reply) {
         case TestGrab::Conflict:
             return "conflicts with another app on " + reply.conflict_keys;
         case TestGrab::NotGrabbed:
+            if (key == "hotkey_cancel") {
+                return "grabbed only while dictating - press it anyway";
+            }
             return "not grabbed (another app may own it, or the layout lacks the key)";
     }
     return std::string();
 }
 
 // Issue #85: the user-facing reason of a reply outside the test vocabulary.
-std::string TestRefusalReason(const std::string& reply) {
+std::string TestRefusalReason(const std::string& reply, const std::string& key) {
     if (reply.empty()) {
         return "no reply from the daemon";
     }
@@ -836,7 +853,13 @@ std::string TestRefusalReason(const std::string& reply) {
         return "the daemon has no X11 hotkey backend (evdev session or Wayland)";
     }
     if (reply == "err: no binding") {
-        return "that setting has no chord to test (an empty value uses the default key)";
+        // An empty value means "unbound" for every optional chord; only
+        // hotkey_ptt falls back to the legacy single key, so for that key
+        // the config itself is unreadable.
+        if (key == "hotkey_ptt") {
+            return "the push-to-talk chord could not be read from the config (check hotkey_ptt)";
+        }
+        return "that setting has no chord to test (its value is empty - unbound)";
     }
     return reply;
 }
@@ -873,7 +896,7 @@ std::string SettingsMenuModel::CaptureRowValue(const std::string& key) const {
         case LearnState::Waiting:
             return "press the new hotkey now...";
         case LearnState::Learned:
-            return "set to " + learn_detail_;
+            return "set to " + lwf::linuxplatform::hotkey::DisplayChord(learn_detail_);
         case LearnState::Failed:
             return "failed: " + learn_detail_;
         case LearnState::Conflict:
@@ -914,11 +937,11 @@ std::string SettingsMenuModel::LearnStatusLine() const {
                    " s left); Esc cancels; a modifier held " +
                    FormatLearnDuration(kModifierOnlyHoldMs) + " binds";
         case LearnState::Learned:
-            return "Hotkey set to " + learn_detail_;
+            return "Hotkey set to " + lwf::linuxplatform::hotkey::DisplayChord(learn_detail_);
         case LearnState::Failed:
             return "Hotkey capture failed: " + learn_detail_;
         case LearnState::Conflict:
-            return learn_detail_ + " shadows " +
+            return lwf::linuxplatform::hotkey::DisplayChord(learn_detail_) + " shadows " +
                    lwf::linuxplatform::hotkey::JoinChordConflicts(learn_conflicts_) +
                    " - Enter keeps it, Esc cancels";
     }
@@ -1118,8 +1141,9 @@ void SettingsMenuModel::KeepConflictingChord() {
     dirty_ = true;
     MarkKeyDirty(learn_key_);
     SetLearnState(LearnState::Learned, learn_detail_);
+    // The store got the stored text above; the sentence shows the keys.
     status_ = lwf::linuxplatform::hotkey::ChordKeyLabel(learn_key_) + std::string(" set to ") +
-              learn_detail_ + " - F2 saves and applies it";
+              lwf::linuxplatform::hotkey::DisplayChord(learn_detail_) + " - F2 saves and applies it";
 }
 
 void SettingsMenuModel::CancelConflictingChord() {
@@ -1151,7 +1175,7 @@ void SettingsMenuModel::BeginChordTest(const std::string& key) {
     const std::optional<lwf::linuxplatform::hotkey::TestReply> parsed =
         lwf::linuxplatform::hotkey::ParseTestReply(reply);
     if (!parsed.has_value()) {
-        SetTestState(TestState::Failed, TestRefusalReason(reply));
+        SetTestState(TestState::Failed, TestRefusalReason(reply, key));
         return;
     }
     ApplyTestReply(*parsed);
@@ -1161,7 +1185,7 @@ void SettingsMenuModel::ApplyTestReply(const lwf::linuxplatform::hotkey::TestRep
     using lwf::linuxplatform::hotkey::TestReplyKind;
     switch (reply.kind) {
         case TestReplyKind::Testing:
-            test_detail_ = TestingText(reply);
+            test_detail_ = TestingText(reply, test_key_);
             // The daemon's window from now; the margin covers the frontend's
             // poll interval and the daemon's own pass.
             test_armed_at_ms_ = ClockNow();
@@ -1200,7 +1224,7 @@ void SettingsMenuModel::PollChordTest() {
     const std::optional<lwf::linuxplatform::hotkey::TestReply> parsed =
         lwf::linuxplatform::hotkey::ParseTestReply(reply);
     if (!parsed.has_value()) {
-        SetTestState(TestState::Failed, TestRefusalReason(reply));
+        SetTestState(TestState::Failed, TestRefusalReason(reply, test_key_));
         return;
     }
     ApplyTestReply(*parsed);

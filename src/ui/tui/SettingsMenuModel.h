@@ -41,6 +41,12 @@ public:
         std::string key;        // empty for an action row (it is not a config key)
         std::string label;
         std::string value;
+        // Issue #85: what the row SHOWS when that differs from `value` -
+        // a chord setting renders its stored text by key names ("Ctrl+K"
+        // for "Ctrl+0x4b", hotkey::DisplayChord). Empty = show `value`.
+        // `value` itself stays the stored text: the editor starts from it,
+        // and the binding parser reads "0x4b", not "K".
+        std::string display_value;
         SettingsStore::Type type = SettingsStore::Type::String;
         bool hot_apply = false;  // schema flag = Linux reload truth (kink 3): true = the daemon's SIGHUP reload applies it live
         // The honest label the TUI shows ("[applies now]" vs "[restart]")
@@ -232,8 +238,11 @@ public:
     // waiting (the countdown runs), fired, or not seen once the window
     // passed.
     void PollChordTest();
-    // Esc while Testing: back to Idle (the daemon's test ends by its own
-    // window). No-op otherwise.
+    // Esc while Testing: back to Idle. The daemon's test is not told: it ends
+    // by its own window (os/LinuxHotkeyRules.h ChordTestSession - the chord
+    // is no longer consumed and the cancel chord's grab is dropped within
+    // kChordTestWindowMs), or at once when a test of another chord starts.
+    // No-op otherwise.
     void CancelChordTest();
 
     TestState test_state() const { return test_state_; }
