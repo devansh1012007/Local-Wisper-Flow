@@ -730,10 +730,6 @@ bool LinuxTextInjector::PasteViaXTest(const std::string& requested_chord) {
         return false;
     }
     const ParsedPasteChord requested = ParsePasteChord(requested_chord);
-    if (requested.unknown_token) {
-        lwf::Log::Warning("unknown paste chord \"" + requested_chord +
-                          "\" - using the default paste chord");
-    }
     // A usable profile chord replaces the terminal-aware default; only
     // without one does the focused window's class decide (issue #87).
     const bool terminal =

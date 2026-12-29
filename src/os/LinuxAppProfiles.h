@@ -12,7 +12,19 @@
 #include "core/IActiveWindow.h"
 #include "os/LinuxTextInjector.h"
 
+#include <set>
+#include <string>
+
 namespace lwf::linuxprofiles {
+
+// Cuts user-authored text to <max_chars> for a log line.
+inline std::string Bounded(std::string text, std::size_t max_chars) {
+    if (text.size() > max_chars) {
+        text.resize(max_chars);
+        text += "...";
+    }
+    return text;
+}
 
 // The profile for the window that currently has focus. An unknown window (no
 // display, Wayland, no WM_CLASS) resolves to the resolver's default profile,
@@ -51,6 +63,31 @@ inline LinuxTextInjector::InjectionOptions InjectionOptionsFor(const AppProfile&
     }
     options.join_lines = profile.newline_policy == kNewlinePolicyJoin;
     return options;
+}
+
+// Issue #87: the warning for a profile whose paste chord the injector cannot
+// press, returned the first time the profile asks for it and empty
+// afterwards - once per profile, not on every dictation. The caller logs it
+// and owns <warned_profiles>, which it touches on the injecting thread only.
+// Nothing to report without a chord: the default profile, which an
+// unreadable window (Wayland, headless, no WM_CLASS) resolves to, never
+// passes one, so such sessions stay silent. The chord and the profile name
+// are the user's own text and are cut to a fixed length in the line.
+inline std::string UnknownChordWarning(const AppProfile& profile,
+                                       const LinuxTextInjector::InjectionOptions& options,
+                                       std::set<std::string>& warned_profiles) {
+    if (options.paste_chord.empty() ||
+        !LinuxTextInjector::ParsePasteChord(options.paste_chord).unknown_token) {
+        return {};
+    }
+    if (!warned_profiles.insert(profile.name).second) {
+        return {};
+    }
+    return "profile '" + Bounded(profile.name, 64) + "': unknown paste chord '" +
+           Bounded(options.paste_chord, 32) +
+           "' - using the default paste chord (Ctrl+Shift+V for terminals, Ctrl+V elsewhere); "
+           "Linux presses ctrl, shift, alt and v only - the dictation goes to the clipboard, "
+           "and Shift+Insert would paste the primary selection instead";
 }
 
 // The cleanup context for one dictation into a window resolving to <profile>:

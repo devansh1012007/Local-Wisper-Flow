@@ -1,6 +1,7 @@
 #include "core/ConfigManager.h"
 
 #include <iostream>
+#include <set>
 #include <string>
 
 #ifdef _WIN32
@@ -1529,10 +1530,21 @@ int RunDaemon() {
                        "(wayland or headless); per-app profiles are not applied");
     }
     IActiveWindow* active_window = CreateActiveWindow();
-    injector->SetInjectionOptionsProvider([&app_context, active_window, profiles_from_file] {
-        return lwf::linuxprofiles::InjectionOptionsFor(
-            lwf::linuxprofiles::ResolveActiveProfile(app_context, *active_window),
-            profiles_from_file);
+    // An unknown chord is reported once per profile (not on every
+    // dictation); the set is touched on the injecting thread only, like the
+    // resolver and the active window.
+    std::set<std::string> warned_chord_profiles;
+    injector->SetInjectionOptionsProvider([&app_context, active_window, profiles_from_file,
+                                           &warned_chord_profiles] {
+        const AppProfile& profile =
+            lwf::linuxprofiles::ResolveActiveProfile(app_context, *active_window);
+        const auto options = lwf::linuxprofiles::InjectionOptionsFor(profile, profiles_from_file);
+        const std::string warning =
+            lwf::linuxprofiles::UnknownChordWarning(profile, options, warned_chord_profiles);
+        if (!warning.empty()) {
+            lwf::Log::Warning("app profiles: " + warning);
+        }
+        return options;
     });
     cleanup.SetContextSource([&app_context, active_window] {
         return lwf::linuxprofiles::CleanupContextFor(

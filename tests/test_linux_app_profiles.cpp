@@ -11,6 +11,7 @@
 #include "Fakes.h"
 
 #include <fstream>
+#include <set>
 #include <string>
 
 namespace {
@@ -62,6 +63,61 @@ void WriteProfiles(const std::string& path) {
 }
 
 }  // namespace
+
+TEST_CASE("an unknown paste chord is reported once per profile and never without a chord (issue #87)") {
+    std::set<std::string> warned;
+    AppProfile terminal;
+    terminal.name = "terminal";
+    terminal.paste_chord = "shift+insert";
+    terminal.paste_chord_explicit = true;
+    const auto options = InjectionOptionsFor(terminal, true);
+
+    // The first dictation into the profile reports the chord, the profile
+    // and the fallback; the next dictations into it say nothing.
+    const std::string warning = UnknownChordWarning(terminal, options, warned);
+    CHECK(warning.find("profile 'terminal'") != std::string::npos);
+    CHECK(warning.find("paste chord 'shift+insert'") != std::string::npos);
+    CHECK(warning.find("default paste chord") != std::string::npos);
+    CHECK(UnknownChordWarning(terminal, options, warned).empty());
+    CHECK(UnknownChordWarning(terminal, options, warned).empty());
+
+    // Another profile with the same chord gets its own line; a usable chord
+    // gets none.
+    AppProfile other;
+    other.name = "other";
+    other.paste_chord = "shift+insert";
+    other.paste_chord_explicit = true;
+    CHECK_FALSE(UnknownChordWarning(other, InjectionOptionsFor(other, true), warned).empty());
+    AppProfile fine;
+    fine.name = "fine";
+    fine.paste_chord = "ctrl+shift+v";
+    fine.paste_chord_explicit = true;
+    CHECK(UnknownChordWarning(fine, InjectionOptionsFor(fine, true), warned).empty());
+    CHECK(warned.size() == 2);
+
+    // An unreadable window (Wayland, headless, no WM_CLASS) resolves to the
+    // default profile, which passes no chord: nothing is logged there, even
+    // though its struct-default chord would parse.
+    AppContextResolver resolver;
+    resolver.UseBuiltInProfiles();
+    FakeActiveWindow unknown;
+    const AppProfile& fallback = ResolveActiveProfile(resolver, unknown);
+    CHECK(fallback.name == "default");
+    CHECK(UnknownChordWarning(fallback, InjectionOptionsFor(fallback, true), warned).empty());
+    CHECK(warned.size() == 2);
+
+    // The chord is the user's own text: the line cuts it (32 characters)
+    // instead of repeating it whole.
+    AppProfile long_chord;
+    long_chord.name = "long";
+    long_chord.paste_chord = std::string(500, 'x') + "+v";
+    long_chord.paste_chord_explicit = true;
+    const std::string bounded = UnknownChordWarning(long_chord, InjectionOptionsFor(long_chord, true), warned);
+    CHECK_FALSE(bounded.empty());
+    CHECK(bounded.find(std::string(40, 'x')) == std::string::npos);
+    CHECK(bounded.find(std::string(32, 'x') + "...") != std::string::npos);
+    CHECK(bounded.size() < 400);
+}
 
 TEST_CASE("a foreign X error keeps the class that was read and is logged once; a failed read stays unknown (issue #87)") {
     // The class read's own connection failing means the window died
