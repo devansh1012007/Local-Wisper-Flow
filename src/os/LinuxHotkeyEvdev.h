@@ -146,6 +146,13 @@ public:
         std::vector<Device> dropped_devices;  // closed fds, including their path
         bool dropped_dead = false;   // at least one dead fd was dropped
         bool empty = false;          // the fd set is empty after this step
+        // Issue #67 (2026-12-28): how many dead fds this step CLOSED (one
+        // per POLLERR/POLLHUP/POLLNVAL drop). The daemon replenishes the
+        // device-open budget (kEvdevMaxActiveDeviceOpens) by this count - a
+        // closed fd returns its slot, so replug cycles are budget-neutral.
+        // INVARIANT: produced by the same branch as every dropped_devices
+        // entry, so it always equals dropped_devices.size().
+        std::size_t closed_dead = 0;
     };
 
     static constexpr int kPollTimeoutMs = 100;        // unchanged loop cadence
@@ -189,10 +196,24 @@ constexpr std::size_t kEvdevMaxDevices = 16;
 
 // N-1 follow-up (issue #67): this is an ACTIVE descriptor ceiling, not a
 // lifetime-open budget. OpenEventDevices increments it only for successful
-// opens and the poller reports each closed/dead descriptor so the worker can
-// decrement it. Replugging a keyboard therefore frees/reuses capacity rather
-// than exhausting the listener over time.
+// opens and the poller reports each closed/dead descriptor
+// (StepResult::closed_dead) so the worker returns exactly that many slots
+// through EvdevReplenishCumulativeOpens on the step that closed them.
+// Replugging a keyboard therefore frees/reuses capacity rather than
+// exhausting the listener over time: a replug cycle (open -> dies -> fd
+// closed -> replug -> open) is budget-neutral, and only a live fd holds a
+// slot. kEvdevMaxDevices stays the hard concurrency bound.
 constexpr std::size_t kEvdevMaxActiveDeviceOpens = kEvdevMaxDevices;
+
+// Issue #67: replenishment arithmetic (pure; pinned by tests). Each fd
+// closed as dead returns one slot to the device-open budget (the active
+// descriptor count above); the floor is 0 (the counter can be below the
+// closed count only if a Stop/Start raced a dying device, and Start resets
+// the counter anyway).
+inline std::size_t EvdevReplenishCumulativeOpens(std::size_t cumulative_opens,
+                                                 std::size_t closed_dead) {
+    return cumulative_opens >= closed_dead ? cumulative_opens - closed_dead : 0;
+}
 
 // P1-4: capability probe for one /dev/input path. Returns true for devices
 // that emit keyboard keys; on false, exclude_reason receives a short human
