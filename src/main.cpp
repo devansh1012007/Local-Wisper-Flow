@@ -1477,6 +1477,7 @@ int RunDaemon() {
 
     const auto caps = lwf::linuxplatform::ProbeCapabilities();
     lwf::Log::Info(std::string("capabilities: x11_hotkey=") + (caps.x11_hotkey ? "1" : "0") +
+                   " portal_hotkey=" + (caps.portal_hotkey ? "1" : "0") +
                    " evdev_hotkey=" + (caps.evdev_hotkey ? "1" : "0") +
                    " xtest_inject=" + (caps.xtest_inject ? "1" : "0") +
                    " tui=" + (caps.tui ? "1" : "0") + " toasts=" + (caps.toasts ? "1" : "0"));

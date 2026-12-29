@@ -246,6 +246,7 @@ if(CMAKE_SYSTEM_NAME STREQUAL "Linux")
         # schema's hot_apply flags (Xlib-free; tested in the Linux test block).
         src/os/LinuxReloadScope.cpp
         src/os/LinuxHotkeyEvdev.cpp
+        src/os/LinuxHotkeyPortal.cpp
         src/os/LinuxTextInjector.cpp
         src/os/LinuxTray.cpp
         src/os/SingleInstance.cpp
@@ -255,6 +256,16 @@ if(CMAKE_SYSTEM_NAME STREQUAL "Linux")
         src/os/LinuxDaemonUpgrade.cpp
         src/ui/tui/SettingsMenuModel.cpp
     )
+
+    find_package(PkgConfig QUIET)
+    if(PKG_CONFIG_FOUND)
+        pkg_check_modules(LIBSYSTEMD QUIET libsystemd)
+    endif()
+    if(LIBSYSTEMD_FOUND)
+        message(STATUS "libsystemd found: Wayland GlobalShortcuts portal hotkey enabled")
+    else()
+        message(STATUS "libsystemd not found: GlobalShortcuts portal hotkey degrades to evdev/trigger socket")
+    endif()
 
     # P2-2 (D-4): the model downloader is the only libcurl consumer; when
     # the dev headers are absent it degrades to an honest refusal (see
@@ -296,6 +307,11 @@ if(CMAKE_SYSTEM_NAME STREQUAL "Linux")
     endif()
 
     target_sources(local-wisper-flow PRIVATE ${LWF_LINUX_SOURCES})
+    if(LIBSYSTEMD_FOUND)
+        target_compile_definitions(local-wisper-flow PRIVATE LWF_HAVE_SDBUS=1)
+        target_include_directories(local-wisper-flow PRIVATE ${LIBSYSTEMD_INCLUDE_DIRS})
+        target_link_libraries(local-wisper-flow PRIVATE ${LIBSYSTEMD_LIBRARIES})
+    endif()
     if(CURL_FOUND)
         target_compile_definitions(local-wisper-flow PRIVATE LWF_HAVE_CURL)
         target_include_directories(local-wisper-flow PRIVATE ${CURL_INCLUDE_DIRS})
@@ -566,6 +582,7 @@ if(CMAKE_SYSTEM_NAME STREQUAL "Linux")
         src/os/LinuxProcess.cpp
         src/os/LinuxNotifier.cpp
         src/os/LinuxHotkeyEvdev.cpp
+        src/os/LinuxHotkeyPortal.cpp
         src/os/LinuxTextInjector.cpp
         src/os/LinuxTray.cpp
         src/os/SingleInstance.cpp
@@ -596,6 +613,7 @@ if(CMAKE_SYSTEM_NAME STREQUAL "Linux")
         tests/test_linux_daemon_upgrade.cpp
         tests/test_postinst.cpp
         tests/test_linux_evdev.cpp
+        tests/test_linux_hotkey_portal.cpp
         tests/test_linux_hotkey_x11.cpp
         tests/test_linux_injector.cpp
         tests/test_linux_notifier.cpp

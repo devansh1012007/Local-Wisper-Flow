@@ -60,6 +60,7 @@ inline const char* ToString(Session session) {
 // Capability report for logs, the TUI status page and tests.
 struct Capabilities {
     bool x11_hotkey = false;   // built with X11 and a display is reachable
+    bool portal_hotkey = false; // built with sd-bus and GlobalShortcuts portal >= v1 reachable
     bool evdev_hotkey = false; // /dev/input readable (input group)
     bool xtest_inject = false; // built with Xtst
     bool tui = false;          // built with ncurses
@@ -68,9 +69,9 @@ struct Capabilities {
 Capabilities ProbeCapabilities();
 
 // Chooses and constructs the hotkey listener for this session and config:
-// X11 grab first, evdev when Wayland + opted in. Returns nullptr (with a
-// logged reason) when no backend can run; the daemon stays up without a
-// hotkey instead of dying.
+// X11 grab on X11, GlobalShortcuts portal first on Wayland, then evdev when
+// opted in. Returns nullptr (with a logged reason) when no backend can run;
+// the daemon stays up without a hotkey instead of dying.
 std::unique_ptr<IHotkeyListener> CreateHotkeyListener(const SettingsStore& settings);
 
 // The injector, always available (clipboard path needs no build flags).

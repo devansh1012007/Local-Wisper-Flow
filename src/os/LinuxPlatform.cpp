@@ -3,6 +3,7 @@
 #include "core/Log.h"
 #include "os/LinuxHotkeyEvdev.h"
 #include "os/LinuxHotkeyListener.h"
+#include "os/LinuxHotkeyPortal.h"
 #include "os/LinuxNotifier.h"
 #include "os/LinuxTextInjector.h"
 #include "os/SingleInstance.h"
@@ -168,6 +169,8 @@ Session DetectSession() {
 Capabilities ProbeCapabilities() {
     Capabilities caps;
     caps.x11_hotkey = X11BuildEnabled() && LinuxHotkeyListener::DisplayAvailable();
+    caps.portal_hotkey =
+        (DetectSession() == Session::Wayland) && LinuxHotkeyPortal::PortalAvailable();
     caps.evdev_hotkey = LinuxHotkeyEvdev::DevicesAvailable();
     caps.xtest_inject = XtstBuildEnabled();
     caps.tui = TuiBuildEnabled();
@@ -197,6 +200,17 @@ std::unique_ptr<IHotkeyListener> CreateHotkeyListener(const SettingsStore& setti
             // fail while /dev/input still works).
         }
     }
+    if (session == Session::Wayland && LinuxHotkeyPortal::PortalAvailable()) {
+        try {
+            auto listener = std::make_unique<LinuxHotkeyPortal>(bindings);
+            listener->Start();
+            lwf::Log::Info("hotkey backend: XDG GlobalShortcuts portal");
+            return listener;
+        } catch (const std::exception& e) {
+            lwf::Log::Warning(std::string("GlobalShortcuts portal failed to start: ") + e.what() +
+                              "; falling back");
+        }
+    }
     if (settings.GetBool("hotkey_evdev_enabled")) {
         try {
             auto listener = std::make_unique<LinuxHotkeyEvdev>(bindings, options);
@@ -209,8 +223,9 @@ std::unique_ptr<IHotkeyListener> CreateHotkeyListener(const SettingsStore& setti
         }
     } else if (session == Session::Wayland) {
         lwf::Log::Warning(
-            "Wayland session without hotkey_evdev_enabled: no global hotkey; "
-            "enable it in the TUI (needs the `input` group, see docs/UBUNTU_DEPS.md)");
+            "Wayland session without GlobalShortcuts portal or hotkey_evdev_enabled: no global "
+            "hotkey; use trigger socket or enable evdev in the TUI (needs the `input` group, "
+            "see docs/UBUNTU_DEPS.md)");
     } else if (!X11BuildEnabled()) {
         lwf::Log::Warning("built without X11: no global hotkey backend available");
     }
