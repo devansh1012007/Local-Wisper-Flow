@@ -4,6 +4,7 @@
 
 #include <memory>
 #include <string>
+#include <vector>
 
 struct GLFWwindow;
 struct ImGuiContext;
@@ -177,4 +178,8 @@ private:
     // stored path while a cleared/retyped field is in progress; cleared
     // again after a successful save so external changes land again.
     bool model_path_dirty_ = false;
+    // Issue #107: lazy-cached capture device names for the Speech page mic
+    // picker (enumerated once on first visit or when Refresh list is clicked).
+    std::vector<std::string> capture_devices_;
+    bool capture_devices_loaded_ = false;
 };

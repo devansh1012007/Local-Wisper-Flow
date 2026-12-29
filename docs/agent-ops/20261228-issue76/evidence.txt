@@ -1,0 +1,10 @@
+issue #76 - .deb does not declare X11/C++ runtime deps
+date: 2026-12-28T14:02:46Z
+
+fix: CPACK_DEBIAN_PACKAGE_SHLIBDEPS ON (auto-derived deps are APPENDED to the manual list per CPackDeb module); manual DEPENDS trimmed to the tool deps shlibdeps cannot see (libnotify-bin | notification-daemon, xclip, wl-clipboard)
+
+local evidence (light tree, this Debian box, cpack -G DEB):
+  Depends: libnotify-bin | notification-daemon, xclip, wl-clipboard, libc6 (>= 2.38), libcurl3t64-gnutls (>= 7.16.2), libgcc-s1 (>= 3.0), libstdc++6 (>= 14), libx11-6
+  (sonames resolve on the packaging host: the ubuntu-24.04 release job will emit libcurl4t64/libxtst6/libncurses6 for the FULL binary)
+
+light-gates: ALL GREEN; le-tsan: GREEN 0 reports

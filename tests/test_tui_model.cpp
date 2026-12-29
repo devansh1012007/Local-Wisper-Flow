@@ -731,11 +731,11 @@ TEST_CASE("apply-mode labels mirror the daemon's live reload set (FR-16)") {
     CHECK(SettingsMenuModel::LinuxKeyAppliesOnReload("vad_threshold"));
     CHECK_FALSE(SettingsMenuModel::LinuxKeyAppliesOnReload("whisper_model_path"));
     CHECK_FALSE(SettingsMenuModel::LinuxKeyAppliesOnReload("history_max_entries"));
-    // Issue #47: the pre-roll keys are engine settings - the daemon builds
-    // EngineSettings at startup only, so a reload cannot flip the mic's
-    // keep-open mode under a running session.
-    CHECK_FALSE(SettingsMenuModel::LinuxKeyAppliesOnReload("preroll_enabled"));
-    CHECK_FALSE(SettingsMenuModel::LinuxKeyAppliesOnReload("preroll_ms"));
+    // Issue #47/#141: the pre-roll keys went live - the daemon's SIGHUP
+    // reload now calls engine.SetSettings with the fresh snapshot, which
+    // rebuilds the pre-roll ring and closes rolling capture when disabled.
+    CHECK(SettingsMenuModel::LinuxKeyAppliesOnReload("preroll_enabled"));
+    CHECK(SettingsMenuModel::LinuxKeyAppliesOnReload("preroll_ms"));
 
     // and the rows actually carry the label
     const std::string path = TempConfigPath("labels");

@@ -24,6 +24,22 @@ namespace lwf::linuxplatform {
 
 enum class Session { X11, Wayland, Headless };
 
+// Linux appends " (deleted)" to /proc/<pid>/exe when the executable
+// inode has been replaced during an upgrade. Strip that exact trailing
+// marker before comparing the basename; do not weaken process-name matching.
+inline std::string NormalizeProcExeBasename(const std::string& path) {
+    const std::size_t slash = path.rfind('/');
+    std::string name = slash == std::string::npos ? path : path.substr(slash + 1);
+    constexpr char kDeletedSuffix[] = " (deleted)";
+    constexpr std::size_t kDeletedSuffixLength = sizeof(kDeletedSuffix) - 1;
+    if (name.size() >= kDeletedSuffixLength &&
+        name.compare(name.size() - kDeletedSuffixLength, kDeletedSuffixLength,
+                     kDeletedSuffix) == 0) {
+        name.erase(name.size() - kDeletedSuffixLength);
+    }
+    return name;
+}
+
 Session DetectSession();
 
 // Inline since P2-3: doctor's pure diagnosis layer renders it, and that
