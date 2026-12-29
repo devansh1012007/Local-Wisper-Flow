@@ -726,6 +726,24 @@ TEST_CASE("dbus argument reader reports mismatches instead of returning garbage"
     }
 }
 
+TEST_CASE("dbus argument reader refuses a string past a byte bound before copying it") {
+    RawCall call;
+    DbusArgWriter writer(call.get());
+    REQUIRE(writer.WriteString(OfLength(100, 'a')));
+    REQUIRE(writer.WriteString(OfLength(101, 'b')));
+    DbusArgReader reader(call.get());
+    std::string value;
+    // Exactly the bound is read; the unbounded read still copies anything.
+    REQUIRE(reader.ReadString(value, 100));
+    CHECK(value == OfLength(100, 'a'));
+    // One byte past the bound fails and leaves the destination untouched.
+    value = "untouched";
+    CHECK_FALSE(reader.ReadString(value, 100));
+    CHECK(value == "untouched");
+    CHECK(reader.Failed());
+    CHECK(reader.Error().find("longer than 100 bytes") != std::string::npos);
+}
+
 TEST_CASE("dbus session address prefers the environment and falls back to the runtime dir socket") {
     const std::filesystem::path base =
         std::filesystem::temp_directory_path() / ("lwf-dbus-" + lwf_test::PidToken());
@@ -939,4 +957,89 @@ TEST_CASE("dbus live: a second connection calls an exported method over the sess
     CHECK_FALSE(server.IsConnected());
     CHECK_FALSE(server.EmitSignal("/lwf/Test", interface, "Changed"));
     CHECK(rival.RequestName(name));
+}
+
+namespace {
+
+// A handler that stays inside its call until Release(). The wait has a
+// backstop on purpose: if an assertion fails midway, the object's destructor
+// must still be able to join the dispatch thread instead of hanging the
+// suite; no assertion below depends on the backstop.
+class BlockingHandler {
+public:
+    DbusMethodResult Block(DbusArgReader&, DbusArgWriter&) {
+        entered_.store(true);
+        std::unique_lock<std::mutex> lock(mutex_);
+        released_cv_.wait_for(lock, std::chrono::seconds(10), [this] { return released_; });
+        return DbusMethodResult::Ok();
+    }
+
+    bool entered() const { return entered_.load(); }
+
+    void Release() {
+        {
+            std::lock_guard<std::mutex> lock(mutex_);
+            released_ = true;
+        }
+        released_cv_.notify_all();
+    }
+
+private:
+    std::atomic<bool> entered_{false};
+    std::mutex mutex_;
+    std::condition_variable released_cv_;
+    bool released_ = false;
+};
+
+}  // namespace
+
+TEST_CASE("dbus live: unexporting an object waits for a running handler only up to the drain deadline") {
+    const char* address = std::getenv("DBUS_SESSION_BUS_ADDRESS");
+    if (address == nullptr || *address == '\0') {
+        MESSAGE("skipped: DBUS_SESSION_BUS_ADDRESS is not set (run under dbus-run-session)");
+        return;
+    }
+    const std::string name = "org.localwisperflow.Test" + lwf_test::PidToken() + "Drain";
+    const std::string interface = "org.localwisperflow.Test";
+
+    SessionBus server;
+    REQUIRE(server.Connect());
+    REQUIRE(server.RequestName(name));
+    BlockingHandler blocker;
+    DbusInterface blocking;
+    blocking.name = interface;
+    blocking.methods["Block"] = [&blocker](DbusArgReader& args, DbusArgWriter& reply) {
+        return blocker.Block(args, reply);
+    };
+    REQUIRE(server.ExportObject("/lwf/Block", {blocking}));
+
+    SessionBus caller;
+    REQUIRE(caller.Connect());
+    // The call is answered only when the handler returns, so the caller gives
+    // up first; the handler is then running on the dispatch thread.
+    const DbusCallResult call = caller.CallMethod(name, "/lwf/Block", interface, "Block", 500);
+    CHECK_FALSE(call.ok);
+    const auto entered_by = std::chrono::steady_clock::now() + std::chrono::seconds(5);
+    while (!blocker.entered() && std::chrono::steady_clock::now() < entered_by) {
+        std::this_thread::sleep_for(std::chrono::milliseconds(10));
+    }
+    REQUIRE(blocker.entered());
+
+    // UnexportObject stops waiting at the drain deadline and says so (false)
+    // while the handler is still running - Shutdown, not this call, is what
+    // joins the dispatch thread.
+    const auto start = std::chrono::steady_clock::now();
+    CHECK_FALSE(server.UnexportObject("/lwf/Block"));
+    const auto waited = std::chrono::steady_clock::now() - start;
+    CHECK(waited < std::chrono::milliseconds(lwf::dbus::kHandlerDrainTimeoutMs + 2000));
+    CHECK_FALSE(server.UnexportObject("/lwf/Block"));  // gone from the table either way
+
+    // Once the handler returns, Shutdown joins the thread at once.
+    blocker.Release();
+    const auto shutdown_start = std::chrono::steady_clock::now();
+    server.Shutdown();
+    const auto joined = std::chrono::steady_clock::now() - shutdown_start;
+    CHECK(joined < std::chrono::seconds(2));
+    CHECK_FALSE(server.IsConnected());
+    caller.Shutdown();
 }

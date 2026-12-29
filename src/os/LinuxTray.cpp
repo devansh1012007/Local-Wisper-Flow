@@ -107,6 +107,16 @@ bool WriteSniProperty(DbusArgWriter& writer, const std::string& name, const SniP
         writer.WriteVariant("s", [copy](DbusArgWriter& v) { v.WriteString(copy); });
         return true;
     }
+    if (name == "AttentionMovieName") {
+        writer.WriteVariant("s", [&props](DbusArgWriter& v) {
+            v.WriteString(props.attention_movie_name);
+        });
+        return true;
+    }
+    if (name == "WindowId") {
+        writer.WriteVariant("i", [&props](DbusArgWriter& v) { v.WriteInt32(props.window_id); });
+        return true;
+    }
     if (name == "IconPixmap" || name == "AttentionIconPixmap" || name == "OverlayIconPixmap") {
         writer.WriteVariant("a(iiay)", [](DbusArgWriter& v) { WriteEmptyPixmapArray(v); });
         return true;
@@ -128,11 +138,43 @@ bool WriteSniProperty(DbusArgWriter& writer, const std::string& name, const SniP
     return false;
 }
 
+// Every property the specification defines on the item, in its order.
+constexpr const char* kSniPropertyNames[] = {
+    "Category",
+    "Id",
+    "Title",
+    "Status",
+    "WindowId",
+    "IconName",
+    "IconPixmap",
+    "AttentionIconName",
+    "AttentionIconPixmap",
+    "AttentionMovieName",
+    "OverlayIconName",
+    "OverlayIconPixmap",
+    "ToolTip",
+    "ItemIsMenu",
+    "Menu",
+};
+
+bool IsSniProperty(const std::string& name) {
+    for (const char* known : kSniPropertyNames) {
+        if (name == known) {
+            return true;
+        }
+    }
+    return false;
+}
+
+// The whole property set as Properties.GetAll returns it: a{sv}, so every
+// value sits in a dict entry under its name (WriteSniProperty alone is the
+// bare variant Properties.Get answers with).
 void WriteAllSniProperties(DbusArgWriter& dict, const SniProperties& props) {
-    for (const char* name : {"Category", "Id", "Title", "Status", "IconName", "AttentionIconName",
-                             "OverlayIconName", "IconPixmap", "AttentionIconPixmap",
-                             "OverlayIconPixmap", "ToolTip", "ItemIsMenu", "Menu"}) {
-        WriteSniProperty(dict, name, props);
+    for (const char* name : kSniPropertyNames) {
+        dict.WriteDictEntry([&](DbusArgWriter& entry) {
+            entry.WriteString(name);
+            WriteSniProperty(entry, name, props);
+        });
     }
 }
 
@@ -171,21 +213,67 @@ void WriteLayoutNode(DbusArgWriter& writer, const MenuNode& node, int recursion_
     });
 }
 
-// Reads a DBusMenu "as" (property names) argument; an empty list means all.
-bool ReadPropertyNames(DbusArgReader& reader, std::vector<std::string>& names) {
-    return reader.ReadStringArray(names);
-}
-
-bool ReadInt32Array(DbusArgReader& reader, std::vector<std::int32_t>& values) {
-    return reader.ReadArray([&](DbusArgReader& array) {
+// Reads an "ai" argument holding at most `cap` entries. False when the
+// argument is not an int32 array or is longer than `cap`: the surplus is
+// counted, never stored, so the allocation follows the cap and not the
+// caller's array length (the handlers answer InvalidArgs for both).
+bool ReadBoundedInt32Array(DbusArgReader& reader, std::size_t cap,
+                            std::vector<std::int32_t>& values) {
+    if (reader.Signature() != "ai") {
+        return false;
+    }
+    bool too_long = false;
+    const bool read = reader.ReadArray([&](DbusArgReader& array) {
         while (!array.AtEnd()) {
+            if (values.size() >= cap) {
+                too_long = true;
+                return;
+            }
             std::int32_t value = 0;
             if (!array.ReadInt32(value)) {
-                return;
+                return;  // the wrapper logged the mismatch
             }
             values.push_back(value);
         }
     });
+    return read && !too_long;
+}
+
+// The same for an "as" argument; each entry is also bounded in length.
+bool ReadBoundedStringArray(DbusArgReader& reader, std::size_t cap,
+                            std::vector<std::string>& values) {
+    if (reader.Signature() != "as") {
+        return false;
+    }
+    bool too_long = false;
+    const bool read = reader.ReadArray([&](DbusArgReader& array) {
+        while (!array.AtEnd()) {
+            if (values.size() >= cap) {
+                too_long = true;
+                return;
+            }
+            std::string value;
+            if (!array.ReadString(value, kMaxNameBytes)) {
+                return;  // the wrapper logged the cause
+            }
+            values.push_back(std::move(value));
+        }
+    });
+    return read && !too_long;
+}
+
+// The caps as text, for the InvalidArgs messages.
+std::string GroupBoundsText() {
+    return "at most " + std::to_string(kMaxGroupIds) + " int32 ids and at most " +
+           std::to_string(kMaxPropertyNames) + " property names";
+}
+
+// Every node id of the layout, root first then each subtree in order.
+void CollectMenuIds(const MenuNode& node, std::vector<std::int32_t>& ids) {
+    ids.push_back(node.id);
+    for (const MenuNode& child : node.children) {
+        CollectMenuIds(child, ids);
+    }
 }
 
 }  // namespace
@@ -319,7 +407,7 @@ bool LinuxTray::FinishAttach(TrayStateTracker& tracker, TrayActions&& actions) {
     const DbusMethodHandler activate = [activation](DbusArgReader& args, DbusArgWriter&) {
         std::int32_t x = 0;
         std::int32_t y = 0;
-        if (!args.ReadInt32(x) || !args.ReadInt32(y)) {
+        if (!args.ReadInt32(x) || !args.ReadInt32(y) || !args.AtEnd()) {
             return DbusMethodResult::InvalidArgs("Activate takes two int32 coordinates");
         }
         activation(TrayAction::OpenSettings);
@@ -329,7 +417,7 @@ bool LinuxTray::FinishAttach(TrayStateTracker& tracker, TrayActions&& actions) {
     item.methods.emplace("SecondaryActivate", [activation](DbusArgReader& args, DbusArgWriter&) {
         std::int32_t x = 0;
         std::int32_t y = 0;
-        if (!args.ReadInt32(x) || !args.ReadInt32(y)) {
+        if (!args.ReadInt32(x) || !args.ReadInt32(y) || !args.AtEnd()) {
             return DbusMethodResult::InvalidArgs("SecondaryActivate takes two int32 coordinates");
         }
         activation(TrayAction::TogglePause);
@@ -338,7 +426,8 @@ bool LinuxTray::FinishAttach(TrayStateTracker& tracker, TrayActions&& actions) {
     item.methods.emplace("Scroll", [](DbusArgReader& args, DbusArgWriter&) {
         std::int32_t delta = 0;
         std::string orientation;
-        if (!args.ReadInt32(delta) || !args.ReadString(orientation)) {
+        if (!args.ReadInt32(delta) || !args.ReadString(orientation, kMaxNameBytes) ||
+            !args.AtEnd()) {
             return DbusMethodResult::InvalidArgs("Scroll takes an int32 delta and a string "
                                                  "orientation");
         }
@@ -347,7 +436,7 @@ bool LinuxTray::FinishAttach(TrayStateTracker& tracker, TrayActions&& actions) {
     item.methods.emplace("ContextMenuEvent", [](DbusArgReader& args, DbusArgWriter&) {
         std::int32_t x = 0;
         std::int32_t y = 0;
-        if (!args.ReadInt32(x) || !args.ReadInt32(y)) {
+        if (!args.ReadInt32(x) || !args.ReadInt32(y) || !args.AtEnd()) {
             return DbusMethodResult::InvalidArgs("ContextMenuEvent takes two int32 coordinates");
         }
         return DbusMethodResult::Ok();  // the menu is a property; no window to place
@@ -359,7 +448,8 @@ bool LinuxTray::FinishAttach(TrayStateTracker& tracker, TrayActions&& actions) {
     properties.methods.emplace("Get", [this](DbusArgReader& args, DbusArgWriter& reply) {
         std::string interface;
         std::string name;
-        if (!args.ReadString(interface) || !args.ReadString(name)) {
+        if (!args.ReadString(interface, kMaxNameBytes) || !args.ReadString(name, kMaxNameBytes) ||
+            !args.AtEnd()) {
             return DbusMethodResult::InvalidArgs("Get takes an interface and a property name");
         }
         if (interface != kItemInterface) {
@@ -380,16 +470,28 @@ bool LinuxTray::FinishAttach(TrayStateTracker& tracker, TrayActions&& actions) {
     properties.methods.emplace("Set", [](DbusArgReader& args, DbusArgWriter&) {
         std::string interface;
         std::string name;
-        if (!args.ReadString(interface) || !args.ReadString(name) || !args.Skip()) {
+        // The value must be the variant the signature asks for: skipping any
+        // type would accept a malformed call as a well-formed one.
+        if (!args.ReadString(interface, kMaxNameBytes) || !args.ReadString(name, kMaxNameBytes) ||
+            args.ArgType() != DBUS_TYPE_VARIANT || !args.Skip() || !args.AtEnd()) {
             return DbusMethodResult::InvalidArgs("Set takes an interface, a property name and a "
-                                                 "value");
+                                                 "variant value");
+        }
+        if (interface != kItemInterface) {
+            return DbusMethodResult::Error("org.freedesktop.DBus.Error.UnknownInterface",
+                                           "no such interface '" + interface + "'");
+        }
+        // The two refusals the Properties specification names, told apart.
+        if (!IsSniProperty(name)) {
+            return DbusMethodResult::Error("org.freedesktop.DBus.Error.UnknownProperty",
+                                           "no such property '" + name + "'");
         }
         return DbusMethodResult::Error(kPropertyReadOnlyError,
                                        "StatusNotifierItem properties are read-only");
     });
     properties.methods.emplace("GetAll", [this](DbusArgReader& args, DbusArgWriter& reply) {
         std::string interface;
-        if (!args.ReadString(interface)) {
+        if (!args.ReadString(interface, kMaxNameBytes) || !args.AtEnd()) {
             return DbusMethodResult::InvalidArgs("GetAll takes an interface name");
         }
         if (interface != kItemInterface) {
@@ -417,9 +519,10 @@ bool LinuxTray::FinishAttach(TrayStateTracker& tracker, TrayActions&& actions) {
         std::int32_t recursion_depth = 0;
         std::vector<std::string> wanted;
         if (!args.ReadInt32(parent_id) || !args.ReadInt32(recursion_depth) ||
-            !ReadPropertyNames(args, wanted)) {
+            !ReadBoundedStringArray(args, kMaxPropertyNames, wanted) || !args.AtEnd()) {
             return DbusMethodResult::InvalidArgs(
-                "GetLayout takes an int32 parent id, an int32 recursion depth and a string array");
+                "GetLayout takes an int32 parent id, an int32 recursion depth and a string array "
+                "of at most " + std::to_string(kMaxPropertyNames) + " property names");
         }
         MenuNode root;
         std::uint32_t revision = 0;
@@ -442,14 +545,18 @@ bool LinuxTray::FinishAttach(TrayStateTracker& tracker, TrayActions&& actions) {
     menu.methods.emplace("GetGroupProperties", [this](DbusArgReader& args, DbusArgWriter& reply) {
         std::vector<std::int32_t> ids;
         std::vector<std::string> wanted;
-        if (!ReadInt32Array(args, ids) || !ReadPropertyNames(args, wanted)) {
-            return DbusMethodResult::InvalidArgs("GetGroupProperties takes an int32 array of ids "
-                                                 "and a string array of property names");
+        if (!ReadBoundedInt32Array(args, kMaxGroupIds, ids) ||
+            !ReadBoundedStringArray(args, kMaxPropertyNames, wanted) || !args.AtEnd()) {
+            return DbusMethodResult::InvalidArgs("GetGroupProperties takes " + GroupBoundsText());
         }
         MenuNode root;
         {
             std::lock_guard<std::mutex> lock(mutex_);
             root = BuildMenuLayout(published_);
+        }
+        // An empty id list means every item of the layout (the specification).
+        if (ids.empty()) {
+            CollectMenuIds(root, ids);
         }
         reply.WriteArray("(ia{sv})", [&](DbusArgWriter& group) {
             for (std::int32_t id : ids) {
@@ -470,7 +577,7 @@ bool LinuxTray::FinishAttach(TrayStateTracker& tracker, TrayActions&& actions) {
     menu.methods.emplace("GetProperty", [this](DbusArgReader& args, DbusArgWriter& reply) {
         std::int32_t id = 0;
         std::string name;
-        if (!args.ReadInt32(id) || !args.ReadString(name)) {
+        if (!args.ReadInt32(id) || !args.ReadString(name, kMaxNameBytes) || !args.AtEnd()) {
             return DbusMethodResult::InvalidArgs("GetProperty takes an int32 id and a property name");
         }
         MenuNode root;
@@ -502,29 +609,62 @@ bool LinuxTray::FinishAttach(TrayStateTracker& tracker, TrayActions&& actions) {
         std::int32_t id = 0;
         std::string event_id;
         std::uint32_t timestamp = 0;
-        if (!args.ReadInt32(id) || !args.ReadString(event_id) ||
-            !args.ReadVariant([](DbusArgReader& data) { data.Skip(); }) || !args.ReadUInt32(timestamp)) {
+        if (!args.ReadInt32(id) || !args.ReadString(event_id, kMaxNameBytes) ||
+            !args.ReadVariant([](DbusArgReader& data) { data.Skip(); }) ||
+            !args.ReadUInt32(timestamp) || !args.AtEnd()) {
             return DbusMethodResult::InvalidArgs("Event takes an int32 id, a string event id, a "
                                                  "variant and a uint32 timestamp");
         }
         activation(ActionForMenuEvent(id, event_id));
         return DbusMethodResult::Ok();
     });
-    menu.methods.emplace("AboutToShow", [](DbusArgReader& args, DbusArgWriter& reply) {
+    menu.methods.emplace("AboutToShow", [this](DbusArgReader& args, DbusArgWriter& reply) {
         std::int32_t id = 0;
-        if (!args.ReadInt32(id)) {
-            return DbusMethodResult::InvalidArgs("AboutToShow takes an int32 id");
+        if (!args.ReadInt32(id) || !args.AtEnd()) {
+            return DbusMethodResult::InvalidArgs("AboutToShow takes one int32 id");
+        }
+        MenuNode root;
+        {
+            std::lock_guard<std::mutex> lock(mutex_);
+            root = BuildMenuLayout(published_);
+        }
+        if (FindMenuNode(root, id) == nullptr) {
+            return DbusMethodResult::Error("org.freedesktop.DBus.Error.InvalidArgs",
+                                           "no menu item with id " + std::to_string(id));
         }
         reply.WriteBoolean(false);  // the layout is always current
         return DbusMethodResult::Ok();
     });
-    menu.methods.emplace("AboutToShowGroup", [](DbusArgReader& args, DbusArgWriter& reply) {
+    menu.methods.emplace("AboutToShowGroup", [this](DbusArgReader& args, DbusArgWriter& reply) {
         std::vector<std::int32_t> ids;
-        if (!ReadInt32Array(args, ids)) {
-            return DbusMethodResult::InvalidArgs("AboutToShowGroup takes an int32 array of ids");
+        if (!ReadBoundedInt32Array(args, kMaxGroupIds, ids) || !args.AtEnd()) {
+            return DbusMethodResult::InvalidArgs("AboutToShowGroup takes at most " +
+                                                 std::to_string(kMaxGroupIds) + " int32 ids");
         }
+        MenuNode root;
+        {
+            std::lock_guard<std::mutex> lock(mutex_);
+            root = BuildMenuLayout(published_);
+        }
+        // The specification's idErrors: the ids that could not be found. When
+        // none could, the call itself is an error.
+        std::vector<std::int32_t> unknown;
+        for (std::int32_t id : ids) {
+            if (FindMenuNode(root, id) == nullptr) {
+                unknown.push_back(id);
+            }
+        }
+        if (!ids.empty() && unknown.size() == ids.size()) {
+            return DbusMethodResult::Error("org.freedesktop.DBus.Error.InvalidArgs",
+                                           "no menu item with any of the given ids");
+        }
+        // updatesNeeded: empty, the layout is always current.
         reply.WriteArray("i", [](DbusArgWriter&) {});
-        reply.WriteArray("i", [](DbusArgWriter&) {});
+        reply.WriteArray("i", [&unknown](DbusArgWriter& errors) {
+            for (std::int32_t id : unknown) {
+                errors.WriteInt32(id);
+            }
+        });
         return DbusMethodResult::Ok();
     });
     std::vector<lwf::dbus::DbusInterface> menu_interfaces;
@@ -540,6 +680,19 @@ bool LinuxTray::FinishAttach(TrayStateTracker& tracker, TrayActions&& actions) {
     } catch (const std::exception& e) {
         lwf::Log::Error(std::string("tray: starting the worker failed: ") + e.what());
         return false;
+    }
+    // The handlers answer from published_. Seed it from the tracker's current
+    // snapshot on this thread, so a host that calls Properties.Get or GetLayout
+    // the moment it learns of the item never reads the default-constructed
+    // view (an empty Status and Title). The sink attached below hands the
+    // tracker's snapshot to the worker; when that is the same view, the
+    // worker emits nothing for it.
+    {
+        const TraySnapshot current = tracker.Current();
+        std::lock_guard<std::mutex> lock(mutex_);
+        published_ = MakeTrayView(current.state, current.dictation_enabled, current.detail);
+        has_published_ = true;
+        revision_ = 1;
     }
     // A non-owning reference: this object detaches itself in Stop() before
     // it is destroyed, and the tracker outlives it (daemon declaration order).
@@ -614,6 +767,13 @@ void LinuxTray::Publish(const TrayView& view) {
         std::lock_guard<std::mutex> lock(mutex_);
         if (has_published_) {
             diff = DiffTrayViews(published_, view);
+            // A snapshot can differ from the published one in nothing the view
+            // renders (an error's reason changes while the state stays Error).
+            // Telling the host to refetch for that would be noise: no signal,
+            // no new revision.
+            if (!diff.status_changed && !diff.tooltip_changed && !diff.menu_changed) {
+                return;
+            }
         } else {
             diff.status_changed = true;
             diff.tooltip_changed = true;

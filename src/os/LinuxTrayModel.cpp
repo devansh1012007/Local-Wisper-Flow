@@ -69,7 +69,7 @@ TrayView MakeTrayView(TrayState state, bool dictation_enabled, const std::string
     view.state_word = ToString(state);
     view.status_item_label = std::string("Status: ") + ToString(state);
     view.pause_item_checked = !dictation_enabled;
-    view.pause_item_label = dictation_enabled ? "Pause dictation" : "Resume dictation";
+    view.pause_item_label = kPauseItemLabel;
     return view;
 }
 
@@ -173,10 +173,12 @@ bool MenuNode::operator==(const MenuNode& other) const {
 MenuNode BuildMenuLayout(const TrayView& view) {
     MenuNode root;
     root.id = 0;
+    root.properties.emplace_back("type", MenuValue::AsString(kMenuNodeTypeStandard));
     root.properties.emplace_back("children-display", MenuValue::AsString("menu"));
     for (const TrayMenuItem& item : MakeMenu(view)) {
         MenuNode node;
         node.id = item.id;
+        node.properties.emplace_back("type", MenuValue::AsString(kMenuNodeTypeStandard));
         node.properties.emplace_back("label", MenuValue::AsString(item.label));
         node.properties.emplace_back("enabled", MenuValue::AsBool(item.enabled));
         if (item.checkable) {

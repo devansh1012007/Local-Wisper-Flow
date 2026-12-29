@@ -32,6 +32,9 @@ const char* ToString(TrayState state);
 // tooltip and the menu carry the state instead.
 constexpr const char* kIconName = "audio-input-microphone";
 constexpr const char* kTitle = "Local WisperFlow";
+// The pause row's label: the state its tick shows, so the row reads the same
+// way whether the tick is set or not (clicking it toggles the state).
+constexpr const char* kPauseItemLabel = "Paused";
 
 struct TrayView {
     // StatusNotifierItem Status property: "Passive" (Idle), "Active"
@@ -44,9 +47,11 @@ struct TrayView {
     // The state word alone ("idle", ...), for surfaces that show the title
     // and the state as two fields (the StatusNotifierItem ToolTip).
     std::string state_word;
-    // INVARIANT: checked == !dictation_enabled and the label names the action
-    // a click performs, both independent of `state` - an error latched while
-    // dictation is paused still offers "Resume dictation", checked.
+    // INVARIANT: checked == !dictation_enabled and the label names the state
+    // the tick shows (kPauseItemLabel), both independent of `state` - an
+    // error latched while dictation is paused still shows a ticked "Paused"
+    // row. A ticked row reading "Resume dictation" (an action label with a
+    // state tick) read as the opposite of the truth.
     bool pause_item_checked = false;
     std::string pause_item_label;
     // The disabled first menu row: "Status: <state word>".
@@ -64,7 +69,7 @@ enum class TrayAction { TogglePause, OpenSettings, NoOp };
 // Stable DBusMenu item ids. Shells address menu items by id, so these are
 // never renumbered; a new row gets the next free id.
 constexpr int kMenuIdStatus = 1;       // disabled status row
-constexpr int kMenuIdTogglePause = 2;  // Pause dictation / Resume dictation
+constexpr int kMenuIdTogglePause = 2;  // the "Paused" check row: a click toggles it
 constexpr int kMenuIdSettings = 3;     // opens the settings TUI
 
 struct TrayMenuItem {
@@ -96,9 +101,11 @@ struct SniProperties {
     std::string id = "local-wisper-flow";
     std::string title;
     std::string status;                 // Passive | Active | NeedsAttention
+    std::int32_t window_id = 0;         // int32: the item belongs to no window
     std::string icon_name;
     std::string attention_icon_name;    // same themed icon: no variant exists
     std::string overlay_icon_name;      // ""
+    std::string attention_movie_name;   // "": there is no animated icon
     std::string tooltip_icon_name;      // ToolTip field 1
     std::string tooltip_title;          // ToolTip field 3
     std::string tooltip_description;    // ToolTip field 4
@@ -146,6 +153,12 @@ struct MenuNode {
     bool operator==(const MenuNode& other) const;
     bool operator!=(const MenuNode& other) const { return !(*this == other); }
 };
+
+// The DBusMenu "type" property of every node this builder makes. The
+// specification defines two types, "standard" (an item that can be clicked
+// to trigger an action or show another menu) and "separator"; this menu has
+// no separator row, so every node, the root included, is a standard item.
+constexpr const char* kMenuNodeTypeStandard = "standard";
 
 // The whole menu for `view`: root 0 -> [status row, pause row, Settings row].
 MenuNode BuildMenuLayout(const TrayView& view);

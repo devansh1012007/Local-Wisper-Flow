@@ -6,12 +6,12 @@
 // (LinuxTrayModel.h). Two objects are exported on the session bus:
 //  - /StatusNotifierItem implements org.kde.StatusNotifierItem
 //    (https://www.freedesktop.org/wiki/Specifications/StatusNotifierItem/):
-//    properties Category, Id, Title, Status, IconName, AttentionIconName,
-//    OverlayIconName, IconPixmap, AttentionIconPixmap, OverlayIconPixmap,
-//    ToolTip, ItemIsMenu and Menu, read through org.freedesktop.DBus.Properties
-//    (read-only); methods Activate, SecondaryActivate, Scroll and
-//    ContextMenuEvent; signals PropertiesChanged plus the specification's
-//    NewStatus / NewToolTip.
+//    properties Category, Id, Title, Status, WindowId, IconName, IconPixmap,
+//    AttentionIconName, AttentionIconPixmap, AttentionMovieName,
+//    OverlayIconName, OverlayIconPixmap, ToolTip, ItemIsMenu and Menu, read
+//    through org.freedesktop.DBus.Properties (read-only); methods Activate,
+//    SecondaryActivate, Scroll and ContextMenuEvent; signals PropertiesChanged
+//    plus the specification's NewStatus / NewToolTip.
 //  - /MenuBar implements a minimal com.canonical.dbusmenu: GetLayout,
 //    GetGroupProperties, GetProperty, Event, AboutToShow, AboutToShowGroup;
 //    signals ItemsPropertiesUpdated and LayoutUpdated.
@@ -33,6 +33,7 @@
 
 #include <atomic>
 #include <condition_variable>
+#include <cstddef>
 #include <cstdint>
 #include <deque>
 #include <functional>
@@ -54,6 +55,22 @@ struct TrayActions {
     std::function<void()> open_settings;
 };
 
+// SECURITY: what the exported DBusMenu methods accept before doing any work.
+// Both lists of a call are chosen by the caller, so reading them unbounded
+// let one message keep the dispatch thread busy for as long as the caller
+// liked (measured before these caps: a 17 MB GetGroupProperties ran for
+// minutes and SIGTERM was not honoured). A host asks for a handful of rows
+// and names at a time - this menu has four nodes and at most six properties
+// on one - so a longer list is refused with InvalidArgs before an entry is
+// stored for it; the handler's work never grows with the caller's numbers.
+constexpr std::size_t kMaxGroupIds = 64;       // ids per GetGroupProperties / AboutToShowGroup
+constexpr std::size_t kMaxPropertyNames = 16;  // names per GetLayout / GetGroupProperties
+
+// The longest string the tray compares a caller's argument against is an
+// interface name (31 bytes). D-Bus caps every name at 255 bytes, so a longer
+// argument is refused before a copy is made for it.
+constexpr std::size_t kMaxNameBytes = 255;
+
 class LinuxTray final : public TrayStateSink {
 public:
     LinuxTray();
@@ -69,8 +86,10 @@ public:
     // session bus, no tray host is registered (the watcher is absent or its
     // IsStatusNotifierHostRegistered property is false), the name is taken or
     // an object cannot be exported. Never retries: a later Start is the
-    // caller's decision. True once the item is exported and registered with
-    // the watcher (a failed registration is logged and reported as false).
+    // caller's decision. True once the item is exported, the tracker's current
+    // snapshot is published (every property answers from it at once) and the
+    // item is registered with the watcher (a failed registration is logged
+    // and reported as false).
     bool Start(TrayStateTracker& tracker, TrayActions&& actions);
 
     // Everything Start does except the tray-host check and the watcher
@@ -108,7 +127,8 @@ private:
 
     void RunWorker();
     // Emits the D-Bus signals that carry the change from the published view
-    // to `view`; the first call publishes every property.
+    // to `view`; the first call publishes every property, and a view that
+    // differs in nothing a host can see emits nothing and keeps the revision.
     void Publish(const TrayView& view);
 
     std::unique_ptr<lwf::dbus::SessionBus> bus_;

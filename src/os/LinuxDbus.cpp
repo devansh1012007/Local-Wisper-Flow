@@ -9,6 +9,7 @@
 #include <cstdlib>
 #include <cstring>
 #include <exception>
+#include <limits>
 #include <memory>
 #include <utility>
 
@@ -604,6 +605,26 @@ bool DbusArgReader::ReadString(std::string& value) {
     return true;
 }
 
+bool DbusArgReader::ReadString(std::string& value, std::size_t max_bytes) {
+    if (state_.failed) {
+        return false;
+    }
+    const char* text = nullptr;
+    if (!ReadBasic(DBUS_TYPE_STRING, &text) || text == nullptr) {
+        return false;
+    }
+    // ReadBasic hands back a pointer into the message, not a copy, so the
+    // length is known before anything is allocated for the value. The probe
+    // stops one byte past the bound (a bound of SIZE_MAX means any length).
+    const std::size_t probe = max_bytes < std::numeric_limits<std::size_t>::max() ? max_bytes + 1
+                                                                                 : max_bytes;
+    if (::strnlen(text, probe) > max_bytes) {
+        return Fail("a string longer than " + std::to_string(max_bytes) + " bytes was refused");
+    }
+    value = text;
+    return true;
+}
+
 bool DbusArgReader::ReadObjectPath(std::string& value) {
     const char* text = nullptr;
     if (!ReadBasic(DBUS_TYPE_OBJECT_PATH, &text) || text == nullptr) {
@@ -964,9 +985,18 @@ bool SessionBus::UnexportObject(const std::string& path) {
         Warn("'" + path + "' is not exported");
         return false;
     }
-    // From here no new lookup finds the object; wait for the running handlers.
+    // From here no new lookup finds the object; wait for the running
+    // handlers, but only up to the drain deadline. A handler still running
+    // past it is left to finish on its own: the dispatch thread keeps every
+    // member it could touch alive until Shutdown joins it, and this caller
+    // is told (false) that the wait was given up instead of being held.
     const dbus_bool_t unregistered = dbus_connection_unregister_object_path(connection_, path.c_str());
-    idle_cv_.wait(lock, [this] { return in_flight_ == 0; });
+    if (!idle_cv_.wait_for(lock, std::chrono::milliseconds(kHandlerDrainTimeoutMs),
+                           [this] { return in_flight_ == 0; })) {
+        Warn("a handler of '" + path + "' is still running after " +
+             std::to_string(kHandlerDrainTimeoutMs) + " ms; not waiting for it to finish");
+        return false;
+    }
     if (!unregistered) {
         Warn("libdbus refused to unregister '" + path + "'");
         return false;
