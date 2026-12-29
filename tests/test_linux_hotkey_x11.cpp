@@ -427,11 +427,11 @@ TEST_CASE("grab plan holds the cancel key only while armed (D-6)") {
     }
 }
 
-// Issue #85: a chord captured as an F-key is planned as that F-key. The
-// plan resolves each key through CoreVkToKeysym, and the F-key VKs are not
+// Issue #202: a chord bound to an F-key is planned as that F-key. The plan
+// resolves each key through CoreVkToKeysym, and the F-key VKs are not
 // keysyms (0x77 is 'w'): before the inverse was corrected, an F8 chord was
 // planned as plain 'w' - swallowed system-wide, while F8 never fired.
-TEST_CASE("grab plan resolves an F-key chord to the F-key's keycode, never a letter (#85)") {
+TEST_CASE("grab plan resolves an F-key chord to the F-key's keycode, never a letter (#202)") {
     const auto handsfree = HotkeyBinding::Parse("F8", BindingRole::HandsFreeToggle);
     REQUIRE(handsfree.has_value());
     REQUIRE(handsfree->keys == std::vector<std::uint32_t>{HotkeyBinding::kF1 + 7});
