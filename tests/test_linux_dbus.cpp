@@ -85,6 +85,35 @@ private:
     bool bound_ = false;
 };
 
+// A listening unix socket named "bus" in `dir` with nothing behind it: the
+// connect() handshake completes through the kernel backlog, so a client gets
+// a connection that never answers - the shape of a hung session bus.
+class SilentBusSocket {
+public:
+    explicit SilentBusSocket(const std::filesystem::path& dir) {
+        fd_ = ::socket(AF_UNIX, SOCK_STREAM | SOCK_CLOEXEC, 0);
+        sockaddr_un address {};
+        address.sun_family = AF_UNIX;
+        const std::string path = (dir / "bus").string();
+        std::strncpy(address.sun_path, path.c_str(), sizeof(address.sun_path) - 1);
+        listening_ = fd_ >= 0 &&
+                     ::bind(fd_, reinterpret_cast<const sockaddr*>(&address), sizeof(address)) == 0 &&
+                     ::listen(fd_, 5) == 0;
+    }
+    ~SilentBusSocket() {
+        if (fd_ >= 0) {
+            ::close(fd_);
+        }
+    }
+    SilentBusSocket(const SilentBusSocket&) = delete;
+    SilentBusSocket& operator=(const SilentBusSocket&) = delete;
+    bool listening() const { return listening_; }
+
+private:
+    int fd_ = -1;
+    bool listening_ = false;
+};
+
 // A raw libdbus method-call message: the independent ground truth the
 // writer and the reader are checked against.
 class RawCall {
@@ -773,6 +802,45 @@ TEST_CASE("dbus log text cannot carry a forged log line") {
     // Text within the cap is not touched at all.
     CHECK(SanitizeBusText(plain, 256) == plain);
     CHECK(SanitizeBusText("abc", 3) == "abc");
+}
+
+TEST_CASE("dbus connect gives up on a bus that accepts and never answers") {
+    // libdbus's own registration (dbus_bus_register) waited 69 s against this
+    // shape of bus on the daemon's main thread; the wrapper bounds the Hello
+    // round trip itself.
+    const std::filesystem::path base =
+        std::filesystem::temp_directory_path() / ("lwf-dbus-silent-" + lwf_test::PidToken());
+    std::error_code ec;
+    std::filesystem::remove_all(base, ec);
+    REQUIRE(std::filesystem::create_directories(base, ec));
+    {
+        SilentBusSocket socket(base);
+        REQUIRE(socket.listening());
+        EnvOverride session("DBUS_SESSION_BUS_ADDRESS",
+                            "unix:path=" + (base / "bus").string());
+        EnvOverride runtime("XDG_RUNTIME_DIR", "");
+        SessionBus bus;
+        const std::size_t before = lwf::Log::RecentLines(1000).size();
+        const auto started = std::chrono::steady_clock::now();
+        CHECK_FALSE(bus.Connect(300));
+        const auto elapsed = std::chrono::duration_cast<std::chrono::milliseconds>(
+                                 std::chrono::steady_clock::now() - started)
+                                 .count();
+        CHECK(elapsed >= 250);   // it did wait for the timeout it was given
+        CHECK(elapsed < 3000);   // and it did not wait for libdbus's own bound
+        CHECK_FALSE(bus.IsConnected());
+        // The failure is reported once, at Warning, naming the cause.
+        std::vector<std::string> lines = lwf::Log::RecentLines(1000);
+        REQUIRE(lines.size() == before + 1);
+        CHECK(lines.back().find("[WARN] dbus: calling Hello on org.freedesktop.DBus failed: "
+                                "org.freedesktop.DBus.Error.NoReply") != std::string::npos);
+        // The failed attempt is torn down: the next one is a fresh attempt,
+        // not a reuse of the half-open connection.
+        CHECK_FALSE(bus.Connect(300));
+        CHECK_FALSE(bus.IsConnected());
+        bus.Shutdown();  // idempotent on a connection that never registered
+    }
+    std::filesystem::remove_all(base, ec);
 }
 
 TEST_CASE("dbus live: a peer's error message with newlines stays on one log line") {

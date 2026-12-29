@@ -270,6 +270,10 @@ struct DbusCallResult {
 // Call timeout used when CallMethod is not given one.
 constexpr int kDefaultCallTimeoutMs = 2000;
 
+// Bound on the Hello round trip Connect() performs (the connection timeout
+// when the caller gives none).
+constexpr int kConnectTimeoutMs = 3000;
+
 // ---- Session-bus connection ----------------------------------------------
 class SessionBus {
 public:
@@ -279,11 +283,15 @@ public:
     SessionBus(const SessionBus&) = delete;
     SessionBus& operator=(const SessionBus&) = delete;
 
-    // Opens a private connection to the session bus (ResolveSessionBusAddress)
-    // and starts the dispatch thread. Idempotent while connected. False (with
-    // a Warning naming the cause) when there is no session bus or the
-    // connection could not be opened.
-    bool Connect();
+    // Opens a private connection to the session bus (ResolveSessionBusAddress),
+    // says Hello and starts the dispatch thread. Idempotent while connected.
+    // False (with one Warning naming the cause) when there is no session bus,
+    // the connection could not be opened, or the bus did not answer the Hello
+    // within timeout_ms - a hung bus must not hold the daemon's main thread
+    // (libdbus's own Hello waits for its fixed internal timeout, measured at
+    // 69 s). A failed attempt leaves nothing behind; a later Connect() starts
+    // over.
+    bool Connect(int timeout_ms = kConnectTimeoutMs);
 
     bool IsConnected() const;
 
@@ -332,6 +340,7 @@ private:
     bool OnDispatchThread() const;  // true inside a handler: blocking members refuse
     bool SendReply(DBusMessage* reply);
     DbusCallResult SendWithReply(DBusMessage* call, int timeout_ms, const DbusReplyReader& read_reply);
+    bool SayHello(int timeout_ms);  // the org.freedesktop.DBus.Hello round trip
     bool ReleaseName(const std::string& name);
 
     DBusConnection* connection_ = nullptr;

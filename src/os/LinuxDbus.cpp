@@ -871,7 +871,7 @@ SessionBus::~SessionBus() {
     Shutdown();
 }
 
-bool SessionBus::Connect() {
+bool SessionBus::Connect(int timeout_ms) {
     if (connection_ != nullptr) {
         return dbus_connection_get_is_connected(connection_) != FALSE;
     }
@@ -896,17 +896,9 @@ bool SessionBus::Connect() {
         dbus_error_free(&error);
         return false;
     }
+    dbus_error_free(&error);
     // SECURITY: never let a lost bus terminate the process.
     dbus_connection_set_exit_on_disconnect(connection, FALSE);
-    const dbus_bool_t registered = dbus_bus_register(connection, &error);
-    if (!registered) {
-        Warn("registering with the session bus failed: " + ErrorText(error));
-        dbus_error_free(&error);
-        dbus_connection_close(connection);
-        dbus_connection_unref(connection);
-        return false;
-    }
-    dbus_error_free(&error);
     connection_ = connection;
     stop_.store(false);
     try {
@@ -918,7 +910,34 @@ bool SessionBus::Connect() {
         connection_ = nullptr;
         return false;
     }
+    // DECISION: the Hello is sent through the wrapper's own queue-then-wait
+    // path rather than dbus_bus_register. libdbus gives that call a fixed
+    // internal timeout and exposes no way to shorten it (measured: 69 s
+    // against a bus that accepts and never answers), and it would hold the
+    // daemon's main thread for all of it. Nothing here needs the unique name
+    // dbus_bus_register would have stored; the dispatch thread has to run
+    // first because the handshake is driven by dispatching.
+    if (!SayHello(timeout_ms <= 0 ? kConnectTimeoutMs : timeout_ms)) {
+        Shutdown();  // nothing was exported or owned: closes the connection
+        return false;
+    }
     return true;
+}
+
+bool SessionBus::SayHello(int timeout_ms) {
+    MessagePtr call(dbus_message_new_method_call(DBUS_SERVICE_DBUS, DBUS_PATH_DBUS,
+                                                 DBUS_INTERFACE_DBUS, "Hello"),
+                    dbus_message_unref);
+    if (!call) {
+        Warn("out of memory while preparing the Hello call");
+        return false;
+    }
+    std::string unique_name;  // the bus's answer; not needed beyond the check
+    const DbusCallResult result = SendWithReply(call.release(), timeout_ms,
+                                                [&unique_name](DbusArgReader& body) {
+                                                    body.ReadString(unique_name);
+                                                });
+    return result.ok;
 }
 
 bool SessionBus::IsConnected() const {
