@@ -1,0 +1,72 @@
+issue #84 - round 1 review fixes, part B (process, environment, logging, lifecycle)
+date: 2026-12-29T01:47:45Z
+branch: fix/issue-84-round1-process (stacked on feat/issue-84-tray-indicator 70e6e04)
+reviews: download/review-84/correctness.md, download/review-84/security-tests.md
+
+fix: MAJOR secret inheritance (security-tests MAJOR 3) - SpawnDetached builds the child's environment
+  before the fork through ChildEnvironment(), an allowlist: DISPLAY, WAYLAND_DISPLAY, XDG_*, HOME,
+  USER, LOGNAME, LANG, LC_*, TERM, PATH, SHELL, DBUS_SESSION_BUS_ADDRESS, XAUTHORITY, LWF_HOME (so the
+  TUI edits the daemon's data directory), NO_COLOR, ESCDELAY; a *_API_KEY / *_TOKEN / *_SECRET /
+  *_PASSWORD suffix is refused even under an allowlisted prefix. The child is exec'd with execvpe and
+  that environment only, after setsid() and a reset of the dispositions the daemon had ignored; stdio
+  stays on /dev/null. 77b7ca2
+fix: MINOR PATH lookup (security-tests MINOR 3) - ResolveSettingsApp(exe_dir) prefers the runnable
+  sibling "<daemon executable dir>/local-wisper-flow" (GetExeDir()), falls back to the plain name (a
+  PATH lookup by the terminal's exec) when the sibling is missing, not executable or the directory is
+  unknown/relative; the daemon logs which one it used. 4f34167
+fix: MINOR terminal selection (correctness MINOR "stock Ubuntu 24.04") - $TERMINAL first, then
+  xdg-terminal-exec, x-terminal-emulator -e, gnome-terminal --, konsole -e, xfce4-terminal -x, xterm
+  -e; an unusable $TERMINAL is skipped, never parsed. Pure BuildSettingsCommand. 1cb5034
+fix: MINOR log injection (security-tests MINOR 1) - SanitizeBusText escapes C0/DEL/C1 control
+  characters and caps at 256 bytes without splitting UTF-8; used by the wrapper's error-reply line and
+  by the tray's three bus-supplied log strings. 25c9619
+fix: MINOR unbounded connect (security-tests MINOR 2) - Connect() sends the Hello through the
+  wrapper's bounded queue-then-wait path (3 s) instead of dbus_bus_register, whose fixed timeout
+  measured 69 s here against a socket that accepts and never answers (libdbus 1.16 has no
+  dbus_connection_set_timeout; dbus_connection_open_private has no timeout parameter - both
+  suggestions from the review and the task do not exist). 6e5aa61
+fix: MAJOR no-host startup noise (correctness MAJOR "four lines") - CallMethod gains log_reply_error
+  (the tray's host probe reports its own single Info line), LinuxTray unexports only what
+  FinishAttach exported. One INFO line, no WARN, at startup. 8541d9c
+fix: MAJOR late host (correctness MAJOR "never picked up until SIGHUP") - wrapper AddMatch /
+  BuildMatchRule / message filter (31d58a3); LinuxTray subscribes to NameOwnerChanged for
+  org.kde.StatusNotifierWatcher (and StatusNotifierHostRegistered) right after connecting, keeps the
+  connection while no host exists, the owner's watcher listener raises a flag and the daemon loop
+  calls Start() (not attached) or HandleWatcherChange() (attached: unregister on leave, register on
+  return). c01d6c9. README "never retries" sentence rewritten.
+
+gates (scripts/lwf-local-gates.sh /tmp/wt/fix_issue-84-round1-process /tmp/build-84p all): libdbus-1
+  found; build 0 `warning:` lines; lwf-tests 100% tests passed (22.93 sec); hygiene OK; no-network OK
+live bus (dbus-run-session -- ctest --test-dir /tmp/build-84p -R lwf-tests): 100% tests passed
+  (28.47 sec); lwf_tests 1051 cases, 51598 assertions off the bus, 51861 on it (no skips on a bus)
+new cases (14): a detached child's environment is an allowlist: DISPLAY stays, GNANI_API_KEY never
+  does / ... skips malformed entries and keeps values with '=' / ... names follow the allowlist rule
+  / spawn detached hands the child the scrubbed environment and its own session / settings app
+  resolves to the daemon binary's sibling before PATH / settings command carries the resolved absolute
+  app path verbatim / settings command tries TERMINAL, then the well-known emulators in a fixed order
+  / dbus log text cannot carry a forged log line / dbus live: a peer's error message with newlines
+  stays on one log line / dbus connect gives up on a bus that accepts and never answers / dbus match
+  rule is built from validated names only / dbus live: a subscribed signal reaches its handler,
+  filtered by arg0 / tray live: Start() without a tray host logs one Info line and tears down
+  silently / tray live: a late StatusNotifierWatcher registers the item and a returning one registers
+  it again. Two existing cases renamed for the new precedence (TERMINAL first).
+mutation checks (each reverted after the run): execvp without the allowlist -> the spawn case fails
+  on GNANI_API_KEY / the token / the unrelated variable; sibling check disabled -> the resolver case
+  fails; konsole/xfce4-terminal swapped -> the order case fails; raw error text in SendWithReply ->
+  the forged-line cases fail.
+real-daemon probes (/tmp/probe84b, private session bus, Xvfb :99, light build):
+  probe-nohost.sh: startup logs exactly one tray line, INFO, 0 WARN; SIGHUP adds the same single INFO
+    line again; exit 0
+  probe-late-host.sh (external watcher_stub process): no watcher -> item name not owned; watcher
+    started -> NameHasOwner true with 0 SIGHUPs; watcher stopped -> "went away" line, name still
+    owned (item stays exported); watcher restarted -> registered again, 2 registrations seen by the
+    watcher; exit 0
+  probe-silent-start.sh: against a socket that accepts and never answers the tray failure is logged
+    3.09 s after launch as one WARN (Hello NoReply after 3000 ms); SIGTERM honoured, exit 0
+  probe-settings.sh (daemon env: GNANI_API_KEY, LWF_PROBE_ONLY_VAR; only x-terminal-emulator on
+    PATH): the terminal received "-e /tmp/build-84p/local-wisper-flow" (absolute sibling), the child
+    saw DISPLAY and LWF_HOME but neither GNANI_API_KEY nor LWF_PROBE_ONLY_VAR, and ran in its own
+    session (child sid == child pid != daemon sid)
+not verified: a real desktop tray host (UBUNTU_TEST_MATRIX T15 stays pending manual); ThreadSanitizer
+  not run on this branch; the terminal flags are each emulator's documented form but only
+  x-terminal-emulator's -e was exercised (with a stand-in) here.
