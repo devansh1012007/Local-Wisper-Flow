@@ -1000,13 +1000,17 @@ void LinuxTextInjector::InjectText(const std::string& text) {
     // Issue #87: the target window's delivery options decide the paste chord
     // and the newline policy for this dictation. Joined text carries no line
     // break, so the typing path can deliver it (and nothing is ever sent as
-    // Return); whitespace-only text after joining delivers nothing.
+    // Return); whitespace-only text after joining delivers nothing. The
+    // ternary yields an lvalue on both arms, so "keep" (the default) hands
+    // on the transcript itself: one allocation on the join path, none on
+    // the keep path, where a temporary would copy the whole transcript.
     InjectionOptions options;
     if (options_provider_) {
         options = options_provider_();
     }
-    const std::string delivered =
-        options.join_lines ? TextPipeline::NormalizeWhitespace(text) : text;
+    std::string joined;
+    const std::string& delivered =
+        options.join_lines ? (joined = TextPipeline::NormalizeWhitespace(text)) : text;
     if (delivered.empty()) {
         return;
     }
