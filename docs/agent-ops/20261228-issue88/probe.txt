@@ -1,4 +1,4 @@
-issue #88 - doctor checks that test behaviour, not file presence (part 1 of 2: live daemon probe)
+issue #88 - doctor checks that test behaviour, not file presence (part 1: live daemon probe; part 2a: model/VAD load checks)
 date: 2026-12-29T00:42:02Z
 
 scope: coder A - the live daemon probe. coder B (separate branch) adds the model/VAD load checks and the guided end-to-end test.
@@ -23,3 +23,89 @@ verification of the FULL build shape (vendor headers are not available offline):
 not verifiable here: no real X11/Wayland desktop or running daemon in the sandbox - the daemon-side provider and the 1.5 s probe latency were exercised only through the unit tests' provider double; the FULL build (whisper/llama/miniaudio) is not built or linked here
 
 light gates ALL GREEN (review round 2, tree with origin/main at 940800c merged): G1 0 warnings; G2 1077 cases / 93177 assertions passed (ctest 1/1; lwf_tests run from the worktree root, 15 #88 cases / 41810 assertions); hygiene OK; no-network OK
+
+=======================================================================================================================
+issue #88 - part 2a: a FULL build's doctor LOADS the speech model and the VAD model through the daemon's own factories
+date: 2026-12-29T01:29:14Z
+
+scope: coder B part 2a - the model and VAD load rows. Not here: doctor --e2e (the guided dictation) is part 2b, a separate task.
+
+factories reused (nothing about loading is reimplemented; doctor constructs the same classes on the same paths the daemon uses):
+  speech model: LocalWhisperProvider(const std::string&) - src/stt/LocalWhisperProvider.cpp:47 (LoadModel at :12 -> whisper_init_from_file_with_params); daemon call sites src/main.cpp:1309 (Linux), :315 (Windows); doctor call site src/cli/Mains.cpp:360 on in.model_path = ResolveModelPath(config.WhisperModelPath()), the same expression the daemon hands the constructor
+  VAD model:    SileroVadProvider(const std::string&, float) - src/vad/SileroVadProvider.cpp:95; daemon call sites src/main.cpp:1619 (Linux), :581 (Windows); doctor call site src/cli/Mains.cpp:378 on data_dir + "/models/silero_vad.onnx" at (float) config.VadThreshold(), the same path and threshold expression the daemon uses
+  timeout: NEITHER constructor offers one (LocalWhisperProvider takes only the path; SileroVadProvider takes the path and the threshold; the whisper_context_params the provider builds internally and the Ort::SessionOptions it sets expose no load deadline through these constructors). No thread was invented to bound the load; the row reports the measured wall time instead.
+
+fix: src/cli/Doctor.h - LoadProbe (state NotRun|Loaded|MissingFile|UnreadableFile|Rejected|OutOfMemory, ms; deliberately NO string member, so a loader's path-bearing exception text has nowhere to live), ModelFileState (Present|Missing|Unreadable), DoctorInputs::model_load / vad_load / build_has_vad, DaemonLoadedModels + WhatTheDaemonLoaded(probe)
+fix: src/cli/ModelLoad.h (new, pure, header-only, no vendor header) - TriageVerdict, RunModelTriage (the triage alone, for a delegated load), RunModelLoad(file, factory) (triage, then the factory; bad_alloc -> OutOfMemory, any other throw -> Rejected; the message is dropped)
+fix: src/cli/Doctor.cpp - the "model" row after "speech model" and the "vad" row after "silence gating (VAD)"; WhatTheDaemonLoaded; ModelDisplayName (the catalog name = the file name, never the directory); NotCheckedOnThisSurface
+fix: src/cli/Mains.cpp - GatherDoctorInputs sets build_has_vad under LWF_HAVE_VAD; TriageModelFile (compiled only under LWF_BUILD_FULL: a regular file, then a real open - permission bits alone do not answer "can this user read it"; a directory at the path counts as missing); DoctorMain prints its banner first, then (FULL only) always triages each file and skips only the constructor when the daemon vouches; "loading the speech model ..." / "loading the VAD model ..." printed with std::endl (flushed) before a constructor that can take seconds; the provider headers are included under the build defines (neither needs a vendor header - the providers hide whisper / ONNX Runtime in their .cpp)
+fix: tests/test_doctor.cpp - row count pin 17 -> 19; BaseInputs carries Loaded probes; 9 new cases (below)
+docs: README.md doctor paragraph (what a green doctor proves in a full build); docs/PROGRESS.md IB-88 row amended in place
+
+decisions:
+  - light build: both rows are [info] "not checked in this build - the speech engine row above says why" and never gate. The task text says both "informational" and "like the existing engine row"; the engine row itself FAILS a light build (E-01, required). Read as: the rows name the build limitation the way the engine row does, while the failure stays owned by that one row - three required failures for one cause helps nobody, and the CI pin "required checks: FAILED - speech engine (build); fix commands above" (ci.yml) stays byte-identical (verified on the light binary).
+  - VAD compiled out (LWF_HAVE_VAD off): [info] "not checked in this build - VAD support was not compiled in (ONNX Runtime was missing when this binary was built; see docs/UBUNTU_DEPS.md)", never gates - dictation works without silence gating (the pre-existing silence-gating row is advisory for the same reason).
+  - the report never loads (it must stay fast): its rows are [info] "not checked on this surface (run: local-wisper-flow doctor)", the same shape the daemon (live) row uses for an unprobed report.
+  - the existing "speech model" (presence + sha256 pin, E-02/E-03) and "silence gating (VAD)" rows are UNCHANGED and the new rows are ADDED (17 -> 19). The pin is a supply-chain check a load cannot replace (a tampered file can still load), and the report depends on the presence row.
+  - the no-double-load rule is per field, not AND: engine=ready vouches for the speech model, vad=active for the VAD. The AND form would re-load a 1.6 GiB model whenever the daemon's VAD is off, and would never delegate in a build without VAD (whose daemon always answers vad=unavailable). WhatTheDaemonLoaded is the ONE decision, called by DoctorMain (skip the constructor) and by Diagnose (render the row), so the two cannot disagree.
+  - the daemon vouches for the LOAD, never for the file: the cheap triage (a regular file this user can open; nothing is read) always runs, so a missing or unreadable file is named - and fails doctor - even while the daemon dictates. Only the constructor is skipped. "Same files" cannot be verified from the status line (it carries no path by design); the rows claim exactly what the daemon reported, and the unchanged speech model row still checks doctor's own configured file (presence + pin). Residual, documented: a daemon started from another data dir, or before the file was swapped, can vouch for a load doctor did not perform, when the swapped-in file is present, readable and unpinned.
+  - the reason class for a REJECTED load (the factory threw after being handed a readable file) is decided by what doctor knows about the bytes, the only evidence that separates "the file is wrong" from "the loader's environment is": catalog pin matches -> "provider/backend unavailable" (the bytes are the known-good artifact, so the loader - memory, ggml backend init - is what failed); pin does not match -> "corrupt or unsupported model" (the speech model row fails E-03 at the same time); no pin -> "load failed" (doctor cannot tell a corrupt download from an unsupported model, and says so in the fix line). std::bad_alloc -> "load failed" with the memory fix (the daemon classifies the same throw as ModelLoadFailed).
+  - the VAD model has no catalog pin (models.json lists whisper and llm only; the installer script pins silero_vad.onnx's sha256 but doctor does not read the script), so a VAD loader that rejects a readable file is the honest generic "load failed" with the re-fetch fix. A typed exception in SileroVadProvider would make "unsupported signature" classifiable, but src/vad is shared with the Windows app and the task can be done without changing it (AGENTS.md: core-adjacent code is change-averse).
+  - the new rows carry no E-code: the file-level rows already own E-02/E-03 and a second "[E-02: ...]" suffix on the fix line adds nothing.
+  - "unreadable file" fix lines do not name the path (the speech model row above already prints it); the model's name in "loaded <name> in <ms>" is the file name (models.json's key, what `status` prints), never the directory.
+  - the measured time is the load alone: the constructed provider is held by the gatherer block and released after RunModelLoad's clock stops, so "loaded <name> in <ms>" never includes whisper_free / the session teardown.
+  - whisper's loader prints its own progress to stderr while the model loads; doctor does not intercept it (that would mean calling whisper's log API around the factory) and its rows never repeat it.
+
+rendered rows (every case):
+  FULL build, no daemon or a daemon that does not vouch:
+     [ok]   model: loaded ggml-base.en.bin in 812 ms
+     [FAIL] model: missing file                      fix: local-wisper-flow model install
+     [FAIL] model: unreadable file                   fix: make the model file readable by this user (chmod u+r; the speech model row above names the file)
+     [FAIL] model: provider/backend unavailable       fix: the file matches its catalog pin, so the loader itself failed - check free memory and the loader's message printed above, then run local-wisper-flow doctor again
+     [FAIL] model: corrupt or unsupported model       fix: local-wisper-flow model install  # re-download and verify
+     [FAIL] model: load failed (no pin, loader rejected; or bad_alloc)
+                                                    fix (no pin): the file has no catalog pin, so doctor cannot tell a corrupt download from an unsupported model - re-download it, or run local-wisper-flow model install for a pinned model
+                                                    fix (bad_alloc): not enough memory for this model - close other applications, or install a smaller one (local-wisper-flow model list)
+     [ok]   vad: loaded
+     [FAIL] vad: missing file                        fix: scripts/install_ubuntu_deps.sh  # fetches silero_vad.onnx
+     [FAIL] vad: unreadable file                     fix: make the VAD model file readable by this user (chmod u+r silero_vad.onnx in the data dir's models folder)
+     [FAIL] vad: load failed (loader rejected, or bad_alloc)
+                                                    fix (rejected): re-fetch the file (scripts/install_ubuntu_deps.sh  # fetches silero_vad.onnx); if it still fails, the loader's message is printed above
+                                                    fix (bad_alloc): not enough memory to load the VAD model - close other applications and run local-wisper-flow doctor again
+  FULL build, daemon vouches (engine=ready / vad=active) and doctor's own file passes the triage:
+     [ok]   model: loaded by the running daemon      [ok]   vad: loaded by the running daemon      (no constructor runs, no "loading ..." notice)
+  FULL build, daemon vouches but doctor's own file is missing or unreadable: the row is the FAIL above, never the delegated line
+  FULL build without VAD support:   [info] vad: not checked in this build - VAD support was not compiled in (ONNX Runtime was missing when this binary was built; see docs/UBUNTU_DEPS.md)
+  light build:                      [info] model: not checked in this build - the speech engine row above says why
+                                    [info] vad: not checked in this build - the speech engine row above says why
+  the report (never loads):         [info] model: not checked on this surface (run: local-wisper-flow doctor)
+                                    [info] vad: not checked on this surface (run: local-wisper-flow doctor)
+  a delegated row never hides a failing daemon line: engine=ready + capture=unavailable -> model row ok, doctor exits 1 on daemon (live).
+
+tests added (tests/test_doctor.cpp, all pure, light build):
+  "#88: the load rows are informational in a light build and required in a full build"
+  "#88: a loaded model is named by its file name and load time, never its path"
+  "#88: the model row names each reason class from a fixed vocabulary and fails doctor"
+  "#88: the vad row names each reason class and fails doctor; compiled out is informational"
+  "#88: a surface that never loaded (the report) says so and stays informational"
+  "#88: a daemon that already loaded the models vouches for the rows - no second load"
+  "#88: WhatTheDaemonLoaded reads the status line alone"
+  "#88: RunModelLoad triages the file before the factory and drops the loader's message"
+  "#88: no model or vad line renders a file path"
+
+verification of the FULL-only load call (the FULL build - whisper/llama/miniaudio - cannot be configured in this sandbox):
+  syntax check, flags copied from /tmp/build-88a/CMakeFiles/local-wisper-flow.dir/flags.make (CXX_DEFINES / CXX_INCLUDES / CXX_FLAGS), plus a throwaway /tmp/f88a2_scratch/stub/miniaudio.h declaring only the type names src/audio/MiniaudioCapture.h spells (ma_device, ma_device_id, ma_uint32) - the stub Mains.cpp already needed before this change; the provider headers need no vendor header. Run from any directory (<worktree> = this worktree):
+    export CPLUS_INCLUDE_PATH=/tmp/sysroot/usr/include:/tmp/sysroot/usr/include/x86_64-linux-gnu
+    V='-DLWF_APP_VERSION="0.1.0"'
+    C='-DLWF_HAVE_CURL -DLWF_HAVE_CURSES -DLWF_HAVE_X11 -DLWF_HAVE_XTST -I<worktree>/src -I/tmp/build-88a/_deps/json-src/include -I/tmp/f88a2_scratch/stub -O3 -DNDEBUG -std=c++17 -Wall -Wextra -fsyntax-only -Werror'
+    g++ $V -DLWF_BUILD_FULL=1 $C src/cli/Mains.cpp                   -> PASS, 0 warnings  (FULL build without ONNX Runtime: the VAD branch is compiled out)
+    g++ $V -DLWF_BUILD_FULL=1 -DLWF_HAVE_VAD $C src/cli/Mains.cpp    -> PASS, 0 warnings  (FULL build with ONNX Runtime: the VAD branch compiled)
+    g++ $V $C src/cli/Mains.cpp                                      -> PASS, 0 warnings  (light: the shape the gates build for real)
+    g++ $V -DLWF_BUILD_FULL=1 -DLWF_HAVE_VAD $C src/cli/Doctor.cpp   -> PASS, 0 warnings; the TU has no build ifdef, and its preprocessed output (same flags minus -fsyntax-only/-Werror, plus -E, md5) is identical with and without the FULL defines: cccbe6e2ce8911399f814b7ee4668e52
+    tests/test_doctor.cpp (it includes cli/ModelLoad.h; no build ifdef) with lwf_tests' flags from CMakeFiles/lwf_tests.dir/flags.make plus -DLWF_BUILD_FULL=1 -DLWF_HAVE_VAD, -fsyntax-only -Werror -> PASS, 0 warnings
+  runtime, beyond the syntax check: a throwaway harness (/tmp/f88a2_scratch/harness, never committed) #includes the EXACT DoctorMain load block and the EXACT TriageModelFile text sed-extracted from src/cli/Mains.cpp (lines 336-387 and 151-161 at the final tree), linked against the real src/cli/Doctor.cpp, cli/ModelLoad.h, core ConfigManager and lwf_core, with stand-in classes that have the two constructors' signatures and throw path-bearing runtime_errors or bad_alloc under an env switch. 12 scenarios render as listed above: both loads fine; both files missing; rejected + pin verified; rejected + pin mismatch; rejected + no pin and a rejected VAD; bad_alloc; chmod 000 -> unreadable; a directory at the model path -> missing file; daemon ready+vad=active with BOTH stand-ins set to throw -> no "loading" notice, both rows "loaded by the running daemon" (the constructors were never called); daemon ready+vad=off -> model delegated, VAD loaded by doctor; daemon ready but doctor's model unreadable -> "unreadable file", exit 1; daemon ready but doctor's model missing -> "missing file", exit 1.
+  mutants (each built, each failed the intended case): M1 model delegation ignored -> "no second load"; M2 pin-verified rejection misclassified -> "model row names each reason class"; M3 light build keeps the model row required -> "informational in a light build"; M4 any answered daemon vouches for the model -> "WhatTheDaemonLoaded"; M5 NotRun always reads as delegated (the report shape lost) -> "a surface that never loaded".
+
+light gates ALL GREEN (final tree): G1 0 warnings; G2 1086 cases / 93886 assertions passed (ctest 1/1; lwf_tests run from the worktree root: 24 #88 cases / 42511 assertions); hygiene OK; no-network OK. The light binary's doctor output ends "required checks: FAILED - speech engine (build); fix commands above" with both new rows [info] - the CI pin is unchanged.
+
+not verifiable here: the FULL build is not linked and the real whisper / ONNX Runtime loaders never ran against real weights in this sandbox - the load call is established by the -fsyntax-only shapes and the stand-in-factory harness, and the reason classes for a real rejected load (which whisper failure maps to which class) rest on the pin inference above, not on observed loader behaviour; no real desktop, no running daemon; Windows is untouched (src/cli is Linux-only).

@@ -111,6 +111,25 @@ for the command, stalled, or listening somewhere this session cannot reach) is a
 warning with a restart hint. The line uses a fixed vocabulary only - never a path
 or a transcript - so it is safe to paste into a bug report.
 
+In a **full build**, `doctor` also *loads* the models (issue #88, part 2a): the
+`model` and `vad` rows construct the speech model and the VAD model through the
+same constructors the daemon uses, so a green pair means this binary can start
+dictation's engine - a file that is merely present proves nothing. Each row is
+one line from a fixed vocabulary: `loaded <name> in <ms>`, or a reason class
+(`missing file`, `unreadable file`, `corrupt or unsupported model`,
+`provider/backend unavailable`, `load failed`) with a fix command. A loader's own
+message is never repeated, because it carries the model path. A
+`loading the speech model ...` notice is flushed first, since a large model takes
+seconds; neither loader offers a timeout, so the load is bounded only by itself.
+When the running daemon already reports `engine=ready` (its speech model is
+loaded) the `model` row reads `loaded by the running daemon` and doctor does not
+load a second copy - the same for `vad=active` and the `vad` row. The daemon
+vouches for the load, never for the file: doctor still checks that its own
+configured file is present and readable, and names it if not. In a core
+(light) build, or when VAD support was not compiled in, both rows are
+informational and say so; the `speech model` row above them keeps the file-level
+checks (presence and the sha256 pin), which a load cannot replace.
+
 Every setting shows `[applies now]` (live on daemon reload) or `[restart]`.
 Known limits: Ubuntu 24.04 on amd64 and arm64 only; on Wayland the default
 path is the `--trigger` toggle (bind a desktop shortcut to it) - hold-to-talk
