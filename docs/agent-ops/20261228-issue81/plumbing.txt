@@ -1,0 +1,110 @@
+issue #81 - Linux: X11 learn mode is unreachable and cannot capture modifier-only chords (part 2: plumbing - trigger socket, daemon loop, TUI)
+date: 2026-12-28T18:09:33Z
+review fixes: 2026-12-29 (independent review REQUESTED CHANGES; all seven findings applied - see "review fixes" below)
+
+scope: part 2 of 2 - making learn mode REACHABLE (src/cli/TriggerSocket.{h,cpp}, the Linux daemon block of src/main.cpp, src/ui/tui/SettingsMenuModel.{h,cpp}, src/ui/tui/TuiApp.{h,cpp}, the new src/os/LinuxLearnStatus.{h,cpp}, tests/test_trigger_socket.cpp, tests/test_tui_model.cpp, tests/test_linux_learn_status.cpp, README.md).
+part 1 (listener semantics, the 600 ms modifier-only hold) is the branch fix/issue-81-learn-mode-modifier-chords; the two branches are merged into one PR by the orchestrator. This branch now CONTAINS part 1 (merge commit b04c44d, see "review fixes" finding 7) so its gates run on the combined tree.
+
+root cause: nothing on Linux ever called LinuxHotkeyListener::BeginLearnMode (its only callers were the Windows loop). The TUI and the daemon are separate processes and only the daemon owns the X11 keyboard grab, so the TUI cannot capture a chord itself.
+
+fix:
+  - trigger socket: Command::LearnHotkey, wire token "learn-hotkey" (text line, appended). A daemon that does not know a token answers "err: unknown command" and queues nothing - that is how a pre-#81 daemon answers learn-hotkey and how this daemon answers a future client; neither side crashes or blocks. LearnHotkeyRefusalReason (pure) maps the old-daemon reply to "the running daemon is too old for hotkey capture (learn-hotkey) - restart it after upgrading"
+  - daemon loop (src/main.cpp, Linux block): learn-hotkey -> RequestHotkeyLearn: logs "hotkey learn mode requested", dynamic_cast to the concrete X11 listener (guarded by LWF_HAVE_X11 - the listener TU is X11-only), refuses a worker without a grab (HookInstalled() false: the X connection was lost and the worker never reconnects), calls BeginLearnMode and starts the daemon's learn session. Every loop pass TakeLearnedHotkey: TryTakeLearnedBinding -> HotkeyBinding::Parse (an unparseable chord can never reach config.json) -> Store().SetString("hotkey_ptt", HotkeyBinding::Serialize(..)) -> ConfigManager::Save() -> log "hotkey learned: <label>" (label only) -> ApplyHotkeyBindings; the same pass publishes the session's outcome to the status file (contract below)
+  - ApplyHotkeyBindings: the SIGHUP reload's hotkey step (LoadBindingsLinux + UpdateBindings) factored once; the reload block calls it, so a learned chord is applied through the same code path as a reload. It stays OUTSIDE the X11 guard (IHotkeyListener only)
+  - X11-less build (review blocker): LinuxHotkeyListener was named unconditionally (X11Listener's #else branch, RequestHotkeyLearn, TakeLearnedHotkey) while its header is included only under LWF_HAVE_X11 and its TU is compiled only when CMake finds X11. X11Listener, RequestHotkeyLearn and TakeLearnedHotkey are now guarded, with #else stubs: RequestHotkeyLearn logs "hotkey learn mode requested" + "built without X11: hotkey capture ignored" and publishes `ignored built without X11`; TakeLearnedHotkey is a no-op. Proof below
+  - DECISION hotkey_keysym: left untouched. On this branch LoadBindingsLinux keeps BOTH a hotkey_ptt chord and a configured keysym active, so a learned chord has exactly the standing of a chord typed into the hotkey_ptt row (the legacy single key stays a second PTT trigger until PR fix/hotkey-chord-replaces-keysym - "an explicit chord wins outright" - lands). The strict mirror (clearing hotkey_keysym on learn) is a one-line change in TakeLearnedHotkey if the orchestrator prefers it independent of that PR
+  --trigger learn-hotkey is usable from a terminal (the usage and help text list it)
+  - TUI model: an action row "Capture Hotkey" directly under hotkey_ptt in the Hotkeys group (ItemRow::is_action, empty key - not a schema key, so the kGroupSpecs coverage walk is unchanged in meaning and the row draws no apply-mode marker); learn_state Idle/Waiting/Learned/Failed with an injected sender, status reader and clock; BeginHotkeyCapture refuses a dirty model (the capture re-reads config.json, which would discard unsaved edits) and never sends then; PollHotkeyCapture: the daemon's status line decides when there is one for this capture (captured -> Learned with the label; cancelled / timeout / ended / ignored -> Failed with the reason), else - a daemon without the status file - a changed non-empty hotkey_ptt is Learned even at the deadline, and the deadline without a change is Failed("no chord captured (pressing the current hotkey again changes nothing)"); Esc (Back) cancels the wait and every other action is swallowed while Waiting; a result stays on the status line until the next action. kHotkeyCaptureWindowMs = 11 s: the daemon publishes `ended` at kLearnModeTimeoutMs + kLearnSettleMs (10.5 s), the rest covers the TUI's poll and the daemon's loop pass
+  - TuiApp: the sender pre-checks ProbeCapabilities().x11_hotkey (Wayland-native / headless fails at once), sends learn-hotkey and maps refusals; PumpHotkeyCapture re-reads config.json and the status line at 5 Hz while Waiting (ConfigManager::Reload, no model rebuild, no blocking); keys are swallowed except Esc while Waiting; the status line shows the capture state; both capture seams (sender, status reader) are injected by one WireHotkeyCapture after construction and after the r-key model rebuild
+  src/core untouched (no AGENTS.md core condition applies); no Windows files touched; src/os/LinuxHotkeyListener.* not edited by this branch (it arrived through the part 1 merge)
+
+status file contract (<data dir>/learn.status, src/os/LinuxLearnStatus.{h,cpp}, Xlib-free):
+  - one line, written by the daemon only, replaced atomically (unique tmp + rename via core/AtomicFile's UniqueTmpPath), created 0600 like every file under the data dir (P1-9), never fsynced (ephemeral: a lost write only makes the TUI fall back to hotkey_ptt + its window)
+  - format: `<requested_at_ms> <outcome>[ <detail>]` with outcome one of
+      captured <label>   a chord was learned and saved; detail = HotkeyBinding::Serialize output, the same label the daemon logs - nothing else about the chord is ever written or logged
+      cancelled          the listener's Escape exit (reserved - see below)
+      timeout            the listener's budget exit (reserved - see below)
+      ended              the session ran and finished without a chord
+      ignored <reason>   no session started; detail = a fixed reason string
+    The parser accepts exactly this (non-negative decimal stamp, exact lower-case token, a detail only where the outcome has one, no control characters or padding spaces) and yields nothing for anything else; the formatter refuses a status it could not round-trip. tests/test_linux_learn_status.cpp pins both.
+  - requested_at_ms is CLOCK_MONOTONIC milliseconds (lwf::linuxplatform::SteadyNowMs, clock_gettime) - one clock for the daemon and the TUI, never stepping. The daemon stamps a session when it processes the request; the TUI stamps the moment it sends. A line counts for a TUI capture only when its stamp >= the TUI's send stamp, so the outcome a PREVIOUS capture left in the file is never taken for the new one (ended -> ended, ignored -> ignored with the same reason, and captured -> captured with the same chord are all repeat outcomes). The wall clock is deliberately not used (it can step)
+  - which outcomes this daemon writes: `ignored` at request time when no session can start - evdev / Wayland backend ("the X11 hotkey backend is not active (evdev session or Wayland)"), worker without a grab ("the X11 hotkey worker is not running"), built without X11 ("built without X11"), no backend at all ("the daemon has no hotkey backend"); `captured <label>` after the chord is saved and applied (so a TUI that reads it finds the chord on its next config reload); `ended` when requested_at + kLearnModeTimeoutMs + kLearnSettleMs (500 ms) passes without a chord. A chord always wins over that deadline. `cancelled` and `timeout` are NOT written: LinuxHotkeyListener exposes no "learn mode still active" state (learn_active is a worker-private bool; only BeginLearnMode / TryTakeLearnedBinding / HookInstalled are public), so Escape and the budget are indistinguishable from the daemon loop - both read as `ended`, and the daemon log keeps the listener's own line ("cancelled by Escape" / "timed out after 10 s"). A failed keyboard grab is also `ended` (the listener only logs it). A listener that exposes the state can write the precise outcome without a format change
+  - the TUI's texts: captured -> "Hotkey set to <label>"; ended -> "Hotkey capture failed: capture ended without a chord"; cancelled -> "Hotkey capture failed: cancelled"; timeout -> "Hotkey capture failed: no chord captured (the learn session timed out)"; ignored -> "Hotkey capture failed: <reason>"
+  - this closes the review's three gaps: an Escape pressed under the X11 keyboard grab (which never reaches the TUI) now ends with the daemon's `ended` instead of a message blaming the user; pressing the CURRENT chord again is reported as captured although hotkey_ptt does not change; a dead listener worker is `ignored` at once instead of looking like a capture that timed out
+
+review fixes (all seven findings):
+  1 [blocker] X11-less build - fixed, proof below
+  2 [major] capture baseline vs external config write - BeginHotkeyCapture now calls store_.Load() (the model is clean there) and refreshes the rows before taking hotkey_at_begin_; test "a config write made outside the TUI before the capture is not its chord (#81)" (fails without the Load: the outside chord reads as the capture's)
+  3 [minor] deadline before a blocking send - learn_deadline_ms_ is taken after learn_sender_() returns; test "a slow learn send does not consume the capture window (#81)" (a 4 s send; polling at send_start + window stays Waiting, the window ends one window after the send returned; also pins that the send stamp is taken BEFORE the send so a line the daemon writes during a slow ack still counts)
+  4 [minor] README outcomes - both outcomes stated with the exact lower-case UI strings (TUI without X11 refuses at once with "hotkey capture needs the X11 hotkey backend (none in this session)"; the daemon-side reasons; "capture ended without a chord"; the old-daemon fallback text)
+  5 [minor] status file - adopted; contract above
+  6 [nit] help-overlay line indented like its neighbours
+  7 [nit] "0.6 s"/"10 s" literals - LearnStatusLine renders kModifierOnlyHoldMs / kLearnModeTimeoutMs from os/LinuxHotkeyListener.h ("600 ms", "10 s"); test "the waiting hint renders the listener's hold and budget from their constants (#81)". COORDINATION: kModifierOnlyHoldMs exists only on part 1's branch, this branch must not edit LinuxHotkeyListener.h, and the branch must build on its own - so part 1 was merged in (b04c44d, conflict-free; merging the two branches again is a no-op). Scope expansion, reported
+
+tests (tests/test_trigger_socket.cpp, +3 cases over main from the first round; tests/test_tui_model.cpp, +16 cases over main - 11 from the first round, 5 new, 1 of the 11 extended; tests/test_linux_learn_status.cpp, new, 6 cases; 25 in total):
+  - "a learn-hotkey refusal names an old daemon as the reason (#81)"
+  - "a learn-hotkey command round-trips through the socket (#81)"
+  - "an unknown command from a newer client is refused cleanly (#81)"
+  - "the hotkey group offers a capture action row that is not a config key (#81)"
+  - "an action row draws no apply-mode marker and fits the width (#81)"
+  - "the capture window outlasts the daemon's learn budget (#81)" (extended: the daemon's `ended` at budget + settle lands inside the window with >= 250 ms to spare)
+  - "begin hotkey capture sends the learn command through the injected sender (#81)"
+  - "a refused learn command fails the capture at once with the reason (#81)"
+  - "hotkey capture is refused while settings are unsaved and never sends (#81)"
+  - "poll reports learned when hotkey_ptt changed on disk (#81)"
+  - "poll fails the capture when the window passes without a change (#81)"
+  - "a change at the deadline is still a capture and an empty value never is (#81)"
+  - "escape cancels a waiting capture and other actions are swallowed (#81)"
+  - "a capture result stays on the status line until the next action (#81)"
+  - NEW "a config write made outside the TUI before the capture is not its chord (#81)"
+  - NEW "a slow learn send does not consume the capture window (#81)"
+  - NEW "the daemon's captured line is learned even when the chord on disk is unchanged (#81)"
+  - NEW "a status line counts only when it is stamped for this capture (#81)" (stale ended/captured/ignored ignored; a stamp equal to the send stamp counts; every outcome's exact text)
+  - NEW "the waiting hint renders the listener's hold and budget from their constants (#81)"
+  - NEW "learn status lines round-trip through format and parse (#81)"
+  - NEW "learn status refuses lines and statuses it cannot represent faithfully (#81)"
+  - NEW "learn status is written private and atomically, and read back (#81)" (0600, no tmp left behind, overwrite keeps 0600, a malformed status is not written)
+  - NEW "a learn session publishes the chord first and otherwise ends after the budget (#81)"
+  - NEW "the learn status clock is the monotonic clock both processes read (#81)"
+  - NEW "the learn status path sits in the data dir (#81)"
+  - existing "the model groups cover every schema key exactly once" and "per-key group membership is pinned (W09-1)" still pass
+  - mutation check (each fix reverted in turn, test binary rebuilt, then restored): no Load before the baseline -> 4 assertions fail; deadline before the send -> 2 fail; stamp after the send -> 2 fail; status check disabled -> 4 fail; stamp filter removed -> 4 fail
+
+gates (scripts/lwf-local-gates.sh <worktree> /tmp/build-81b all, on the combined tree = main + part 1 + this branch):
+  - configure + build (-j2, Release, X11 + Xtst + curses + curl found): exit 0; G1 0 compiler warnings (grep -c 'warning:' on the build log = 0)
+  - G2 ctest: 100% tests passed, 1/1 (lwf-tests); doctest 998 cases / 50,154 assertions, 0 failed (run from the ctest working directory; main has 953 cases, part 1 adds 20, this branch adds 25)
+  - G4 scripts/check_hygiene.sh: hygiene: OK
+  - scripts/check_no_network.sh: no-network: OK
+
+X11-less build proof (review blocker):
+  reproduce the blocker on the pre-fix commit aafa020 (the app's real flags from /tmp/build-81b/CMakeFiles/local-wisper-flow.dir/flags.make, minus -DLWF_HAVE_X11/-DLWF_HAVE_XTST):
+    CPLUS_INCLUDE_PATH=/tmp/sysroot/usr/include:/tmp/sysroot/usr/include/x86_64-linux-gnu g++ -fsyntax-only -std=c++17 -DLWF_APP_VERSION="0.1.0" -DLWF_HAVE_CURL -DLWF_HAVE_CURSES -I src -I /tmp/build-81b/_deps/json-src/include src/main.cpp
+    -> 7 errors (main.cpp:1174 'LinuxHotkeyListener does not name a type', :1201 and :1220 'LinuxHotkeyListener was not declared in this scope' + follow-ons); the same command with -DLWF_HAVE_X11 -DLWF_HAVE_XTST: 0 errors
+  the fix, a real configure + build with X11 disabled (the gates script's environment: ccache wrappers, /tmp/sysroot prefix and include paths):
+    export PATH=/tmp/ccache/bin:/home/z/.venv/bin:$PATH CCACHE_BASEDIR=/ CCACHE_DIR=/tmp/ccache/cache CCACHE_MAXSIZE=2G CCACHE_SLOPPINESS=pch_defines,time_macros CPLUS_INCLUDE_PATH=/tmp/sysroot/usr/include:/tmp/sysroot/usr/include/x86_64-linux-gnu C_INCLUDE_PATH=/tmp/sysroot/usr/include:/tmp/sysroot/usr/include/x86_64-linux-gnu LIBRARY_PATH=/tmp/sysroot/usr/lib/x86_64-linux-gnu LD_LIBRARY_PATH=/tmp/sysroot/usr/lib/x86_64-linux-gnu
+    cmake -S . -B /tmp/build-81b-nox11 -DCMAKE_BUILD_TYPE=Release -DCMAKE_PREFIX_PATH=/tmp/sysroot/usr -DCMAKE_C_COMPILER=/tmp/ccache/bin/gcc -DCMAKE_CXX_COMPILER=/tmp/ccache/bin/g++ -DCMAKE_DISABLE_FIND_PACKAGE_X11=TRUE
+      -> "-- X11 not found: global hotkey (X11) and XTest injection are disabled"; CXX_DEFINES = -DLWF_APP_VERSION=\"0.1.0\" -DLWF_HAVE_CURL -DLWF_HAVE_CURSES (no LWF_HAVE_X11 / LWF_HAVE_XTST); LinuxHotkeyListener.cpp is not in the app target's sources
+    cmake --build /tmp/build-81b-nox11 --target local-wisper-flow -j2
+      -> exit 0, 0 warnings, 0 errors ("[100%] Built target local-wisper-flow")
+    /tmp/build-81b-nox11/local-wisper-flow --smoke -> exit 0
+  re-run after the status-file wiring (LinuxLearnStatus.cpp + the TUI reader): same build, exit 0, 0 warnings, --smoke exit 0. The X11-less binary was not run as a daemon (no X session here either way); the X11-less path is compile- and link-proven, and its RequestHotkeyLearn stub's log text is pinned by review, not by a test (main.cpp has no unit harness)
+
+not verified in this sandbox:
+  - the real end-to-end capture (TUI -> socket -> daemon -> XGrabKeyboard -> learn.status + config.json -> TUI) and the ncurses rendering: no X server or desktop here; the model is covered headless through its injected sender/reader/clock/store, the status file through a real file in the temp dir, the socket through a real Unix socket, and the daemon loop only compiles (main.cpp syntax-checked and built with the app flags in both build shapes, never run)
+  - the CLOCK_MONOTONIC cross-process stamp comparison relies on the POSIX guarantee that CLOCK_MONOTONIC is one system-wide clock; verified in-process only (the clock test) - the daemon and TUI are separate processes on a real desktop
+  - the HookInstalled() refusal: a worker that lost its X connection clears the flag (read from LinuxHotkeyListener.cpp); not reproduced here (would need an X server to lose)
+  - the TUI's x11_hotkey pre-check reflects the TUI's own session: a TUI started without DISPLAY while the daemon has X11 is refused although the daemon could learn (rare; the daemon-side log and status file say what happened in every case)
+  - scripts/lwf-light-gates.sh was not run (same as part 1)
+
+round 3 review fixes (2026-12-29, independent reviewer REQUESTED CHANGES; commit b8026c1):
+  1 [major] stale line across a reboot - the daemon removes learn.status when it starts (RemoveLearnStatus in RunDaemon, errors logged only) and the TUI's acceptance rule is bounded on both sides: IsLearnStatusForCapture(status, learn_sent_at_ms_, kHotkeyCaptureWindowMs), i.e. send <= stamp <= send + window. The INVARIANT in os/LinuxLearnStatus.h now says the clock never steps but RESETS at boot, hence the start-up removal. Probes: "before start: 999999999999 captured F5" / "after start: (no learn.status)".
+  2 [major] HookInstalled() is not liveness - LinuxHotkeyListener::Impl gains an atomic worker_alive, set by a scope guard once XOpenDisplay succeeds in RunLoop and cleared on every RunLoop exit; exposed as WorkerAlive(). RequestHotkeyLearn decides through the pure LearnRequestRefusal(x11_listener, worker_alive) (os/LinuxLearnStatus.h, tested) instead of HookInstalled; hook_installed is recomputed with AnyGrabInstalled on every re-grab. Probe (hotkey_ptt=bogus-chord, "0 grabs installed"): "status: 12650580 captured Ctrl". WorkerAlive itself is not unit-testable without X (the listener TU is X11-only) - proven on the real daemon.
+  3 [major] Escape under the grab - the worker's learn_active is an atomic exposed as LearnActive(); it is flipped false only AFTER the session's exit is complete (the chord is published and the keyboard released), so a loop pass that sees the session over can also take the chord (no ended/capture race). TakeLearnedHotkey passes listener_busy = WorkerAlive() && (LearnRequestPending() || LearnActive()) to LearnSession::Poll, which publishes `ended` on the first pass where the listener is no longer busy; requested_at + kLearnModeTimeoutMs + kLearnSettleMs stays as the fallback (a worker that lost its connection). Probe: "Escape press -> '12649643 ended' after 50 ms" (was 10020 ms). Model test: "an escape under the keyboard grab ends the wait on the next poll (#81)".
+  4 [minor] TUI reload-then-read race - SettingsMenuModel::ApplyLearnStatus reloads the store (store_.Load()) before SetLearnState(Learned); the daemon saves before it publishes `captured`, so the reload always finds the chord. Test: "the captured line reloads the chord the daemon saved (#81)" (fails without the Load: the store keeps the old chord).
+  5 [minor] config.json saved from the in-memory store - TakeLearnedHotkey calls config.Reload() before SetString + Save (clamped keys and a corrupt file are logged like the SIGHUP path). No unit harness exists for main.cpp; probe: a hand edit made after the daemon started ("inject_delay_ms": 123) is still in config.json after the capture saved "0x4b+Ctrl".
+  6 [minor] docs/PROGRESS.md - the two IB-81 rows are replaced by one merged row.
+  7 [nit] the waiting hint is 75 columns ("Press the new hotkey (or a modifier held 600 ms); Esc cancels; 10 s timeout"), rendered from the constants; the test pins hint.size() <= 79 and FitEllipsis(hint, 79) == hint (the old text was 110 columns and lost "auto-cancels after 10 s" at 80).
+
+gates on b8026c1 (scripts/lwf-local-gates.sh <worktree> /tmp/build-81b all): build exit 0; G1 0 warnings; G2 100% tests passed, doctest 1006 cases / 50208 assertions (main 953, +53 on this branch); G4 hygiene: OK; no-network: OK. X11-less proof: configure + build with -DCMAKE_DISABLE_FIND_PACKAGE_X11=TRUE exit 0, 0 warnings, --smoke exit 0.
+
+not verified in this sandbox (round 3): the ncurses rendering of the shortened hint was checked through the model (length + FitEllipsis), not on a real 80-column terminal; a real reboot was not performed - the stale-line case is covered by the daemon-start removal probe and the stamp-window tests.

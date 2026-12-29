@@ -63,6 +63,19 @@ std::string ValidateLanguage(const std::string& code) {
     return {};
 }
 
+int MatchMicDeviceIndex(const std::vector<std::string>& devices,
+                        const std::string& configured_name) {
+    if (configured_name.empty()) {
+        return 0;
+    }
+    for (std::size_t i = 0; i < devices.size(); ++i) {
+        if (devices[i] == configured_name) {
+            return static_cast<int>(i + 1);
+        }
+    }
+    return 0;
+}
+
 void DictionaryEditorModel::AddWord(std::string value) {
     if (!value.empty()) {
         words.push_back({std::move(value)});
