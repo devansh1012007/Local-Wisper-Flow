@@ -1053,19 +1053,52 @@ TEST_CASE("#88: a daemon that already loaded the models vouches for the rows - n
         CHECK(vad->detail == "missing file");
         CHECK_FALSE(lwf::cli::AllRequiredPass(rows));
     }
+    // The daemon vouches for the LOAD, never for the file: doctor's own
+    // configured file is still triaged when the load is delegated, so one
+    // that is missing or unreadable is named - and fails doctor - even
+    // while the daemon dictates.
+    {
+        const std::pair<LoadState, const char*> shapes[] = {
+            {LoadState::MissingFile, "missing file"},
+            {LoadState::UnreadableFile, "unreadable file"},
+        };
+        for (const auto& shape : shapes) {
+            lwf::cli::DoctorInputs in = LiveDaemon(HealthyX11());
+            in.model_load.state = shape.first;
+            const auto rows = lwf::cli::Diagnose(in);
+            const auto* model = Find(rows, "model");
+            REQUIRE(model != nullptr);
+            CHECK_FALSE(model->ok);
+            CHECK(model->required);
+            CHECK(model->detail == shape.second);
+            CHECK(model->detail.find(kByDaemonDetail) == std::string::npos);
+            CHECK_FALSE(lwf::cli::AllRequiredPass(rows));
+            in.vad_load.state = shape.first;
+            const auto vad_rows = lwf::cli::Diagnose(in);
+            REQUIRE(Find(vad_rows, "vad") != nullptr);
+            CHECK_FALSE(Find(vad_rows, "vad")->ok);
+            CHECK(Find(vad_rows, "vad")->detail == shape.second);
+        }
+    }
     // A daemon whose model failed to load vouches for nothing: the model
     // row is doctor's own verdict, and the daemon (live) row still fails.
+    // Its vad=active still vouches for the VAD, which doctor did not load.
     {
         DaemonStatus status = HealthyX11();
         status.engine = kEngineModelLoadFailed;
         lwf::cli::DoctorInputs in = LiveDaemon(status);  // model Loaded by doctor
+        in.vad_load = lwf::cli::LoadProbe{};             // VAD skipped: delegated
         const auto rows = lwf::cli::Diagnose(in);
         const auto* model = Find(rows, "model");
         REQUIRE(model != nullptr);
         CHECK(model->ok);
         CHECK(model->detail == "loaded ggml-base.en.bin in 812 ms");
-        CHECK(Find(rows, "vad")->detail == kByDaemonDetail);  // vad=active still vouches
+        CHECK(Find(rows, "vad")->detail == kByDaemonDetail);
         CHECK_FALSE(lwf::cli::AllRequiredPass(rows));  // the daemon's own line fails
+        // A load doctor DID run is always its own verdict, never delegated:
+        // the daemon's word never overwrites what this binary saw.
+        in.vad_load.state = LoadState::Loaded;
+        CHECK(Find(lwf::cli::Diagnose(in), "vad")->detail == "loaded");
     }
     // Delegation never hides a failing daemon line: the models are loaded
     // (by the daemon) and doctor still exits non-zero on its microphone.
@@ -1178,6 +1211,20 @@ TEST_CASE("#88: RunModelLoad triages the file before the factory and drops the l
             throw 42;  // a non-standard exception is still a rejection
         });
         CHECK(alien.state == State::Rejected);
+    }
+    // The triage alone, for a load the daemon vouches for: a file that
+    // passes stays NotRun (nothing loaded here - Diagnose reads that as
+    // delegated only while the daemon vouches), one that fails is named.
+    {
+        CHECK(lwf::cli::RunModelTriage(ModelFileState::Present).state == State::NotRun);
+        CHECK(lwf::cli::RunModelTriage(ModelFileState::Present).ms == 0);
+        CHECK(lwf::cli::RunModelTriage(ModelFileState::Missing).state == State::MissingFile);
+        CHECK(lwf::cli::RunModelTriage(ModelFileState::Unreadable).state ==
+              State::UnreadableFile);
+        CHECK_FALSE(lwf::cli::TriageVerdict(ModelFileState::Present).has_value());
+        CHECK(lwf::cli::TriageVerdict(ModelFileState::Missing).value() == State::MissingFile);
+        CHECK(lwf::cli::TriageVerdict(ModelFileState::Unreadable).value() ==
+              State::UnreadableFile);
     }
     // The verdict structure has nowhere to keep a message - pinned by the
     // type system, and by the path sweep in the next case.

@@ -145,6 +145,10 @@ std::vector<CheckResult> Diagnose(const DoctorInputs& in) {
     // vocabulary of reason classes - never a loader's message, which
     // carries the path. The file-level row above keeps the E-codes and
     // the path; this row says whether dictation's engine can start.
+    // The daemon vouches for the LOAD, never for the file: when it already
+    // holds a model (engine=ready) doctor skips the factory but still
+    // triages its own configured file, so a missing or unreadable one is
+    // named here even while the daemon dictates.
     {
         const DaemonLoadedModels daemon = WhatTheDaemonLoaded(in.daemon_probe);
         CheckResult row;
@@ -156,14 +160,21 @@ std::vector<CheckResult> Diagnose(const DoctorInputs& in) {
             row.informational = true;
             row.ok = true;
             row.detail = "not checked in this build - the speech engine row above says why";
-        } else if (daemon.speech_model) {
-            // The running daemon already holds a loaded model (its
-            // engine=ready line); loading it again here would cost seconds
-            // and double the memory for nothing doctor could learn.
-            row.ok = true;
-            row.detail = "loaded by the running daemon";
         } else {
             switch (in.model_load.state) {
+                case LoadProbe::State::NotRun:
+                    if (daemon.speech_model) {
+                        // Loading it again here would cost seconds and
+                        // double the memory for nothing doctor could learn.
+                        row.ok = true;
+                        row.detail = "loaded by the running daemon";
+                    } else {
+                        // The report: a full build that deliberately did
+                        // not load (it must stay fast). Says so; never
+                        // reads as ok.
+                        row = NotCheckedOnThisSurface("model");
+                    }
+                    break;
                 case LoadProbe::State::Loaded:
                     row.ok = true;
                     row.detail = "loaded " + ModelDisplayName(in.model_path) + " in " +
@@ -206,11 +217,6 @@ std::vector<CheckResult> Diagnose(const DoctorInputs& in) {
                     row.detail = "load failed";
                     row.fix = "not enough memory for this model - close other applications, or "
                               "install a smaller one (local-wisper-flow model list)";
-                    break;
-                case LoadProbe::State::NotRun:
-                    // The report: a full build that deliberately did not
-                    // load (it must stay fast). Says so; never reads as ok.
-                    row = NotCheckedOnThisSurface("model");
                     break;
             }
         }
@@ -418,7 +424,8 @@ std::vector<CheckResult> Diagnose(const DoctorInputs& in) {
     // (no ONNX Runtime at configure time) says so and never gates -
     // dictation works without silence gating. The VAD model has no catalog
     // pin, so a loader that rejects a readable file can only be the honest
-    // generic class; its fix names the re-fetch.
+    // generic class; its fix names the re-fetch. As above, the daemon
+    // vouches for the load (vad=active), never for the file.
     {
         const DaemonLoadedModels daemon = WhatTheDaemonLoaded(in.daemon_probe);
         CheckResult row;
@@ -434,11 +441,16 @@ std::vector<CheckResult> Diagnose(const DoctorInputs& in) {
             row.detail = "not checked in this build - VAD support was not compiled in (ONNX "
                           "Runtime was missing when this binary was built; see "
                           "docs/UBUNTU_DEPS.md)";
-        } else if (daemon.vad) {
-            row.ok = true;
-            row.detail = "loaded by the running daemon";
         } else {
             switch (in.vad_load.state) {
+                case LoadProbe::State::NotRun:
+                    if (daemon.vad) {
+                        row.ok = true;
+                        row.detail = "loaded by the running daemon";
+                    } else {
+                        row = NotCheckedOnThisSurface("vad");
+                    }
+                    break;
                 case LoadProbe::State::Loaded:
                     row.ok = true;
                     row.detail = "loaded";
@@ -462,9 +474,6 @@ std::vector<CheckResult> Diagnose(const DoctorInputs& in) {
                     row.detail = "load failed";
                     row.fix = "not enough memory to load the VAD model - close other applications "
                               "and run local-wisper-flow doctor again";
-                    break;
-                case LoadProbe::State::NotRun:
-                    row = NotCheckedOnThisSurface("vad");
                     break;
             }
         }

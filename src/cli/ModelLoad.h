@@ -12,22 +12,44 @@
 
 #include <chrono>
 #include <exception>
+#include <optional>
 #include <utility>
 
 namespace lwf::cli {
 
+// The file triage as a verdict: a missing or unreadable file is named here,
+// before any loader runs; "no verdict" means the file may be handed to one.
+constexpr std::optional<LoadProbe::State> TriageVerdict(ModelFileState file) {
+    switch (file) {
+        case ModelFileState::Missing:
+            return LoadProbe::State::MissingFile;
+        case ModelFileState::Unreadable:
+            return LoadProbe::State::UnreadableFile;
+        case ModelFileState::Present:
+            return std::nullopt;
+    }
+    return std::nullopt;
+}
+
+// For a load the running daemon vouches for (#88): the file is still
+// doctor's to check - present, readable - but nothing is loaded here. The
+// state stays NotRun for a file that passes, which Diagnose reads as
+// delegated only while the daemon vouches; a file that fails the triage is
+// named regardless of what the daemon says.
+inline LoadProbe RunModelTriage(ModelFileState file) {
+    LoadProbe probe;
+    if (const auto verdict = TriageVerdict(file)) {
+        probe.state = *verdict;
+    }
+    return probe;
+}
+
 template <class LoadFn>
 LoadProbe RunModelLoad(ModelFileState file, LoadFn&& load) {
     LoadProbe probe;
-    switch (file) {
-        case ModelFileState::Missing:
-            probe.state = LoadProbe::State::MissingFile;
-            return probe;
-        case ModelFileState::Unreadable:
-            probe.state = LoadProbe::State::UnreadableFile;
-            return probe;
-        case ModelFileState::Present:
-            break;
+    if (const auto verdict = TriageVerdict(file)) {
+        probe.state = *verdict;
+        return probe;
     }
     const auto begin = std::chrono::steady_clock::now();
     try {
