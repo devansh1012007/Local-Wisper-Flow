@@ -49,10 +49,12 @@ private:
     void DrawGroupsItems();
     void DrawEditor();
     void DrawPicker();
+    void DrawHotkeyCapture();
     void DrawOverlay();
     void DrawKeyBar();
     bool HandleKey(int key);
     bool HandleEditorKey(int key);
+    bool HandleHotkeyCaptureKey(int key);
     bool HandleOverlayKey(int key);
     bool SaveNow();
     void ShowOverlay(OverlayPage page);
@@ -62,6 +64,8 @@ private:
     // Enter could open the picker (an opened audio context per press on the
     // row; cheap and always fresh).
     void RefreshCaptureDevices();
+    // --- #85 (press-to-capture hotkey) --------------------------------------
+    void RefreshHotkeyCapture();
     // Keep the meter's preview capture in sync with the picker's highlighted
     // row: start/stop/re-target around the picker page's lifetime. Runs from
     // DrawFrame's tick, so the meter follows cursor moves live.

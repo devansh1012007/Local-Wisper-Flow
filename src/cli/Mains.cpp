@@ -680,18 +680,66 @@ int setup::SetupMain() {
     std::cout << "\n(2 of 5) Choose a dictation key. Hold it to speak, release to type.\n";
     {
         const int current = config.Store().GetInt("hotkey_keysym");
-        if (current > 0) {
+        const std::string current_ptt = config.Store().GetString("hotkey_ptt");
+        const bool has_current = current > 0 || !current_ptt.empty();
+        const bool capture_available = lwf::linuxhotkey::CanCaptureChord();
+        if (!current_ptt.empty()) {
+            std::cout << "  current: " << current_ptt << "\n";
+        } else if (current > 0) {
             std::cout << "  current: "
                       << lwf::linuxkeys::KeysymDisplayName(static_cast<std::uint32_t>(current))
                       << "\n";
         }
-        std::cout << "  1) Right Alt (recommended on most keyboards)\n"
-                  << "  2) Caps Lock\n";
-        // R14-6: "Keep the current key" is only an option when there IS a
-        // current key - offering it with none would write keysym 0.
-        if (current > 0) {
-            std::cout << "  3) Keep the current key\n";
+        for (const std::string& line :
+             setup::HotkeyMenuLines(current, current_ptt, capture_available)) {
+            std::cout << "  " << line << "\n";
         }
+        const auto confirm_and_save_chord = [&](const std::string& chord) -> int {
+            const auto tested =
+                lwf::linuxhotkey::TestChordSupport(chord, BindingRole::PushToTalk);
+            if (!tested.first) {
+                std::cout << "  unsupported chord: " << tested.second << "\n";
+                return 0;  // keep prompting
+            }
+            const auto warnings = lwf::linuxhotkey::DetectConflicts(
+                tested.second, BindingRole::PushToTalk, config.Store());
+            for (const std::string& line : setup::FormatCaptureSummary(tested.second, warnings)) {
+                std::cout << "  " << line << "\n";
+            }
+            std::cout << "  Use this hotkey? [Y/n]: ";
+            const std::optional<std::string> confirm = ReadLine();
+            if (!confirm.has_value()) {
+                std::cout << "  input closed - skipping the dictation key step\n";
+                return 2;  // EOF skip
+            }
+            if (!confirm->empty() && ((*confirm)[0] == 'n' || (*confirm)[0] == 'N')) {
+                std::cout << "  discarded - pick another option\n";
+                return 0;  // keep prompting
+            }
+            config.Store().SetString("hotkey_ptt", tested.second);
+            config.Store().SetInt("hotkey_keysym", 0);
+            if (!config.Save()) {
+                std::cerr << "error: could not save the config at " << config_path
+                          << " - the dictation key was not changed\n";
+                return -1;  // fatal save failure
+            }
+            std::cout << "  dictation key set to " << tested.second << "\n";
+            return 1;  // done
+        };
+        const auto prompt_typed_chord = [&]() -> int {
+            std::cout << "  Type chord (e.g. Ctrl+Shift+F9, RightAlt, CapsLock): ";
+            const std::optional<std::string> typed = ReadLine();
+            if (!typed.has_value()) {
+                std::cout << "  input closed - skipping the dictation key step\n";
+                return 2;  // EOF skip
+            }
+            const auto resolved = setup::ResolveTypedChord(*typed, BindingRole::PushToTalk);
+            if (!resolved.first) {
+                std::cout << "  invalid chord: " << resolved.second << "\n";
+                return 0;
+            }
+            return confirm_and_save_chord(resolved.second);
+        };
         std::cout << "Choice [1]: ";
         for (;;) {
             const std::optional<std::string> answer = ReadLine();
@@ -700,25 +748,67 @@ int setup::SetupMain() {
                 std::cout << "  input closed - skipping the dictation key step\n";
                 break;
             }
-            const auto choice = setup::ParseChoice(*answer, 1, 3);
-            if (!choice.has_value()) {
-                // W08-7 (2026-12-21 review): the re-prompt used to say
-                // "1-3" even when the menu offered only 1-2 (no current
-                // key, no "keep" option).
-                std::cout << "  enter 1-" << (current > 0 ? 3 : 2) << ": ";
+            const auto choice = setup::ParseChoice(*answer, 1, 5);
+            if (!choice.has_value() || (*choice == 3 && !has_current)) {
+                std::cout << "  enter "
+                          << (has_current ? "1-5" : "1, 2, 4, or 5") << ": ";
+                continue;
+            }
+            if (*choice == 4) {
+                int outcome = 0;
+                if (!capture_available) {
+                    std::cout << "  no display backend available for capture - "
+                                 "falling back to text entry\n";
+                    outcome = prompt_typed_chord();
+                } else {
+                    std::cout << "  Press the hotkey chord now (Escape cancels, "
+                                 "10 s timeout)...\n";
+                    const lwf::linuxhotkey::CaptureResult cap =
+                        lwf::linuxhotkey::CaptureNextChord();
+                    if (cap.status == lwf::linuxhotkey::CaptureStatus::Captured) {
+                        outcome = confirm_and_save_chord(cap.binding);
+                    } else if (cap.status == lwf::linuxhotkey::CaptureStatus::Unavailable) {
+                        std::cout << "  " << cap.message << "\n";
+                        outcome = prompt_typed_chord();
+                    } else {
+                        std::cout << "  " << cap.message << "\n";
+                        outcome = 0;
+                    }
+                }
+                if (outcome == -1) {
+                    return 1;
+                }
+                if (outcome == 1 || outcome == 2) {
+                    break;
+                }
+                std::cout << "Choice [1]: ";
+                continue;
+            }
+            if (*choice == 5) {
+                const int outcome = prompt_typed_chord();
+                if (outcome == -1) {
+                    return 1;
+                }
+                if (outcome == 1 || outcome == 2) {
+                    break;
+                }
+                std::cout << "Choice [1]: ";
                 continue;
             }
             const int selection = setup::EffectiveHotkeyChoice(*choice, current);
-            if (selection == 3) {
-                std::cout << "  keeping the current key ("
-                          << lwf::linuxkeys::KeysymDisplayName(static_cast<std::uint32_t>(current))
-                          << ")\n";
+            if (*choice == 3 && has_current) {
+                const std::string label =
+                    !current_ptt.empty()
+                        ? current_ptt
+                        : lwf::linuxkeys::KeysymDisplayName(static_cast<std::uint32_t>(current));
+                std::cout << "  keeping the current key (" << label << ")\n";
                 break;
             }
             if (*choice == 3 && current <= 0) {
                 std::cout << "  no current key set - using the default\n";
             }
             const std::uint32_t keysym = setup::HotkeyKeysymFor(selection);
+            config.Store().SetString("hotkey_ptt", "");
             config.Store().SetInt("hotkey_keysym", static_cast<int>(keysym));
             if (!config.Save()) {
                 // R14-5: the choice was never persisted - say so and fail

@@ -4,6 +4,7 @@
 #include "core/ConfigManager.h"
 #include "core/Log.h"
 #include "core/StatsStore.h"
+#include "os/LinuxHotkeyCapture.h"
 #include "os/LinuxPlatform.h"
 
 #ifdef LWF_BUILD_FULL
@@ -102,6 +103,7 @@ TuiApp::TuiApp(ConfigManager& config, std::string log_path, std::string stats_pa
     // first picker open is not the only one without data; RefreshCaptureDevices()
     // re-enumerates right before every open (device hotplug included).
     RefreshCaptureDevices();
+    RefreshHotkeyCapture();
 }
 
 void TuiApp::ShowOverlay(OverlayPage page) {
@@ -254,6 +256,13 @@ int TuiApp::Run() {
                 }
                 continue;
             }
+            if (model_.page() == SettingsMenuModel::Page::HotkeyCapture) {
+                if (!HandleHotkeyCaptureKey(key)) {
+                    quit_ = true;
+                    exit_code = model_.dirty() ? 2 : 0;
+                }
+                continue;
+            }
             if (!HandleKey(key)) {
                 quit_ = true;
                 exit_code = model_.dirty() ? 2 : 0;
@@ -324,6 +333,7 @@ bool TuiApp::HandleKey(int key) {
                 // it so the next mic_device open still offers the picker
                 // instead of silently falling back to free text.
                 RefreshCaptureDevices();
+                RefreshHotkeyCapture();
                 // W06-5: say what actually loaded. SettingsStore::Load moves
                 // a corrupt file aside and reverts to the .bak or factory
                 // defaults (R02-3/R02-6) - the daemon's SIGHUP path surfaces
@@ -386,9 +396,12 @@ bool TuiApp::HandleKey(int key) {
         model_.page() == SettingsMenuModel::Page::Items) {
         const auto& rows = model_.item_rows();
         if (model_.item_cursor() >= 0 &&
-            model_.item_cursor() < static_cast<int>(rows.size()) &&
-            rows[model_.item_cursor()].key == "mic_device") {
-            RefreshCaptureDevices();
+            model_.item_cursor() < static_cast<int>(rows.size())) {
+            if (rows[model_.item_cursor()].key == "mic_device") {
+                RefreshCaptureDevices();
+            } else if (lwf::linuxhotkey::IsCaptureHotkeyKey(rows[model_.item_cursor()].key)) {
+                RefreshHotkeyCapture();
+            }
         }
     }
     model_.Apply(action);
@@ -441,6 +454,49 @@ bool TuiApp::HandleEditorKey(int key) {
             if (key >= 32 && key < 256) {
                 model_.EditorInsertByte(static_cast<char>(key));
             }
+            return true;
+    }
+}
+
+bool TuiApp::HandleHotkeyCaptureKey(int key) {
+    switch (key) {
+        case 'e':
+            model_.SwitchCaptureToTextEditor();
+            return true;
+        case 27:  // Esc
+            model_.Apply(SettingsMenuModel::Action::Back);
+            return true;
+        case 'c': {
+            status_flash_ = "press the hotkey chord now (Escape cancels, 10 s timeout)...";
+            DrawFrame();
+            const lwf::linuxhotkey::CaptureResult cap = lwf::linuxhotkey::CaptureNextChord();
+            status_flash_.clear();
+            if (cap.status == lwf::linuxhotkey::CaptureStatus::Captured) {
+                model_.SetCapturedChord(cap.binding);
+            } else if (cap.status == lwf::linuxhotkey::CaptureStatus::Unavailable) {
+                model_.SwitchCaptureToTextEditor();
+                status_flash_ = cap.message;
+            } else {
+                model_.SetCaptureCancelled(cap.message);
+            }
+            return true;
+        }
+        case KEY_ENTER:
+        case '\n':
+        case '\r':
+            if (model_.capture_has_result() && model_.capture_error().empty()) {
+                model_.Apply(SettingsMenuModel::Action::Enter);
+                return true;
+            }
+            return HandleHotkeyCaptureKey('c');
+        case KEY_F(2):
+            if (model_.capture_has_result() && model_.capture_error().empty()) {
+                model_.Apply(SettingsMenuModel::Action::Enter);
+            }
+            return HandleKey(KEY_F(2));
+        case KEY_F(10):
+            return HandleKey(KEY_F(10));
+        default:
             return true;
     }
 }
@@ -503,6 +559,8 @@ void TuiApp::DrawFrame() {
         // the user is looking at this very tick.
         EnsurePickerMeter();
         DrawPicker();
+    } else if (model_.page() == SettingsMenuModel::Page::HotkeyCapture) {
+        DrawHotkeyCapture();
     } else {
         DrawGroupsItems();
     }
@@ -604,6 +662,10 @@ void TuiApp::RefreshCaptureDevices() {
     // model then keeps mic_device on the free-text editor (the honest
     // degrade, no picker rows to select from).
     model_.SetCaptureDevices(lwf::audio::EnumerateCaptureDevices());
+}
+
+void TuiApp::RefreshHotkeyCapture() {
+    model_.SetHotkeyCaptureAvailable(lwf::linuxhotkey::CanCaptureChord());
 }
 
 void TuiApp::EnsurePickerMeter() {
@@ -722,6 +784,53 @@ void TuiApp::DrawPicker() {
     curs_set(0);
 }
 
+void TuiApp::DrawHotkeyCapture() {
+    int width = 0;
+    int height = 0;
+    getmaxyx(stdscr, height, width);
+
+    attron(A_BOLD);
+    mvprintw(2, 2, "Capture hotkey");
+    attroff(A_BOLD);
+
+    const std::string key_label = model_.capture_key();
+    const std::string current = config_.Store().GetString(key_label);
+    mvprintw(4, 2, "Setting: %s", SettingsMenuModel::FitEllipsis(key_label, width - 12).c_str());
+    mvprintw(5, 2, "Current: %s",
+             SettingsMenuModel::FitEllipsis(current.empty() ? "(unset)" : current, width - 12)
+                 .c_str());
+
+    int row = 7;
+    if (!model_.capture_has_result()) {
+        mvprintw(row++, 2, "Press 'c' or Enter to capture the next chord.");
+        mvprintw(row++, 2, "Press 'e' to type the chord as text instead.");
+        mvprintw(row++, 2, "Press Esc to cancel without changing this setting.");
+    } else if (!model_.capture_error().empty()) {
+        mvprintw(row++, 2, "Validation failed: %s",
+                 SettingsMenuModel::FitEllipsis(model_.capture_error(), width - 22).c_str());
+        mvprintw(row++, 2, "Press 'c' to retry, 'e' to type it, or Esc to cancel.");
+    } else {
+        mvprintw(row++, 2, "Captured: %s",
+                 SettingsMenuModel::FitEllipsis(model_.capture_chord(), width - 13).c_str());
+        const auto& warnings = model_.capture_warnings();
+        if (warnings.empty()) {
+            mvprintw(row++, 2, "Conflict check: OK (no conflicts detected)");
+        } else {
+            for (const auto& warning : warnings) {
+                if (row >= height - 5) {
+                    break;
+                }
+                mvprintw(row++, 2, "%s",
+                         SettingsMenuModel::FitEllipsis("WARNING: " + warning.message, width - 3)
+                             .c_str());
+            }
+        }
+        mvprintw(height - 4, 2,
+                 "Enter applies, 'c' recaptures, 'e' edits text, Esc cancels");
+    }
+    curs_set(0);
+}
+
 void TuiApp::DrawOverlay() {
     int width = 0;
     int height = 0;
@@ -773,6 +882,7 @@ void TuiApp::DrawOverlay() {
         mvprintw(row++, 2, "j/k or arrows   move");
         mvprintw(row++, 2, "Enter           open group / edit value / toggle");
         mvprintw(row++, 2, "                mic row: pick from a device list + live meter");
+        mvprintw(row++, 2, "                hotkey rows: press-to-capture (with text fallback)");
         mvprintw(row++, 2, "h/l or Esc      back / open");
         mvprintw(row++, 2, "F2 or s         save + reload daemon (SIGHUP)");
         mvprintw(row++, 2, "r               reload from disk (asks when unsaved)");
@@ -816,7 +926,9 @@ void TuiApp::DrawKeyBar() {
             ? " q: close   L: refresh   F10: quit"
             : (model_.page() == SettingsMenuModel::Page::Picker)
                   ? " Enter: select   Esc: cancel   F2: save   F10: quit"
-                  : " Enter: edit   F2: save   r: reload   L: log   i: status   ?: help   F10: quit";
+                  : (model_.page() == SettingsMenuModel::Page::HotkeyCapture)
+                        ? " c: capture   e: type   Enter: apply   Esc: cancel   F10: quit"
+                        : " Enter: edit   F2: save   r: reload   L: log   i: status   ?: help   F10: quit";
     mvprintw(height - 1, 0, "%s", bar);
     clrtoeol();
     attroff(A_REVERSE);

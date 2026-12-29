@@ -13,6 +13,7 @@
 // rename) and sends the daemon a SIGHUP so it reloads without a restart.
 
 #include "core/SettingsStore.h"
+#include "os/LinuxHotkeyCapture.h"
 
 #include <optional>
 #include <set>
@@ -31,7 +32,7 @@ public:
         Quit,
     };
 
-    enum class Page { Groups, Items, Editor, Picker, Log, Status, Help };
+    enum class Page { Groups, Items, Editor, Picker, HotkeyCapture, Log, Status, Help };
 
     struct ItemRow {
         std::string key;
@@ -80,6 +81,28 @@ public:
     // default). Valid while page() == Picker; the meter (TuiApp) opens its
     // preview capture on exactly this name.
     std::string PickerSelectedValue() const;
+
+    // --- #85 (press-to-capture hotkey) ----------------------------------------
+    // The frontend injects whether a capture backend is available (TuiApp:
+    // lwf::linuxhotkey::CanCaptureChord()). True opens Page::HotkeyCapture
+    // for chord-string hotkey rows; false falls back honestly to Page::Editor.
+    void SetHotkeyCaptureAvailable(bool available);
+    bool HasHotkeyCapture() const { return hotkey_capture_available_; }
+
+    // Records a captured chord, validates support and computes conflicts.
+    void SetCapturedChord(const std::string& chord);
+    // Cancels capture and returns to Page::Items without touching the store.
+    void SetCaptureCancelled(const std::string& reason);
+    // Switches from Page::HotkeyCapture to the free-text editor for the same key.
+    void SwitchCaptureToTextEditor();
+
+    const std::string& capture_key() const { return capture_key_; }
+    const std::string& capture_chord() const { return capture_chord_; }
+    const std::string& capture_error() const { return capture_error_; }
+    const std::vector<lwf::linuxhotkey::ConflictWarning>& capture_warnings() const {
+        return capture_warnings_;
+    }
+    bool capture_has_result() const { return capture_has_result_; }
 
     // Drives the state machine; returns a short status-line message for the
     // frontend to display ("" when nothing to say).
@@ -177,6 +200,10 @@ private:
     void MovePickerCursor(int delta, int page_delta);
     void CommitPickerSelection();
 
+    // --- #85 (press-to-capture hotkey) --------------------------------------
+    void OpenHotkeyCapture(const std::string& key);
+    void CommitCapturedChord();
+
     SettingsStore& store_;
     std::vector<GroupDef> groups_;
     std::vector<std::string> group_names_;
@@ -199,4 +226,12 @@ private:
     std::vector<std::string> capture_devices_;
     std::vector<PickerRow> picker_rows_;
     int picker_cursor_ = 0;
+
+    // --- #85 (press-to-capture hotkey) --------------------------------------
+    bool hotkey_capture_available_ = false;
+    std::string capture_key_;
+    std::string capture_chord_;
+    std::string capture_error_;
+    std::vector<lwf::linuxhotkey::ConflictWarning> capture_warnings_;
+    bool capture_has_result_ = false;
 };
