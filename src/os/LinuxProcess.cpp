@@ -30,6 +30,16 @@ void CloseEnd(int& fd) {
     }
 }
 
+// The process environment as NAME=VALUE strings, read once before a fork so
+// the child never touches the real environ.
+std::vector<std::string> CurrentEnviron() {
+    std::vector<std::string> environ;
+    for (char* const* entry = ::environ; entry != nullptr && *entry != nullptr; ++entry) {
+        environ.emplace_back(*entry);
+    }
+    return environ;
+}
+
 void ClosePipes(Pipes& pipes) {
     CloseEnd(pipes.in[0]);
     CloseEnd(pipes.in[1]);
@@ -372,11 +382,81 @@ RunResult Run(const Command& command, int timeout_ms) {
     return Run(command, std::string(), timeout_ms);
 }
 
+bool IsChildEnvironmentName(const std::string& name) {
+    if (name.empty() || name.find('=') != std::string::npos) {
+        return false;
+    }
+    // SECURITY: a secret-looking name is refused before the allowlist is
+    // consulted, so widening the allowlist (a new prefix, say) can never
+    // start leaking a key by accident.
+    for (const char* suffix : {"_API_KEY", "_TOKEN", "_SECRET", "_PASSWORD"}) {
+        const std::size_t length = std::strlen(suffix);
+        if (name.size() > length && name.compare(name.size() - length, length, suffix) == 0) {
+            return false;
+        }
+    }
+    static const char* const kExact[] = {
+        "DISPLAY",                  "WAYLAND_DISPLAY",          "HOME",
+        "USER",                     "LOGNAME",                  "LANG",
+        "TERM",                     "PATH",                     "SHELL",
+        "DBUS_SESSION_BUS_ADDRESS", "XAUTHORITY",               "LWF_HOME",
+        "NO_COLOR",                 "ESCDELAY",
+    };
+    for (const char* exact : kExact) {
+        if (name == exact) {
+            return true;
+        }
+    }
+    return name.compare(0, 4, "XDG_") == 0 || name.compare(0, 3, "LC_") == 0;
+}
+
+std::vector<std::string> ChildEnvironment(const std::vector<std::string>& environ) {
+    std::vector<std::string> child;
+    child.reserve(environ.size());
+    for (const std::string& entry : environ) {
+        const std::size_t equals = entry.find('=');
+        if (equals == std::string::npos || equals == 0) {
+            continue;  // not NAME=VALUE: nothing to inherit
+        }
+        if (IsChildEnvironmentName(entry.substr(0, equals))) {
+            child.push_back(entry);
+        }
+    }
+    return child;
+}
+
 namespace {
 
-// Final child of SpawnDetached: only async-signal-safe calls plus execvp
-// (the same exec the Run child performs). Never returns.
-void ExecDetachedChild(char* const* argv, int status_fd) {
+// Resets the signals the daemon had ignored to their default disposition:
+// SIG_IGN survives fork and exec, and an interactive program (a terminal
+// emulator, the TUI) does not expect to start with, say, SIGPIPE ignored.
+void ResetIgnoredSignals() {
+    for (int signal_number = 1; signal_number < 32; ++signal_number) {
+        if (signal_number == SIGKILL || signal_number == SIGSTOP) {
+            continue;
+        }
+        struct sigaction current {};
+        if (::sigaction(signal_number, nullptr, &current) == 0 &&
+            current.sa_handler == SIG_IGN) {
+            struct sigaction default_action {};
+            default_action.sa_handler = SIG_DFL;
+            ::sigemptyset(&default_action.sa_mask);
+            ::sigaction(signal_number, &default_action, nullptr);
+        }
+    }
+}
+
+// Final child of SpawnDetached: only async-signal-safe calls plus execvpe
+// (the PATH lookup of execvp with an explicit environment). Never returns.
+void ExecDetachedChild(char* const* argv, char* const* envp, int status_fd) {
+    // The grandchild of a double fork is never a process group leader, so
+    // setsid() succeeds and the program gets a session of its own: Ctrl-C in
+    // the terminal the daemon was started from no longer reaches it, and it
+    // holds no controlling terminal of the daemon's.
+    if (::setsid() != 0 && errno != EPERM) {
+        ::setpgid(0, 0);  // own process group at least
+    }
+    ResetIgnoredSignals();
     // The child must not keep any of the daemon's stdio: a terminal emulator
     // opened from a daemon started in a terminal would otherwise hold that
     // terminal's descriptors for its whole lifetime.
@@ -394,8 +474,8 @@ void ExecDetachedChild(char* const* argv, int status_fd) {
     sigset_t empty_mask;
     ::sigemptyset(&empty_mask);
     ::sigprocmask(SIG_SETMASK, &empty_mask, nullptr);
-    ::execvp(argv[0], argv);
-    // execvp failed: report why through the pipe (its write end is
+    ::execvpe(argv[0], argv, envp);
+    // execvpe failed: report why through the pipe (its write end is
     // close-on-exec, so a successful exec never reaches this point).
     const int exec_errno = errno;
     ssize_t ignored = ::write(status_fd, &exec_errno, sizeof(exec_errno));
@@ -412,7 +492,8 @@ RunResult SpawnDetached(const Command& command) {
         return result;
     }
     // Built before the fork for the same reason as in Run: no allocation in
-    // a child of a multithreaded process.
+    // a child of a multithreaded process. That goes for the environment too:
+    // the allowlist is applied here and the child only receives the result.
     std::vector<char*> argv;
     argv.reserve(command.args.size() + 2);
     argv.push_back(const_cast<char*>(command.executable.c_str()));
@@ -420,6 +501,14 @@ RunResult SpawnDetached(const Command& command) {
         argv.push_back(const_cast<char*>(arg.c_str()));
     }
     argv.push_back(nullptr);
+
+    std::vector<std::string> kept = ChildEnvironment(CurrentEnviron());
+    std::vector<char*> envp;
+    envp.reserve(kept.size() + 1);
+    for (std::string& entry : kept) {
+        envp.push_back(const_cast<char*>(entry.c_str()));
+    }
+    envp.push_back(nullptr);
 
     // DECISION: a close-on-exec pipe carries the exec outcome. The final
     // child's write end disappears on a successful exec (the parent reads
@@ -455,7 +544,7 @@ RunResult SpawnDetached(const Command& command) {
         if (grandchild > 0) {
             ::_exit(0);  // closes this copy of the write end
         }
-        ExecDetachedChild(argv.data(), status_pipe[1]);
+        ExecDetachedChild(argv.data(), envp.data(), status_pipe[1]);
     }
     ::close(status_pipe[1]);
     int child_status = 0;
