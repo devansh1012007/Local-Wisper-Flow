@@ -62,6 +62,19 @@ void WriteProfiles(const std::string& path) {
     })json";
 }
 
+// The log level is process-wide. Log exposes no getter (core is
+// change-averse), so the restore target is the level the suite starts with
+// and every other case leaves it at: Info, Log::State's default. The guard
+// keeps a case that needs a specific level from deciding it for the cases
+// that run after it.
+class ScopedLogLevel {
+public:
+    explicit ScopedLogLevel(lwf::LogLevel level) { lwf::Log::SetLevel(level); }
+    ~ScopedLogLevel() { lwf::Log::SetLevel(lwf::LogLevel::Info); }
+    ScopedLogLevel(const ScopedLogLevel&) = delete;
+    ScopedLogLevel& operator=(const ScopedLogLevel&) = delete;
+};
+
 }  // namespace
 
 TEST_CASE("an unknown paste chord is reported once per profile and never without a chord (issue #87)") {
@@ -192,7 +205,7 @@ TEST_CASE("a foreign X error keeps the class that was read and is logged once; a
     // trap guard while the read's trap was open, says nothing about that
     // window - folding it into "unknown" silently dropped the per-app
     // profile for that dictation (review round 1).
-    lwf::Log::SetLevel(lwf::LogLevel::Info);
+    const ScopedLogLevel log_level(lwf::LogLevel::Info);
     const std::string sentinel = "lwf test: class read outcome probe";
     lwf::Log::Info(sentinel);
 
