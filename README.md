@@ -104,8 +104,9 @@ registers the item `org.kde.StatusNotifierItem-<pid>-1` (object
 Passive when idle, Active while listening, transcribing or paused, and
 NeedsAttention for an error, which stays until the next attempt starts or a
 dictation produces a transcript. The menu holds a disabled `Status: <state>`
-row, a checkable `Pause dictation` / `Resume dictation` row (pausing cancels a
-session in flight and persists `dictation_enabled`) and `Settings`, which opens
+row, a checkable `Paused` row (ticked while dictation is paused; pausing
+cancels a session in flight and persists `dictation_enabled`) and `Settings`,
+which opens
 the settings TUI in a new terminal through `xdg-terminal-exec`, or `$TERMINAL
 -e`, when either is available. Clicking the item opens Settings and its
 secondary activation toggles the pause. The icon is always the themed

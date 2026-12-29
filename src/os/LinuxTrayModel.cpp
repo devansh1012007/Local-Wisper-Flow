@@ -69,7 +69,7 @@ TrayView MakeTrayView(TrayState state, bool dictation_enabled, const std::string
     view.state_word = ToString(state);
     view.status_item_label = std::string("Status: ") + ToString(state);
     view.pause_item_checked = !dictation_enabled;
-    view.pause_item_label = dictation_enabled ? "Pause dictation" : "Resume dictation";
+    view.pause_item_label = kPauseItemLabel;
     return view;
 }
 

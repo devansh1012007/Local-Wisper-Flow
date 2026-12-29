@@ -107,10 +107,12 @@ TEST_CASE("dbusmenu layout: ids, labels, flags and nesting as data") {
     CHECK(status.Find("checkable") == nullptr);
     CHECK(status.Find("toggle-state") == nullptr);
 
-    // Pause row: enabled, checkable, unchecked while dictation is enabled.
+    // Pause row: enabled, checkable, ticked while dictation is paused. The
+    // label names the state the tick shows, so a ticked row never reads as
+    // the opposite of the truth.
     const auto& pause = root.children[1];
     CHECK(pause.id == 2);
-    CHECK(pause.Find("label")->text == "Pause dictation");
+    CHECK(pause.Find("label")->text == "Paused");
     CHECK(pause.Find("enabled")->boolean == true);
     REQUIRE(pause.Find("checkable") != nullptr);
     CHECK(pause.Find("checkable")->boolean == true);
@@ -132,13 +134,15 @@ TEST_CASE("dbusmenu layout: ids, labels, flags and nesting as data") {
         CHECK(row.Find("type")->kind == MenuValue::Kind::String);
     }
 
-    // Paused: the pause row reads Resume and is toggled; the status row
-    // names the state. That is the whole difference between the two trees.
+    // Paused: the same row is ticked and the status row names the state.
+    // That is the whole difference between the two trees.
     const auto paused = BuildMenuLayout(MakeTrayView(TrayState::Paused, false));
     const auto* paused_pause = FindMenuNode(paused, 2);
     REQUIRE(paused_pause != nullptr);
-    CHECK(paused_pause->Find("label")->text == "Resume dictation");
+    CHECK(paused_pause->Find("label")->text == "Paused");
     CHECK(paused_pause->Find("toggle-state")->integer == 1);
+    CHECK(*paused_pause->Find("label") == *pause.Find("label"));
+    CHECK(*paused_pause->Find("toggle-state") != *pause.Find("toggle-state"));
     CHECK(FindMenuNode(paused, 1)->Find("label")->text == "Status: paused");
     CHECK_FALSE(FindMenuNode(paused, 2)->children.size() != 0);
     CHECK(FindMenuNode(root, 0) == &root);
@@ -1262,4 +1266,122 @@ TEST_CASE("tray live: WindowId, AttentionMovieName and the menu node type read b
         REQUIRE(node.ok);
         CHECK(type == "standard");
     }
+}
+
+TEST_CASE("tray live: the rendered pause row reads Paused, ticked exactly while dictation is paused") {
+    if (NoSessionBus()) {
+        MESSAGE("skipped: no session bus (run under dbus-run-session)");
+        return;
+    }
+    LiveItem item;
+    REQUIRE(item.Attach());
+
+    // The pause row as a host renders it: the label and the toggle state,
+    // read one property at a time.
+    const auto pause_row = [&]() {
+        std::string label;
+        std::int32_t toggle = -1;
+        const DbusCallResult label_call = item.Call(
+            kMenuPath, kMenuInterface, "GetProperty",
+            [](DbusArgWriter& args) {
+                args.WriteInt32(lwf::tray::kMenuIdTogglePause);
+                args.WriteString("label");
+            },
+            [&label](DbusArgReader& reply) {
+                reply.ReadVariant([&label](DbusArgReader& v) { v.ReadString(label); });
+            });
+        INFO(Describe(label_call));
+        REQUIRE(label_call.ok);
+        const DbusCallResult toggle_call = item.Call(
+            kMenuPath, kMenuInterface, "GetProperty",
+            [](DbusArgWriter& args) {
+                args.WriteInt32(lwf::tray::kMenuIdTogglePause);
+                args.WriteString("toggle-state");
+            },
+            [&toggle](DbusArgReader& reply) {
+                reply.ReadVariant([&toggle](DbusArgReader& v) { v.ReadInt32(toggle); });
+            });
+        INFO(Describe(toggle_call));
+        REQUIRE(toggle_call.ok);
+        return std::make_pair(label, toggle);
+    };
+
+    // Dictation enabled: the row is unticked.
+    {
+        const auto [label, toggle] = pause_row();
+        CHECK(label == "Paused");
+        CHECK(toggle == 0);
+    }
+    // Paused: the same row, ticked. (The previous rendering, a ticked
+    // "Resume dictation", read as the opposite of the truth.)
+    item.tracker.SetDictationEnabled(false);
+    REQUIRE(item.tray.WaitUntilIdleFor(2000));
+    {
+        const auto [label, toggle] = pause_row();
+        CHECK(label == "Paused");
+        CHECK(toggle == 1);
+    }
+
+    // The whole layout agrees: one row per id, with its values as text.
+    std::map<std::int32_t, std::map<std::string, std::string>> rows;
+    const DbusCallResult layout = item.Call(
+        kMenuPath, kMenuInterface, "GetLayout",
+        [](DbusArgWriter& args) {
+            args.WriteInt32(0);
+            args.WriteInt32(-1);
+            args.WriteStringArray({});
+        },
+        [&rows](DbusArgReader& reply) {
+            reply.Skip();  // the revision
+            reply.ReadStruct([&rows](DbusArgReader& root) {
+                std::int32_t root_id = 0;
+                root.ReadInt32(root_id);
+                const auto read_properties = [](std::map<std::string, std::string>& into) {
+                    return [&into](DbusArgReader& properties) {
+                        while (!properties.AtEnd() && !properties.Failed()) {
+                            properties.ReadDictEntry([&into](DbusArgReader& entry) {
+                                std::string key;
+                                entry.ReadString(key);
+                                entry.ReadVariant([&into, key](DbusArgReader& value) {
+                                    if (value.ArgType() == DBUS_TYPE_STRING) {
+                                        value.ReadString(into[key]);
+                                    } else if (value.ArgType() == DBUS_TYPE_INT32) {
+                                        std::int32_t number = 0;
+                                        value.ReadInt32(number);
+                                        into[key] = std::to_string(number);
+                                    } else if (value.ArgType() == DBUS_TYPE_BOOLEAN) {
+                                        bool flag = false;
+                                        value.ReadBoolean(flag);
+                                        into[key] = flag ? "true" : "false";
+                                    } else {
+                                        value.Skip();
+                                    }
+                                });
+                            });
+                        }
+                    };
+                };
+                root.ReadArray(read_properties(rows[root_id]));
+                root.ReadArray([&rows, read_properties](DbusArgReader& children) {
+                    while (!children.AtEnd() && !children.Failed()) {
+                        children.ReadVariant([&](DbusArgReader& node) {
+                            node.ReadStruct([&](DbusArgReader& fields) {
+                                std::int32_t id = 0;
+                                fields.ReadInt32(id);
+                                rows[id];  // present even with no property read
+                                fields.ReadArray(read_properties(rows[id]));
+                                fields.ReadArray([](DbusArgReader&) {});
+                            });
+                        });
+                    }
+                });
+            });
+        });
+    INFO(Describe(layout));
+    REQUIRE(layout.ok);
+    REQUIRE(rows.count(lwf::tray::kMenuIdTogglePause) != 0);
+    CHECK(rows.at(lwf::tray::kMenuIdTogglePause).at("label") == "Paused");
+    CHECK(rows.at(lwf::tray::kMenuIdTogglePause).at("toggle-state") == "1");
+    CHECK(rows.at(lwf::tray::kMenuIdTogglePause).at("type") == "standard");
+    CHECK(rows.at(lwf::tray::kMenuIdStatus).at("label") == "Status: paused");
 }

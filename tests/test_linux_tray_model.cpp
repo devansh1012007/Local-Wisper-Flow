@@ -155,7 +155,7 @@ TEST_CASE("tray view never renders the error text") {
     CHECK(view.tooltip == "Local WisperFlow - error");
     CHECK(view.status_item_label == "Status: error");
     CHECK(view.title == "Local WisperFlow");
-    CHECK(view.pause_item_label == "Pause dictation");
+    CHECK(view.pause_item_label == "Paused");
     CHECK_FALSE(Contains(view.tooltip, error_text));
     CHECK_FALSE(Contains(view.tooltip, "home"));
     CHECK_FALSE(Contains(view.tooltip, "/"));
@@ -173,20 +173,23 @@ TEST_CASE("tray view never renders the error text") {
 }
 
 TEST_CASE("pause item follows the pause flag regardless of the shown state") {
+    // The row is a check item named after the state it shows: ticked means
+    // dictation is paused, whatever state word is displayed above it.
     for (const TrayState state : EveryState) {
+        INFO(lwf::tray::ToString(state));
         const TrayView enabled = MakeTrayView(state, true);
-        CHECK(enabled.pause_item_label == "Pause dictation");
+        CHECK(enabled.pause_item_label == "Paused");
         CHECK_FALSE(enabled.pause_item_checked);
         const TrayView paused = MakeTrayView(state, false);
-        CHECK(paused.pause_item_label == "Resume dictation");
+        CHECK(paused.pause_item_label == "Paused");
         CHECK(paused.pause_item_checked);
     }
     // The combination the reduced state cannot express on its own: an error
-    // latched while dictation is paused still offers Resume, checked.
+    // latched while dictation is paused still shows the ticked Paused row.
     const TrayView latched = MakeTrayView(TrayState::Error, false);
     CHECK(latched.status == "NeedsAttention");
     CHECK(latched.tooltip == "Local WisperFlow - error");
-    CHECK(latched.pause_item_label == "Resume dictation");
+    CHECK(latched.pause_item_label == "Paused");
     CHECK(latched.pause_item_checked);
 }
 
@@ -217,7 +220,7 @@ TEST_CASE("menu renders the status row disabled and the pause row as a check ite
     CHECK(menu[0].label == "Status: paused");
     CHECK_FALSE(menu[0].enabled);
     CHECK_FALSE(menu[0].checkable);
-    CHECK(menu[1].label == "Resume dictation");
+    CHECK(menu[1].label == "Paused");
     CHECK(menu[1].enabled);
     CHECK(menu[1].checkable);
     CHECK(menu[1].checked);
@@ -229,7 +232,7 @@ TEST_CASE("menu renders the status row disabled and the pause row as a check ite
     const std::vector<lwf::tray::TrayMenuItem> live = MakeMenu(listening);
     REQUIRE(live.size() == 3);
     CHECK(live[0].label == "Status: listening");
-    CHECK(live[1].label == "Pause dictation");
+    CHECK(live[1].label == "Paused");
     CHECK(live[1].checkable);
     CHECK_FALSE(live[1].checked);
 }
@@ -411,7 +414,7 @@ TEST_CASE("tracker keeps the pause flag truthful while an error is latched") {
     CHECK(sink->received[1].state == TrayState::Error);
 
     // Pausing while an error is shown: the state stays Error (precedence)
-    // but the snapshot changes, so the menu can flip to "Resume dictation".
+    // but the snapshot changes, so the menu's Paused row can tick.
     tracker.SetDictationEnabled(false);
     REQUIRE(sink->received.size() == 3);
     CHECK(sink->received[2].state == TrayState::Error);
@@ -421,7 +424,7 @@ TEST_CASE("tracker keeps the pause flag truthful while an error is latched") {
 
     const TrayView view = MakeTrayView(sink->received[2].state, sink->received[2].dictation_enabled,
                                        sink->received[2].detail);
-    CHECK(view.pause_item_label == "Resume dictation");
+    CHECK(view.pause_item_label == "Paused");
     CHECK(view.pause_item_checked);
     CHECK(view.tooltip == "Local WisperFlow - error");
 
