@@ -1,5 +1,6 @@
 issue #84 - Feature: tray indicator for daemon state (coder C: integration, StatusNotifierItem)
-date: 2026-12-29T00:00:00Z
+date: 2026-12-29T00:19:00Z (part 3 written 2026-12-29T06:58+08:00; the gates, live bus run,
+      no-D-Bus build and daemon probe below were run 2026-12-29 07:35-08:20 +08:00)
 branch: feat/issue-84-tray-indicator (merges feat/issue-84-linux-dbus and feat/issue-84-tray-model)
 
 merge: both reviewed branches merged; docs/PROGRESS.md conflict (main appended IB-141 at the
@@ -59,3 +60,108 @@ feat: lwf::process::SpawnDetached (src/os/LinuxProcess.{h,cpp}): double fork, cl
   carries the exec outcome, /dev/null stdio, empty signal mask, no zombie in the daemon
 config: SettingsStore::BuildSchema() += {"tray_enabled", Bool, default 1, hot_apply true}
   (additive; AGENTS.md core condition 2); listed in the TUI's "Linux daemon" group
+
+integration finishing run (2026-12-29): what the first completed gate run found
+  The part-3 commit above was never gate-run: the executor stopped before any gate or live
+  test completed, and the suite it left behind HUNG. Everything below was run by the coder
+  who finished the integration; nothing is carried over from an unseen run.
+
+fix: three defects, each reproduced before the fix
+  1. TrayStateTracker re-entrancy guard was checked too late (src/os/LinuxTrayStateSource.*).
+     The guard sat in DeliverLocked(), which runs only AFTER the calling member took the
+     non-recursive mutex. A sink calling back from OnTrayState deadlocked on the lock itself, so
+     the suite hung forever on the test case meant to prove it does not ("a sink that re-enters
+     the tracker is dropped instead of deadlocking"); two deadlocked lwf_tests processes from the
+     earlier session were found still alive. Every public member now consults the thread-local
+     guard BEFORE locking: a mutating call made from inside OnTrayState of the same tracker is
+     logged and dropped as a whole (the tracker never advances its dedup baseline past a snapshot
+     its sink has not seen); Current() answers under the lock the thread already holds.
+     DECISION: "drop the call" (the header's documented contract) over "apply the state, drop
+     only the nested delivery", which would have left the tray stale until an unrelated change.
+     The test now runs the scenario on its own thread with a bounded wait, so a regression fails
+     instead of hanging (checked by defeating the guard: the test fails on the 10 s bound).
+  2. GetLayout replied u((ia{sv}av)) instead of the specification's u(ia{sv}av)
+     (src/os/LinuxTray.cpp): the handler opened a struct and then called WriteLayoutNode, which
+     opens the (ia{sv}av) struct itself. A conforming client read "expected 'i' but got struct".
+  3. The activation helper mapped every action other than TogglePause onto open_settings, so
+     Event(1, "clicked") on the disabled status row (a NoOp) opened the settings
+     (src/os/LinuxTray.cpp). NoOp now runs nothing.
+  Live-test defects fixed with them (tests/test_linux_tray_sni.cpp): the raw-libdbus waiter
+  handed a std::string to dbus_message_iter_get_basic (libdbus writes a pointer: heap corruption,
+  SIGABRT); the open_settings stub stored false where the test expected true. Every call-result
+  assertion now prints the error name and message; the layout struct's signature is pinned.
+  Observed while fixing: ONE dbus_message_iter_recurse into a variant lands on the contained
+  value (the sub-iterator already reports the contained type); a second recurse runs on a basic
+  value and segfaults libdbus.
+
+gates (scripts/lwf-local-gates.sh /tmp/wt/feat_issue-84-tray-indicator /tmp/build-84c all,
+  after the fixes; exit 0):
+  -- libdbus-1 found: D-Bus features (tray indicator) enabled
+  1/1 Test #1: lwf-tests ........................   Passed   21.36 sec
+  100% tests passed out of 1
+  hygiene: OK
+  no-network: OK
+  G1 from scratch (the gate's build step compiles nothing on an up-to-date tree, so this was
+  run separately): every project object deleted, ccache bypassed (CCACHE_DISABLE=1),
+  cmake --build -j2 -> 232 "Building CXX object" lines, 0 "warning:" lines, BUILD_EXIT=0.
+
+live session bus (the dbus-only cases do not run under plain ctest and CI runs no session bus,
+  so this is a local-only run):
+  $ dbus-run-session -- ctest --test-dir /tmp/build-84c -R lwf-tests --output-on-failure
+  1/1 Test #1: lwf-tests ........................   Passed   28.97 sec
+  100% tests passed out of 1
+  doctest on that bus (lwf_tests -s, filtered): test cases: 1037 | 1037 passed | 0 failed |
+  0 skipped; assertions: 51467 | 51467 passed. The case itself, run alone (3/3 runs):
+  "tray live: a second connection reads the item, fires the pause action and sees a
+  PropertiesChanged" -> 1 passed, 29 assertions. Off the bus the same case reports
+  "skipped: DBUS_SESSION_BUS_ADDRESS is not set (run under dbus-run-session)".
+
+no-D-Bus build (/tmp/sysroot copied to /tmp/sysroot-nodbus; removed usr/include/dbus-1.0,
+  usr/lib/x86_64-linux-gnu/dbus-1.0, libdbus-1.so, .so.3, .so.3.38.5 AND libdbus-1.a - the
+  static archive would still satisfy find_library, and a machine without libdbus-1-dev has
+  neither; the .pc went too. CMAKE_PREFIX_PATH and the include/library paths all point at the
+  copy; ccache bypassed; scratch dir /tmp/build-84c-nodbus):
+  -- libdbus-1 not found: tray indicator disabled (install libdbus-1-dev and reconfigure to enable it)
+  CONFIGURE_EXIT=0; 226 "Building CXX object" lines (232 - 6: LinuxDbus.cpp, LinuxTray.cpp,
+  test_linux_dbus.cpp, test_linux_tray_sni.cpp in lwf_tests and the two sources in the app),
+  0 "warning:" lines, BUILD_EXIT=0
+  1/1 Test #1: lwf-tests ........................   Passed   21.90 sec
+  100% tests passed out of 1
+  doctest: test cases: 1020 | 1020 passed | 0 failed | 0 skipped (1037 - 17: the 12 + 5 cases
+  of the two dbus-only files are excluded at compile time, not skipped)
+  readelf -d NEEDED libdbus: lwf_tests 0, local-wisper-flow 0 (gate build: 1 and 1); no
+  LinuxDbus/LinuxTray/test_linux_dbus/test_linux_tray_sni objects in the build; no
+  LWF_HAVE_DBUS in any compile flags.
+
+daemon probe on Xvfb :99 (the real local-wisper-flow from the gate build; a stand-in
+  org.kde.StatusNotifierWatcher was needed because this sandbox has no tray host - a raw
+  libdbus program outside the repo answering IsStatusNotifierHostRegistered=true and
+  RegisterStatusNotifierItem; dbus-send is the independent second connection):
+  $ dbus-run-session -- /tmp/probe84/probe.sh
+  == daemon state: ... [ERROR] daemon degraded: no speech engine in this build (E-01); ...
+  == tray registered in lwf.log: 1        ("tray: StatusNotifierItem registered")
+  NameHasOwner org.kde.StatusNotifierItem-4877-1 -> boolean true
+  Properties.Get Category   -> variant string "ApplicationStatus"
+  Properties.Get Status     -> variant string "NeedsAttention"   (the build is degraded: honest)
+  Properties.Get Id         -> variant string "local-wisper-flow"
+  Properties.Get ToolTip    -> variant struct { string "audio-input-microphone" array [] string "Local WisperFlow" string "error" }
+  Properties.Get Menu       -> variant object path "/MenuBar"
+  GetLayout(0,-1,[]) -> uint32 1, struct { int32 0 ... children: 1 "Status: error" (enabled false),
+                                  2 "Pause dictation" (checkable, toggle-state 0), 3 "Settings" }
+  SecondaryActivate(0,0) -> method return; lwf.log "tray: dictation paused";
+                                  config.json "dictation_enabled": false; the row reads "Resume dictation"
+  dbus-monitor saw: StatusNotifierItemRegistered("/StatusNotifierItem"), PropertiesChanged
+    {Status, IconName, ToolTip}, NewStatus "NeedsAttention", NewToolTip, LayoutUpdated 1,
+    ItemsPropertiesUpdated; after the pause: LayoutUpdated 2, ItemsPropertiesUpdated (Resume dictation)
+  SIGTERM -> daemon exit status 0; lwf.log "tray: StatusNotifierItem stopped";
+    NameHasOwner org.kde.StatusNotifierItem-4877-1 -> boolean false
+  Without any watcher on the bus (probe-nohost.sh): lwf.log has exactly one tray line,
+    "tray: no tray host - the StatusNotifierWatcher did not answer
+    (org.freedesktop.DBus.Error.ServiceUnknown)"; the item name is not owned; the daemon keeps
+    running and exits 0 on SIGTERM.
+
+not verified here: a real desktop tray host (GNOME/KDE/XFCE) rendering the item and menu -
+  docs/UBUNTU_TEST_MATRIX.md T15 stays "pending manual"; the states other than Error/Passive on
+  a real daemon (listening, transcribing, paused without a latched error) need a model and a
+  microphone and were only covered on the tracker/model tests and the live bus case; `Settings`
+  opening the TUI in a terminal (no terminal emulator exists in the sandbox).
