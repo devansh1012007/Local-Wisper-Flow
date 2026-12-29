@@ -2242,9 +2242,11 @@ int RunDaemon() {
         if (hotkey != nullptr) {
             while (hotkey->PollEvent(event)) {
                 // Issue #85: an armed chord test consumes its role's firing
-                // event (and the release of a consumed press) before the
-                // engine sees it - testing a chord must not start a
-                // dictation. Everything else reaches the engine as before.
+                // event inside its window (and the release of a consumed
+                // press) before the engine sees it - testing a chord must
+                // not start a dictation. Everything else reaches the engine
+                // as before; the session never consumes at or after the
+                // end of its window, whatever the client does.
                 if (chord_test.ConsumeEvent(event.type, lwf::linuxplatform::SteadyNowMs())) {
                     continue;
                 }
@@ -2352,9 +2354,13 @@ int RunDaemon() {
             // Issue #105: same fix on the live-daemon path - ARMED is
             // armed (see the FSM note above). Issue #85: a running test of
             // the cancel chord keeps its grab armed for the test's window
-            // (D-6 grabs the cancel key only while it can act).
-            const bool test_armed_cancel =
-                chord_test.armed() && chord_test.role() == BindingRole::Cancel;
+            // (D-6 grabs the cancel key only while it can act). The poll is
+            // also what ends the window on the daemon's own clock, so a
+            // test whose client stopped polling (Esc in the TUI) releases
+            // the cancel key within kChordTestWindowMs with nobody's help
+            // (ServiceChordTest).
+            const bool test_armed_cancel = lwf::linuxplatform::hotkey::ServiceChordTest(
+                chord_test, lwf::linuxplatform::SteadyNowMs());
             hotkey->SetCancelArmed(state == State::ARMED || state == State::CAPTURING ||
                                    state == State::TRANSCRIBING || test_armed_cancel);
         }

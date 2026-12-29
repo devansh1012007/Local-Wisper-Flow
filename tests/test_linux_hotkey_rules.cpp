@@ -316,3 +316,113 @@ TEST_CASE("the one-shot chord test session: arm, fire or time out, consume the p
         }
     }
 }
+
+// The blocker of review round 1: nothing on the daemon ended a test whose
+// client stopped polling (Esc in the TUI, the TUI closing), so the cancel
+// chord stayed grabbed and the tested chord was silently consumed until the
+// daemon restarted. The window ends on the daemon's own clock.
+TEST_CASE("a test session expires without a client and never consumes past its window (#85)") {
+    using Status = ChordTestSession::Status;
+    using lwf::linuxplatform::hotkey::kChordTestWindowMs;
+    using lwf::linuxplatform::hotkey::ServiceChordTest;
+    const std::int64_t armed_at = 1'000;
+    const std::int64_t end = armed_at + kChordTestWindowMs;
+
+    SUBCASE("the chord's own event is not consumed at or after the window") {
+        ChordTestSession test;
+        REQUIRE(test.Arm(BindingRole::PushToTalk, armed_at));
+        REQUIRE(test.ConsumeEvent(EngineEventType::PttPress, end - 1));  // inside: consumed
+        ChordTestSession late;
+        REQUIRE(late.Arm(BindingRole::HandsFreeToggle, armed_at));
+        CHECK_FALSE(late.ConsumeEvent(EngineEventType::Toggle, end));
+        CHECK_FALSE(late.ConsumeEvent(EngineEventType::Toggle, end + 1));
+        CHECK_FALSE(late.ConsumeEvent(EngineEventType::PttPress, end + 2));
+        // The side effects are over: the loop drops the cancel chord's grab.
+        CHECK_FALSE(late.armed());
+        // The result stays for the client that asks for it - once.
+        CHECK(late.Poll(end + 3) == Status::NotSeen);
+        CHECK_FALSE(late.armed());
+        late.Disarm();
+        CHECK(late.Poll(end + 4) == Status::Idle);
+    }
+
+    SUBCASE("the loop's per-pass poll ends the window with no client at all") {
+        ChordTestSession test;
+        REQUIRE(test.Arm(BindingRole::Cancel, armed_at));
+        // While the window is open the loop keeps the cancel chord grabbed.
+        CHECK(ServiceChordTest(test, armed_at + 10));
+        CHECK(test.armed());
+        CHECK(ServiceChordTest(test, end - 1));
+        // The first pass at or after the window: the grab is dropped, the
+        // chord is no longer consumed, and the result waits for a client.
+        CHECK_FALSE(ServiceChordTest(test, end));
+        CHECK_FALSE(test.armed());
+        CHECK_FALSE(test.ConsumeEvent(EngineEventType::Cancel, end));
+        CHECK(test.Poll(end + 50) == Status::NotSeen);
+        CHECK_FALSE(ServiceChordTest(test, end + 50));
+        // A non-cancel test never keeps the cancel chord grabbed.
+        ChordTestSession ptt;
+        REQUIRE(ptt.Arm(BindingRole::PushToTalk, armed_at));
+        CHECK_FALSE(ServiceChordTest(ptt, armed_at + 10));
+        CHECK(ptt.armed());
+    }
+
+    SUBCASE("a fired test stops acting at once, with or without a client") {
+        ChordTestSession test;
+        REQUIRE(test.Arm(BindingRole::Cancel, armed_at));
+        REQUIRE(test.ConsumeEvent(EngineEventType::Cancel, armed_at + 500));
+        // Escape fired: nothing is consumed any more and the grab goes, but
+        // the result is kept until the client reads it.
+        CHECK_FALSE(test.armed());
+        CHECK_FALSE(ServiceChordTest(test, armed_at + 501));
+        CHECK_FALSE(test.ConsumeEvent(EngineEventType::Cancel, armed_at + 600));
+        CHECK(test.Poll(armed_at + 700) == Status::Fired);
+        CHECK(test.Poll(end + 9'999) == Status::Fired);
+        test.Disarm();
+        CHECK(test.Poll(end + 10'000) == Status::Idle);
+        // Nothing can be armed while a result waits to be read.
+        ChordTestSession waiting;
+        REQUIRE(waiting.Arm(BindingRole::PasteLast, armed_at));
+        CHECK_FALSE(waiting.Arm(BindingRole::CommandMode, armed_at + 1));
+        waiting.Poll(end);
+        CHECK_FALSE(waiting.Arm(BindingRole::CommandMode, end + 1));
+        waiting.Disarm();
+        REQUIRE(waiting.Arm(BindingRole::CommandMode, end + 2));
+    }
+
+    SUBCASE("the release of a consumed press is swallowed after the test ended") {
+        // The client polls at 5 Hz and the resolver disarms a fired test as
+        // it reads it, so a chord held longer than ~200 ms used to deliver
+        // its release to the engine without the press.
+        ChordTestSession test;
+        REQUIRE(test.Arm(BindingRole::PushToTalk, armed_at));
+        REQUIRE(test.ConsumeEvent(EngineEventType::PttPress, armed_at + 100));
+        CHECK(test.Poll(armed_at + 100) == Status::Fired);
+        test.Disarm();  // the client read "fired"
+        CHECK(test.Poll(armed_at + 200) == Status::Idle);
+        REQUIRE(test.ConsumeEvent(EngineEventType::PttRelease, armed_at + 400));
+        CHECK_FALSE(test.ConsumeEvent(EngineEventType::PttRelease, armed_at + 450));
+        // ... and past the window, and across a new test.
+        ChordTestSession held;
+        REQUIRE(held.Arm(BindingRole::PushToTalk, armed_at));
+        REQUIRE(held.ConsumeEvent(EngineEventType::PttPress, end - 10));
+        REQUIRE(held.Arm(BindingRole::Cancel, end + 10) == false);
+        held.Disarm();
+        REQUIRE(held.Arm(BindingRole::Cancel, end + 20));
+        REQUIRE(held.ConsumeEvent(EngineEventType::PttRelease, end + 30));
+        CHECK_FALSE(held.ConsumeEvent(EngineEventType::PttRelease, end + 40));
+        // A release never swallows a later press's release: a new press
+        // that passes to the engine owns the next release.
+        ChordTestSession stale;
+        REQUIRE(stale.Arm(BindingRole::PushToTalk, armed_at));
+        REQUIRE(stale.ConsumeEvent(EngineEventType::PttPress, armed_at + 10));
+        stale.Disarm();
+        CHECK_FALSE(stale.ConsumeEvent(EngineEventType::PttPress, armed_at + 20));  // a real dictation
+        CHECK_FALSE(stale.ConsumeEvent(EngineEventType::PttRelease, armed_at + 30));  // its release
+        // The swallow is one-shot per consumed press.
+        ChordTestSession other_role;
+        REQUIRE(other_role.Arm(BindingRole::HandsFreeToggle, armed_at));
+        REQUIRE(other_role.ConsumeEvent(EngineEventType::Toggle, armed_at + 10));
+        CHECK_FALSE(other_role.ConsumeEvent(EngineEventType::PttRelease, armed_at + 20));
+    }
+}

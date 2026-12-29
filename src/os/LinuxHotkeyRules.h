@@ -348,19 +348,32 @@ inline std::optional<BindingRole> RoleOfEvent(EngineEventType type) {
 
 // The daemon's one-shot "did the chord fire in the next N seconds" session.
 // The event path feeds it every engine event BEFORE the engine sees the
-// event: the first event of the armed role is consumed (the chord's action
-// does not run during a test) and the session reports Fired; the PttRelease
-// of a consumed PttPress is consumed too, so the engine never sees a release
-// without its press. Single-use: Fired and NotSeen stay until Disarm(), so
-// the TUI's next poll reads the final result.
+// event: the first event of the armed role inside the window is consumed
+// (the chord's action does not run during a test) and the session reports
+// Fired; the PttRelease of a consumed PttPress is consumed too, so the
+// engine never sees a release without its press.
+//
+// Two states, deliberately separate (review round 1, blocker):
+//  - ARMED (armed()): the window is open. Only now does the session act on
+//    the daemon - events of its role are consumed and the loop keeps the
+//    cancel chord grabbed for the test (ServiceChordTest). The window ends
+//    on the daemon's own clock, by Poll or by the next event: a test whose
+//    client stopped polling (Esc in the TUI, the TUI closing) releases
+//    everything within kChordTestWindowMs with nobody's help.
+//  - the RESULT (Fired / NotSeen): kept after the window until the client
+//    reads it (AnswerChordTest hands it out exactly once, then Disarm) or a
+//    request for another role replaces it. Nothing is consumed and nothing
+//    stays grabbed for a retained result - it only exists so the TUI's poll
+//    after the window still reads "notseen" instead of arming a fresh test.
 class ChordTestSession {
 public:
     enum class Status { Idle, Waiting, Fired, NotSeen };
 
     // Arms a test of `role`; the window starts at `now_ms`. False when a test
-    // is already armed (the caller reports the running test's state instead).
+    // is armed or its result waits to be read (the caller reports that
+    // test's state instead - AnswerChordTest).
     bool Arm(BindingRole role, std::int64_t now_ms) {
-        if (armed_) {
+        if (armed_ || result_.has_value()) {
             return false;
         }
         armed_ = true;
@@ -370,47 +383,69 @@ public:
     }
 
     // The event path's hook. True when the event belongs to the armed test
-    // (its role's firing event, or the release of a consumed press): the
-    // caller must NOT post it to the engine.
-    bool ConsumeEvent(EngineEventType type, std::int64_t) {
+    // (its role's firing event inside the window, or the release of a press
+    // the test consumed): the caller must NOT post it to the engine.
+    // INVARIANT: nothing is consumed at or after armed_at + kChordTestWindowMs.
+    bool ConsumeEvent(EngineEventType type, std::int64_t now_ms) {
+        // A press that passes to the engine owns the next release: a swallow
+        // left over from a press whose release never arrived (the listener
+        // was restarted under a held key) must not eat a real dictation's
+        // release and keep the mic hot until the recording cap.
+        if (type == EngineEventType::PttPress) {
+            swallow_release_ = false;
+        }
+        // The release of a consumed press is swallowed even after the test
+        // ended: the client polls at 5 Hz and the resolver disarms a fired
+        // test as it reads it, so a chord held longer than ~200 ms would
+        // otherwise deliver its release to the engine without its press.
+        if (type == EngineEventType::PttRelease && swallow_release_) {
+            swallow_release_ = false;
+            return true;
+        }
         if (!armed_) {
             return false;
         }
-        if (fired_) {
-            if (type == EngineEventType::PttRelease && consumed_press_) {
-                consumed_press_ = false;
-                return true;
-            }
+        if (now_ms >= armed_at_ms_ + kChordTestWindowMs) {
+            armed_ = false;
+            result_ = Status::NotSeen;
             return false;
         }
         const std::optional<BindingRole> role = RoleOfEvent(type);
         if (!role.has_value() || *role != role_) {
             return false;
         }
-        fired_ = true;
-        consumed_press_ = type == EngineEventType::PttPress;
+        armed_ = false;
+        result_ = Status::Fired;
+        swallow_release_ = type == EngineEventType::PttPress;
         return true;
     }
 
     // What the trigger socket reports: Idle when nothing is armed, Waiting
     // while the window is open, Fired once the chord fired, NotSeen when the
-    // window passed without a match.
-    Status Poll(std::int64_t now_ms) const {
+    // window passed without a match. Polling is also what ends the window:
+    // the first poll at or after it stops the test's side effects (armed()
+    // turns false) and keeps NotSeen for the client that reads it.
+    Status Poll(std::int64_t now_ms) {
+        if (result_.has_value()) {
+            return *result_;
+        }
         if (!armed_) {
             return Status::Idle;
         }
-        if (fired_) {
-            return Status::Fired;
-        }
         if (now_ms >= armed_at_ms_ + kChordTestWindowMs) {
+            armed_ = false;
+            result_ = Status::NotSeen;
             return Status::NotSeen;
         }
         return Status::Waiting;
     }
 
-    // Whole seconds left in the window (0 once it has passed); negative
-    // when nothing is armed.
+    // Whole seconds left in the window (0 once it has passed, and for a test
+    // that is over); negative when no test exists.
     int SecondsLeft(std::int64_t now_ms) const {
+        if (result_.has_value()) {
+            return 0;
+        }
         if (!armed_) {
             return -1;
         }
@@ -418,21 +453,37 @@ public:
         return left <= 0 ? 0 : static_cast<int>((left + 999) / 1000);
     }
 
+    // True while the window is open: events of the armed role are consumed
+    // and the loop keeps the cancel chord grabbed for the test. False once
+    // the chord fired, the window passed or the test was disarmed.
     bool armed() const { return armed_; }
     BindingRole role() const { return role_; }
 
+    // Ends the test; a retained result (Fired / NotSeen) is forgotten with
+    // it. The one-shot release swallow survives - see ConsumeEvent.
     void Disarm() {
         armed_ = false;
-        fired_ = false;
-        consumed_press_ = false;
+        result_.reset();
     }
 
 private:
     bool armed_ = false;
-    bool fired_ = false;
-    bool consumed_press_ = false;
+    std::optional<Status> result_;  // Fired / NotSeen, waiting for the client
+    bool swallow_release_ = false;  // the next PttRelease is a consumed press's
     BindingRole role_ = BindingRole::PushToTalk;
     std::int64_t armed_at_ms_ = 0;
 };
+
+// The daemon loop's once-per-pass step for the one-shot test, next to the
+// rules so it is testable: the poll ends the window when it has passed
+// (ChordTestSession::Poll) - from then on the chord is no longer consumed
+// and the cancel chord is no longer kept grabbed - while the result stays
+// in the session for AnswerChordTest to hand out. True while a live test of
+// the cancel chord keeps its grab armed (D-6 grabs the cancel key only while
+// it can act): the loop ORs this into SetCancelArmed. Pure.
+inline bool ServiceChordTest(ChordTestSession& test, std::int64_t now_ms) {
+    test.Poll(now_ms);
+    return test.armed() && test.role() == BindingRole::Cancel;
+}
 
 }  // namespace lwf::linuxplatform::hotkey
