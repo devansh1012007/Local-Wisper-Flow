@@ -31,8 +31,9 @@
 //  - Shutdown is idempotent and safe on a never-connected or half-initialised
 //    object. Order: the owned name released (while the dispatch thread still
 //    completes calls), dispatch thread joined, objects unexported (so no
-//    handler is running once Shutdown/UnexportObject returns), connection
-//    closed and unreferenced.
+//    handler is running once Shutdown returns), connection closed and
+//    unreferenced. UnexportObject alone waits for a running handler only up
+//    to kHandlerDrainTimeoutMs and returns false when it gives up.
 
 #include <dbus/dbus.h>
 
@@ -261,6 +262,14 @@ struct DbusCallResult {
 // Call timeout used when CallMethod is not given one.
 constexpr int kDefaultCallTimeoutMs = 2000;
 
+// How long UnexportObject waits for a handler of the object that is still
+// running when the object is removed. A handler that outlives it is logged
+// and left to finish on its own; Shutdown() still joins the dispatch thread
+// before anything the handler could touch is freed, so a stop is bounded by
+// this deadline plus the handler's own remaining run time - never by an
+// unbounded wait inside UnexportObject itself.
+constexpr int kHandlerDrainTimeoutMs = 2000;
+
 // ---- Session-bus connection ----------------------------------------------
 class SessionBus {
 public:
@@ -287,8 +296,10 @@ public:
 
     // Routes method calls for `path` to the handlers of `interfaces`. False
     // when the path or an interface/method name is invalid or the path is
-    // already exported. UnexportObject() (and Shutdown) guarantee that no
-    // handler of this object is running once they return.
+    // already exported. Once UnexportObject() returns, no new handler of this
+    // object starts; when it returns true, none is running either (a false
+    // return means a handler outlived kHandlerDrainTimeoutMs). Shutdown()
+    // guarantees that no handler at all is running once it returns.
     bool ExportObject(const std::string& path, const std::vector<DbusInterface>& interfaces);
     bool UnexportObject(const std::string& path);
 

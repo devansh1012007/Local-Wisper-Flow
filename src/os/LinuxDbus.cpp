@@ -985,9 +985,18 @@ bool SessionBus::UnexportObject(const std::string& path) {
         Warn("'" + path + "' is not exported");
         return false;
     }
-    // From here no new lookup finds the object; wait for the running handlers.
+    // From here no new lookup finds the object; wait for the running
+    // handlers, but only up to the drain deadline. A handler still running
+    // past it is left to finish on its own: the dispatch thread keeps every
+    // member it could touch alive until Shutdown joins it, and this caller
+    // is told (false) that the wait was given up instead of being held.
     const dbus_bool_t unregistered = dbus_connection_unregister_object_path(connection_, path.c_str());
-    idle_cv_.wait(lock, [this] { return in_flight_ == 0; });
+    if (!idle_cv_.wait_for(lock, std::chrono::milliseconds(kHandlerDrainTimeoutMs),
+                           [this] { return in_flight_ == 0; })) {
+        Warn("a handler of '" + path + "' is still running after " +
+             std::to_string(kHandlerDrainTimeoutMs) + " ms; not waiting for it to finish");
+        return false;
+    }
     if (!unregistered) {
         Warn("libdbus refused to unregister '" + path + "'");
         return false;
