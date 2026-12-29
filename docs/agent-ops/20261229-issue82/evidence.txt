@@ -7,7 +7,7 @@ fix:
 - DbusArgReader::Path() (additive) so the pre-call Response subscription can match request paths
 gates:
 - G1 build: 0 warnings (Release, sysroot headers, libdbus-1 found)
-- G2 ctest: ?; ?; 100% tests passed out of 1
+- G2 ctest: 100% tests passed out of 1 (doctest: test cases: 1247 | 1247 passed | 0 failed | 0 skipped; assertions: 54605 | 54605 passed | 0 failed)
 - G4 hygiene: OK; no-network: OK
 - live bus: dbus-run-session ctest -R lwf-tests: 100% tests passed out of 1 (Total Test time (real) =  93.95 sec)
 - no-D-Bus sysroot (libdbus-1 headers/libs removed): daemon + lwf_tests compile with the feature off, 0 warnings; configure: -- libdbus-1 not found: tray indicator disabled (install libdbus-1-dev and reconfigure to enable it)
