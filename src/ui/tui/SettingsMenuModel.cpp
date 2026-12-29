@@ -297,6 +297,93 @@ std::string SettingsMenuModel::PickerSelectedValue() const {
     return picker_rows_[picker_cursor_].value;
 }
 
+// --- #85 (press-to-capture hotkey) ------------------------------------------
+
+void SettingsMenuModel::SetHotkeyCaptureAvailable(bool available) {
+    hotkey_capture_available_ = available;
+}
+
+void SettingsMenuModel::OpenHotkeyCapture(const std::string& key) {
+    capture_key_ = key;
+    capture_chord_.clear();
+    capture_error_.clear();
+    capture_warnings_.clear();
+    capture_has_result_ = false;
+    page_ = Page::HotkeyCapture;
+    status_ = "press c or Enter to capture chord, e to type, Esc cancels";
+}
+
+void SettingsMenuModel::SetCapturedChord(const std::string& chord) {
+    capture_chord_.clear();
+    capture_error_.clear();
+    capture_warnings_.clear();
+    capture_has_result_ = true;
+
+    const auto role = lwf::linuxhotkey::BindingRoleForKey(capture_key_);
+    if (!role.has_value()) {
+        capture_error_ = "unknown hotkey setting: " + capture_key_;
+        status_ = capture_error_;
+        return;
+    }
+    const auto tested = lwf::linuxhotkey::TestChordSupport(chord, *role);
+    if (!tested.first) {
+        capture_error_ = tested.second;
+        status_ = "unsupported chord: " + capture_error_;
+        return;
+    }
+    capture_chord_ = tested.second;
+    capture_warnings_ = lwf::linuxhotkey::DetectConflicts(capture_chord_, *role, store_);
+    if (capture_warnings_.empty()) {
+        status_ = "captured " + capture_chord_ + " (no conflicts) - Enter applies, Esc cancels";
+    } else {
+        status_ = "captured " + capture_chord_ + " with " +
+                  std::to_string(capture_warnings_.size()) +
+                  " warning(s) - Enter applies, Esc cancels";
+    }
+}
+
+void SettingsMenuModel::SetCaptureCancelled(const std::string& reason) {
+    capture_chord_.clear();
+    capture_error_.clear();
+    capture_warnings_.clear();
+    capture_has_result_ = false;
+    page_ = Page::Items;
+    status_ = reason.empty() ? "hotkey capture cancelled" : reason;
+}
+
+void SettingsMenuModel::SwitchCaptureToTextEditor() {
+    if (page_ != Page::HotkeyCapture) {
+        return;
+    }
+    editor_key_ = capture_key_;
+    editor_draft_ = store_.GetString(capture_key_);
+    capture_chord_.clear();
+    capture_error_.clear();
+    capture_warnings_.clear();
+    capture_has_result_ = false;
+    page_ = Page::Editor;
+    status_ = "type the chord (e.g. Ctrl+Shift+F9) - Enter commits, Esc cancels";
+}
+
+void SettingsMenuModel::CommitCapturedChord() {
+    if (!capture_has_result_ || !capture_error_.empty() || capture_chord_.empty()) {
+        if (!capture_error_.empty()) {
+            status_ = capture_error_;
+        }
+        return;
+    }
+    store_.SetString(capture_key_, capture_chord_);
+    dirty_ = true;
+    MarkKeyDirty(capture_key_);
+    status_ = capture_key_ + " set to " + capture_chord_;
+    capture_chord_.clear();
+    capture_error_.clear();
+    capture_warnings_.clear();
+    capture_has_result_ = false;
+    RefreshItemRows();
+    page_ = Page::Items;
+}
+
 bool SettingsMenuModel::ToggleBool(const ItemRow& row) {
     const bool value = !store_.GetBool(row.key);
     store_.SetBool(row.key, value);
@@ -332,6 +419,16 @@ void SettingsMenuModel::BeginEdit() {
             return;
         }
         status_ = "no device list in this build - type the exact device name";
+    }
+    // #85 (press-to-capture hotkey): chord-string hotkey rows open the
+    // press-to-capture page when a display backend is available; headless
+    // / non-X11 builds fall back honestly to the free-text editor.
+    if (lwf::linuxhotkey::IsCaptureHotkeyKey(row.key)) {
+        if (hotkey_capture_available_) {
+            OpenHotkeyCapture(row.key);
+            return;
+        }
+        status_ = "no display backend for hotkey capture - type the chord";
     }
     editor_key_ = row.key;
     editor_draft_ = row.value;
@@ -505,6 +602,8 @@ std::string SettingsMenuModel::Apply(Action action) {
                 BeginEdit();
             } else if (page_ == Page::Picker) {
                 CommitPickerSelection();
+            } else if (page_ == Page::HotkeyCapture) {
+                CommitCapturedChord();
             }
             break;
         case Action::Back:
@@ -517,6 +616,8 @@ std::string SettingsMenuModel::Apply(Action action) {
             } else if (page_ == Page::Picker) {
                 page_ = Page::Items;
                 status_ = "mic pick cancelled";
+            } else if (page_ == Page::HotkeyCapture) {
+                SetCaptureCancelled("hotkey capture cancelled");
             }
             break;
         case Action::Save:

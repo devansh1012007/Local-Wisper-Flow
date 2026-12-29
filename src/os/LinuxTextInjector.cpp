@@ -24,9 +24,11 @@
 #include <X11/Xutil.h>
 #include <X11/extensions/XKB.h>  // XkbUseCoreKbd (W04-2)
 #include <X11/extensions/XTest.h>
+#include "os/X11WindowChain.h"
 #endif
 
 #include <cctype>
+#include "core/TextPipeline.h"
 #include <chrono>
 #include <cstdint>
 #include <utility>
@@ -41,6 +43,9 @@ namespace {
 constexpr int kToolTimeoutMs = 2000;
 
 #ifdef LWF_HAVE_XTST
+// The focused window's class chain against the terminal list: the first
+// window from the focus upward whose WM_CLASS names a terminal. The walk
+// itself is shared with the active-window reader (os/X11WindowChain.h).
 bool FocusedWindowIsTerminal(Display* display) {
     Window focused = None;
     int revert_to = 0;
@@ -48,40 +53,18 @@ bool FocusedWindowIsTerminal(Display* display) {
         focused == None || focused == PointerRoot) {
         return false;
     }
-    const Window root = DefaultRootWindow(display);
-    for (int depth = 0; depth < 12 && focused != None && focused != root; ++depth) {
-        XClassHint hint{};
-        if (XGetClassHint(display, focused, &hint)) {
-            std::string names;
-            if (hint.res_name != nullptr) {
-                names += hint.res_name;
-            }
-            if (hint.res_class != nullptr) {
-                if (!names.empty()) names += " ";
-                names += hint.res_class;
-            }
-            if (hint.res_name != nullptr) XFree(hint.res_name);
-            if (hint.res_class != nullptr) XFree(hint.res_class);
-            if (LinuxTextInjector::IsTerminalWindowClass(names)) {
-                return true;
-            }
+    return lwf::x11::WalkWindowChain(display, focused, [display](Window window) {
+        lwf::x11::WindowClassHint hint;
+        if (!lwf::x11::ReadWindowClassHint(display, window, hint)) {
+            return false;
         }
-
-        Window query_root = None;
-        Window parent = None;
-        Window* children = nullptr;
-        unsigned int child_count = 0;
-        if (!XQueryTree(display, focused, &query_root, &parent, &children, &child_count)) {
-            if (children != nullptr) XFree(children);
-            break;
+        std::string names = hint.instance;
+        if (!hint.window_class.empty()) {
+            if (!names.empty()) names += " ";
+            names += hint.window_class;
         }
-        if (children != nullptr) XFree(children);
-        if (parent == None || parent == focused || parent == root) {
-            break;
-        }
-        focused = parent;
-    }
-    return false;
+        return LinuxTextInjector::IsTerminalWindowClass(names);
+    });
 }
 #endif
 
@@ -749,6 +732,10 @@ void LinuxTextInjector::SetFocusedWindowProbe(std::function<FocusedWindowOwner()
     focus_probe_ = std::move(probe);
 }
 
+void LinuxTextInjector::SetInjectionOptionsProvider(std::function<InjectionOptions()> provider) {
+    options_provider_ = std::move(provider);
+}
+
 LinuxTextInjector::Session LinuxTextInjector::DetectSession() {
     const char* forced = std::getenv("LWF_INJECT_MODE");
     if (forced != nullptr) {
@@ -1067,9 +1054,16 @@ bool LinuxTextInjector::InjectViaTyping(const std::string& text) {
 #endif
 }
 
-void LinuxTextInjector::InjectViaClipboard(const std::string& text) {
+namespace {
+std::string TitleCaseChord(const std::string& chord);
+}  // namespace
+
+void LinuxTextInjector::InjectViaClipboard(const std::string& text,
+                                           const std::string& requested_chord) {
     const Session session = DetectSession();
-    last_paste_target_terminal_ = false;
+    // The chord for the manual-paste hint when XTest cannot press it; the X11
+    // path refines it with the focused window's class in PasteViaXTest.
+    last_paste_chord_ = ResolvePasteChord(requested_chord, false);
     const std::string tool = ChooseClipboardTool(session);
     if (tool.empty()) {
         throw InjectionException(
@@ -1197,7 +1191,7 @@ void LinuxTextInjector::InjectViaClipboard(const std::string& text) {
     }
 
 #ifdef LWF_HAVE_XTST
-    if (session == Session::X11 && PasteViaXTest()) {
+    if (session == Session::X11 && PasteViaXTest(requested_chord)) {
         last_outcome_.store(InjectionOutcome::Delivered);
         if (had_previous) {
             ScheduleRestore(owner, previous, text);
@@ -1205,6 +1199,7 @@ void LinuxTextInjector::InjectViaClipboard(const std::string& text) {
         return;
     }
 #else
+    (void)requested_chord;
     (void)0;
 #endif
     if (session == Session::Wayland && WaylandAutoPasteEnabled()) {
@@ -1236,9 +1231,7 @@ void LinuxTextInjector::InjectViaClipboard(const std::string& text) {
     // needs to paste manually; this is not a delivered dictation.
     last_outcome_.store(InjectionOutcome::ClipboardOnly);
     if (notifier_ != nullptr) {
-        notifier_->Notify("Dictation ready",
-                          last_paste_target_terminal_ ? "Press Ctrl+Shift+V to paste"
-                                                      : "Press Ctrl+V to paste",
+        notifier_->Notify("Dictation ready", "Press " + TitleCaseChord(last_paste_chord_) + " to paste",
                           5000);
     }
     if (had_previous) {
@@ -1396,34 +1389,124 @@ LinuxTextInjector::WaylandPasteResult LinuxTextInjector::PasteOnWayland() {
         portal_error + " (install ydotool as a fallback or press Ctrl+V manually)"};
 }
 
-bool LinuxTextInjector::PasteViaXTest() {
+LinuxTextInjector::ParsedPasteChord LinuxTextInjector::ParsePasteChord(const std::string& chord) {
+    ParsedPasteChord parsed;
+    if (chord.empty()) {
+        parsed.empty = true;
+        return parsed;
+    }
+    std::size_t pos = 0;
+    for (;;) {
+        const std::size_t plus = chord.find('+', pos);
+        std::string token =
+            chord.substr(pos, plus == std::string::npos ? std::string::npos : plus - pos);
+        std::transform(token.begin(), token.end(), token.begin(), [](unsigned char c) {
+            return static_cast<char>(std::tolower(c));
+        });
+        if (token == "ctrl") {
+            parsed.ctrl = true;
+        } else if (token == "shift") {
+            parsed.shift = true;
+        } else if (token == "alt") {
+            parsed.alt = true;
+        } else if (token == "v") {
+            // The default paste key; pressing it is implied by every chord.
+        } else {
+            parsed.unknown_token = true;
+        }
+        if (plus == std::string::npos) {
+            break;
+        }
+        pos = plus + 1;
+    }
+    return parsed;
+}
+
+std::string LinuxTextInjector::ResolvePasteChord(const std::string& requested,
+                                                 bool focused_is_terminal) {
+    const ParsedPasteChord parsed = ParsePasteChord(requested);
+    if (parsed.empty || parsed.unknown_token) {
+        return focused_is_terminal ? "ctrl+shift+v" : "ctrl+v";
+    }
+    return requested;
+}
+
+bool LinuxTextInjector::PasteViaXTest(const std::string& requested_chord) {
 #ifdef LWF_HAVE_XTST
     Display* display = impl_->Open();
     if (display == nullptr) {
         return false;
     }
-    last_paste_target_terminal_ = FocusedWindowIsTerminal(display);
-    const KeyCode control = XKeysymToKeycode(display, XK_Control_L);
-    const KeyCode shift = XKeysymToKeycode(display, XK_Shift_L);
-    const KeyCode v = XKeysymToKeycode(display, XK_v);
-    if (control == 0 || v == 0 || (last_paste_target_terminal_ && shift == 0)) {
+    const ParsedPasteChord requested = ParsePasteChord(requested_chord);
+    // A usable profile chord replaces the terminal-aware default; only
+    // without one does the focused window's class decide (issue #87).
+    const bool terminal =
+        (requested.empty || requested.unknown_token) && FocusedWindowIsTerminal(display);
+    last_paste_chord_ = ResolvePasteChord(requested_chord, terminal);
+    const ParsedPasteChord chord = ParsePasteChord(last_paste_chord_);
+
+    // Modifiers in press order, released in reverse after the key tap.
+    std::vector<KeyCode> held;
+    const std::pair<bool, KeySym> modifiers[] = {
+        {chord.ctrl, XK_Control_L}, {chord.shift, XK_Shift_L}, {chord.alt, XK_Alt_L}};
+    for (const auto& modifier : modifiers) {
+        if (!modifier.first) {
+            continue;
+        }
+        const KeyCode keycode = XKeysymToKeycode(display, modifier.second);
+        if (keycode == 0) {
+            return false;
+        }
+        held.push_back(keycode);
+    }
+    const KeyCode key = XKeysymToKeycode(display, XK_v);
+    if (key == 0) {
         return false;
     }
-    XTestFakeKeyEvent(display, control, True, CurrentTime);
-    if (last_paste_target_terminal_) {
-        XTestFakeKeyEvent(display, shift, True, CurrentTime);
+    for (const KeyCode keycode : held) {
+        XTestFakeKeyEvent(display, keycode, True, CurrentTime);
     }
-    impl_->TapKey(v);
-    if (last_paste_target_terminal_) {
-        XTestFakeKeyEvent(display, shift, False, CurrentTime);
+    impl_->TapKey(key);
+    for (auto it = held.rbegin(); it != held.rend(); ++it) {
+        XTestFakeKeyEvent(display, *it, False, CurrentTime);
     }
-    XTestFakeKeyEvent(display, control, False, CurrentTime);
     XSync(display, False);
     return true;
 #else
+    (void)requested_chord;
     return false;
 #endif
 }
+
+namespace {
+
+// "ctrl+shift+v" -> "Ctrl+Shift+V" for the manual-paste hint.
+std::string TitleCaseChord(const std::string& chord) {
+    std::string out;
+    std::size_t pos = 0;
+    for (;;) {
+        const std::size_t plus = chord.find('+', pos);
+        std::string token =
+            chord.substr(pos, plus == std::string::npos ? std::string::npos : plus - pos);
+        if (!token.empty()) {
+            token[0] = static_cast<char>(std::toupper(static_cast<unsigned char>(token[0])));
+            std::transform(token.begin() + 1, token.end(), token.begin() + 1, [](unsigned char c) {
+                return static_cast<char>(std::tolower(c));
+            });
+        }
+        if (!out.empty()) {
+            out += "+";
+        }
+        out += token;
+        if (plus == std::string::npos) {
+            break;
+        }
+        pos = plus + 1;
+    }
+    return out;
+}
+
+}  // namespace
 
 void LinuxTextInjector::JoinPendingRestore() {
     if (restore_thread_.joinable()) {
@@ -1622,6 +1705,23 @@ void LinuxTextInjector::InjectText(const std::string& text) {
         return;
     }
     last_outcome_.store(InjectionOutcome::Delivered);
+    // Issue #87: the target window's delivery options decide the paste chord
+    // and the newline policy for this dictation. Joined text carries no line
+    // break, so the typing path can deliver it (and nothing is ever sent as
+    // Return); whitespace-only text after joining delivers nothing. The
+    // ternary yields an lvalue on both arms, so "keep" (the default) hands
+    // on the transcript itself: one allocation on the join path, none on
+    // the keep path, where a temporary would copy the whole transcript.
+    InjectionOptions options;
+    if (options_provider_) {
+        options = options_provider_();
+    }
+    std::string joined;
+    const std::string& delivered =
+        options.join_lines ? (joined = TextPipeline::NormalizeWhitespace(text)) : text;
+    if (delivered.empty()) {
+        return;
+    }
     // FR-09 focus guard (P1-3, audit H5): refuse before any typing or
     // clipboard write when the focused X11 window belongs to a different
     // uid (for example, a root-owned editor or administrator application).
@@ -1653,7 +1753,7 @@ void LinuxTextInjector::InjectText(const std::string& text) {
     }
 
 #ifdef LWF_HAVE_XTST
-    if (session == Session::X11 && InjectViaTyping(text)) {
+    if (session == Session::X11 && InjectViaTyping(delivered)) {
         last_outcome_.store(InjectionOutcome::Delivered);
         return;
     }
@@ -1663,5 +1763,5 @@ void LinuxTextInjector::InjectText(const std::string& text) {
 #else
     lwf::Log::Debug("built without XTest; using clipboard path");
 #endif
-    InjectViaClipboard(text);
+    InjectViaClipboard(delivered, options.paste_chord);
 }

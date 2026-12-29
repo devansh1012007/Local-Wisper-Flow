@@ -127,3 +127,49 @@ TEST_CASE("#30: mic_device missing lines name the configured device and the alte
     CHECK(none[1].find("no capture devices") != std::string::npos);
     CHECK(none[2].find("session default") != std::string::npos);
 }
+
+TEST_CASE("#85: hotkey menu offers press-to-capture when available and headless fallback otherwise") {
+    const auto avail = lwf::cli::setup::HotkeyMenuLines(0, "", true);
+    REQUIRE(avail.size() == 4);
+    CHECK(avail[0].find("1) Right Alt") == 0);
+    CHECK(avail[1].find("2) Caps Lock") == 0);
+    CHECK(avail[2].find("4) Press to capture") == 0);
+    CHECK(avail[2].find("unavailable") == std::string::npos);
+    CHECK(avail[3].find("5) Type a hotkey chord") == 0);
+
+    const auto with_current_headless = lwf::cli::setup::HotkeyMenuLines(0, "Ctrl+Win", false);
+    REQUIRE(with_current_headless.size() == 5);
+    CHECK(with_current_headless[2].find("3) Keep the current key") == 0);
+    CHECK(with_current_headless[3].find("4) Press to capture") == 0);
+    CHECK(with_current_headless[3].find("unavailable headless") != std::string::npos);
+    CHECK(with_current_headless[4].find("5) Type a hotkey chord") == 0);
+}
+
+TEST_CASE("#85: resolve typed chord trims, canonicalizes, and rejects invalid input") {
+    const auto ok =
+        lwf::cli::setup::ResolveTypedChord("  Shift+Ctrl+F9 \n", BindingRole::PushToTalk);
+    CHECK(ok.first);
+    CHECK(ok.second == "Ctrl+F9+Shift");
+
+    const auto empty = lwf::cli::setup::ResolveTypedChord("   ", BindingRole::PushToTalk);
+    CHECK_FALSE(empty.first);
+
+    const auto bad =
+        lwf::cli::setup::ResolveTypedChord("TotallyInvalid", BindingRole::PushToTalk);
+    CHECK_FALSE(bad.first);
+}
+
+TEST_CASE("#85: format capture summary reports clean check or conflict warnings") {
+    const auto clean = lwf::cli::setup::FormatCaptureSummary("Ctrl+F9+Shift", {});
+    REQUIRE(clean.size() == 2);
+    CHECK(clean[0] == "captured chord: Ctrl+F9+Shift");
+    CHECK(clean[1].find("OK") != std::string::npos);
+
+    std::vector<lwf::linuxhotkey::ConflictWarning> warnings;
+    warnings.push_back(
+        {lwf::linuxhotkey::ConflictKind::AltGr, "uses RightAlt (AltGr)"});
+    const auto warned = lwf::cli::setup::FormatCaptureSummary("RightAlt", warnings);
+    REQUIRE(warned.size() == 2);
+    CHECK(warned[0] == "captured chord: RightAlt");
+    CHECK(warned[1].find("WARNING: uses RightAlt (AltGr)") == 0);
+}

@@ -15,10 +15,12 @@
 
 #include "cli/ModelCommand.h"
 #include "core/Onboarding.h"
+#include "os/LinuxHotkeyCapture.h"
 
 #include <cstdint>
 #include <optional>
 #include <string>
+#include <utility>
 #include <vector>
 
 namespace lwf::cli::setup {
@@ -36,6 +38,24 @@ std::uint32_t HotkeyKeysymFor(int option);
 // offers 3 when a key exists, and a stale "3" answer must never write
 // keysym 0 (R14-6). Pure.
 int EffectiveHotkeyChoice(int choice, int current_keysym);
+
+// Issue #85: menu lines for setup step 2 (dictation key). Keeps options 1-3
+// compatible with HotkeyKeysymFor/EffectiveHotkeyChoice, adds option 4 for
+// press-to-capture (with honest headless fallback note when unavailable) and
+// option 5 for typing a chord directly. Pure.
+std::vector<std::string> HotkeyMenuLines(int current_keysym,
+                                         const std::string& current_ptt,
+                                         bool capture_available);
+
+// Issue #85: validates a user-typed chord string for the given role and
+// returns {true, canonical_chord} or {false, reason}. Pure.
+std::pair<bool, std::string> ResolveTypedChord(const std::string& input, BindingRole role);
+
+// Issue #85: renders the confirmation summary for a captured or typed chord,
+// including validation status and any conflict warnings. Pure.
+std::vector<std::string> FormatCaptureSummary(
+    const std::string& chord,
+    const std::vector<lwf::linuxhotkey::ConflictWarning>& warnings);
 
 // The menu body for the model step (index -> "1) ggml-base.en.bin (141 MiB)").
 // Sizes come from the catalog only. Pure.

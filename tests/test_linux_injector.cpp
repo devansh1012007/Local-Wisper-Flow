@@ -1556,3 +1556,94 @@ TEST_CASE("wayland auto-paste uses ydotool when portal unavailable and clipboard
         CHECK(injector.LastOutcome() == InjectionOutcome::Delivered);
     }
 }
+
+// --- issue #87: per-application delivery options -------------------------
+
+// The Windows vocabulary minus "insert": the dictation is placed in the
+// CLIPBOARD selection only, and Shift+Insert pastes the PRIMARY selection in
+// xterm-like terminals and older toolkits, so the chord would paste the
+// user's last mouse selection instead of the dictation (review round 1).
+TEST_CASE("paste chord parsing accepts ctrl, shift, alt and v and refuses every other token (issue #87)") {
+    using Injector = LinuxTextInjector;
+    Injector::ParsedPasteChord parsed = Injector::ParsePasteChord("ctrl+shift+v");
+    CHECK(parsed.ctrl);
+    CHECK(parsed.shift);
+    CHECK_FALSE(parsed.alt);
+    CHECK_FALSE(parsed.unknown_token);
+    CHECK_FALSE(parsed.empty);
+    parsed = Injector::ParsePasteChord("Shift+Insert");
+    CHECK(parsed.shift);
+    CHECK(parsed.unknown_token);
+    parsed = Injector::ParsePasteChord("ctrl+alt+v");
+    CHECK(parsed.ctrl);
+    CHECK(parsed.alt);
+    CHECK_FALSE(parsed.unknown_token);
+    parsed = Injector::ParsePasteChord("v");
+    CHECK_FALSE(parsed.unknown_token);
+    parsed = Injector::ParsePasteChord("super+v");
+    CHECK(parsed.unknown_token);
+    parsed = Injector::ParsePasteChord("ctrl+");
+    CHECK(parsed.unknown_token);
+    parsed = Injector::ParsePasteChord("");
+    CHECK(parsed.empty);
+}
+
+TEST_CASE("the paste chord falls back to the terminal-aware default without a usable profile chord (issue #87)") {
+    using Injector = LinuxTextInjector;
+    CHECK(Injector::ResolvePasteChord("", false) == "ctrl+v");
+    CHECK(Injector::ResolvePasteChord("", true) == "ctrl+shift+v");
+    CHECK(Injector::ResolvePasteChord("bogus+v", true) == "ctrl+shift+v");
+    // Not pressable on Linux: the dictation is never placed in PRIMARY.
+    CHECK(Injector::ResolvePasteChord("shift+insert", true) == "ctrl+shift+v");
+    CHECK(Injector::ResolvePasteChord("shift+insert", false) == "ctrl+v");
+    CHECK(Injector::ResolvePasteChord("ctrl+v", true) == "ctrl+v");
+}
+
+TEST_CASE("a profile's newline policy joins lines before delivery and the paste hint names the chord (issue #87)") {
+    ClipboardHarness clip;
+    clip.empty_clipboard = true;
+    NotifierRecorder recorder;
+    LinuxNotifier notifier(recorder.runner());
+
+    LinuxTextInjector injector;
+    injector.SetRunner(clip.runner());
+    injector.SetNotifier(&notifier);
+    injector.SetInjectionOptionsProvider([] {
+        LinuxTextInjector::InjectionOptions options;
+        options.join_lines = true;
+        options.paste_chord = "ctrl+shift+v";
+        return options;
+    });
+
+    EnvOverride mode("LWF_INJECT_MODE", "wayland");
+    FakePath path;
+    path.Plant("wl-copy");
+    path.Plant("wl-paste");
+    path.Plant("notify-send");
+
+    injector.InjectText("first line\nsecond line");
+    CHECK(clip.saw_copy_of("first line second line"));
+    CHECK_FALSE(clip.saw_copy_of("first line\nsecond line"));
+    REQUIRE(recorder.WaitForCalls(1, 3000));
+    REQUIRE(notifier.WaitUntilIdleFor(3000));
+    bool hint = false;
+    for (const Command& call : recorder.calls()) {
+        for (const std::string& arg : call.args) {
+            hint |= arg.find("Press Ctrl+Shift+V to paste") != std::string::npos;
+        }
+    }
+    CHECK(hint);
+}
+
+TEST_CASE("without a newline policy line breaks are delivered as text (issue #87)") {
+    ClipboardHarness clip;
+    clip.empty_clipboard = true;
+    LinuxTextInjector injector;
+    injector.SetRunner(clip.runner());
+    EnvOverride mode("LWF_INJECT_MODE", "wayland");
+    FakePath path;
+    path.Plant("wl-copy");
+    path.Plant("wl-paste");
+    injector.InjectText("first line\nsecond line");
+    CHECK(clip.saw_copy_of("first line\nsecond line"));
+}

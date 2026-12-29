@@ -1,0 +1,152 @@
+issue #87 - Feature: per-application profiles on Linux
+date: 2026-12-29T09:05:00Z
+
+fix: the Linux daemon resolves the focused window against app_profiles.json per dictation.
+  - PosixActiveWindow::Get reads WM_CLASS (instance + class) of the focused window on X11
+    (os/ActiveWindow.cpp); the window walk is shared with the injector's terminal probe
+    (os/X11WindowChain.h). Wayland/headless/no-class stay unknown -> default profile.
+  - LinuxTextInjector::SetInjectionOptionsProvider: profile paste chord (Windows chord
+    vocabulary; Xlib-free ParsePasteChord / ResolvePasteChord) and newline_policy join.
+    Without a usable chord the terminal-aware default (Ctrl+Shift+V / Ctrl+V) stands.
+  - os/LinuxAppProfiles.h + src/main.cpp: app_profiles.json, else built-in profiles
+    (cleanup only; their chords are Windows defaults). Cleanup gets the profile's prompt
+    addendum and use_llm per utterance through DictationCleanup::SetContextSource.
+  - CORE (AGENTS.md condition 2, additive): AppProfile::newline_policy (keep | join,
+    default keep; unknown value warns and keeps) and DictationCleanup::SetContextSource
+    (consulted once per utterance on the calling thread, captured by value - never read
+    across threads). Windows sets neither; its behaviour is unchanged.
+  - No config key added: existing keys suffice; a session or app without a matching
+    rule behaves exactly as before. No status/doctor field added (PR #88 owns that line).
+  - New ctest target lwf-x11-tests (Linux + X11 + Xtst): real-server WM_CLASS read and
+    XTest chord cases; without DISPLAY they report the skip and pass.
+
+tests added:
+  tests/test_appcontext.cpp: newline policy loads keep and join and warns on an unknown value (issue #87)
+  tests/test_cleanup.cpp: per-utterance context adds its addendum before the dictated text;
+    per-utterance context can skip the model for that utterance; per-utterance context sits
+    after the startup addendum and is consulted once per utterance; short text never consults
+    the per-utterance context
+  tests/test_linux_app_profiles.cpp: the window class is formatted as instance and class,
+    either of which may be absent; the active profile matches a rule by class or by instance
+    and falls back to default (issue #87); injection options follow the profile: a file
+    profile's chord, the newline policy of any profile; cleanup context carries the profile
+    instructions before the text and honors use_llm; the cleanup prompt follows the active
+    window's profile and never carries the title (issue #87)
+  tests/test_linux_injector.cpp: paste chord parsing mirrors the Windows vocabulary (issue #87);
+    the paste chord falls back to the terminal-aware default without a usable profile chord
+    (issue #87); a profile's newline policy joins lines before delivery and the paste hint names
+    the chord (issue #87); without a newline policy line breaks are delivered as text (issue #87)
+  tests/test_active_window_x11.cpp (lwf_x11_tests, under Xvfb): the active window reads WM_CLASS
+    instance and class of the focused window on X11 (issue #87); the paste chord follows the
+    profile, else the terminal class, on a real X server (issue #87)
+
+gates (lwf-local-gates.sh all, ctest under DISPLAY=:99): see the PROGRESS.md row.
+
+round 1 (review-87/round1.md) - fixes, each with a test, one commit each:
+  MAJOR - implicit default chord: a file profile that omitted paste_chord inherited the struct
+    default "ctrl+v" and was honoured as if written, so a terminal got Ctrl+V (nothing pasted,
+    outcome Delivered, dictation lost). CORE (condition 2, additive): AppProfile gains a trailing
+    defaulted field paste_chord_explicit, set by Load only when the file wrote the key;
+    os/LinuxAppProfiles.h passes a chord only when it is explicit, so an omitted chord means
+    "no preference" and the terminal-aware default stands. A written "ctrl+v" is still honoured.
+    Windows reads paste_chord directly and never calls the new path: unchanged. Built-ins
+    unchanged (honor_paste_chord=false; flag false). The test that pinned the defect now pins
+    the fix.
+  MINOR 1 - thread safety pinned: tests/test_cleanup.cpp runs three utterances whose first keeps
+    the worker busy (a model that ignores the cancel request) and asserts each task's prompt
+    carries the addendum captured at its own consultation, and that the source ran once per
+    utterance on the calling thread, never on the worker. Mutations (source read inside the
+    task; context stored and read by the task) both fail it.
+  MINOR 2 - X11 tests: _NET_ACTIVE_WINDOW (and its precedence over input focus), the ancestor
+    walk (focus on a subwindow), a stale _NET_ACTIVE_WINDOW (unknown, zero errors reaching the
+    handler below the trap), a no-display case that always asserts, and the full press+release
+    key stream (modifiers pressed in order, released in reverse). The pinned doctest (2.4.12)
+    has no runtime SKIP macro: the server-dependent cases keep their MESSAGE skip.
+  MINOR 3 - shift+insert dropped from the Linux vocabulary (DECISION: smaller and safer than
+    also placing the dictation in PRIMARY, which would overwrite the user's primary selection
+    and need a second selection owner): the dictation is placed in CLIPBOARD only and
+    Shift+Insert pastes PRIMARY in xterm-like terminals. "insert" is an unknown token on Linux;
+    Windows keeps it. README states the difference.
+  MINOR 4 - foreign X error during the class read: only the read's own errors make the window
+    unknown; a foreign error keeps the class and logs one fixed line (the guard records only
+    the fact, never the error text; the class is not logged). Decision in the Xlib-free
+    FinishWindowClassRead (os/ActiveWindow.h), tested in lwf_tests.
+  MINOR 5 - unknown-chord warning once per profile (keyed on the profile name, in the daemon's
+    options provider; the set lives in RunDaemon and is touched on the injecting thread only),
+    never on Wayland/headless (the default profile an unreadable window resolves to passes no
+    chord). The injector's per-paste warning is gone. The chord and profile name are cut to a
+    fixed length in the line.
+  Not changed (review NITs outside this round): built-in profiles matching only a few Linux
+    classes (code/VS Code gets no cleanup profile out of the box); a rule targeting "default"
+    never changes the chord; ParsePasteChord("v") still accepted (Windows parity); the
+    "short text never consults" case is vacuous against removal.
+
+tests added in round 1 (exact TEST_CASE names):
+  tests/test_appcontext.cpp: a written paste chord is explicit and an omitted one is not (issue #87)
+  tests/test_cleanup.cpp: per-utterance context is consulted on the calling thread and captured
+    by value per utterance (issue #87)
+  tests/test_linux_app_profiles.cpp: a file profile without paste_chord keeps the terminal-aware
+    default and a written one is honored (issue #87); an unknown paste chord is reported once per
+    profile and never without a chord (issue #87); a foreign X error keeps the class that was
+    read and is logged once; a failed read stays unknown (issue #87)
+  tests/test_active_window_x11.cpp: the active window is unknown without a display (issue #87);
+    the active window reads WM_CLASS instance and class of the focused window on X11 (issue #87)
+    extended with the _NET_ACTIVE_WINDOW, ancestor and stale-property paths; the paste chord
+    follows the profile, else the terminal class, on a real X server (issue #87) extended with
+    the release stream and the omitted-chord profile
+  tests/test_linux_injector.cpp: paste chord parsing accepts ctrl, shift, alt and v and refuses
+    every other token (issue #87) (renamed from "... mirrors the Windows vocabulary")
+  injection options test renamed: injection options follow the profile: a written chord, the
+    newline policy of any profile
+
+gates after merging origin/main (573ff6d), lwf-local-gates.sh all with DISPLAY=:99 (Xvfb :99):
+  G1 0 warnings; G2 ctest 2/2 - lwf-tests 1141 cases / 53108 assertions, lwf-x11-tests 3 cases /
+  23 assertions under Xvfb (3 cases / 2 assertions without DISPLAY); ctest also 2/2 with DISPLAY
+  unset; G4 hygiene OK; no-network OK.
+
+optimization pass (b343766 -> tip), scratch counter harness outside the repo (operator new +
+malloc family + Xlib entry points + _XReply interposed in the benchmark executable; Xvfb :99,
+Release flags -O3 -DNDEBUG, single thread; median of 2000 X11 calls / 20000 Resolve calls,
+3 runs):
+  WM_CLASS read, EWMH path (_NET_ACTIVE_WINDOW -> top-level with WM_CLASS), per call:
+    round trips 8 (_XReply count): XOpenDisplay+XCloseDisplay 4, XInternAtom 1,
+    XGetWindowProperty(_NET_ACTIVE_WINDOW) 1, XGetClassHint 1, XSync 1; XQueryTree 0,
+    XGetInputFocus 0, XFetchName 0; malloc-family calls 72 (Xlib 68, of which the connection
+    alone is 50; std::string 4); median 166-211 us across runs (open+close alone 114-131 us).
+    Ancestor walk: 1 XGetClassHint per visited window, 1 XQueryTree per level climbed (each on
+    a distinct window, none repeated), bounded at 12 levels; XGetInputFocus fallback +1 round
+    trip. Owner probe for comparison: 171-283 us (adds /proc/<pid>/status).
+  AppContextResolver::Resolve per call: built-ins, non-matching window 14.0 us / 80
+    allocations (6 std::regex constructions); built-ins, match at rule 3: 3.4 us; user file
+    (2 rules) 1.9-3.5 us. Two calls per dictation -> at most 28 us.
+  newline join, 177-byte 3-line transcript: join 1 allocation (NormalizeWhitespace's buffer),
+    keep 1 -> 0 after the change (real LinuxTextInjector::InjectText on the X11 typing path:
+    keep 111 -> 110 malloc-family calls, join 120 -> 120).
+
+fix (optimization pass):
+  - LinuxTextInjector::InjectText: the delivered text is now an lvalue on both arms of the
+    newline-policy ternary, so "keep" (the default) no longer copies the transcript once per
+    dictation; same bytes, same empty-after-join check, same downstream calls.
+  - not changed, by measurement: the X11 read (8 round trips, two thirds of them the
+    connection the file opens per call like the owner probe - ownership model kept), the second
+    read at injection time (the window may change during the LLM cleanup wait; paste-last and
+    command mode inject without a cleanup read), AppContextResolver::Resolve (a compiled-regex
+    hoist is a second core change for at most 28 us per dictation).
+  - review round 2 nits: Bounded() cuts on a UTF-8 code point boundary (new test);
+    <set> moved into the POSIX block of src/main.cpp; FormatWindowClass and
+    FinishWindowClassRead declared only outside _WIN32; README wording for a rule that targets
+    "default" and for Wayland with an empty-matching regex; the class-read test case puts the
+    log level back (ScopedLogLevel; Log has no getter, so the target is the suite's initial
+    level, Info).
+
+tests added in the optimization pass (exact TEST_CASE name):
+  tests/test_linux_app_profiles.cpp: a bounded profile name is cut on a UTF-8 code point boundary
+
+gates at the tip, lwf-local-gates.sh all with DISPLAY=:99 (Xvfb :99): G1 0 warnings; G2 ctest
+  2/2 - lwf-tests 1142 cases / 53118 assertions, lwf-x11-tests 3 cases / 23 assertions; ctest
+  2/2 with DISPLAY unset (lwf-x11-tests 3 cases / 2 assertions); G3 all 7 Windows-only adapter
+  TUs compile clean (zig 0.17.1; a probe TU including os/ActiveWindow.h compiles clean for the
+  Windows target; src/main.cpp's _WIN32 branch needs vendor headers that are not on this box);
+  G4 hygiene OK; no-network OK. TSan (CI flags: -fsanitize=thread -fPIE -g, -O1 -g -DNDEBUG,
+  TSAN_OPTIONS=halt_on_error=0 exitcode=0 log_path=...): ctest 2/2 with and without DISPLAY,
+  0 report files.
