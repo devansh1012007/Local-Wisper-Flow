@@ -359,6 +359,12 @@ public:
         return bus_->ExportObject("/StatusNotifierWatcher", {watcher, properties});
     }
     void Stop() { bus_->Shutdown(); }  // releases the name: NameOwnerChanged with no new owner
+    // What a real watcher does once the shell's host is up: the broadcast the
+    // tray reacts to.
+    bool EmitHostRegistered() {
+        return bus_->EmitSignal("/StatusNotifierWatcher", "org.kde.StatusNotifierWatcher",
+                                "StatusNotifierHostRegistered");
+    }
     std::atomic<int> registrations{0};
 
 private:
@@ -534,6 +540,80 @@ TEST_CASE("tray live: a late StatusNotifierWatcher registers the item and a retu
 
     tray.Stop();
     CHECK_FALSE(NameOwned(lwf::tray::LinuxTray::ItemBusName()));
+    watcher.Stop();
+}
+
+TEST_CASE("tray live: forged watcher signals from another connection are ignored") {
+    const char* address = std::getenv("DBUS_SESSION_BUS_ADDRESS");
+    if (address == nullptr) {
+        MESSAGE("skipped: DBUS_SESSION_BUS_ADDRESS is not set (run under dbus-run-session)");
+        return;
+    }
+    lwf::tray::TrayStateTracker tracker(nullptr, true);
+    const auto make_actions = []() {
+        lwf::tray::TrayActions actions;
+        actions.toggle_pause = [] {};
+        actions.open_settings = [] {};
+        return actions;
+    };
+    std::atomic<int> watcher_changes{0};
+    lwf::tray::LinuxTray tray;
+    tray.SetWatcherListener([&watcher_changes] { ++watcher_changes; });
+    StandInWatcher watcher;
+    if (!watcher.Start()) {
+        MESSAGE("skipped: org.kde.StatusNotifierWatcher is owned by another connection on this bus");
+        return;
+    }
+    if (!tray.Start(tracker, make_actions())) {
+        MESSAGE("skipped: the stand-in watcher did not answer");
+        tray.Stop();
+        watcher.Stop();
+        return;
+    }
+    CHECK(tray.Registered());
+    CHECK(watcher.registrations.load() == 1);
+    CHECK(watcher_changes.load() == 0);  // the watcher owned its name before the tray subscribed
+    const std::string marker = "tray-forge-marker-" + std::to_string(::getpid());
+    lwf::Log::Info(marker);
+
+    // A connection that is neither the bus nor the watcher sends the three
+    // signals the tray reacts to, shaped exactly like the real ones.
+    lwf::dbus::SessionBus forger;
+    REQUIRE(forger.Connect());
+    const auto forge = [&](const char* interface, const char* member,
+                          const lwf::dbus::DbusArgAppender& body) {
+        return forger.EmitSignal("/StatusNotifierWatcher", interface, member, body);
+    };
+    const auto owner_change = [](const char* old_owner, const char* new_owner) {
+        return [old_owner, new_owner](DbusArgWriter& body) {
+            body.WriteString("org.kde.StatusNotifierWatcher");
+            body.WriteString(old_owner);
+            body.WriteString(new_owner);
+        };
+    };
+    REQUIRE(forge("org.freedesktop.DBus", "NameOwnerChanged", owner_change(":1.0", "")));
+    REQUIRE(forge("org.freedesktop.DBus", "NameOwnerChanged", owner_change("", ":1.99")));
+    REQUIRE(forge("org.kde.StatusNotifierWatcher", "StatusNotifierHostRegistered", nullptr));
+    // Longer than a dispatch round trip: had anything been delivered, the
+    // listener would have run by now.
+    std::this_thread::sleep_for(std::chrono::milliseconds(300));
+    CHECK(watcher_changes.load() == 0);
+    tray.HandleWatcherChange();
+    CHECK(tray.Registered());
+    CHECK(tray.Attached());
+    CHECK(watcher.registrations.load() == 1);
+    // No "went away" and no second registration line.
+    std::size_t tray_lines = 0;
+    for (const std::string& line : LinesSince(marker)) {
+        if (line.find("tray:") != std::string::npos) {
+            ++tray_lines;
+        }
+    }
+    CHECK(tray_lines == 0);
+
+    tray.Stop();
+    CHECK_FALSE(NameOwned(lwf::tray::LinuxTray::ItemBusName()));
+    forger.Shutdown();
     watcher.Stop();
 }
 

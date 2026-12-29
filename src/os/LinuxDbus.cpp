@@ -365,16 +365,42 @@ std::string SanitizeBusText(const std::string& text, std::size_t max_length) {
 }
 
 std::string BuildMatchRule(const std::string& interface, const std::string& member,
-                           const std::string& arg0) {
+                           const std::string& arg0, const std::string& sender) {
     if (!IsValidInterfaceName(interface) || !IsValidMemberName(member) ||
-        (!arg0.empty() && !IsValidBusName(arg0))) {
+        (!arg0.empty() && !IsValidBusName(arg0)) ||
+        (!sender.empty() && !IsValidBusName(sender))) {
         return std::string();
     }
-    std::string rule = "type='signal',interface='" + interface + "',member='" + member + "'";
+    std::string rule = "type='signal'";
+    if (!sender.empty()) {
+        rule += ",sender='" + sender + "'";
+    }
+    rule += ",interface='" + interface + "',member='" + member + "'";
     if (!arg0.empty()) {
         rule += ",arg0='" + arg0 + "'";
     }
     return rule;
+}
+
+bool SignalSenderMatches(const std::string& subscribed_sender, const std::string& message_sender,
+                         const std::string& owner) {
+    if (subscribed_sender.empty()) {
+        return true;
+    }
+    if (message_sender.empty()) {
+        return false;  // a sender restriction cannot be verified without a sender
+    }
+    // SECURITY: org.freedesktop.DBus is the bus daemon's unique name as well
+    // as its well-known one, so it is compared verbatim like a unique name -
+    // the one sender a forged signal from another connection can never carry
+    // through the bus's own SENDER field.
+    if (subscribed_sender[0] == ':' || subscribed_sender == DBUS_SERVICE_DBUS) {
+        return subscribed_sender == message_sender;
+    }
+    // A well-known name: only the connection the bus last reported as its
+    // owner. An unknown owner accepts nothing (a stale or missing owner must
+    // never widen into "any sender").
+    return !owner.empty() && owner == message_sender;
 }
 
 // ---- Argument writer ------------------------------------------------------
@@ -1142,17 +1168,12 @@ bool SessionBus::EmitSignal(const std::string& path, const std::string& interfac
     return true;
 }
 
-bool SessionBus::AddMatch(const std::string& interface, const std::string& member,
-                          const DbusSignalHandler& handler, const std::string& arg0) {
-    const std::string rule = BuildMatchRule(interface, member, arg0);
-    if (rule.empty() || !handler) {
-        Warn("cannot subscribe to " + interface + "." + member + ": invalid name or no handler");
-        return false;
-    }
-    if (connection_ == nullptr) {
-        Warn("cannot subscribe to " + interface + "." + member +
-             ": not connected to the session bus");
-        return false;
+bool SessionBus::InstallMatchRule(const std::string& rule) {
+    {
+        std::lock_guard<std::mutex> lock(match_mutex_);
+        if (match_rules_.count(rule) != 0) {
+            return true;  // the bus already holds this rule for this connection
+        }
     }
     // DECISION: the AddMatch call goes through CallMethod rather than
     // dbus_bus_add_match: the latter blocks on libdbus's own fixed timeout,
@@ -1164,11 +1185,109 @@ bool SessionBus::AddMatch(const std::string& interface, const std::string& membe
     if (!registered.ok) {
         return false;  // CallMethod logged the cause
     }
+    std::lock_guard<std::mutex> lock(match_mutex_);
+    match_rules_.insert(rule);
+    return true;
+}
+
+bool SessionBus::AddMatch(const std::string& interface, const std::string& member,
+                          const DbusSignalHandler& handler, const std::string& arg0,
+                          const std::string& sender) {
+    const std::string rule = BuildMatchRule(interface, member, arg0, sender);
+    if (rule.empty() || !handler) {
+        Warn("cannot subscribe to " + interface + "." + member + ": invalid name or no handler");
+        return false;
+    }
+    if (connection_ == nullptr) {
+        Warn("cannot subscribe to " + interface + "." + member +
+             ": not connected to the session bus");
+        return false;
+    }
+    if (!InstallMatchRule(rule)) {
+        return false;
+    }
+    // SECURITY: a well-known sender is followed across owner changes. The
+    // bus's own NameOwnerChanged for the name is what keeps the owner record
+    // current; the rule is installed before the subscription is recorded, so
+    // no change after this point is missed.
+    const bool well_known = !sender.empty() && sender[0] != ':' && sender != DBUS_SERVICE_DBUS;
+    std::uint64_t changes = 0;
+    if (well_known) {
+        // The bus's own announcement of every owner change of the name, from
+        // the bus itself and for this name only.
+        if (!InstallMatchRule(BuildMatchRule(DBUS_INTERFACE_DBUS, "NameOwnerChanged", sender,
+                                             DBUS_SERVICE_DBUS))) {
+            return false;
+        }
+        // The record exists from here on, so the filter applies every owner
+        // change the bus announces after the rules above.
+        std::lock_guard<std::mutex> lock(match_mutex_);
+        changes = name_owners_[sender].changes;
+    }
+    if (!well_known) {
+        std::lock_guard<std::mutex> lock(match_mutex_);
+        subscriptions_.push_back(Subscription{interface, member, arg0, sender, handler});
+        return true;
+    }
+    // The owner as the bus knows it now. NameHasNoOwner is the normal case
+    // of a name that does not exist yet; any other failure ends the
+    // subscription, because an owner the bus will not name cannot be checked.
+    std::string owner;
+    const DbusCallResult known =
+        CallMethod(DBUS_SERVICE_DBUS, DBUS_PATH_DBUS, DBUS_INTERFACE_DBUS, "GetNameOwner",
+                   kNameCallTimeoutMs, [&sender](DbusArgWriter& args) { args.WriteString(sender); },
+                   [&owner](DbusArgReader& body) { body.ReadString(owner); },
+                   /*log_reply_error=*/false);
+    const bool no_owner = !known.ok && known.error_name == "org.freedesktop.DBus.Error.NameHasNoOwner";
+    const bool valid_owner = known.ok && !owner.empty() && owner[0] == ':' && IsValidBusName(owner);
+    if (!no_owner && !valid_owner) {
+        Warn("cannot subscribe to " + interface + "." + member + ": the bus did not name the owner of '" +
+             sender + "': " + SanitizeBusText(known.ok ? owner : known.error_name));
+        return false;
+    }
     {
         std::lock_guard<std::mutex> lock(match_mutex_);
-        subscriptions_.push_back(Subscription{interface, member, arg0, handler});
+        // A change the filter applied meanwhile is newer than this answer.
+        if (name_owners_[sender].changes == changes) {
+            name_owners_[sender].unique = valid_owner ? owner : std::string();
+        }
+        subscriptions_.push_back(Subscription{interface, member, arg0, sender, handler});
     }
     return true;
+}
+
+void SessionBus::FollowNameOwners(DBusMessage* message, const char* sender, const char* arg0) {
+    if (arg0 == nullptr || sender == nullptr || std::strcmp(sender, DBUS_SERVICE_DBUS) != 0 ||
+        !dbus_message_is_signal(message, DBUS_INTERFACE_DBUS, "NameOwnerChanged")) {
+        return;
+    }
+    const auto tracked = name_owners_.find(arg0);
+    if (tracked == name_owners_.end()) {
+        return;
+    }
+    // NameOwnerChanged(name, old owner, new owner): the third argument, an
+    // empty string when the name was released. Read through the iterator
+    // directly - a reader would log a Warning per malformed signal, which a
+    // bus that forges them could turn into a log flood.
+    DBusMessageIter body;
+    if (!dbus_message_iter_init(message, &body)) {
+        return;
+    }
+    for (int step = 0; step < 2; ++step) {
+        if (!dbus_message_iter_next(&body)) {
+            return;
+        }
+    }
+    const char* new_owner = nullptr;
+    if (dbus_message_iter_get_arg_type(&body) != DBUS_TYPE_STRING) {
+        return;
+    }
+    dbus_message_iter_get_basic(&body, &new_owner);
+    if (new_owner == nullptr || (*new_owner != '\0' && !IsValidBusName(new_owner))) {
+        return;
+    }
+    tracked->second.unique = new_owner;
+    ++tracked->second.changes;
 }
 
 DBusHandlerResult SessionBus::OnAnyMessage(DBusConnection*, DBusMessage* message, void* user_data) {
@@ -1188,19 +1307,46 @@ DBusHandlerResult SessionBus::RouteSignal(DBusMessage* message) {
         dbus_message_iter_get_arg_type(&body) == DBUS_TYPE_STRING) {
         dbus_message_iter_get_basic(&body, &arg0);
     }
+    const char* sender = dbus_message_get_sender(message);
+    const std::string sender_text = sender != nullptr ? sender : "";
     std::vector<DbusSignalHandler> handlers;
+    bool wrong_sender = false;
     {
         std::lock_guard<std::mutex> lock(match_mutex_);
+        FollowNameOwners(message, sender, arg0);
         for (const Subscription& subscription : subscriptions_) {
             if (dbus_message_is_signal(message, subscription.interface.c_str(),
                                        subscription.member.c_str()) &&
                 (subscription.arg0.empty() ||
                  (arg0 != nullptr && subscription.arg0 == arg0))) {
-                handlers.push_back(subscription.handler);
+                std::string owner;
+                if (!subscription.sender.empty() && subscription.sender[0] != ':' &&
+                    subscription.sender != DBUS_SERVICE_DBUS) {
+                    const auto tracked = name_owners_.find(subscription.sender);
+                    owner = tracked != name_owners_.end() ? tracked->second.unique : std::string();
+                }
+                if (SignalSenderMatches(subscription.sender, sender_text, owner)) {
+                    handlers.push_back(subscription.handler);
+                } else {
+                    wrong_sender = true;
+                }
             }
         }
     }
     if (handlers.empty()) {
+        // A signal the bus matched although another connection sent it: the
+        // rule was bypassed. Logged once per connection, never per signal.
+        if (wrong_sender && !sender_drop_logged_.exchange(true)) {
+            Warn("a signal matched a subscription but came from another sender; ignored (" +
+                 std::string(dbus_message_get_interface(message) != nullptr
+                                 ? dbus_message_get_interface(message)
+                                 : "") +
+                 "." +
+                 std::string(dbus_message_get_member(message) != nullptr
+                                 ? dbus_message_get_member(message)
+                                 : "") +
+                 ")");
+        }
         return DBUS_HANDLER_RESULT_NOT_YET_HANDLED;
     }
     for (const DbusSignalHandler& handler : handlers) {
@@ -1294,7 +1440,10 @@ void SessionBus::Shutdown() {
     {
         std::lock_guard<std::mutex> lock(match_mutex_);
         subscriptions_.clear();  // the dispatch thread is joined: no handler is running
+        name_owners_.clear();
+        match_rules_.clear();
     }
+    sender_drop_logged_.store(false);
     if (connection_ != nullptr) {
         dbus_connection_close(connection_);
         dbus_connection_unref(connection_);

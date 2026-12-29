@@ -865,6 +865,15 @@ TEST_CASE("dbus connect gives up on a bus that accepts and never answers") {
 
 TEST_CASE("dbus match rule is built from validated names only") {
     using lwf::dbus::BuildMatchRule;
+    CHECK(BuildMatchRule("org.freedesktop.DBus", "NameOwnerChanged", "org.kde.StatusNotifierWatcher",
+                         "org.freedesktop.DBus") ==
+          "type='signal',sender='org.freedesktop.DBus',interface='org.freedesktop.DBus',"
+          "member='NameOwnerChanged',arg0='org.kde.StatusNotifierWatcher'");
+    CHECK(BuildMatchRule("org.kde.StatusNotifierWatcher", "StatusNotifierHostRegistered",
+                         std::string(), "org.kde.StatusNotifierWatcher") ==
+          "type='signal',sender='org.kde.StatusNotifierWatcher',"
+          "interface='org.kde.StatusNotifierWatcher',member='StatusNotifierHostRegistered'");
+    // No sender asked for: the rule has no sender term (any connection's).
     CHECK(BuildMatchRule("org.freedesktop.DBus", "NameOwnerChanged", "org.kde.StatusNotifierWatcher") ==
           "type='signal',interface='org.freedesktop.DBus',member='NameOwnerChanged',"
           "arg0='org.kde.StatusNotifierWatcher'");
@@ -879,6 +888,110 @@ TEST_CASE("dbus match rule is built from validated names only") {
     CHECK(BuildMatchRule("org.freedesktop.DBus", "bad member", "").empty());
     CHECK(BuildMatchRule("", "Member", "").empty());
     CHECK(BuildMatchRule("org.example", "7member", "").empty());
+    // The sender is validated the same way.
+    CHECK(BuildMatchRule("org.example", "Member", "", "org.freedesktop.DBus'").empty());
+    CHECK(BuildMatchRule("org.example", "Member", "", "no-dots").empty());
+    CHECK(BuildMatchRule("org.example", "Member", "", "org.freedesktop.DBus") ==
+          "type='signal',sender='org.freedesktop.DBus',interface='org.example',member='Member'");
+    CHECK(BuildMatchRule("org.example", "Member", "", ":1.47") ==
+          "type='signal',sender=':1.47',interface='org.example',member='Member'");
+}
+
+TEST_CASE("dbus a subscription's sender is checked against the delivered message's sender") {
+    using lwf::dbus::SignalSenderMatches;
+    // No sender asked for: any sender is accepted, as before the check existed.
+    CHECK(SignalSenderMatches("", ":1.5", ""));
+    CHECK(SignalSenderMatches("", "", ""));
+    // A unique name is compared as it is: the bus writes the sender's unique
+    // name into every message it delivers.
+    CHECK(SignalSenderMatches(":1.5", ":1.5", ""));
+    CHECK_FALSE(SignalSenderMatches(":1.5", ":1.6", ""));
+    CHECK_FALSE(SignalSenderMatches(":1.5", "", ""));  // nothing to verify against
+    // org.freedesktop.DBus is the bus daemon's unique name as well as its
+    // well-known one, so the signals the bus itself sends carry it verbatim.
+    CHECK(SignalSenderMatches("org.freedesktop.DBus", "org.freedesktop.DBus", ""));
+    CHECK_FALSE(SignalSenderMatches("org.freedesktop.DBus", ":1.5", ""));
+    CHECK_FALSE(SignalSenderMatches("org.freedesktop.DBus", "org.freedesktop.DBus.Fake", ""));
+    // Any other well-known name never appears as a sender: the message carries
+    // the unique name of the connection that owns it.
+    CHECK(SignalSenderMatches("org.kde.StatusNotifierWatcher", ":1.5", ":1.5"));
+    CHECK_FALSE(SignalSenderMatches("org.kde.StatusNotifierWatcher", ":1.6", ":1.5"));
+    CHECK_FALSE(SignalSenderMatches("org.kde.StatusNotifierWatcher", "org.kde.StatusNotifierWatcher",
+                                    ":1.5"));
+    // An owner that is not known accepts nothing.
+    CHECK_FALSE(SignalSenderMatches("org.kde.StatusNotifierWatcher", ":1.5", ""));
+}
+
+TEST_CASE("dbus live: a subscription with a sender hears its owner only and follows a new owner") {
+    const char* address = std::getenv("DBUS_SESSION_BUS_ADDRESS");
+    if (address == nullptr || *address == '\0') {
+        MESSAGE("skipped: DBUS_SESSION_BUS_ADDRESS is not set (run under dbus-run-session)");
+        return;
+    }
+    const std::string interface = "org.localwisperflow.Test";
+    const std::string source = "org.localwisperflow.Source" + lwf_test::PidToken();
+
+    SessionBus subscriber;
+    REQUIRE(subscriber.Connect());
+    std::atomic<int> pings{0};
+    const auto on_ping = [&pings](DbusArgReader&) { ++pings; };
+    // An invalid sender is refused before anything reaches the bus.
+    CHECK_FALSE(subscriber.AddMatch(interface, "Ping", on_ping, "", "not a name"));
+    REQUIRE(subscriber.AddMatch(interface, "Ping", on_ping, "", source));
+    auto wait_for = [](const std::atomic<int>& counter, int expected) {
+        const auto deadline = std::chrono::steady_clock::now() + std::chrono::seconds(3);
+        while (counter.load() < expected && std::chrono::steady_clock::now() < deadline) {
+            std::this_thread::sleep_for(std::chrono::milliseconds(10));
+        }
+        return counter.load() >= expected;
+    };
+
+    SessionBus first;
+    REQUIRE(first.Connect());
+    REQUIRE(first.RequestName(source));
+    REQUIRE(first.EmitSignal("/lwf/Test", interface, "Ping"));
+    CHECK(wait_for(pings, 1));
+    // Another connection's signal with the same interface and member is not
+    // the subscribed sender's: the handler does not run.
+    SessionBus other;
+    REQUIRE(other.Connect());
+    REQUIRE(other.EmitSignal("/lwf/Test", interface, "Ping"));
+    std::this_thread::sleep_for(std::chrono::milliseconds(300));
+    CHECK(pings.load() == 1);
+
+    // The name changes owner: the rule follows it, and so does the check.
+    first.Shutdown();
+    SessionBus second;
+    REQUIRE(second.Connect());
+    REQUIRE(second.RequestName(source));
+    REQUIRE(second.EmitSignal("/lwf/Test", interface, "Ping"));
+    CHECK(wait_for(pings, 2));
+    REQUIRE(other.EmitSignal("/lwf/Test", interface, "Ping"));
+    std::this_thread::sleep_for(std::chrono::milliseconds(300));
+    CHECK(pings.load() == 2);
+
+    // Once the name has no owner at all, nobody's signal is the sender's.
+    second.Shutdown();
+    std::this_thread::sleep_for(std::chrono::milliseconds(300));
+    REQUIRE(other.EmitSignal("/lwf/Test", interface, "Ping"));
+    std::this_thread::sleep_for(std::chrono::milliseconds(300));
+    CHECK(pings.load() == 2);
+
+    // The bus's own signals are matched by their literal sender: the owner
+    // change of the source name, as org.freedesktop.DBus announces it.
+    std::atomic<int> owners{0};
+    REQUIRE(subscriber.AddMatch("org.freedesktop.DBus", "NameOwnerChanged",
+                                [&owners](DbusArgReader&) { ++owners; }, source,
+                                "org.freedesktop.DBus"));
+    SessionBus third;
+    REQUIRE(third.Connect());
+    REQUIRE(third.RequestName(source));
+    CHECK(wait_for(owners, 1));
+    REQUIRE(third.EmitSignal("/lwf/Test", interface, "Ping"));
+    CHECK(wait_for(pings, 3));
+    subscriber.Shutdown();
+    other.Shutdown();
+    third.Shutdown();
 }
 
 TEST_CASE("dbus live: a subscribed signal reaches its handler, filtered by arg0") {

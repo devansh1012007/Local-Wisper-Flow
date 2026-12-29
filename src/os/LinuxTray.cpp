@@ -358,9 +358,13 @@ bool LinuxTray::WatchWatcher() {
         }
     };
     const auto on_host_registered = [this](DbusArgReader&) { OnWatcherPresence(true); };
+    // SECURITY: both subscriptions name their sender, so only the bus daemon's
+    // own NameOwnerChanged and the watcher's own signal reach the handlers
+    // (the wrapper checks the sender of every delivered message as well).
     return bus_->AddMatch("org.freedesktop.DBus", "NameOwnerChanged", on_owner_changed,
-                          kWatcherService) &&
-           bus_->AddMatch(kWatcherService, "StatusNotifierHostRegistered", on_host_registered);
+                          kWatcherService, "org.freedesktop.DBus") &&
+           bus_->AddMatch(kWatcherService, "StatusNotifierHostRegistered", on_host_registered,
+                          std::string(), kWatcherService);
 }
 
 void LinuxTray::OnWatcherPresence(bool present) {

@@ -17,9 +17,9 @@
 //  - One private connection to the session bus, served by one dispatch thread
 //    (dbus_connection_read_write_dispatch with a bounded timeout). Method
 //    handlers run on that thread, one at a time, never concurrently.
-//  - Threading: the lifecycle members (Connect, RequestName, Shutdown and
-//    the destructor) belong to one owning thread and must not run
-//    concurrently with each other. The operational members (ExportObject,
+//  - Threading: the lifecycle members (Connect, RequestName, AddMatch,
+//    Shutdown and the destructor) belong to one owning thread and must not
+//    run concurrently with each other. The operational members (ExportObject,
 //    UnexportObject, EmitSignal, CallMethod, IsConnected) may be called from
 //    any other thread at any time.
 //  - No member may be called from inside a method handler of the SAME
@@ -45,6 +45,7 @@
 #include <map>
 #include <memory>
 #include <mutex>
+#include <set>
 #include <string>
 #include <thread>
 #include <vector>
@@ -107,11 +108,26 @@ using DbusSignalHandler = std::function<void(DbusArgReader& args)>;
 // The match rule AddMatch registers on the bus for a signal: a broadcast of
 // `member` on `interface`, restricted - when `arg0` is not empty - to signals
 // whose first body argument is that bus name (org.freedesktop.DBus
-// NameOwnerChanged carries the changed name there). Pure. Empty when
-// interface, member or arg0 is not a valid name: the rule is sent to the bus
-// as one quoted string, so nothing unvalidated may go into it.
+// NameOwnerChanged carries the changed name there) and - when `sender` is not
+// empty - to signals from that connection (a unique name, or a well-known
+// name whose owner the bus follows). Pure. Empty when a name is not valid:
+// the rule is sent to the bus as one quoted string, so nothing unvalidated
+// may go into it.
 std::string BuildMatchRule(const std::string& interface, const std::string& member,
-                           const std::string& arg0 = std::string());
+                           const std::string& arg0 = std::string(),
+                           const std::string& sender = std::string());
+
+// True when a delivered signal from `message_sender` satisfies a subscription
+// for `subscribed_sender` ("" = any sender). The bus writes the sender's
+// UNIQUE name into every message it delivers, so a unique name is compared
+// as it is - and so is org.freedesktop.DBus, which is the bus daemon's unique
+// name as well as its well-known one (the signals the bus itself sends carry
+// it verbatim). Any other well-known name never appears as a sender: it is
+// satisfied only by `owner`, the unique name of the connection the bus last
+// reported as owning it ("" = no owner or none known, so nothing is
+// accepted). Pure.
+bool SignalSenderMatches(const std::string& subscribed_sender, const std::string& message_sender,
+                         const std::string& owner);
 
 // ---- Argument writer -----------------------------------------------------
 // Appends a message body through a DBusMessageIter. Failures are sticky:
@@ -347,12 +363,20 @@ public:
                     const std::string& member, const DbusArgAppender& append = nullptr);
 
     // Subscribes to the broadcast signals of BuildMatchRule(interface, member,
-    // arg0); `handler` runs on the dispatch thread once per delivered signal.
-    // False (with a Warning) when a name is invalid, `handler` is empty,
-    // nothing is connected or the bus refused the rule. Subscriptions end
-    // with Shutdown(); several may share one rule.
+    // arg0, sender); `handler` runs on the dispatch thread once per delivered
+    // signal. The sender is checked here as well as by the bus's match rule
+    // (SignalSenderMatches): a bus that does not honour match rules must not
+    // be able to feed a subscription from another connection. A well-known
+    // `sender` is followed across owner changes - the wrapper also
+    // subscribes to the bus's NameOwnerChanged for the name and asks
+    // GetNameOwner once - so the rule and the check both keep working when
+    // the name changes owner. False (with a Warning) when a name is invalid,
+    // `handler` is empty, nothing is connected or the bus refused the rule or
+    // did not answer GetNameOwner. Subscriptions end with Shutdown(); several
+    // may share one rule.
     bool AddMatch(const std::string& interface, const std::string& member,
-                  const DbusSignalHandler& handler, const std::string& arg0 = std::string());
+                  const DbusSignalHandler& handler, const std::string& arg0 = std::string(),
+                  const std::string& sender = std::string());
 
     // Blocking method call bounded by timeout_ms, from a non-dispatch thread.
     // An error reply is logged here at Warning unless log_reply_error is
@@ -379,6 +403,12 @@ private:
     static const DBusObjectPathVTable& VTable();
     DBusHandlerResult Dispatch(DBusMessage* message);
     DBusHandlerResult RouteSignal(DBusMessage* message);  // the filter: signals to their subscribers
+    // Follows the owner of a well-known sender name from the bus's own
+    // NameOwnerChanged, before the subscriptions are matched. Caller holds
+    // match_mutex_.
+    void FollowNameOwners(DBusMessage* message, const char* sender, const char* arg0);
+    // The AddMatch round trip for `rule`, once per rule and connection.
+    bool InstallMatchRule(const std::string& rule);
     void AnswerPeer(DBusMessage* call, const char* member);
     void ReplyWithError(DBusMessage* call, const std::string& name, const std::string& message);
     void SendOrLog(DBusMessage* call, DBusMessage* reply);
@@ -409,13 +439,23 @@ private:
     struct Subscription {
         std::string interface;
         std::string member;
-        std::string arg0;  // "" = any first argument
+        std::string arg0;    // "" = any first argument
+        std::string sender;  // "" = any sender; else what the rule and the filter require
         DbusSignalHandler handler;
+    };
+    // The connection that owns a well-known name some subscription names as
+    // its sender, as the bus last reported it.
+    struct NameOwner {
+        std::string unique;         // "" = no owner, or none known yet
+        std::uint64_t changes = 0;  // NameOwnerChanged signals applied for the name
     };
     // INVARIANT: the filter copies the handlers it will run under this lock
     // and runs them with it released, so AddMatch may run concurrently.
     std::mutex match_mutex_;
     std::vector<Subscription> subscriptions_;
+    std::map<std::string, NameOwner> name_owners_;
+    std::set<std::string> match_rules_;  // the rules the bus holds for this connection
+    std::atomic<bool> sender_drop_logged_{false};  // one Warning per connection for a dropped signal
 };
 
 }  // namespace lwf::dbus
