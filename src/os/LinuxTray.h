@@ -36,6 +36,7 @@
 #include "os/LinuxTrayStateSource.h"
 
 #include <atomic>
+#include <chrono>
 #include <condition_variable>
 #include <cstddef>
 #include <cstdint>
@@ -74,6 +75,31 @@ constexpr std::size_t kMaxPropertyNames = 16;  // names per GetLayout / GetGroup
 // interface name (31 bytes). D-Bus caps every name at 255 bytes, so a longer
 // argument is refused before a copy is made for it.
 constexpr std::size_t kMaxNameBytes = 255;
+
+// The bounded retry an owner runs while it keeps the tray enabled but the
+// item is not registered - a watcher that is up but did not answer in time
+// (the shell's main thread is busy at login) sends no further signal, so
+// without a retry the tray would stay off until SIGHUP or a restart. Pure:
+// the owner asks RetryDue(now) on every pass of its loop. The first answer
+// after a failure (or after Reset) arms the first delay; each retry fires
+// once its delay has passed; after the last one the answer stays false until
+// Reset(), which the owner calls once the item is registered or the tray is
+// stopped. Every attempt stays the bounded Start().
+class TrayRetrySchedule {
+public:
+    static constexpr int kDelaysMs[] = {5000, 15000, 60000};
+    static constexpr int kRetryCount = 3;
+    // The delays as one log-friendly phrase: "5 s, 15 s and 60 s".
+    static std::string Describe();
+    bool RetryDue(std::chrono::steady_clock::time_point now);
+    void Reset();
+    int retries_left() const { return kRetryCount - fired_; }
+
+private:
+    int fired_ = 0;      // retries that fired since the last Reset
+    bool armed_ = false; // a failure was seen and the next retry has a due time
+    std::chrono::steady_clock::time_point due_{};
+};
 
 class LinuxTray final : public TrayStateSink {
 public:
@@ -120,11 +146,14 @@ public:
     void SetWatcherListener(std::function<void()> listener);
 
     // The owner's reaction to a watcher change, on the thread that calls
-    // Start()/Stop(): an attached item registers with a watcher that appeared
-    // (and is still marked unregistered until that succeeds), and is marked
-    // unregistered when the watcher left. Nothing to do while not attached:
-    // the owner calls Start() for that case, which needs its tracker and
-    // actions. Idempotent between two watcher changes.
+    // Start()/Stop(): an attached item registers with a watcher that
+    // appeared (and is still marked unregistered until that succeeds), and
+    // is marked unregistered when the watcher left. Nothing to do while not
+    // attached: the owner calls Start() for that case, which needs its tracker
+    // and actions. Idempotent between two watcher changes. An owner change
+    // registers again even while the item is registered (the new owner has
+    // not heard of it); a StatusNotifierHostRegistered signal from the
+    // watcher that already has the item does not.
     void HandleWatcherChange();
 
     // True while the item is exported (between a successful Attach/Start and
@@ -157,6 +186,12 @@ private:
     // Dispatch-thread side of the subscription: records the change and runs
     // the watcher listener.
     void OnWatcherPresence(bool present);
+    void OnHostRegistered();
+    // One host probe and registration on the connected bus, as the owner's
+    // Start() and HandleWatcherChange() run it: sets registered_ and logs the
+    // outcome once per change (a retry that fails the same way logs nothing).
+    bool ProbeHostAndRegister();
+    void LogOutcome(bool warning, const std::string& line);
 
     // Name, exports, worker, sink - on an already connected bus.
     bool FinishAttach(TrayStateTracker& tracker, TrayActions&& actions);
@@ -174,10 +209,15 @@ private:
     bool registered_ = false;     // main thread only: RegisterWithWatcher succeeded
     std::function<void()> watcher_listener_;  // set by the owner before Start; run on the dispatch thread
     std::atomic<bool> watcher_present_{false};  // written on the dispatch thread
-    // Bumped on the dispatch thread for every watcher change seen;
-    // HandleWatcherChange compares it with the count it last handled.
-    std::atomic<std::uint32_t> watcher_changes_{0};
-    std::uint32_t watcher_handled_ = 0;     // main thread only: changes already acted on
+    // Bumped on the dispatch thread for every watcher change seen:
+    // NameOwnerChanged (the watcher appeared or left) and
+    // StatusNotifierHostRegistered are counted apart, because an owner change
+    // registers again while the item is registered and a host signal does not.
+    std::atomic<std::uint32_t> watcher_owner_changes_{0};
+    std::atomic<std::uint32_t> watcher_host_signals_{0};
+    std::uint32_t watcher_owner_handled_ = 0;  // main thread only: already acted on
+    std::uint32_t watcher_host_handled_ = 0;   // main thread only
+    std::string last_outcome_;                 // main thread only: the last logged outcome line
 
     // The published view, read by the bus handlers and written by the worker.
     std::mutex mutex_;

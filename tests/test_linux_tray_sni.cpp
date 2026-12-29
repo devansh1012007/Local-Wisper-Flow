@@ -337,12 +337,13 @@ public:
             if (!args.ReadString(service)) {
                 return lwf::dbus::DbusMethodResult::InvalidArgs("takes the item's service or path");
             }
+            Stall(stall_registration_);
             ++registrations;
             return lwf::dbus::DbusMethodResult::Ok();
         };
         lwf::dbus::DbusInterface properties;
         properties.name = "org.freedesktop.DBus.Properties";
-        properties.methods["Get"] = [](lwf::dbus::DbusArgReader& args, lwf::dbus::DbusArgWriter& reply) {
+        properties.methods["Get"] = [this](lwf::dbus::DbusArgReader& args, lwf::dbus::DbusArgWriter& reply) {
             std::string interface;
             std::string name;
             if (!args.ReadString(interface) || !args.ReadString(name)) {
@@ -353,6 +354,7 @@ public:
                 return lwf::dbus::DbusMethodResult::Error("org.freedesktop.DBus.Error.UnknownProperty",
                                                           "not ours");
             }
+            Stall(stall_probe_);
             reply.WriteVariant("b", [](lwf::dbus::DbusArgWriter& v) { v.WriteBoolean(true); });
             return lwf::dbus::DbusMethodResult::Ok();
         };
@@ -365,9 +367,23 @@ public:
         return bus_->EmitSignal("/StatusNotifierWatcher", "org.kde.StatusNotifierWatcher",
                                 "StatusNotifierHostRegistered");
     }
+    // A watcher that is up but too busy to answer in time: the next host
+    // probe / registration sleeps past the tray's 2 s bound before replying
+    // (a reply that arrives later is dropped by libdbus).
+    void StallNextProbe() { stall_probe_.store(kStallMs); }
+    void StallNextRegistration() { stall_registration_.store(kStallMs); }
     std::atomic<int> registrations{0};
 
 private:
+    static constexpr int kStallMs = 2500;  // the tray gives up after 2000 ms
+    static void Stall(std::atomic<int>& milliseconds) {
+        const int ms = milliseconds.exchange(0);
+        if (ms > 0) {
+            std::this_thread::sleep_for(std::chrono::milliseconds(ms));
+        }
+    }
+    std::atomic<int> stall_probe_{0};
+    std::atomic<int> stall_registration_{0};
     std::unique_ptr<lwf::dbus::SessionBus> bus_;
 };
 
@@ -617,6 +633,268 @@ TEST_CASE("tray live: forged watcher signals from another connection are ignored
     watcher.Stop();
 }
 
+TEST_CASE("tray live: a StatusNotifierHostRegistered from the watcher that has the item does not "
+          "register it again") {
+    const char* address = std::getenv("DBUS_SESSION_BUS_ADDRESS");
+    if (address == nullptr) {
+        MESSAGE("skipped: DBUS_SESSION_BUS_ADDRESS is not set (run under dbus-run-session)");
+        return;
+    }
+    lwf::tray::TrayStateTracker tracker(nullptr, true);
+    const auto make_actions = []() {
+        lwf::tray::TrayActions actions;
+        actions.toggle_pause = [] {};
+        actions.open_settings = [] {};
+        return actions;
+    };
+    std::atomic<int> watcher_changes{0};
+    lwf::tray::LinuxTray tray;
+    tray.SetWatcherListener([&watcher_changes] { ++watcher_changes; });
+    StandInWatcher watcher;
+    if (!watcher.Start()) {
+        MESSAGE("skipped: org.kde.StatusNotifierWatcher is owned by another connection on this bus");
+        return;
+    }
+    if (!tray.Start(tracker, make_actions())) {
+        MESSAGE("skipped: the stand-in watcher did not answer");
+        tray.Stop();
+        watcher.Stop();
+        return;
+    }
+    CHECK(tray.Registered());
+    CHECK(watcher.registrations.load() == 1);
+    // Login: the shell's host registers a moment after the daemon did, and
+    // the watcher announces it. The watcher already has the item.
+    REQUIRE(watcher.EmitHostRegistered());
+    REQUIRE(WaitFor(watcher_changes, 1, 3000));
+    tray.HandleWatcherChange();
+    CHECK(tray.Registered());
+    CHECK(watcher.registrations.load() == 1);
+    // The signal is handled once: a second pass registers nothing either.
+    tray.HandleWatcherChange();
+    CHECK(watcher.registrations.load() == 1);
+
+    // An owner change still registers again, once, and the new owner's own
+    // host signal adds nothing on top.
+    watcher.Stop();
+    REQUIRE(WaitFor(watcher_changes, 2, 3000));
+    tray.HandleWatcherChange();
+    CHECK_FALSE(tray.Registered());
+    CHECK(watcher.registrations.load() == 1);
+    REQUIRE(watcher.Start());
+    REQUIRE(WaitFor(watcher_changes, 3, 3000));
+    REQUIRE(watcher.EmitHostRegistered());
+    REQUIRE(WaitFor(watcher_changes, 4, 3000));
+    tray.HandleWatcherChange();
+    CHECK(tray.Registered());
+    CHECK(watcher.registrations.load() == 2);
+
+    tray.Stop();
+    watcher.Stop();
+}
+
+TEST_CASE("tray retry schedule: 5 s, 15 s and 60 s after a failure, then nothing until reset") {
+    using lwf::tray::TrayRetrySchedule;
+    using Clock = std::chrono::steady_clock;
+    CHECK(TrayRetrySchedule::Describe() == "5 s, 15 s and 60 s");
+    TrayRetrySchedule schedule;
+    const Clock::time_point t0{};
+    // The first pass after a failure arms the first delay.
+    CHECK(schedule.retries_left() == 3);
+    CHECK_FALSE(schedule.RetryDue(t0));
+    CHECK_FALSE(schedule.RetryDue(t0 + std::chrono::seconds(4)));
+    CHECK(schedule.RetryDue(t0 + std::chrono::seconds(5)));
+    CHECK(schedule.retries_left() == 2);
+    // A retry fires once, not once per pass until the next delay.
+    CHECK_FALSE(schedule.RetryDue(t0 + std::chrono::seconds(5)));
+    CHECK_FALSE(schedule.RetryDue(t0 + std::chrono::seconds(19)));
+    CHECK(schedule.RetryDue(t0 + std::chrono::seconds(20)));
+    CHECK(schedule.retries_left() == 1);
+    CHECK_FALSE(schedule.RetryDue(t0 + std::chrono::seconds(79)));
+    CHECK(schedule.RetryDue(t0 + std::chrono::seconds(80)));
+    CHECK(schedule.retries_left() == 0);
+    // Bounded: the schedule is used up, however long the owner keeps asking.
+    CHECK_FALSE(schedule.RetryDue(t0 + std::chrono::hours(24)));
+    CHECK_FALSE(schedule.RetryDue(t0 + std::chrono::hours(48)));
+    // A registration resets it: the next failure starts over.
+    schedule.Reset();
+    CHECK(schedule.retries_left() == 3);
+    CHECK_FALSE(schedule.RetryDue(t0 + std::chrono::hours(48)));
+    CHECK(schedule.RetryDue(t0 + std::chrono::hours(48) + std::chrono::seconds(5)));
+}
+
+TEST_CASE("tray live: a watcher that times out once is asked again by the next Start()") {
+    const char* address = std::getenv("DBUS_SESSION_BUS_ADDRESS");
+    if (address == nullptr) {
+        MESSAGE("skipped: DBUS_SESSION_BUS_ADDRESS is not set (run under dbus-run-session)");
+        return;
+    }
+    lwf::tray::TrayStateTracker tracker(nullptr, true);
+    const auto make_actions = []() {
+        lwf::tray::TrayActions actions;
+        actions.toggle_pause = [] {};
+        actions.open_settings = [] {};
+        return actions;
+    };
+    std::atomic<int> watcher_changes{0};
+    lwf::tray::LinuxTray tray;
+    tray.SetWatcherListener([&watcher_changes] { ++watcher_changes; });
+    StandInWatcher watcher;
+    if (!watcher.Start()) {
+        MESSAGE("skipped: org.kde.StatusNotifierWatcher is owned by another connection on this bus");
+        return;
+    }
+    // 1. The host probe times out (the shell's main thread is busy at
+    //    login). The tray is not attached and the watcher is still up, so no
+    //    signal will ever announce it: the owner's retry calls Start() again.
+    watcher.StallNextProbe();
+    const std::string marker = "tray-timeout-marker-" + std::to_string(::getpid());
+    lwf::Log::Info(marker);
+    CHECK_FALSE(tray.Start(tracker, make_actions()));
+    CHECK_FALSE(tray.Attached());
+    CHECK(NameOwned(lwf::tray::LinuxTray::ItemBusName()) == false);
+    CHECK(tray.Start(tracker, make_actions()));
+    CHECK(tray.Attached());
+    CHECK(tray.Registered());
+    CHECK(watcher.registrations.load() == 1);
+    // The timed-out probe logged its outcome once; the registration logged
+    // its own.
+    std::size_t tray_lines = 0;
+    for (const std::string& line : LinesSince(marker)) {
+        if (line.find("tray:") != std::string::npos) {
+            ++tray_lines;
+        }
+    }
+    CHECK(tray_lines == 2);
+
+    // 2. The registration times out on a watcher change: the item stays
+    //    exported and unregistered, and the same Start() the owner runs on
+    //    SIGHUP (and on its retry) registers it - no signal needed.
+    watcher.StallNextRegistration();
+    watcher.Stop();
+    REQUIRE(WaitFor(watcher_changes, 1, 3000));
+    tray.HandleWatcherChange();
+    CHECK(tray.Attached());
+    CHECK_FALSE(tray.Registered());
+    CHECK(watcher.registrations.load() == 1);
+    REQUIRE(watcher.Start());
+    REQUIRE(WaitFor(watcher_changes, 2, 3000));
+    tray.HandleWatcherChange();
+    CHECK(tray.Attached());
+    CHECK_FALSE(tray.Registered());  // the stalled call did not answer in time
+    // The stalled call still completes on the watcher's side, late: a watcher
+    // that does not deduplicate lists the item twice, which is why the tray
+    // registers again rather than waiting for a signal.
+    REQUIRE(WaitFor(watcher.registrations, 2, 5000));
+    CHECK(tray.Start(tracker, make_actions()));
+    CHECK(tray.Registered());
+    CHECK(watcher.registrations.load() == 3);
+
+    tray.Stop();
+    watcher.Stop();
+}
+
+TEST_CASE("tray live: a client polling the item's bus name never reads an empty Status") {
+    const char* address = std::getenv("DBUS_SESSION_BUS_ADDRESS");
+    if (address == nullptr) {
+        MESSAGE("skipped: DBUS_SESSION_BUS_ADDRESS is not set (run under dbus-run-session)");
+        return;
+    }
+    lwf::tray::TrayStateTracker tracker(nullptr, true);
+    const auto make_actions = []() {
+        lwf::tray::TrayActions actions;
+        actions.toggle_pause = [] {};
+        actions.open_settings = [] {};
+        return actions;
+    };
+    const std::string destination = lwf::tray::LinuxTray::ItemBusName();
+    // A second connection that asks for Status as fast as it can while the
+    // item is attached and stopped again and again: every answer must be a
+    // spec status, never the "" of a default-constructed view.
+    std::atomic<bool> stop_polling{false};
+    std::atomic<int> poller_ready{0};
+    std::atomic<int> answered{0};
+    std::atomic<int> empty{0};
+    std::atomic<int> other{0};
+    std::thread poller([&] {
+        lwf::dbus::SessionBus client;
+        if (!client.Connect()) {
+            return;
+        }
+        poller_ready.store(1);
+        while (!stop_polling.load()) {
+            std::string status;
+            const auto result = client.CallMethod(
+                destination, "/StatusNotifierItem", "org.freedesktop.DBus.Properties", "Get", 100,
+                [](DbusArgWriter& args) {
+                    args.WriteString("org.kde.StatusNotifierItem");
+                    args.WriteString("Status");
+                },
+                [&status](DbusArgReader& reply) {
+                    reply.ReadVariant([&status](DbusArgReader& v) { v.ReadString(status); });
+                },
+                /*log_reply_error=*/false);
+            if (result.ok) {
+                ++answered;
+                if (status.empty()) {
+                    ++empty;
+                } else if (status != "Passive" && status != "Active" && status != "NeedsAttention") {
+                    ++other;
+                }
+            }
+        }
+        client.Shutdown();
+    });
+    REQUIRE(WaitFor(poller_ready, 1, 3000));
+    // Two seconds of attach/stop cycles: the poller's calls that a Stop()
+    // drops cost it one short timeout each, so it keeps polling throughout.
+    const auto until = std::chrono::steady_clock::now() + std::chrono::seconds(2);
+    int cycles = 0;
+    while (std::chrono::steady_clock::now() < until) {
+        lwf::tray::LinuxTray tray;
+        REQUIRE(tray.Attach(tracker, make_actions()));
+        // Attached for a moment, so the poller meets the exported item; the
+        // window under test is the attach itself, which every cycle repeats.
+        std::this_thread::sleep_for(std::chrono::milliseconds(40));
+        tray.Stop();
+        ++cycles;
+    }
+    CHECK(cycles > 5);
+    stop_polling.store(true);
+    poller.join();
+    CHECK(answered.load() > 0);
+    CHECK(empty.load() == 0);
+    CHECK(other.load() == 0);
+}
+
+TEST_CASE("tray live: Attach() after a Start() that found no host attaches the item") {
+    const char* address = std::getenv("DBUS_SESSION_BUS_ADDRESS");
+    if (address == nullptr) {
+        MESSAGE("skipped: DBUS_SESSION_BUS_ADDRESS is not set (run under dbus-run-session)");
+        return;
+    }
+    if (NameOwned("org.kde.StatusNotifierWatcher")) {
+        MESSAGE("skipped: a StatusNotifierWatcher is on this bus");
+        return;
+    }
+    lwf::tray::TrayStateTracker tracker(nullptr, true);
+    lwf::tray::LinuxTray tray;
+    const auto make_actions = []() {
+        lwf::tray::TrayActions actions;
+        actions.toggle_pause = [] {};
+        actions.open_settings = [] {};
+        return actions;
+    };
+    // No host: connected, not attached.
+    CHECK_FALSE(tray.Start(tracker, make_actions()));
+    CHECK_FALSE(tray.Attached());
+    CHECK(tray.Attach(tracker, make_actions()));
+    CHECK(tray.Attached());
+    CHECK(NameOwned(lwf::tray::LinuxTray::ItemBusName()));
+    tray.Stop();
+    CHECK_FALSE(tray.Attached());
+}
+
 TEST_CASE("tray live: a second connection reads the item, fires the pause action and sees a "
           "PropertiesChanged") {
     const char* address = std::getenv("DBUS_SESSION_BUS_ADDRESS");
@@ -764,7 +1042,7 @@ TEST_CASE("tray live: a second connection reads the item, fires the pause action
     tray.Stop();
     CHECK_FALSE(tray.Attached());
     const auto gone = client.CallMethod(
-        destination, "/StatusNotifierItem", "org.freedesktop.DBus.Properties", "Get", 500,
+        destination, "/StatusNotifierItem", "org.freedesktop.DBus.Properties", "Get", 100,
         [](lwf::dbus::DbusArgWriter& args) {
             args.WriteString("org.kde.StatusNotifierItem");
             args.WriteString("Status");

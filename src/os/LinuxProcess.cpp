@@ -400,7 +400,9 @@ bool IsChildEnvironmentName(const std::string& name) {
         "USER",                     "LOGNAME",                  "LANG",
         "TERM",                     "PATH",                     "SHELL",
         "DBUS_SESSION_BUS_ADDRESS", "XAUTHORITY",               "LWF_HOME",
-        "NO_COLOR",                 "ESCDELAY",
+        "NO_COLOR",                 "ESCDELAY",                 "COLORTERM",
+        "TERMINFO",                 "TERMINFO_DIRS",            "GDK_BACKEND",
+        "QT_QPA_PLATFORM",
     };
     for (const char* exact : kExact) {
         if (name == exact) {

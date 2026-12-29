@@ -22,6 +22,7 @@ constexpr char kMenuPath[] = "/MenuBar";
 constexpr char kMenuInterface[] = "com.canonical.dbusmenu";
 constexpr char kPropertiesInterface[] = "org.freedesktop.DBus.Properties";
 constexpr char kPropertyReadOnlyError[] = "org.freedesktop.DBus.Error.PropertyReadOnly";
+constexpr char kRegisteredLine[] = "tray: StatusNotifierItem registered";
 
 // Snapshots are complete states, so a backlog can only mean the worker is
 // slower than the daemon changes state; the oldest are dropped and the newest
@@ -306,12 +307,17 @@ bool LinuxTray::TrayHostRegistered() {
         /*log_reply_error=*/false);
     if (!result.ok) {
         // The error name is the peer's text: sanitised before it reaches the log.
-        lwf::Log::Info("tray: no tray host - the StatusNotifierWatcher did not answer (" +
-                       lwf::dbus::SanitizeBusText(result.error_name) + ")");
+        LogOutcome(false, "tray: no tray host - the StatusNotifierWatcher did not answer (" +
+                              lwf::dbus::SanitizeBusText(result.error_name) + "); retried after " +
+                              TrayRetrySchedule::Describe() +
+                              ", then a SIGHUP or the watcher's next signal retries");
         return false;
     }
     if (!registered) {
-        lwf::Log::Info("tray: no tray host (IsStatusNotifierHostRegistered is false)");
+        LogOutcome(false, "tray: no tray host (IsStatusNotifierHostRegistered is false); retried "
+                          "after " +
+                              TrayRetrySchedule::Describe() +
+                              ", then a SIGHUP or the watcher's next signal retries");
         return false;
     }
     return true;
@@ -328,9 +334,9 @@ bool LinuxTray::RegisterWithWatcher() {
     if (!result.ok) {
         // Error name and message are the watcher's text: sanitised so a
         // hostile or buggy watcher cannot forge log lines.
-        lwf::Log::Warning("tray: RegisterStatusNotifierItem failed: " +
-                          lwf::dbus::SanitizeBusText(result.error_name) + ": " +
-                          lwf::dbus::SanitizeBusText(result.error_message));
+        LogOutcome(true, "tray: RegisterStatusNotifierItem failed: " +
+                             lwf::dbus::SanitizeBusText(result.error_name) + ": " +
+                             lwf::dbus::SanitizeBusText(result.error_message));
         return false;
     }
     return true;
@@ -357,7 +363,7 @@ bool LinuxTray::WatchWatcher() {
             OnWatcherPresence(!new_owner.empty());
         }
     };
-    const auto on_host_registered = [this](DbusArgReader&) { OnWatcherPresence(true); };
+    const auto on_host_registered = [this](DbusArgReader&) { OnHostRegistered(); };
     // SECURITY: both subscriptions name their sender, so only the bus daemon's
     // own NameOwnerChanged and the watcher's own signal reach the handlers
     // (the wrapper checks the sender of every delivered message as well).
@@ -369,17 +375,92 @@ bool LinuxTray::WatchWatcher() {
 
 void LinuxTray::OnWatcherPresence(bool present) {
     watcher_present_.store(present);
-    ++watcher_changes_;
+    ++watcher_owner_changes_;
     if (watcher_listener_) {
         watcher_listener_();
     }
 }
 
+void LinuxTray::OnHostRegistered() {
+    // Only the watcher sends this signal (the wrapper checked its sender), so
+    // the watcher is on the bus.
+    watcher_present_.store(true);
+    ++watcher_host_signals_;
+    if (watcher_listener_) {
+        watcher_listener_();
+    }
+}
+
+void LinuxTray::LogOutcome(bool warning, const std::string& line) {
+    // A retry that fails the way the last attempt did is not a state change:
+    // the owner's bounded retry and a SIGHUP must not repeat the line.
+    if (line == last_outcome_) {
+        return;
+    }
+    last_outcome_ = line;
+    if (warning) {
+        lwf::Log::Warning(line);
+    } else {
+        lwf::Log::Info(line);
+    }
+}
+
+bool LinuxTray::ProbeHostAndRegister() {
+    if (!TrayHostRegistered()) {
+        registered_ = false;  // logged at Info by TrayHostRegistered
+        return false;
+    }
+    watcher_present_.store(true);
+    if (!RegisterWithWatcher()) {
+        registered_ = false;
+        return false;
+    }
+    registered_ = true;
+    LogOutcome(false, kRegisteredLine);
+    return true;
+}
+
+std::string TrayRetrySchedule::Describe() {
+    std::string text;
+    for (int i = 0; i < kRetryCount; ++i) {
+        text += (i == kRetryCount - 1 ? " and " : (i > 0 ? ", " : ""));
+        text += std::to_string(kDelaysMs[i] / 1000) + " s";
+    }
+    return text;
+}
+
+bool TrayRetrySchedule::RetryDue(std::chrono::steady_clock::time_point now) {
+    if (fired_ >= kRetryCount) {
+        return false;
+    }
+    if (!armed_) {
+        armed_ = true;
+        due_ = now + std::chrono::milliseconds(kDelaysMs[fired_]);
+        return false;
+    }
+    if (now < due_) {
+        return false;
+    }
+    ++fired_;
+    if (fired_ < kRetryCount) {
+        due_ = now + std::chrono::milliseconds(kDelaysMs[fired_]);
+    }
+    return true;
+}
+
+void TrayRetrySchedule::Reset() {
+    fired_ = 0;
+    armed_ = false;
+}
+
 bool LinuxTray::Start(TrayStateTracker& tracker, TrayActions&& actions) {
     if (tracker_ != nullptr) {
-        // Already exported: only the registration can be behind.
+        // Already exported: only the registration can be behind. Probed again
+        // on every call, not only after a watcher signal - the owner's SIGHUP
+        // path and its bounded retry both come through here after a watcher
+        // that did not answer in time.
         if (!registered_) {
-            HandleWatcherChange();
+            ProbeHostAndRegister();
         }
         return registered_;
     }
@@ -400,11 +481,10 @@ bool LinuxTray::Start(TrayStateTracker& tracker, TrayActions&& actions) {
     // registration is in flight stays unhandled, so the owner's next
     // HandleWatcherChange() acts on it (a watcher that restarted meanwhile
     // has not heard of this item).
-    const std::uint32_t seen = watcher_changes_.load();
     if (!TrayHostRegistered()) {
         // No tray host (logged once above). The connection stays: it is what
         // hears the watcher arrive, and the owner's next Start() - triggered
-        // by the watcher listener - completes the startup.
+        // by the watcher listener or its bounded retry - completes the startup.
         watcher_present_.store(false);
         return false;
     }
@@ -418,8 +498,9 @@ bool LinuxTray::Start(TrayStateTracker& tracker, TrayActions&& actions) {
         return false;
     }
     registered_ = true;
-    watcher_handled_ = seen;
-    lwf::Log::Info("tray: StatusNotifierItem registered");
+    watcher_owner_handled_ = watcher_owner_changes_.load();
+    watcher_host_handled_ = watcher_host_signals_.load();
+    LogOutcome(false, kRegisteredLine);
     return true;
 }
 
@@ -427,36 +508,37 @@ void LinuxTray::HandleWatcherChange() {
     if (tracker_ == nullptr) {
         return;  // not attached: the owner's Start() is the reaction
     }
-    const std::uint32_t seen = watcher_changes_.load();
-    if (watcher_handled_ == seen) {
+    const std::uint32_t owners = watcher_owner_changes_.load();
+    const std::uint32_t hosts = watcher_host_signals_.load();
+    const bool owner_changed = owners != watcher_owner_handled_;
+    if (!owner_changed && hosts == watcher_host_handled_) {
         return;  // already handled
     }
-    watcher_handled_ = seen;
+    watcher_owner_handled_ = owners;
+    watcher_host_handled_ = hosts;
     if (!watcher_present_.load()) {
         if (registered_) {
             registered_ = false;
-            lwf::Log::Info("tray: the StatusNotifierWatcher went away; the item stays exported and "
-                           "registers again when it returns");
+            LogOutcome(false,
+                       "tray: the StatusNotifierWatcher went away; the item stays exported and "
+                       "registers again when it returns");
         }
         return;
     }
-    // A watcher is on the bus. Whether this item was registered before or
-    // not, the watcher in place now has not heard of it: register.
-    if (!TrayHostRegistered()) {
-        registered_ = false;  // logged at Info by TrayHostRegistered
+    // A watcher is on the bus. After an owner change the watcher in place now
+    // has not heard of this item, registered or not: register. A host signal
+    // from the watcher that already has it changes nothing; one that arrives
+    // while the item is unregistered (a host that registered after the last
+    // attempt found none) is the retry.
+    if (registered_ && !owner_changed) {
         return;
     }
-    if (RegisterWithWatcher()) {
-        registered_ = true;
-        lwf::Log::Info("tray: StatusNotifierItem registered");
-    } else {
-        registered_ = false;
-    }
+    ProbeHostAndRegister();
 }
 
 bool LinuxTray::Attach(TrayStateTracker& tracker, TrayActions&& actions) {
-    if (bus_ != nullptr) {
-        return true;
+    if (tracker_ != nullptr) {
+        return true;  // already attached (a Start() that found no host is not)
     }
     bus_ = std::make_unique<lwf::dbus::SessionBus>();
     if (!bus_->Connect()) {
@@ -483,6 +565,22 @@ bool LinuxTray::FinishAttach(TrayStateTracker& tracker, TrayActions&& actions) {
         actions_ = std::move(actions);
     }
     tracker_ = &tracker;
+
+    // The handlers answer from published_. Seed it from the tracker's current
+    // snapshot BEFORE the first export: the item's bus name has been owned
+    // since RequestName above, so a caller that polls the name (a script, a
+    // host that does not use the watcher) can call Properties.Get or GetLayout
+    // the moment the object exists, and must never read the default-
+    // constructed view (an empty Status and Title). The sink attached below
+    // hands the tracker's snapshot to the worker; when that is the same view,
+    // the worker emits nothing for it.
+    {
+        const TraySnapshot current = tracker.Current();
+        std::lock_guard<std::mutex> lock(mutex_);
+        published_ = MakeTrayView(current.state, current.dictation_enabled, current.detail);
+        has_published_ = true;
+        revision_ = 1;
+    }
 
     // ---- /StatusNotifierItem --------------------------------------------
     std::vector<lwf::dbus::DbusInterface> item_interfaces;
@@ -785,19 +883,6 @@ bool LinuxTray::FinishAttach(TrayStateTracker& tracker, TrayActions&& actions) {
         lwf::Log::Error(std::string("tray: starting the worker failed: ") + e.what());
         return false;
     }
-    // The handlers answer from published_. Seed it from the tracker's current
-    // snapshot on this thread, so a host that calls Properties.Get or GetLayout
-    // the moment it learns of the item never reads the default-constructed
-    // view (an empty Status and Title). The sink attached below hands the
-    // tracker's snapshot to the worker; when that is the same view, the
-    // worker emits nothing for it.
-    {
-        const TraySnapshot current = tracker.Current();
-        std::lock_guard<std::mutex> lock(mutex_);
-        published_ = MakeTrayView(current.state, current.dictation_enabled, current.detail);
-        has_published_ = true;
-        revision_ = 1;
-    }
     // A non-owning reference: this object detaches itself in Stop() before
     // it is destroyed, and the tracker outlives it (daemon declaration order).
     tracker.SetSink(std::shared_ptr<TrayStateSink>(this, [](TrayStateSink*) {}));
@@ -839,7 +924,9 @@ void LinuxTray::Stop() {
     revision_ = 0;
     registered_ = false;
     watcher_present_.store(false);
-    watcher_handled_ = watcher_changes_.load();
+    watcher_owner_handled_ = watcher_owner_changes_.load();
+    watcher_host_handled_ = watcher_host_signals_.load();
+    last_outcome_.clear();  // a stopped tray reports its next outcome afresh
 }
 
 void LinuxTray::OnTrayState(TraySnapshot snapshot) {

@@ -317,6 +317,11 @@ TEST_CASE("a detached child's environment is an allowlist: DISPLAY stays, GNANI_
         "LWF_HOME=/home/u/.local/share/LocalWisperFlow",
         "NO_COLOR=1",
         "ESCDELAY=25",
+        "COLORTERM=truecolor",
+        "TERMINFO=/home/u/.terminfo",
+        "TERMINFO_DIRS=/opt/terminfo",
+        "GDK_BACKEND=wayland",
+        "QT_QPA_PLATFORM=wayland",
         "GNANI_API_KEY=gnani-secret",
         "ELEVENLABS_API_KEY=eleven-secret",
         "META_MODEL_API_KEY=meta-secret",
@@ -355,6 +360,13 @@ TEST_CASE("a detached child's environment is an allowlist: DISPLAY stays, GNANI_
     CHECK(HasEntry(child, "LWF_HOME=/home/u/.local/share/LocalWisperFlow"));
     CHECK(HasEntry(child, "NO_COLOR=1"));
     CHECK(HasEntry(child, "ESCDELAY=25"));
+    // The terminal and toolkit knobs a user forces for their desktop reach
+    // the tray's window too (issue #84 round 2).
+    CHECK(HasEntry(child, "COLORTERM=truecolor"));
+    CHECK(HasEntry(child, "TERMINFO=/home/u/.terminfo"));
+    CHECK(HasEntry(child, "TERMINFO_DIRS=/opt/terminfo"));
+    CHECK(HasEntry(child, "GDK_BACKEND=wayland"));
+    CHECK(HasEntry(child, "QT_QPA_PLATFORM=wayland"));
 
     CHECK_FALSE(HasName(child, "GNANI_API_KEY"));
     CHECK_FALSE(HasName(child, "ELEVENLABS_API_KEY"));
@@ -372,8 +384,8 @@ TEST_CASE("a detached child's environment is an allowlist: DISPLAY stays, GNANI_
     CHECK_FALSE(HasName(child, "UNRELATED"));
     CHECK_FALSE(HasName(child, "PATH2"));
     CHECK_FALSE(HasName(child, "XDG"));
-    // Nothing but the allowlist: 20 of the 36 entries survive.
-    CHECK(child.size() == 20);
+    // Nothing but the allowlist: 25 of the 41 entries survive.
+    CHECK(child.size() == 25);
     for (const std::string& entry : child) {
         CHECK(entry.find('=') != std::string::npos);
     }

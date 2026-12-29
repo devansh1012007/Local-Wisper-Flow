@@ -1742,6 +1742,9 @@ int RunDaemon() {
     // Issue #84 review: raised from the D-Bus dispatch thread when the
     // StatusNotifierWatcher appears on or leaves the session bus.
     std::atomic<bool> tray_watcher_changed{false};
+    // Issue #84 round 2: the bounded retry for an item that is enabled but
+    // not registered (a watcher that is up but did not answer in time).
+    lwf::tray::TrayRetrySchedule tray_retry;
 #endif
     DaemonBridge bridge(notifier, history, stats, tray);
     // Issue #54: the router's routing decisions persist into stats.json's
@@ -2043,6 +2046,20 @@ int RunDaemon() {
             } else {
                 start_tray();
             }
+        }
+        // Issue #84 round 2: a watcher that is up but did not answer the
+        // host probe or the registration in time sends no further signal, so
+        // the owner retries Start() on a bounded schedule (5 s, 15 s, 60 s,
+        // then stop; Start() re-probes an attached but unregistered item, so
+        // a SIGHUP recovers as well). Every attempt is the bounded Start();
+        // the tray logs each outcome once per change.
+        if (tray_item != nullptr && config.Store().GetBool("tray_enabled") &&
+            !(tray_item->Attached() && tray_item->Registered())) {
+            if (tray_retry.RetryDue(std::chrono::steady_clock::now())) {
+                start_tray();
+            }
+        } else {
+            tray_retry.Reset();
         }
         if (tray_settings_pending.exchange(false)) {
             // Issue #84 review: the TUI is the daemon's own binary, so it is
