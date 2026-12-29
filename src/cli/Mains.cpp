@@ -9,6 +9,7 @@
 #include "cli/CalibrateCommand.h"
 #include "cli/Doctor.h"
 #include "cli/ModelCommand.h"
+#include "cli/ModelLoad.h"
 #include "cli/SetupFlow.h"
 #include "cli/SttTest.h"
 #include "cli/StatusCommand.h"
@@ -44,6 +45,15 @@
 
 #ifdef LWF_BUILD_FULL
 #include "audio/MiniaudioCapture.h"
+// Issue #88 (part 2a): doctor loads the models through the daemon's own
+// factories. Neither header needs a vendor header (the providers hide
+// whisper / ONNX Runtime behind their .cpp), so this TU stays compilable
+// in every build shape; the symbols link only in a FULL build, which is
+// the only one that calls them.
+#include "stt/LocalWhisperProvider.h"
+#endif
+#ifdef LWF_HAVE_VAD
+#include "vad/SileroVadProvider.h"
 #endif
 
 // Issue #49: the calibration capture harness is portable (IAudioCapture +
@@ -130,6 +140,27 @@ bool SoundCardsPresent() {
     return false;
 }
 
+// Issue #88 (part 2a): the file triage before a model load - is there a
+// regular file at the path, and can this user open it? Permission bits
+// alone do not answer the second question (ACLs, a FUSE mount, a read-only
+// filesystem), so it is a real open; nothing is read. A directory at the
+// path counts as missing: a loader cannot read a model from one. Compiled
+// only in the FULL build - the only one that loads, so the only one that
+// would otherwise carry an unused function.
+#ifdef LWF_BUILD_FULL
+ModelFileState TriageModelFile(const std::string& path) {
+    std::error_code ec;
+    if (!std::filesystem::is_regular_file(path, ec)) {
+        return ModelFileState::Missing;
+    }
+    std::ifstream probe(path, std::ios::binary);
+    if (!probe.is_open()) {
+        return ModelFileState::Unreadable;
+    }
+    return ModelFileState::Present;
+}
+#endif
+
 // #48: capture device enumeration moved to the shared seam
 // (src/audio/CaptureDevices.cpp) so setup, doctor and the TUI mic picker
 // enumerate through ONE function instead of an app-only helper here.
@@ -200,6 +231,10 @@ DoctorInputs GatherDoctorInputs(const std::string& data_dir,
 #ifdef LWF_BUILD_FULL
     in.build_has_engine = true;
     in.build_has_capture = true;
+#ifdef LWF_HAVE_VAD
+    // #88 (part 2a): the build flag behind the vad load row's severity.
+    in.build_has_vad = true;
+#endif
     // #30/#48: the enumerated capture device names doctor compares mic_device
     // against (the daemon's own resolution path) - via the shared seam so the
     // TUI picker enumerates identically.
@@ -255,6 +290,11 @@ int DoctorMain() {
     const std::string data_dir = GetDataDir();
     const std::string config_path = ConfigPathWithSeeding(data_dir);
 
+    // Issue #88 (part 2a): the banner comes first because gathering can
+    // now take seconds (a model load), and the progress notices below
+    // belong under it, not above it.
+    std::cout << "Local WisperFlow doctor\n";
+
     DoctorInputs in = GatherDoctorInputs(data_dir, config_path);
     in.model_exists = std::filesystem::is_regular_file(in.model_path);
     if (in.model_exists) {
@@ -291,6 +331,61 @@ int DoctorMain() {
                                       : (probe.connected ? DoctorInputs::DaemonProbe::NoStatus
                                                          : DoctorInputs::DaemonProbe::Unreachable);
     }
+#ifdef LWF_BUILD_FULL
+    // Issue #88 (part 2a): load the speech model and the VAD model through
+    // the SAME constructors the daemon uses (src/main.cpp: LocalWhisperProvider
+    // on the resolved model path, SileroVadProvider on the data dir's
+    // silero_vad.onnx at the configured threshold), so a green row means
+    // this binary can start dictating's engine - a present file does not.
+    // The no-double-load rule: a daemon that already holds a model (its
+    // status line says so) vouches for the LOAD, and doctor skips the
+    // constructor - seconds and a second copy of the model's memory saved.
+    // The file is still doctor's to check: the triage (a regular file that
+    // this user can open - nothing is read) always runs, so a missing or
+    // unreadable file is named even while the daemon dictates. The decision
+    // is WhatTheDaemonLoaded's, the same function Diagnose uses for the row,
+    // so the two cannot disagree. Neither constructor offers a timeout; the
+    // notice is flushed so the user knows what doctor is doing while a large
+    // model loads. A loader's own diagnostics (whisper prints its progress
+    // to stderr) are not intercepted - they are the loader's, and doctor's
+    // rows never repeat them.
+    const DaemonLoadedModels already_loaded = WhatTheDaemonLoaded(in.daemon_probe);
+    {
+        const ModelFileState file = TriageModelFile(in.model_path);
+        if (already_loaded.speech_model) {
+            in.model_load = RunModelTriage(file);
+        } else {
+            std::cout << "loading the speech model ..." << std::endl;
+            // The provider outlives the measured call (it is released when
+            // this block ends), so the row's number is the load alone, not
+            // load plus whisper_free.
+            std::unique_ptr<LocalWhisperProvider> loaded;
+            in.model_load = RunModelLoad(file, [&] {
+                loaded = std::make_unique<LocalWhisperProvider>(in.model_path);
+            });
+        }
+    }
+#ifdef LWF_HAVE_VAD
+    {
+        const std::string vad_path = data_dir + "/models/silero_vad.onnx";
+        const ModelFileState file = TriageModelFile(vad_path);
+        if (already_loaded.vad) {
+            in.vad_load = RunModelTriage(file);
+        } else {
+            std::cout << "loading the VAD model ..." << std::endl;
+            // Read-only: the config load in GatherDoctorInputs already did
+            // any one-time recovery; this one only reads the threshold the
+            // daemon would hand the same constructor.
+            ConfigManager config(config_path);
+            const float vad_threshold = static_cast<float>(config.VadThreshold());
+            std::unique_ptr<SileroVadProvider> loaded;  // released with the block, after the timing
+            in.vad_load = RunModelLoad(file, [&] {
+                loaded = std::make_unique<SileroVadProvider>(vad_path, vad_threshold);
+            });
+        }
+    }
+#endif
+#endif
     in.sound_cards_present = SoundCardsPresent();
     // U10 (2026-12-21 review, cheap rows): the TERM the settings TUI would
     // inherit, and the autostart enabled-state drift probe.
@@ -311,7 +406,6 @@ int DoctorMain() {
     }
 
     const std::vector<CheckResult> results = Diagnose(in);
-    std::cout << "Local WisperFlow doctor\n";
     for (const std::string& line : FormatChecks(results)) {
         std::cout << line << "\n";
     }
