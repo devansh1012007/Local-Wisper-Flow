@@ -287,7 +287,7 @@ matching profile changes three things for that dictation:
 
 | Profile field | Effect on Linux |
 |---|---|
-| `paste_chord` | The chord the injector presses instead of its default (Ctrl+Shift+V for terminal window classes, Ctrl+V elsewhere), e.g. `ctrl+shift+v` or `ctrl+v` - the Windows vocabulary (`ctrl`, `shift`, `alt`, `insert`, `v`) minus `insert`: the dictation is placed in the clipboard only, and Shift+Insert pastes the primary selection in xterm-like terminals, so `shift+insert` is refused with a warning rather than pasting your last mouse selection. Any other unknown chord falls back to the default with a warning, logged once per profile - never on Wayland, where no window can be read. **Omit `paste_chord` to keep the terminal-aware default**: a profile that does not name a chord has no preference, so a terminal still gets Ctrl+Shift+V; only a chord you write (`ctrl+v` included) overrides it. |
+| `paste_chord` | The chord the injector presses instead of its default (Ctrl+Shift+V for terminal window classes, Ctrl+V elsewhere), e.g. `ctrl+shift+v` or `ctrl+v` - the Windows vocabulary (`ctrl`, `shift`, `alt`, `insert`, `v`) minus `insert`: the dictation is placed in the clipboard only, and Shift+Insert pastes the primary selection in xterm-like terminals, so `shift+insert` is refused with a warning rather than pasting your last mouse selection. Any other unknown chord falls back to the default with a warning, logged once per profile. The warning needs a selected profile with a written chord; on Wayland, where the window class is never read, that takes a `process` regex that matches the empty string (see below). **Omit `paste_chord` to keep the terminal-aware default**: a profile that does not name a chord has no preference, so a terminal still gets Ctrl+Shift+V; only a chord you write (`ctrl+v` included) overrides it. |
 | `newline_policy` | `keep` (default) delivers line breaks as text; `join` replaces them with spaces so the dictation is one line - for terminals that would run each pasted line, or apps that treat a pasted line break as Enter. |
 | `prompt_addendum`, `casual`, `trailing_period`, `use_llm` | The LLM cleanup prompt for that app (its instructions are appended to the base prompt); `use_llm: false` skips the model for that app. |
 
@@ -315,10 +315,15 @@ never match there.
 Without `app_profiles.json` the built-in profiles apply their cleanup
 instructions only (their paste chords are Windows defaults), so out of the box
 terminals still get Ctrl+Shift+V and everything else Ctrl+V. The `default`
-profile never changes the paste chord - add a rule for the app instead.
+profile never changes the paste chord, even when a rule selects it - point the
+rule at another profile instead. Its other fields (`newline_policy`, `use_llm`,
+`prompt_addendum`) do apply to every window, so they are a global switch.
 `app_profiles.json` is read at daemon start; restart the daemon after editing
-it. On Wayland the active window is unknown, so profiles are not applied (the
-daemon logs this at startup).
+it. On Wayland (and on a headless session) the window class is read as empty,
+so per-app profiles are not applied: no rule matches unless its `process`
+regex matches the empty string (`.*`, `^$`) - such a rule then selects its
+profile for every dictation, which makes it a global profile (the daemon logs
+at startup that per-app profiles are not applied on this session).
 
 ## Noise suppression and AGC (opt-in)
 
