@@ -105,6 +105,19 @@ class DbusArgReader;
 // thread anyway.
 using DbusSignalHandler = std::function<void(DbusArgReader& args)>;
 
+// What a signal handler may need from the message beyond its body: the
+// signal's object path ("" when it carries none) and the sender's unique name
+// as the bus wrote it ("" when unknown). A portal request, for one, is
+// answered by a Response signal whose only identifier is the path it is
+// emitted on (issue #83).
+struct DbusSignalInfo {
+    std::string path;
+    std::string sender;
+};
+// A signal handler that also receives the header; the DbusSignalHandler
+// rules apply to it unchanged (dispatch thread, return at once).
+using DbusSignalHandlerWithInfo = std::function<void(const DbusSignalInfo&, DbusArgReader&)>;
+
 // The match rule AddMatch registers on the bus for a signal: a broadcast of
 // `member` on `interface`, restricted - when `arg0` is not empty - to signals
 // whose first body argument is that bus name (org.freedesktop.DBus
@@ -378,6 +391,13 @@ public:
                   const DbusSignalHandler& handler, const std::string& arg0 = std::string(),
                   const std::string& sender = std::string());
 
+    // AddMatch for a handler that also receives the signal's object path and
+    // sender (DbusSignalInfo); otherwise the same contract as AddMatch.
+    bool AddMatchWithInfo(const std::string& interface, const std::string& member,
+                          const DbusSignalHandlerWithInfo& handler,
+                          const std::string& arg0 = std::string(),
+                          const std::string& sender = std::string());
+
     // Blocking method call bounded by timeout_ms, from a non-dispatch thread.
     // An error reply is logged here at Warning unless log_reply_error is
     // false, for a caller that reports the failure itself with a line of its
@@ -409,6 +429,11 @@ private:
     void FollowNameOwners(DBusMessage* message, const char* sender, const char* arg0);
     // The AddMatch round trip for `rule`, once per rule and connection.
     bool InstallMatchRule(const std::string& rule);
+    // Both AddMatch shapes: exactly one of the two handlers is set.
+    bool AddMatchImpl(const std::string& interface, const std::string& member,
+                      const DbusSignalHandler& handler,
+                      const DbusSignalHandlerWithInfo& info_handler, const std::string& arg0,
+                      const std::string& sender);
     void AnswerPeer(DBusMessage* call, const char* member);
     void ReplyWithError(DBusMessage* call, const std::string& name, const std::string& message);
     void SendOrLog(DBusMessage* call, DBusMessage* reply);
@@ -441,7 +466,8 @@ private:
         std::string member;
         std::string arg0;    // "" = any first argument
         std::string sender;  // "" = any sender; else what the rule and the filter require
-        DbusSignalHandler handler;
+        DbusSignalHandler handler;            // set by AddMatch
+        DbusSignalHandlerWithInfo info_handler;  // set by AddMatchWithInfo (then handler is empty)
     };
     // The connection that owns a well-known name some subscription names as
     // its sender, as the bus last reported it.

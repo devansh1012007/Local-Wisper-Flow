@@ -153,6 +153,14 @@ const std::vector<SettingsStore::SchemaEntry>& BuildSchema() {
         // reload starts or stops the tray item live. Additive key (schema
         // keys are additive-only).
         {"tray_enabled", SettingsStore::Type::Bool, 1, "", 0, 0, true},
+        // Issue #83: the Wayland hotkey backend. "auto" (default) binds the
+        // chords through the GlobalShortcuts portal when the desktop's
+        // xdg-desktop-portal implements it (no `input` group needed) and keeps
+        // today's behaviour otherwise; "portal" prefers the portal; "off"
+        // never uses it. An unknown value resolves to "auto" (LinuxPlatform,
+        // with a Warning). hot_apply true: the daemon's SIGHUP reload
+        // re-probes and switches the backend live. Additive key.
+        {"wayland_hotkey_backend", SettingsStore::Type::String, 0, "auto", 0, 0, true},
         // W02-5: this row existed in the STUDIO build (D-OP4 appended it at
         // the end of the schema) and was dropped in the ubuntu port while
         // the engine kept consuming EngineSettings.quiet_speech_boost

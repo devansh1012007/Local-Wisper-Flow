@@ -171,6 +171,30 @@ std::vector<CheckResult> Diagnose(const DoctorInputs& in) {
         add(row);
     }
 
+    // Issue #83: the GlobalShortcuts portal probe and the backend the factory
+    // selects from it, in fixed vocabulary - a state row (informational), on
+    // Wayland sessions only (X11 and headless sessions never consult the
+    // portal). "portal-unsupported" is the Ubuntu 24.04 / GNOME 46 state: the
+    // desktop's portal lacks the interface and evdev or the --trigger toggle
+    // take over, so the row explains that instead of failing.
+    if (in.session == lwf::linuxplatform::Session::Wayland) {
+        CheckResult row;
+        row.name = "wayland hotkey portal";
+        row.informational = true;
+        row.ok = true;
+        const lwf::linuxplatform::HotkeyBackendPlan plan = lwf::linuxplatform::PlanHotkeyBackend(
+            /*x11_session=*/false, /*wayland_session=*/true, in.wayland_backend,
+            in.caps.portal_hotkey, in.evdev_enabled, /*x11_built=*/false);
+        row.detail = std::string("portal: ") + lwf::linuxplatform::ToString(in.caps.portal_hotkey) +
+                     "; backend: " + lwf::linuxplatform::ToString(plan.token);
+        if (plan.token == lwf::linuxplatform::HotkeyBackendToken::PortalUnsupported) {
+            row.detail += " (this desktop's xdg-desktop-portal does not implement "
+                          "org.freedesktop.portal.GlobalShortcuts; evdev or the --trigger toggle "
+                          "take over)";
+        }
+        add(row);
+    }
+
     // evdev input group (E-06) - advisory; only relevant when evdev is the
     // chosen backend (Wayland default path).
     {

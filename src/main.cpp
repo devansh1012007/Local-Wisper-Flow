@@ -1005,6 +1005,7 @@ int main() {
 #include "os/LinuxTrayStateSource.h"
 #ifdef LWF_HAVE_DBUS
 #include "os/LinuxTray.h"
+#include "os/LinuxHotkeyPortal.h"
 #endif
 #include "os/SingleInstance.h"
 #include "cli/Autostart.h"
@@ -1459,6 +1460,12 @@ int RunDaemon() {
     const auto caps = lwf::linuxplatform::ProbeCapabilities();
     lwf::Log::Info(std::string("capabilities: x11_hotkey=") + (caps.x11_hotkey ? "1" : "0") +
                    " evdev_hotkey=" + (caps.evdev_hotkey ? "1" : "0") +
+                   // Issue #83: the portal probe (fixed vocabulary) and the
+                   // configured Wayland backend join the capability line.
+                   " portal_hotkey=" + lwf::linuxplatform::ToString(caps.portal_hotkey) +
+                   " wayland_hotkey_backend=" +
+                   lwf::linuxplatform::ToString(
+                       lwf::linuxplatform::WaylandHotkeyBackendFromSettings(config.Store())) +
                    " xtest_inject=" + (caps.xtest_inject ? "1" : "0") +
                    " tui=" + (caps.tui ? "1" : "0") + " toasts=" + (caps.toasts ? "1" : "0"));
 
@@ -1886,6 +1893,10 @@ int RunDaemon() {
 
     std::unique_ptr<IHotkeyListener> hotkey =
         lwf::linuxplatform::CreateHotkeyListener(config.Store());
+    // Issue #83: the wayland_hotkey_backend value the listener was built for;
+    // a changed value on reload rebuilds the listener (the factory re-probes).
+    std::string wayland_backend_applied =
+        config.Store().GetString(lwf::linuxplatform::kWaylandHotkeyBackendKey);
     engine.Start();
 
     // P2-7 (FR-05 fallback 3): the trigger socket lets a desktop shortcut
@@ -2211,6 +2222,28 @@ int RunDaemon() {
                     tray.ClearDegraded();
                 }
             }
+            // Issue #83: wayland_hotkey_backend (hot_apply) applies live - a
+            // changed value rebuilds the listener, so the factory re-probes
+            // the portal and switches between the portal and the other
+            // backends without a restart.
+            {
+                const std::string wayland_backend_now =
+                    config.Store().GetString(lwf::linuxplatform::kWaylandHotkeyBackendKey);
+                if (wayland_backend_now != wayland_backend_applied) {
+                    wayland_backend_applied = wayland_backend_now;
+                    if (hotkey != nullptr) {
+                        hotkey->Stop();
+                        hotkey.reset();
+                    }
+                    hotkey = lwf::linuxplatform::CreateHotkeyListener(config.Store());
+                    if (hotkey != nullptr) {
+                        notifier.Notify("Dictation daemon",
+                                        "hotkey backend switched - press the hotkey and speak",
+                                        3000, LinuxNotifier::Urgency::Low);
+                        tray.ClearDegraded();
+                    }
+                }
+            }
             // Reload dictionary enforcement and snippets by swapping
             // immutable snapshots. TextPipeline atomically acquires a shared
             // snapshot at the start of each utterance, so an in-flight
@@ -2389,6 +2422,24 @@ int RunDaemon() {
             hotkey->SetCancelArmed(state == State::ARMED || state == State::CAPTURING ||
                                    state == State::TRANSCRIBING);
         }
+#ifdef LWF_HAVE_DBUS
+        // Issue #83: a portal backend that gave up (the shortcuts dialog was
+        // denied or timed out, the portal left the bus) hands over to the
+        // factory, which re-probes and falls back to evdev or to no backend.
+        if (hotkey != nullptr && lwf::linuxplatform::PortalBackendLost(hotkey.get())) {
+            lwf::Log::Warning("daemon: rebuilding the hotkey backend after the GlobalShortcuts "
+                              "backend gave up");
+            hotkey->Stop();
+            hotkey.reset();
+            hotkey = lwf::linuxplatform::CreateHotkeyListener(config.Store());
+            if (hotkey != nullptr) {
+                notifier.Notify("Dictation daemon",
+                                "hotkey backend switched - press the hotkey and speak", 3000,
+                                LinuxNotifier::Urgency::Low);
+                tray.ClearDegraded();
+            }
+        }
+#endif
         if (state == State::CAPTURING && previous_state != State::CAPTURING) {
             // Start cue: at most one per 2 s (P1-13, spec 3.6).
             notifier.NotifyStartCue("Listening...", "release the hotkey to transcribe", 2000,

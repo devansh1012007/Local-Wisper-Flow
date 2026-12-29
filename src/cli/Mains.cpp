@@ -214,6 +214,8 @@ DoctorInputs GatherDoctorInputs(const std::string& data_dir,
     {
         ConfigManager config(config_path);
         in.evdev_enabled = config.Store().GetBool("hotkey_evdev_enabled");
+        in.wayland_backend =
+            lwf::linuxplatform::WaylandHotkeyBackendFromSettings(config.Store());
         in.model_path = ResolveModelPath(config.WhisperModelPath());
         in.config_ok = !config.Store().CorruptOnLastLoad();
         // #30: the same mic_device read the daemon does (config.Store().
@@ -357,6 +359,8 @@ int StatusMain() {
         // exists).
         snapshot.config_quarantined = config.Store().CorruptOnLastLoad();
         snapshot.evdev_enabled = config.Store().GetBool("hotkey_evdev_enabled");
+        snapshot.wayland_backend =
+            lwf::linuxplatform::WaylandHotkeyBackendFromSettings(config.Store());
         const std::string model_path = ResolveModelPath(config.WhisperModelPath());
         snapshot.model_name = std::filesystem::path(model_path).filename().string();
         bool exists = false;

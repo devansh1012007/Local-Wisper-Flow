@@ -50,15 +50,33 @@ std::vector<std::string> FormatStatus(const StatusSnapshot& s) {
                     (s.last_engine.empty() ? std::string("(no dictation yet)")
                                             : s.last_engine));
     {
-        std::string backend = "none";
-        if (s.caps.x11_hotkey) {
-            backend = "X11 grab";
-        } else if (s.evdev_enabled && s.caps.evdev_hotkey) {
-            backend = "evdev (enabled)";
+        // Issue #83: the same pure plan the factory follows (LinuxPlatform)
+        // names the backend; the portal cases are new, every older phrase is
+        // unchanged.
+        std::string evdev_phrase = "none";
+        if (s.evdev_enabled && s.caps.evdev_hotkey) {
+            evdev_phrase = "evdev (enabled)";
         } else if (s.evdev_enabled) {
-            backend = "evdev enabled (unavailable: /dev/input not readable)";
+            evdev_phrase = "evdev enabled (unavailable: /dev/input not readable)";
         } else if (s.caps.evdev_hotkey) {
-            backend = "evdev available (disabled)";
+            evdev_phrase = "evdev available (disabled)";
+        }
+        const auto plan = lwf::linuxplatform::PlanHotkeyBackend(
+            s.session == "x11", s.session == "wayland", s.wayland_backend, s.caps.portal_hotkey,
+            s.evdev_enabled, s.caps.x11_hotkey);
+        std::string backend;
+        switch (plan.token) {
+            case lwf::linuxplatform::HotkeyBackendToken::Portal:
+                backend = "portal (GlobalShortcuts)";
+                break;
+            case lwf::linuxplatform::HotkeyBackendToken::PortalUnsupported:
+                backend = "portal unsupported (this desktop's xdg-desktop-portal lacks "
+                          "org.freedesktop.portal.GlobalShortcuts); " +
+                          evdev_phrase;
+                break;
+            default:
+                backend = s.caps.x11_hotkey ? std::string("X11 grab") : evdev_phrase;
+                break;
         }
         lines.push_back("hotkey:   " + backend);
     }

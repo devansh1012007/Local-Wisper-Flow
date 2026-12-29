@@ -26,7 +26,7 @@ const struct {
 } kGroupSpecs[] = {
     {"Hotkeys",
      {"hotkey_ptt", "hotkey_keysym", "hotkey_handsfree", "hotkey_cancel", "hotkey_command",
-      "hotkey_paste_last", "hotkey_evdev_enabled", "double_tap_handsfree",
+      "hotkey_paste_last", "hotkey_evdev_enabled", "wayland_hotkey_backend", "double_tap_handsfree",
       "double_tap_window_ms", "avoid_altgr_conflict"}},
     {"Speech & STT",
      {"whisper_model_path", "whisper_language", "stt_provider", "stt_consent_accepted",

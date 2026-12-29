@@ -7,6 +7,11 @@
 #include "os/LinuxTextInjector.h"
 #include "os/SingleInstance.h"
 
+#ifdef LWF_HAVE_DBUS
+#include "os/LinuxDbus.h"
+#include "os/LinuxHotkeyPortal.h"
+#endif
+
 #include <sys/types.h>
 
 #include <csignal>
@@ -172,8 +177,25 @@ Capabilities ProbeCapabilities() {
     caps.xtest_inject = XtstBuildEnabled();
     caps.tui = TuiBuildEnabled();
     caps.toasts = SharedNotifier().Available();
+    caps.portal_hotkey = ProbePortalForSession(DetectSession());
     return caps;
 }
+
+PortalProbeResult ProbePortalForSession(Session session) {
+    if (session != Session::Wayland) {
+        return PortalProbeResult::NotProbed;
+    }
+#ifdef LWF_HAVE_DBUS
+    lwf::dbus::SessionBus bus;
+    if (!bus.Connect()) {
+        return PortalProbeResult::Unavailable;
+    }
+    return ProbeGlobalShortcutsPortal(bus);
+#else
+    return PortalProbeResult::Unavailable;
+#endif
+}
+
 
 std::unique_ptr<IHotkeyListener> CreateHotkeyListener(const SettingsStore& settings) {
     HotkeyTracker::Options options;
@@ -184,7 +206,28 @@ std::unique_ptr<IHotkeyListener> CreateHotkeyListener(const SettingsStore& setti
     std::vector<Binding> bindings = LoadBindingsLinux(settings);
 
     const Session session = DetectSession();
-    if (session == Session::X11 && X11BuildEnabled()) {
+    const bool evdev_enabled = settings.GetBool("hotkey_evdev_enabled");
+    // Issue #83: one selection for the factory, doctor and status - the plan
+    // is a pure function of the session, the portal probe, the configured
+    // Wayland backend and the evdev opt-in.
+    const PortalProbeResult portal = ProbePortalForSession(session);
+    const WaylandHotkeyBackend wayland = WaylandHotkeyBackendFromSettings(settings);
+    const HotkeyBackendPlan plan =
+        PlanHotkeyBackend(session == Session::X11, session == Session::Wayland, wayland, portal,
+                          evdev_enabled, X11BuildEnabled());
+    if (session == Session::Wayland) {
+        lwf::Log::Info(std::string("wayland hotkey: portal=") + ToString(portal) +
+                       " backend=" + ToString(plan.token) + " (wayland_hotkey_backend=" +
+                       ToString(wayland) + ")");
+        if (plan.token == HotkeyBackendToken::PortalUnsupported) {
+            lwf::Log::Warning(
+                "Wayland session: this desktop's xdg-desktop-portal does not implement "
+                "org.freedesktop.portal.GlobalShortcuts (Ubuntu 24.04's GNOME 46 does not); "
+                "hold-to-talk falls back to the evdev opt-in (input group) or the --trigger "
+                "toggle (docs/UBUNTU_DEPS.md)");
+        }
+    }
+    if (plan.try_x11) {
         try {
             auto listener = std::make_unique<LinuxHotkeyListener>(bindings, options);
             listener->Start();
@@ -197,7 +240,23 @@ std::unique_ptr<IHotkeyListener> CreateHotkeyListener(const SettingsStore& setti
             // fail while /dev/input still works).
         }
     }
-    if (settings.GetBool("hotkey_evdev_enabled")) {
+    if (plan.try_portal) {
+#ifdef LWF_HAVE_DBUS
+        try {
+            auto listener = std::make_unique<LinuxHotkeyPortal>(bindings, options);
+            listener->Start();
+            lwf::Log::Info("hotkey backend: portal (GlobalShortcuts)");
+            return listener;
+        } catch (const std::exception& e) {
+            lwf::Log::Error(std::string("portal hotkey failed to start: ") + e.what());
+            SharedNotifier().Notify("Hotkey error", e.what(), 6000, LinuxNotifier::Urgency::Normal);
+        }
+#else
+        lwf::Log::Error("Wayland session: the GlobalShortcuts portal is available but this build "
+                        "has no libdbus-1; falling back");
+#endif
+    }
+    if (plan.try_evdev) {
         try {
             auto listener = std::make_unique<LinuxHotkeyEvdev>(bindings, options);
             listener->Start();
@@ -208,9 +267,16 @@ std::unique_ptr<IHotkeyListener> CreateHotkeyListener(const SettingsStore& setti
             SharedNotifier().Notify("Hotkey error", e.what(), 6000, LinuxNotifier::Urgency::Normal);
         }
     } else if (session == Session::Wayland) {
-        lwf::Log::Warning(
-            "Wayland session without hotkey_evdev_enabled: no global hotkey; "
-            "enable it in the TUI (needs the `input` group, see docs/UBUNTU_DEPS.md)");
+        if (plan.token == HotkeyBackendToken::Portal) {
+            lwf::Log::Warning(
+                "Wayland session: the GlobalShortcuts portal backend did not start and "
+                "hotkey_evdev_enabled is off; no global hotkey (enable it in the TUI - needs the "
+                "`input` group, see docs/UBUNTU_DEPS.md - or use the --trigger toggle)");
+        } else {
+            lwf::Log::Warning(
+                "Wayland session without hotkey_evdev_enabled: no global hotkey; "
+                "enable it in the TUI (needs the `input` group, see docs/UBUNTU_DEPS.md)");
+        }
     } else if (!X11BuildEnabled()) {
         lwf::Log::Warning("built without X11: no global hotkey backend available");
     }

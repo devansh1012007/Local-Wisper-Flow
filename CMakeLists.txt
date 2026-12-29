@@ -245,6 +245,9 @@ if(CMAKE_SYSTEM_NAME STREQUAL "Linux")
         src/os/LinuxTrayModel.cpp
         src/os/LinuxTrayStateSource.cpp
         src/os/LinuxPlatform.cpp
+        # Issue #83: the GlobalShortcuts portal hotkey backend's pure decisions
+        # (Xlib-free, D-Bus-free; the D-Bus glue is the LWF_HAVE_DBUS block).
+        src/os/LinuxHotkeyPortalModel.cpp
         src/os/LinuxSelectionCapture.cpp
         # Issue #141: the SIGHUP reload-scope log line, derived from the
         # schema's hot_apply flags (Xlib-free; tested in the Linux test block).
@@ -350,7 +353,8 @@ if(CMAKE_SYSTEM_NAME STREQUAL "Linux")
         target_link_libraries(local-wisper-flow PRIVATE ${CURSES_LIBRARIES})
     endif()
     if(LWF_DBUS_FOUND)
-        target_sources(local-wisper-flow PRIVATE src/os/LinuxDbus.cpp src/os/LinuxTray.cpp)
+        target_sources(local-wisper-flow PRIVATE src/os/LinuxDbus.cpp src/os/LinuxTray.cpp
+            src/os/LinuxHotkeyPortal.cpp)
         target_compile_definitions(local-wisper-flow PRIVATE LWF_HAVE_DBUS)
         target_include_directories(local-wisper-flow PRIVATE ${DBUS_INCLUDE_DIR} ${DBUS_ARCH_INCLUDE_DIR})
         target_link_libraries(local-wisper-flow PRIVATE ${DBUS_LIBRARY})
@@ -606,6 +610,10 @@ if(CMAKE_SYSTEM_NAME STREQUAL "Linux")
         src/os/LinuxSelectionCapture.cpp
         tests/test_linux_selection_capture.cpp
         tests/test_linux_hotkey_bindings.cpp
+        # Issue #83: the portal hotkey backend's pure decisions, the config row
+        # and (under LWF_HAVE_DBUS) a stand-in portal on a private bus.
+        src/os/LinuxHotkeyPortalModel.cpp
+        tests/test_linux_hotkey_portal.cpp
         tests/test_linux_process.cpp
         # Issue #78: the Xlib-free "binary replaced on disk" probe behind the
         # daemon's upgrade restart hint plus its predicate pins, and the
@@ -643,6 +651,7 @@ if(CMAKE_SYSTEM_NAME STREQUAL "Linux")
     # case skips unless DBUS_SESSION_BUS_ADDRESS is set.
     if(LWF_DBUS_FOUND)
         target_sources(lwf_tests PRIVATE src/os/LinuxDbus.cpp src/os/LinuxTray.cpp
+            src/os/LinuxHotkeyPortal.cpp
             tests/test_linux_dbus.cpp tests/test_linux_tray_sni.cpp)
         target_compile_definitions(lwf_tests PRIVATE LWF_HAVE_DBUS)
         target_include_directories(lwf_tests PRIVATE ${DBUS_INCLUDE_DIR} ${DBUS_ARCH_INCLUDE_DIR})

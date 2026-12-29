@@ -28,6 +28,8 @@ struct StatusSnapshot {
     std::string session;
     lwf::linuxplatform::Capabilities caps;
     bool evdev_enabled = false;       // configured opt-in, distinct from device availability
+    lwf::linuxplatform::WaylandHotkeyBackend wayland_backend =  // issue #83
+        lwf::linuxplatform::WaylandHotkeyBackend::Auto;
     bool build_has_engine = false;
     std::string model_name;    // basename of the configured model
     std::string model_state;   // "present, sha256 verified" / "missing" / ...

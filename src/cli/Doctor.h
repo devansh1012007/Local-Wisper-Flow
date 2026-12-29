@@ -33,6 +33,9 @@ struct DoctorInputs {
     lwf::linuxplatform::Session session = lwf::linuxplatform::Session::Headless;
     lwf::linuxplatform::Capabilities caps;
     bool evdev_enabled = false;       // user explicitly opted into the evdev backend
+    // Issue #83: the configured Wayland backend (Auto for an unknown value).
+    lwf::linuxplatform::WaylandHotkeyBackend wayland_backend =
+        lwf::linuxplatform::WaylandHotkeyBackend::Auto;
     bool build_has_engine = false;      // LWF_BUILD_FULL in this binary
     bool build_has_capture = false;    // full build has real audio capture
     std::string model_path;            // resolved whisper model path

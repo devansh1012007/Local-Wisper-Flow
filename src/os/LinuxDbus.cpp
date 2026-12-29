@@ -1193,8 +1193,21 @@ bool SessionBus::InstallMatchRule(const std::string& rule) {
 bool SessionBus::AddMatch(const std::string& interface, const std::string& member,
                           const DbusSignalHandler& handler, const std::string& arg0,
                           const std::string& sender) {
+    return AddMatchImpl(interface, member, handler, nullptr, arg0, sender);
+}
+
+bool SessionBus::AddMatchWithInfo(const std::string& interface, const std::string& member,
+                                  const DbusSignalHandlerWithInfo& handler,
+                                  const std::string& arg0, const std::string& sender) {
+    return AddMatchImpl(interface, member, nullptr, handler, arg0, sender);
+}
+
+bool SessionBus::AddMatchImpl(const std::string& interface, const std::string& member,
+                              const DbusSignalHandler& handler,
+                              const DbusSignalHandlerWithInfo& info_handler,
+                              const std::string& arg0, const std::string& sender) {
     const std::string rule = BuildMatchRule(interface, member, arg0, sender);
-    if (rule.empty() || !handler) {
+    if (rule.empty() || (!handler && !info_handler)) {
         Warn("cannot subscribe to " + interface + "." + member + ": invalid name or no handler");
         return false;
     }
@@ -1226,7 +1239,7 @@ bool SessionBus::AddMatch(const std::string& interface, const std::string& membe
     }
     if (!well_known) {
         std::lock_guard<std::mutex> lock(match_mutex_);
-        subscriptions_.push_back(Subscription{interface, member, arg0, sender, handler});
+        subscriptions_.push_back(Subscription{interface, member, arg0, sender, handler, info_handler});
         return true;
     }
     // The owner as the bus knows it now. NameHasNoOwner is the normal case
@@ -1251,7 +1264,7 @@ bool SessionBus::AddMatch(const std::string& interface, const std::string& membe
         if (name_owners_[sender].changes == changes) {
             name_owners_[sender].unique = valid_owner ? owner : std::string();
         }
-        subscriptions_.push_back(Subscription{interface, member, arg0, sender, handler});
+        subscriptions_.push_back(Subscription{interface, member, arg0, sender, handler, info_handler});
     }
     return true;
 }
@@ -1310,6 +1323,7 @@ DBusHandlerResult SessionBus::RouteSignal(DBusMessage* message) {
     const char* sender = dbus_message_get_sender(message);
     const std::string sender_text = sender != nullptr ? sender : "";
     std::vector<DbusSignalHandler> handlers;
+    std::vector<DbusSignalHandlerWithInfo> info_handlers;
     bool wrong_sender = false;
     {
         std::lock_guard<std::mutex> lock(match_mutex_);
@@ -1326,14 +1340,19 @@ DBusHandlerResult SessionBus::RouteSignal(DBusMessage* message) {
                     owner = tracked != name_owners_.end() ? tracked->second.unique : std::string();
                 }
                 if (SignalSenderMatches(subscription.sender, sender_text, owner)) {
-                    handlers.push_back(subscription.handler);
+                    if (subscription.handler) {
+                        handlers.push_back(subscription.handler);
+                    }
+                    if (subscription.info_handler) {
+                        info_handlers.push_back(subscription.info_handler);
+                    }
                 } else {
                     wrong_sender = true;
                 }
             }
         }
     }
-    if (handlers.empty()) {
+    if (handlers.empty() && info_handlers.empty()) {
         // A signal the bus matched although another connection sent it: the
         // rule was bypassed. Logged once per connection, never per signal.
         if (wrong_sender && !sender_drop_logged_.exchange(true)) {
@@ -1354,6 +1373,19 @@ DBusHandlerResult SessionBus::RouteSignal(DBusMessage* message) {
         try {
             DbusArgReader args(message);
             handler(args);
+        } catch (const std::exception& e) {
+            Warn("a signal handler threw: " + std::string(e.what()));
+        } catch (...) {
+            Warn("a signal handler threw a non-standard exception");
+        }
+    }
+    const char* signal_path = dbus_message_get_path(message);
+    const DbusSignalInfo info{signal_path != nullptr ? signal_path : "", sender_text};
+    for (const DbusSignalHandlerWithInfo& handler : info_handlers) {
+        // The same exception boundary as above: never unwind through libdbus.
+        try {
+            DbusArgReader args(message);
+            handler(info, args);
         } catch (const std::exception& e) {
             Warn("a signal handler threw: " + std::string(e.what()));
         } catch (...) {

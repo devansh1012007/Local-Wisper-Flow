@@ -10,6 +10,7 @@
 #include "core/HotkeyBinding.h"
 #include "core/HotkeyTracker.h"
 #include "core/SettingsStore.h"
+#include "os/LinuxHotkeyPortalModel.h"
 
 #include <memory>
 #include <string>
@@ -64,8 +65,20 @@ struct Capabilities {
     bool xtest_inject = false; // built with Xtst
     bool tui = false;          // built with ncurses
     bool toasts = false;       // notify-send on PATH
+    // Issue #83: the GlobalShortcuts portal probe on a Wayland session
+    // (Supported / Unsupported / Unavailable); NotProbed on every other
+    // session and in a build without libdbus-1 (Unavailable there).
+    PortalProbeResult portal_hotkey = PortalProbeResult::NotProbed;
 };
 Capabilities ProbeCapabilities();
+
+// The portal probe for `session` (NotProbed outside Wayland). On Wayland it
+// opens a private bus connection for one bounded Introspect round trip.
+PortalProbeResult ProbePortalForSession(Session session);
+
+// The `wayland_hotkey_backend` config value: Auto when unset, and Auto with
+// one Warning when the value is not one of auto|portal|off.
+WaylandHotkeyBackend WaylandHotkeyBackendFromSettings(const SettingsStore& settings);
 
 // Chooses and constructs the hotkey listener for this session and config:
 // X11 grab first, evdev when Wayland + opted in. Returns nullptr (with a
