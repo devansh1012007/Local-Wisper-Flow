@@ -942,6 +942,7 @@ int main() {
 #include "audio/TonePlayer.h"
 #endif
 #include "core/CommandModeController.h"
+#include "core/AppContextResolver.h"
 #include "core/AppVersion.h"
 #include "core/CloudKeyterms.h"
 #include "core/ConsentGate.h"
@@ -984,6 +985,8 @@ int main() {
 #include "vad/SileroVadProvider.h"
 #endif
 #include "os/CrashHandler.h"
+#include "os/ActiveWindow.h"
+#include "os/LinuxAppProfiles.h"
 #include "os/DataDir.h"
 #include "os/LinuxDaemonUpgrade.h"
 #include "os/LinuxNotifier.h"
@@ -1036,6 +1039,7 @@ int main() {
 #include <memory>
 #include <mutex>
 #include <optional>
+#include <set>
 #include <stdexcept>
 #include <string>
 #include <sys/stat.h>
@@ -1710,6 +1714,56 @@ int RunDaemon() {
     injector->SetClipboardRestoreDelayMs(
         config.Store().GetInt("clipboard_restore_delay_ms"));
 
+    // Issue #87: per-application profiles - the Linux twin of the Windows
+    // composition root (app_profiles.json, else the built-in profiles; the
+    // active window resolved against them per dictation). Both sources run
+    // on the engine thread only. The resolver is immutable after this load,
+    // so the engine thread's reads never race a writer: app_profiles.json is
+    // read at startup and an edit applies at the next daemon restart, as in
+    // the Windows app.
+    // DECISION: the built-in profiles are the Windows defaults, so their
+    // paste chords are not applied here - the injector's own terminal-aware
+    // chord is the better Linux default; a profile from the user's file is
+    // honored in full. Cleanup instructions apply from either source.
+    AppContextResolver app_context;
+    const bool profiles_from_file = app_context.Load(data_dir + "/app_profiles.json");
+    if (profiles_from_file) {
+        lwf::Log::Info("app profiles: " + std::to_string(app_context.ProfileNames().size()) +
+                       " profiles loaded from app_profiles.json");
+    } else {
+        app_context.UseBuiltInProfiles();
+        lwf::Log::Info("app profiles: no app_profiles.json; using the built-in profiles "
+                       "for cleanup only (paste chords stay terminal-aware)");
+    }
+    for (const std::string& warning : app_context.Warnings()) {
+        lwf::Log::Warning("app profiles: " + warning);
+    }
+    if (lwf::linuxplatform::DetectSession() != lwf::linuxplatform::Session::X11) {
+        lwf::Log::Info("app profiles: the active window is unknown on this session "
+                       "(wayland or headless); per-app profiles are not applied");
+    }
+    IActiveWindow* active_window = CreateActiveWindow();
+    // An unknown chord is reported once per profile (not on every
+    // dictation); the set is touched on the injecting thread only, like the
+    // resolver and the active window.
+    std::set<std::string> warned_chord_profiles;
+    injector->SetInjectionOptionsProvider([&app_context, active_window, profiles_from_file,
+                                           &warned_chord_profiles] {
+        const AppProfile& profile =
+            lwf::linuxprofiles::ResolveActiveProfile(app_context, *active_window);
+        const auto options = lwf::linuxprofiles::InjectionOptionsFor(profile, profiles_from_file);
+        const std::string warning =
+            lwf::linuxprofiles::UnknownChordWarning(profile, options, warned_chord_profiles);
+        if (!warning.empty()) {
+            lwf::Log::Warning("app profiles: " + warning);
+        }
+        return options;
+    });
+    cleanup.SetContextSource([&app_context, active_window] {
+        return lwf::linuxprofiles::CleanupContextFor(
+            lwf::linuxprofiles::ResolveActiveProfile(app_context, *active_window));
+    });
+
     // Linux command mode captures the active PRIMARY selection without
     // mutating CLIPBOARD. These dependencies outlive the engine worker.
     LinuxSelectionCapture selection_capture(lwf::linuxplatform::DetectSession());
@@ -1935,6 +1989,22 @@ int RunDaemon() {
         EvaluateSpeechRuntimeReadiness(full_speech_build,
                                        local_stt_available,
                                        cloud_stt_available);
+    // Issue #88: answer read-only `ping` health probes with actual backend
+    // readiness and FSM state (no transcripts, no secrets).
+    const bool engine_available = speech_readiness == SpeechRuntimeReadiness::Ready;
+    const bool has_hotkey = hotkey != nullptr;
+    bool has_vad = false;
+#ifdef LWF_HAVE_VAD
+    has_vad = vad_provider != nullptr;
+#endif
+    trigger_server.SetStatusProvider(
+        [engine_available, has_hotkey, capture_available, has_vad, &fsm]() {
+            return std::string("engine=") + (engine_available ? "ok" : "missing") +
+                   " hotkey=" + (has_hotkey ? "ok" : "none") +
+                   " capture=" + (capture_available ? "ok" : "none") +
+                   " vad=" + (has_vad ? "ok" : "none") +
+                   " state=" + ToString(fsm.GetCurrentState());
+        });
     if (speech_readiness == SpeechRuntimeReadiness::BuildUnavailable) {
         notifier.NotifyError(ErrorCode::EngineUnavailable, "");
         lwf::Log::Error("daemon degraded: no speech engine in this build (E-01); "
@@ -2372,6 +2442,10 @@ int RunDaemon() {
                                             "the daemon has no hotkey backend"});
                     }
                     break;
+                case lwf::cli::trigger::Command::Ping:
+                    // Answered immediately by trigger::Server::PollCommand;
+                    // never queued onto the engine event stream.
+                    break;
             }
         }
         // Issue #81: a chord captured in learn mode (requested above, or by
@@ -2496,7 +2570,13 @@ int main(int argc, char** argv) {
         if (argc >= 2) {
             const std::string first = argv[1];
             if (first == "doctor") {
-                return lwf::cli::DoctorMain();
+                const std::vector<std::string> args(argv + 2, argv + argc);
+                const lwf::cli::DoctorArgs parsed = lwf::cli::ParseDoctorArgs(args);
+                if (!parsed.error.empty()) {
+                    std::cerr << parsed.error << std::endl;
+                    return 2;
+                }
+                return lwf::cli::DoctorMain(parsed);
             }
             if (first == "status") {
                 return lwf::cli::StatusMain();
@@ -2677,7 +2757,8 @@ int main(int argc, char** argv) {
                     << "  setup        guided first run (session, key, model, mic, autostart)\n"
                     << "  calibrate    one-click VAD + noise-floor calibration (writes\n"
                     << "               vad_threshold, applies live via SIGHUP)\n"
-                    << "  doctor       check the setup and print exact fix commands\n"
+                    << "  doctor [--e2e]\n"
+                    << "               check setup + behavioral probes (optional guided E2E dictation)\n"
                     << "  status       one-screen summary: daemon, backend, today's counters\n"
                     << "  stt test     check the configured cloud provider (consent + key +\n"
                     << "               connectivity; 0.1 s of silence, no real audio)\n"

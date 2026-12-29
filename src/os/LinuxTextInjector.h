@@ -119,6 +119,41 @@ public:
     // is unit-testable without a display.
     void SetFocusedWindowProbe(std::function<FocusedWindowOwner()> probe);
 
+    // Issue #87: per-dictation delivery options for the target window,
+    // resolved by the daemon from the active window's AppProfile.
+    struct InjectionOptions {
+        // The profile's paste chord, in the Windows injector's vocabulary
+        // (ctrl, shift, alt, v - e.g. "ctrl+shift+v"). Empty, or a chord
+        // with a token the injector cannot press, keeps the injector's own
+        // default: Ctrl+Shift+V for terminal window classes, Ctrl+V
+        // elsewhere. "insert" is not part of the Linux vocabulary: the
+        // dictation is placed in the CLIPBOARD selection only, and
+        // Shift+Insert pastes the PRIMARY selection in xterm-like terminals.
+        std::string paste_chord;
+        // Replace line breaks with spaces before delivery, so the text is one
+        // line - typed on X11, never a line break a terminal would run or an
+        // app would treat as Enter.
+        bool join_lines = false;
+    };
+    // Replaces the options source. Consulted once per InjectText on the
+    // injecting thread; an empty source keeps the defaults.
+    void SetInjectionOptionsProvider(std::function<InjectionOptions()> provider);
+
+    // Xlib-free paste-chord decisions, exposed for tests. ParsePasteChord
+    // mirrors the Windows injector's token vocabulary
+    // (os/WindowsTextInjector.cpp) minus "insert" (see InjectionOptions).
+    struct ParsedPasteChord {
+        bool empty = false;
+        bool ctrl = false;
+        bool shift = false;
+        bool alt = false;
+        bool unknown_token = false;
+    };
+    static ParsedPasteChord ParsePasteChord(const std::string& chord);
+    // The chord actually pressed for <requested>: itself when it parses, else
+    // the terminal-aware default.
+    static std::string ResolvePasteChord(const std::string& requested, bool focused_is_terminal);
+
     // Test seam for the clipboard restore (P1-6, FR-11): with async=false
     // the restore decision runs inline inside InjectText (no background
     // thread, no settling delay) so its readback/compare is deterministic
@@ -181,8 +216,10 @@ public:
 
 private:
     bool InjectViaTyping(const std::string& text);
-    void InjectViaClipboard(const std::string& text);
-    bool PasteViaXTest();
+    void InjectViaClipboard(const std::string& text, const std::string& requested_chord);
+    // Presses the profile chord, or the terminal-aware default without a
+    // usable one; records the chord pressed for the manual-paste hint.
+    bool PasteViaXTest(const std::string& requested_chord);
     // Finishes a restore thread left over from an earlier dictation.
     void JoinPendingRestore();
     // Restore dispatcher: the in-process owner gets the paste-observed
@@ -216,5 +253,8 @@ private:
     std::atomic<InjectionOutcome> last_outcome_{InjectionOutcome::Delivered};
     bool restore_async_ = true;
     bool focus_unknown_logged_ = false;
-    bool last_paste_target_terminal_ = false;
+    std::function<InjectionOptions()> options_provider_;
+    // The chord the last clipboard placement pressed (or told the user to
+    // press); drives the manual-paste hint.
+    std::string last_paste_chord_;
 };

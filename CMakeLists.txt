@@ -634,7 +634,34 @@ if(CMAKE_SYSTEM_NAME STREQUAL "Linux")
         # `cmake -P`) - both Linux packaging concerns.
         tests/test_install_deps_arch.cpp
         tests/test_deb_package_arch.cpp
+        # Issue #87: the Linux daemon's app-profile wiring (pure functions over
+        # the core resolver, driven through a fake IActiveWindow).
+        tests/test_linux_app_profiles.cpp
     )
+    # Issue #87: the X11 glue lwf_tests cannot reach (it builds without
+    # LWF_HAVE_X11): the focused window's WM_CLASS (os/ActiveWindow.cpp) and
+    # the XTest paste chord (os/LinuxTextInjector.cpp), exercised against a
+    # real X server. The cases need DISPLAY (Xvfb is enough); without one they
+    # report the skip and pass, so headless CI stays green.
+    if(X11_FOUND AND X11_Xtst_FOUND)
+        add_executable(lwf_x11_tests
+            tests/main.cpp
+            tests/test_active_window_x11.cpp
+            src/os/ActiveWindow.cpp
+            src/os/LinuxNotifier.cpp
+            src/os/LinuxProcess.cpp
+            src/os/LinuxTextInjector.cpp
+            src/os/X11SelectionOwner.cpp
+        )
+        target_include_directories(lwf_x11_tests PRIVATE
+            "${CMAKE_CURRENT_SOURCE_DIR}/src" "${CMAKE_CURRENT_SOURCE_DIR}" ${X11_INCLUDE_DIR})
+        target_compile_definitions(lwf_x11_tests PRIVATE LWF_HAVE_X11 LWF_HAVE_XTST)
+        target_link_libraries(lwf_x11_tests PRIVATE lwf_core doctest::doctest
+            ${X11_LIBRARIES} ${X11_Xtst_LIB})
+        lwf_enable_warnings(lwf_x11_tests)
+        add_test(NAME lwf-x11-tests COMMAND lwf_x11_tests
+                 WORKING_DIRECTORY "${CMAKE_CURRENT_SOURCE_DIR}")
+    endif()
     # The cmake that configured this build, for tests/test_deb_package_arch.cpp
     # (resolved at build time, not through the test-time PATH).
     target_compile_definitions(lwf_tests PRIVATE LWF_CMAKE_COMMAND="${CMAKE_COMMAND}")
