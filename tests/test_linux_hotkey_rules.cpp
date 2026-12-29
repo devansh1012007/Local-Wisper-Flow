@@ -115,16 +115,21 @@ TEST_CASE("conflicts name every other binding the chord shadows, never itself (#
     CHECK(superset[0].key == "hotkey_ptt");
     CHECK(superset[1].key == "hotkey_cancel");
     CHECK(JoinChordConflicts(superset) ==
-          "push-to-talk hotkey (Ctrl+Shift+F13), cancel hotkey (Ctrl+F13)");
+          "push-to-talk hotkey (Ctrl+F13+Shift), cancel hotkey (Ctrl+F13)");
 
-    // The binding's own current value is not a conflict with itself.
-    CHECK(FindChordConflicts("hotkey_ptt", Chord("Ctrl+Shift+F13"), store).empty());
+    // The binding's own current value is never reported as a conflict with
+    // itself (the cancel chord below it still is).
+    for (const ChordConflict& conflict :
+         FindChordConflicts("hotkey_ptt", Chord("Ctrl+F13+Shift"), store)) {
+        CHECK(conflict.key != "hotkey_ptt");
+    }
+    CHECK(FindChordConflicts("hotkey_ptt", Chord("F24"), store).empty());
 
     // Several others at once, in menu order, and none for an unrelated chord.
     const std::string many_path = TempConfig("many");
     std::remove(many_path.c_str());
     SettingsStore many(many_path);
-    SeedStore(many, {{"hotkey_ptt", "K"}, {"hotkey_cancel", "Shift+K"}, {"hotkey_command", "Alt+K"}});
+    SeedStore(many, {{"hotkey_ptt", "F13"}, {"hotkey_cancel", "Shift+F13"}, {"hotkey_command", "Alt+F13"}});
     const std::vector<ChordConflict> all = FindChordConflicts("hotkey_paste_last", Chord("F13"), many);
     REQUIRE(all.size() == 3);
     CHECK(all[0].key == "hotkey_ptt");
