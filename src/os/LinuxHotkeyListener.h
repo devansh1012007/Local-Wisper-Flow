@@ -793,8 +793,12 @@ public:
     // named `binding_name` ("Role (label)") and `installed` with the grabs
     // the worker currently holds (the last install or re-grab), under the
     // worker's lock; the pure CoverageOfGrabs (os/LinuxHotkeyRules.h) turns
-    // them into "grabbed / conflicts on <key> / not grabbed". False when the
-    // worker holds no grab state (never started, or the X connection died).
+    // them into "grabbed / conflicts on <key> / not grabbed".
+    // A re-grab the worker was asked for but has not run yet (UpdateBindings
+    // and SetCancelArmed only request one) is waited for - bounded, about a
+    // second - so the answer describes the current bindings, never the
+    // previous plan. False when the worker holds no grab state (never
+    // started, stopped, or the X connection died).
     bool GrabsFor(const std::string& binding_name, std::vector<X11KeyGrab>& planned,
                   std::vector<X11KeyGrab>& installed) const;
 

@@ -116,6 +116,13 @@ std::int64_t NowMs() {
 constexpr std::uint32_t kLearnEscapeKeysym = 0xff1b;  // XK_Escape
 static_assert(kLearnEscapeKeysym == XK_Escape, "learn escape keysym pin drifted");
 
+// Issue #85: how long GrabsFor waits for a re-grab the worker was asked
+// for. The worker polls every 100 ms and a re-grab is a few round-trips,
+// so a live worker answers well inside this; a dead one is caught by the
+// caller's WorkerAlive check, and the bound only keeps a stuck worker from
+// holding the daemon thread.
+constexpr int kRegrabWaitMs = 1000;
+
 // P0-7 (audit H6): the pre-opened fd for the fatal X I/O marker. The Xlib
 // contract says the installed I/O error handler must not return, so it may
 // only use async-signal-safe calls: one fixed, pre-rendered line written
@@ -245,7 +252,8 @@ struct LinuxHotkeyListener::Impl {
     std::vector<Binding> bindings;
     HotkeyTracker tracker;
 
-    std::mutex queue_mutex;  // guards events_, learned binding
+    std::mutex queue_mutex;  // guards events_, learned binding, the published grab state
+    std::condition_variable grabs_cv;  // GrabsFor waits on it for a pending re-grab
     std::deque<EngineEvent> events;
     std::string learned_binding;
     bool has_learned = false;
@@ -254,15 +262,42 @@ struct LinuxHotkeyListener::Impl {
     // Issue #85: the variants the last install / re-grab planned, beside the
     // ones it holds, copied under queue_mutex for GrabsFor (the worker owns
     // `grabs` and never reads it under that lock).
+    //
+    // A re-grab is asynchronous: UpdateBindings and SetCancelArmed only
+    // request it (the worker runs it on its next pass, within ~100 ms). A
+    // Test Chord started in that gap used to look the NEW chord's label up
+    // in the OLD plan and answer "not grabbed". So every request bumps
+    // `grabs_wanted` (AFTER the bindings / cancel state it concerns are
+    // set, BEFORE the worker is told), the worker publishes the generation
+    // it planned for (read AFTER it takes the request and BEFORE it reads
+    // the state), and GrabsFor waits until the published generation has
+    // caught up - a published generation >= wanted therefore always
+    // describes the current bindings.
+    std::atomic<std::uint64_t> grabs_wanted{0};
     std::vector<HotkeyGrab> planned_grabs;
     std::vector<HotkeyGrab> published_grabs;
-    std::atomic<bool> grabs_published{false};
+    std::uint64_t grabs_published_generation = 0;  // the generation of the plan above
+    bool grabs_published = false;  // the worker published a plan at least once
     void PublishGrabState(const std::vector<HotkeyGrab>& candidates,
-                          const std::vector<HotkeyGrab>& installed) {
+                          const std::vector<HotkeyGrab>& installed, std::uint64_t generation) {
         std::lock_guard<std::mutex> lock(queue_mutex);
         planned_grabs = candidates;
         published_grabs = installed;
-        grabs_published.store(true);
+        grabs_published_generation = generation;
+        grabs_published = true;
+        grabs_cv.notify_all();
+    }
+    // Ends the published state (the X connection died, or the worker was
+    // stopped): GrabsFor answers "no grab state" instead of a stale plan.
+    void RetireGrabState() {
+        std::lock_guard<std::mutex> lock(queue_mutex);
+        grabs_published = false;
+        grabs_cv.notify_all();
+    }
+    // The requester's half: the state it concerns is already set.
+    void RequestRegrab() {
+        grabs_wanted.fetch_add(1, std::memory_order_seq_cst);
+        regrab_requested.store(true);
     }
 
     std::atomic<bool> stop{false};
@@ -413,6 +448,7 @@ void LinuxHotkeyListener::Stop() {
     }
     impl_->worker_running.store(false);
     impl_->hook_installed.store(false);
+    impl_->RetireGrabState();  // the worker's plan is gone with its connection
 }
 
 bool LinuxHotkeyListener::PollEvent(EngineEvent& out) {
@@ -435,7 +471,7 @@ void LinuxHotkeyListener::SetCancelArmed(bool armed) {
     // re-grabs excluding the cancel binding while idle so Escape (default)
     // stays free for the user and other applications.
     if (impl_->cancel_armed.exchange(armed) != armed && impl_->worker_running.load()) {
-        impl_->regrab_requested.store(true);
+        impl_->RequestRegrab();
     }
 }
 
@@ -453,7 +489,7 @@ void LinuxHotkeyListener::UpdateBindings(std::vector<Binding> bindings) {
         // worker owns it). Stored before the re-grab request so the worker
         // never handles that re-grab without the swap flag.
         impl_->bindings_swapped.store(true);
-        impl_->regrab_requested.store(true);
+        impl_->RequestRegrab();
     }
 }
 
@@ -496,8 +532,16 @@ bool LinuxHotkeyListener::GrabsFor(const std::string& binding_name,
     if (impl_ == nullptr) {
         return false;
     }
-    std::lock_guard<std::mutex> lock(impl_->queue_mutex);
-    if (!impl_->grabs_published.load()) {
+    std::unique_lock<std::mutex> lock(impl_->queue_mutex);
+    // Wait for a re-grab the worker was asked for but has not run yet, so
+    // the answer describes the current bindings (see Impl). Bounded: a
+    // worker that cannot run it (its poll is 100 ms) must not hold the
+    // daemon thread, and the stale plan is then the best answer there is.
+    impl_->grabs_cv.wait_for(lock, std::chrono::milliseconds(kRegrabWaitMs), [this] {
+        return !impl_->grabs_published ||
+               impl_->grabs_published_generation >= impl_->grabs_wanted.load();
+    });
+    if (!impl_->grabs_published) {
         return false;
     }
     for (const HotkeyGrab& grab : impl_->planned_grabs) {
@@ -614,7 +658,7 @@ void LinuxHotkeyListener::RunLoop() {
     }
     impl_->hook_installed.store(!install.installed.empty());
     impl_->grabs = install.installed;
-    impl_->PublishGrabState(candidate_grabs, install.installed);
+    impl_->PublishGrabState(candidate_grabs, install.installed, impl_->grabs_wanted.load());
     lwf::Log::Info("x11 hotkey: " + std::to_string(impl_->grabs.size()) +
                    " grab variants installed");
     {
@@ -627,6 +671,11 @@ void LinuxHotkeyListener::RunLoop() {
     bool connection_lost = false;
     while (!impl_->stop.load()) {
         if (impl_->regrab_requested.exchange(false)) {
+            // Issue #85: the generation is read after the request is taken
+            // and before the state is read, so publishing it says "this
+            // plan was computed from the bindings and cancel state as of
+            // every request made before now" (see Impl::grabs_wanted).
+            const std::uint64_t regrab_generation = impl_->grabs_wanted.load();
             // REV-2 (P1-1 follow-up): UpdateBindings swapped the bindings and
             // SetBindings cleared every chord's tracker state with it - the
             // synthesis previous-state mask is stale chord knowledge, so it
@@ -646,7 +695,7 @@ void LinuxHotkeyListener::RunLoop() {
             }
             const GrabInstallResult regrab = InstallGrabs(display, impl_->root, fresh_grabs);
             impl_->grabs = regrab.installed;
-            impl_->PublishGrabState(fresh_grabs, regrab.installed);
+            impl_->PublishGrabState(fresh_grabs, regrab.installed, regrab_generation);
             impl_->hook_installed.store(!impl_->grabs.empty());
             if (regrab.foreign_error) {
                 lwf::Log::Warning("x11 hotkey: an error arrived on another X connection during "
@@ -747,6 +796,7 @@ void LinuxHotkeyListener::RunLoop() {
                     "POLLERR/POLLHUP/POLLNVAL); stopping the hotkey listener "
                     "(auto-reconnect is P2-11)");
                 impl_->hook_installed.store(false);
+                impl_->RetireGrabState();  // no stale plan answers GrabsFor
                 connection_lost = true;
             }
         }
