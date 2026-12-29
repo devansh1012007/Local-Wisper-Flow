@@ -54,6 +54,51 @@ TEST_CASE("newline policy loads keep and join and warns on an unknown value (iss
     CHECK(built_in.Resolve("Code", "").newline_policy == "keep");
 }
 
+// Issue #87: the resolver records whether the user wrote a profile's
+// paste_chord. A profile that omits it has no chord preference: the field
+// keeps its struct default (Windows presses it, as before), while a platform
+// with a better default of its own (the Linux injector's terminal-aware
+// chord) can tell "not written" from "written as ctrl+v".
+TEST_CASE("a written paste chord is explicit and an omitted one is not (issue #87)") {
+    const std::string path = lwf_test::TempPath("lwf_app_profiles_chord.json");
+    WriteFile(path, R"json({
+        "profiles": {
+            "explicit_v": {"paste_chord": "ctrl+v"},
+            "explicit_shift": {"paste_chord": "ctrl+shift+v"},
+            "plain": {"newline_policy": "join"},
+            "wrong_type": {"paste_chord": 5},
+            "empty_chord": {"paste_chord": ""}
+        }
+    })json");
+    AppContextResolver resolver;
+    REQUIRE(resolver.Load(path));
+
+    CHECK(resolver.ProfileByName("explicit_v").paste_chord_explicit);
+    CHECK(resolver.ProfileByName("explicit_v").paste_chord == "ctrl+v");
+    CHECK(resolver.ProfileByName("explicit_shift").paste_chord_explicit);
+    CHECK(resolver.ProfileByName("explicit_shift").paste_chord == "ctrl+shift+v");
+    CHECK(resolver.ProfileByName("empty_chord").paste_chord_explicit);
+
+    // Omitted: the field keeps its default and the flag stays false.
+    CHECK_FALSE(resolver.ProfileByName("plain").paste_chord_explicit);
+    CHECK(resolver.ProfileByName("plain").paste_chord == "ctrl+v");
+    CHECK(resolver.ProfileByName("plain").newline_policy == "join");
+    // A non-string value is ignored like the sibling fields: not a preference.
+    CHECK_FALSE(resolver.ProfileByName("wrong_type").paste_chord_explicit);
+    CHECK(resolver.ProfileByName("wrong_type").paste_chord == "ctrl+v");
+    // The synthesized default profile was never written by the user.
+    CHECK_FALSE(resolver.ProfileByName("default").paste_chord_explicit);
+
+    // The built-in profiles are unchanged: their chords are the Windows
+    // defaults and were not written by the user.
+    AppContextResolver built_in;
+    built_in.UseBuiltInProfiles();
+    CHECK_FALSE(built_in.ProfileByName("code").paste_chord_explicit);
+    CHECK(built_in.ProfileByName("code").paste_chord == "ctrl+shift+v");
+    CHECK_FALSE(built_in.ProfileByName("chat").paste_chord_explicit);
+    CHECK(built_in.ProfileByName("chat").paste_chord == "ctrl+v");
+}
+
 TEST_CASE("built-in profiles resolve by precedence") {
     AppContextResolver resolver;
     resolver.UseBuiltInProfiles();

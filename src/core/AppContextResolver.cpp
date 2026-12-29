@@ -61,6 +61,7 @@ bool AppContextResolver::Load(const std::string& path) {
             }
             if (value.contains("paste_chord") && value["paste_chord"].is_string()) {
                 profile.paste_chord = value["paste_chord"].get<std::string>();
+                profile.paste_chord_explicit = true;
             }
             if (value.contains("newline_policy") && value["newline_policy"].is_string()) {
                 const std::string policy = value["newline_policy"].get<std::string>();

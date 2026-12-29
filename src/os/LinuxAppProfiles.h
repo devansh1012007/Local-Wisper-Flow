@@ -35,13 +35,18 @@ inline bool IsDefaultProfile(const AppProfile& profile) {
 // honor_paste_chord: the daemon passes false for the built-in profiles, whose
 // chords are Windows defaults (the Linux injector's own terminal-aware chord
 // is the better default there), and true for a profile from the user's
-// app_profiles.json. With no rule match the chord stays empty and the
-// injector picks its default. The newline policy applies to every profile,
-// the default one included: "keep" is the pre-profile behavior.
+// app_profiles.json. Only a chord the user WROTE is passed
+// (AppProfile::paste_chord_explicit): a rule-selected profile that omits
+// paste_chord has no preference, and the injector's terminal-aware default
+// stands - passing the struct default "ctrl+v" instead would press Ctrl+V in
+// a terminal, where nothing is pasted and the dictation is lost. With no
+// chord passed the injector picks its default. The newline policy applies to
+// every profile, the default one included: "keep" is the pre-profile
+// behavior.
 inline LinuxTextInjector::InjectionOptions InjectionOptionsFor(const AppProfile& profile,
                                                                bool honor_paste_chord) {
     LinuxTextInjector::InjectionOptions options;
-    if (honor_paste_chord && !IsDefaultProfile(profile)) {
+    if (honor_paste_chord && !IsDefaultProfile(profile) && profile.paste_chord_explicit) {
         options.paste_chord = profile.paste_chord;
     }
     options.join_lines = profile.newline_policy == kNewlinePolicyJoin;

@@ -70,10 +70,11 @@ TEST_CASE("the active profile matches a rule by class or by instance and falls b
     CHECK(ResolveActiveProfile(resolver, active).name == "default");
 }
 
-TEST_CASE("injection options follow the profile: a file profile's chord, the newline policy of any profile") {
+TEST_CASE("injection options follow the profile: a written chord, the newline policy of any profile") {
     AppProfile terminal;
     terminal.name = "terminal";
     terminal.paste_chord = "ctrl+shift+v";
+    terminal.paste_chord_explicit = true;
     terminal.newline_policy = "join";
 
     auto options = InjectionOptionsFor(terminal, true);
@@ -86,11 +87,22 @@ TEST_CASE("injection options follow the profile: a file profile's chord, the new
     CHECK(options.paste_chord.empty());
     CHECK(options.join_lines);
 
-    // A rule-selected profile with the default chord is honored (it beats
-    // the terminal heuristic when the user says so).
-    AppProfile chat;
-    chat.name = "chat";
-    options = InjectionOptionsFor(chat, true);
+    // A rule-selected profile that did not write paste_chord has no chord
+    // preference: the struct default it carries is NOT passed, so the
+    // injector's terminal-aware default stands (issue #87).
+    AppProfile silent;
+    silent.name = "chat";
+    options = InjectionOptionsFor(silent, true);
+    CHECK(options.paste_chord.empty());
+    CHECK_FALSE(options.join_lines);
+
+    // The same chord written explicitly is honored - it beats the terminal
+    // heuristic because the user said so.
+    AppProfile explicit_v;
+    explicit_v.name = "chat";
+    explicit_v.paste_chord = "ctrl+v";
+    explicit_v.paste_chord_explicit = true;
+    options = InjectionOptionsFor(explicit_v, true);
     CHECK(options.paste_chord == "ctrl+v");
     CHECK_FALSE(options.join_lines);
 
@@ -99,6 +111,7 @@ TEST_CASE("injection options follow the profile: a file profile's chord, the new
     AppProfile global;
     global.name = "default";
     global.paste_chord = "ctrl+shift+v";
+    global.paste_chord_explicit = true;
     global.newline_policy = "join";
     options = InjectionOptionsFor(global, true);
     CHECK(options.paste_chord.empty());
@@ -108,6 +121,47 @@ TEST_CASE("injection options follow the profile: a file profile's chord, the new
     options = InjectionOptionsFor(AppProfile{}, true);
     CHECK(options.paste_chord.empty());
     CHECK_FALSE(options.join_lines);
+}
+
+TEST_CASE("a file profile without paste_chord keeps the terminal-aware default and a written one is honored (issue #87)") {
+    const std::string path = lwf_test::TempPath("lwf_linux_app_profiles_chord.json");
+    {
+        std::ofstream file(path, std::ios::trunc);
+        file << R"json({
+            "rules": [
+                {"match": {"process": "kitty"}, "profile": "terminal"},
+                {"match": {"process": "gnome-terminal"}, "profile": "forced_v"},
+                {"match": {"process": "alacritty"}, "profile": "plain"}
+            ],
+            "profiles": {
+                "terminal": {"newline_policy": "join", "use_llm": false},
+                "forced_v": {"paste_chord": "ctrl+v"},
+                "plain": {}
+            }
+        })json";
+    }
+    AppContextResolver resolver;
+    REQUIRE(resolver.Load(path));
+
+    FakeActiveWindow active;
+    // The minimal terminal profile (no paste_chord): no chord is passed, so
+    // the injector probes the window class and presses Ctrl+Shift+V.
+    active.info.process_name = "kitty kitty";
+    CHECK(ResolveActiveProfile(resolver, active).name == "terminal");
+    CHECK(InjectionOptionsFor(ResolveActiveProfile(resolver, active), true).paste_chord.empty());
+    CHECK(InjectionOptionsFor(ResolveActiveProfile(resolver, active), true).join_lines);
+
+    // Ctrl+V written for a terminal class is the user's call: honored.
+    active.info.process_name = "gnome-terminal-server Gnome-terminal";
+    CHECK(ResolveActiveProfile(resolver, active).name == "forced_v");
+    CHECK(InjectionOptionsFor(ResolveActiveProfile(resolver, active), true).paste_chord == "ctrl+v");
+
+    // An empty profile object: the newline policy defaults to keep and the
+    // chord stays unset.
+    active.info.process_name = "alacritty Alacritty";
+    CHECK(ResolveActiveProfile(resolver, active).name == "plain");
+    CHECK(InjectionOptionsFor(ResolveActiveProfile(resolver, active), true).paste_chord.empty());
+    CHECK_FALSE(InjectionOptionsFor(ResolveActiveProfile(resolver, active), true).join_lines);
 }
 
 TEST_CASE("cleanup context carries the profile instructions before the text and honors use_llm") {
