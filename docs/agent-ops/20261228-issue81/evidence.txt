@@ -1,0 +1,115 @@
+issue #81 - Linux: X11 learn mode is unreachable and cannot capture modifier-only chords (part 1: listener semantics)
+date: 2026-12-28T18:09:10Z
+
+scope: part 1 of 2 - the listener side only (src/os/LinuxHotkeyListener.h, src/os/LinuxHotkeyListener.cpp, tests/test_linux_hotkey_x11.cpp).
+part 2 (trigger socket, daemon loop and TUI wiring that makes BeginLearnMode reachable) lands in the same PR via branch fix/issue-81-learn-mode-plumbing.
+
+fix: a modifier-only press can now be captured in X11 learn mode:
+  - root cause: EvaluateLearnEvent sees one event at a time and must Ignore a modifier press (the user may be starting a chord such as Ctrl+K); no state survived between events, so a modifier that was simply held could never become a binding
+  - LearnModifierTracker (pure, Xlib-free, header-only next to the existing table): a modifier press starts a lone-modifier candidate; a further modifier extends it (Ctrl, then Win) and restarts the hold window; an auto-repeat press of a held key changes nothing; the candidate is captured once the held modifiers stayed alone for kModifierOnlyHoldMs (600 ms, new constant next to kLearnModeTimeoutMs)
+  - OnTick reports the capture between events (the worker's existing 100 ms poll is the learn tick - no busy spin); an event arriving after the window reports it too, so a release after the window captures instead of losing the hold to loop timing
+  - unchanged: a non-modifier KeyPress inside the window captures the chord on that key; Escape cancels (press or release, even with a held or matured candidate); the 10 s deadline cancels (unless the candidate matured before it)
+  - both capture kinds share CaptureLearnedBinding, which flushes the keyboard ungrab (XSync) like the UP-N2 cancel path
+  - src/core untouched (no AGENTS.md core condition applies); no Windows files touched
+
+review-driven changes (independent review requested changes; all applied):
+  1. [major] generic Alt never fired. A learned modifier is now stored as the VK the event path itself produces for the same keysym (ModifierVkForKeysym = KeysymToCoreVk for IsModifierKeysym's set): Alt_L -> kVkLeftAlt ("Leftalt"), Alt_R and AltGr/ISO_Level3_Shift -> kVkRightAlt ("Rightalt"), Ctrl -> kVkCtrl, Shift -> kVkShift, Super -> kVkWin. The generic kVkAlt is never an Alt key's own event VK (it is only synthesized from the Mod1 state bit for chords), so the old "Alt" binding could never match. Labels are core's canonical spellings: HotkeyBinding::CanonicalName capitalizes only the first letter of the parser name ("leftalt" -> "Leftalt"); Parse accepts them back case-insensitively. DECISION: the physical key the user held decides the Alt side.
+     - the pre-existing gap in src/core / the Mod1 synthesis (kVkAlt never reported by a key) is recorded, not changed
+     - known pre-existing limit, now visible: a chord that combines Rightalt with another modifier fires only when the other key is pressed first (Mod1 synthesizes kVkAlt + kVkLeftAlt, never kVkRightAlt, so Alt_R's own event must be the delivered one); Leftalt/Shift/Ctrl/Win chords fire in either press order
+  2. [minor] partial modifier release. LearnModifierTracker::OnEvent takes the event's X state mask (unsigned int; the tracker stays Xlib-free). On a modifier release inside the window the candidate is rebuilt from what is still held - the mask minus the released key's own family plus the physical keys the session saw pressed - and the hold window restarts when anything remains (Ctrl+Shift, Ctrl released -> "Shift" is still a candidate); with nothing held the candidate is cancelled. On a press the families the mask reports join the candidate too (a modifier held before the session began), so re-pressing Ctrl while Shift stays held yields Ctrl+Shift, never Ctrl alone.
+     - DECISION: the mask alone cannot tell the Alt side (Mod1 is both kVkAlt and kVkLeftAlt in AddStateModifiers) nor that a second key of the released family is still down, so the tracker also keeps the physical keysyms it saw pressed and prefers their exact VKs; a family the mask reports without a physical key takes ModifierFamilyVk (kVkLeftAlt for Mod1, the code the chord synthesis derives from Mod1 for either Alt). The "already-computed modifier VK list" the review suggested is not passed: it is a pure function of the mask and for Mod1 holds two VKs, neither of which is the keysym-exact one
+     - residual edge: a key of the SAME family as the released one that was already held before the session began (its press never seen) cannot be told apart from the released key by the mask; the candidate is cancelled until the next event
+  3. [nit] the learn-mode hint renders kModifierOnlyHoldMs ("hold a modifier alone for 600 ms") instead of a hard-coded "0.6 s"
+  4. [nit] RunLoop entry resets learn_active and the learn candidate, so a restart after Stop() during a learn session begins in normal mode
+  5. test model: the physical-keyboard delivery model (DeliverThroughGrabs) follows passive-grab semantics measured on Xvfb, not assumed ones: a key press is delivered only when its keycode is grabbed under exactly the tracked modifiers held before it; that press activates the grab, which then delivers every key event until the activating key is released - that release included, whatever the modifier state by then - and ends with it even if other keys are still down
+
+tests (tests/test_linux_hotkey_x11.cpp, +7 cases since the review, 1 renamed, expectations updated for the Alt labels):
+  - renamed: 'learn modifier tracker: every physical modifier keysym maps to the core vk its own event reports' (was '... to its generic core vk'; now pins ModifierVkForKeysym == KeysymToCoreVk for every modifier keysym, never kVkAlt, and ModifierFamilyVk)
+  - updated: 'a learned modifier-only binding survives serialize, parse and the grab plan' (12 chords incl. both sides, AltGr and Leftalt+Shift; per-VK physical keycodes)
+  - new: 'learn modifier tracker: a partially released chord keeps the still-held modifiers as the candidate'
+  - new: 'learn modifier tracker: re-pressing a released modifier restores the full chord, never the pressed key alone'
+  - new: 'learn modifier tracker: a partially released Alt chord keeps the Alt side the user pressed'
+  - new: 'learn modifier tracker: both physical keys of a family held, one released, keep the family'
+  - new: 'learn modifier tracker: a modifier held before the session joins the candidate through the state mask'
+  - new: 'a learned modifier-only chord fires through the real x11 event path' (learn -> Serialize -> Parse -> PlanX11Grabs -> X11ModifierStateTracker + HotkeyTracker, both release orders, two cycles, PttPress/PttRelease each)
+  - new: 'a generic Alt binding never fires through the x11 event path' (the counter-example, so the representation cannot drift back)
+  - unchanged (still passing): the 12 other 'learn modifier tracker: ...' cases and the flipped 'learn exit predicate' pin; FeedKey now carries each event's state mask
+  - mutation check: reverting the release rebuild fails 5 cases; reverting the Alt representation fails 5 cases incl. the real-event-path case
+  - the 13 cases of the first submission remain (one renamed as above)
+
+gates (scripts/lwf-local-gates.sh <worktree> /tmp/build-81a all, after the final edit):
+  - configure + build (-j2, Release): exit 0; G1 0 compiler warnings (grep -c 'warning:' on the build log = 0)
+  - G2 ctest: 100% tests passed, 1/1 (lwf-tests); doctest 973 cases / 49751 assertions, 973 passed, 0 failed
+  - G4 scripts/check_hygiene.sh: hygiene: OK
+  - scripts/check_no_network.sh: no-network: OK
+
+real X server check (scratch probe, not committed; Xvfb on :99, the real LinuxHotkeyListener built from this worktree with LWF_HAVE_X11, keys synthesized with XTestFakeKeyEvent, LWF_HOME pointed at a scratch dir):
+keycodes (XKeysymToKeycode): Control_L=37 Alt_L=64 Alt_R=108 Shift_L=50 Super_L=133 ISO_Level3_Shift=92
+listener started on :99
+hold Control_L ~1.2 s                                -> TryTakeLearnedBinding=1 binding="Ctrl" expected="Ctrl" OK
+hold Alt_L ~1.2 s                                    -> TryTakeLearnedBinding=1 binding="Leftalt" expected="Leftalt" OK
+hold Alt_R ~1.2 s                                    -> TryTakeLearnedBinding=1 binding="Rightalt" expected="Rightalt" OK
+hold Shift_L ~1.2 s                                  -> TryTakeLearnedBinding=1 binding="Shift" expected="Shift" OK
+hold Super_L ~1.2 s                                  -> TryTakeLearnedBinding=1 binding="Win" expected="Win" OK
+hold Control_L+Shift_L ~1.2 s                        -> TryTakeLearnedBinding=1 binding="Ctrl+Shift" expected="Ctrl+Shift" OK
+Control_L+Shift_L, release Ctrl, keep Shift          -> TryTakeLearnedBinding=1 binding="Shift" expected="Shift" OK
+result: 0 mismatch(es)
+  - the coordinator's two required checks are the first two lines (Ctrl; Alt_L -> Leftalt); the partial-release case of finding 2 is the last line
+
+not verified in this sandbox:
+  - a real desktop session (Xvfb has no window manager, no layout switching; AltGr on a Mod5 layout and CapsLock/NumLock combinations were not exercised on a server)
+  - Wayland is out of scope (learn mode is X11-only)
+  - Windows: no Windows files touched
+
+round 3 (2026-12-29, independent reviewer REQUESTED CHANGES on the combined branch; all seven findings applied in b8026c1 - details in plumbing.txt):
+  - fix: the status stamp is bounded on both sides (IsLearnStatusForCapture: send <= stamp <= send + window) and the daemon removes learn.status at start (RemoveLearnStatus) - CLOCK_MONOTONIC restarts at boot, so a line kept across a reboot used to pass "stamp >= send"
+  - fix: learn mode is gated on worker liveness (LinuxHotkeyListener::WorkerAlive, an atomic set once XOpenDisplay succeeds and cleared on every RunLoop exit), not HookInstalled; hook_installed is refreshed on every re-grab (AnyGrabInstalled)
+  - fix: the worker's learn_active is an atomic (LearnActive) flipped false only AFTER the chord is published and the keyboard released; with LearnRequestPending it lets the daemon publish `ended` on the first pass after Escape (the budget deadline stays as the fallback)
+  - tests added: tests/test_linux_learn_status.cpp "the daemon's start removes a stale status file (#81)", "a status line counts only inside the capture's stamp window (#81)", "a learn request is refused for a missing listener or a dead worker (#81)", "a learn session ends on the first pass after the listener is no longer busy (#81)"; tests/test_linux_hotkey_x11.cpp "any-grab-installed is true only for a plan with a resolvable keycode (#81)"; tests/test_tui_model.cpp "an escape under the keyboard grab ends the wait on the next poll (#81)", "a status line stamped beyond the capture window is not this capture's (#81)", "the captured line reloads the chord the daemon saved (#81)"
+  - worker liveness itself (WorkerAlive) is not unit-testable without X (the listener TU is X11-only); it is proven on the real daemon below
+
+real X server check, round 3 (the real daemon built from b8026c1, Xvfb on :99, LWF_HOME in a scratch dir, keys via XTest; /tmp/probe81r3):
+  Escape under the grab -> ended:
+    "Escape press -> '12649643 ended' after 50 ms"          (before the fix: "Escape press -> ended after 10020 ms")
+  zero-grab worker (hotkey_ptt=bogus-chord, "x11 hotkey: 0 grabs installed") -> capture accepted:
+    "status: 12650580 captured Ctrl" / "config: \"hotkey_ptt\": \"Ctrl\""   (before: "ignored the X11 hotkey worker is not running", also after SIGHUP fixed the chord)
+  seeded stale file removed at daemon start:
+    "before start: 999999999999 captured F5" / "after start: (no learn.status)"
+  a hand edit made after the daemon started survives the learn save: "inject_delay_ms": 123 still in config.json after "captured 0x4b+Ctrl"
+  end-to-end chord: Ctrl+K -> "captured 0x4b+Ctrl", config "hotkey_ptt": "0x4b+Ctrl"
+
+gates (scripts/lwf-local-gates.sh <worktree> /tmp/build-81b all, on b8026c1): build exit 0; G1 0 compiler warnings; G2 100% tests passed, doctest 1006 cases / 50208 assertions; G4 hygiene: OK; no-network: OK
+X11-less proof on the final tree: -DCMAKE_DISABLE_FIND_PACKAGE_X11=TRUE -> "X11 not found", CXX_DEFINES without LWF_HAVE_X11, build exit 0 with 0 warnings, --smoke exit 0
+
+round 4 (2026-12-29T21:29:32Z, independent reviewer REQUESTED CHANGES on 66d9e15; one major + two nits applied in 677cd14):
+  1 [major] spurious `ended` while the learn session is live - root cause: the daemon's per-pass listener_busy was derived from TWO atomics whose worker-side transitions leave a gap. The worker consumed learn_requested (exchange), blocked in the XGrabKeyboard round-trip, and only then set learn_active; a daemon pass inside that window read both false and LearnSession::Poll published `ended` for a session that was starting (the TUI reported the capture over while the keyboard was grabbed and the session ran to its own exits).
+     - fix: one header-only, Xlib-free LearnPhaseState (os/LinuxHotkeyListener.h) replaces learn_requested + the atomic learn_active: Idle / Requested / Active. Request() is the requester's (BeginLearnMode) unconditional store; Begin() (Requested -> Active, the worker, BEFORE XGrabKeyboard) and End() (Active -> Idle, every session exit) are compare-exchanges from their exact predecessor, so the phase is never read Idle between a request and the session's exit. The worker keeps "the keyboard grab is held" in a private bool learn_active (routes events to the learn path and runs the tick); it is set after Begin() and cleared before End() on every exit, so the chord is published and the keyboard released before the phase reads Idle. LinuxHotkeyListener::LearnBusy() (phase != Idle) replaces LearnRequestPending() / LearnActive(); RunLoop entry ends a stale Active but keeps a waiting Requested for the fresh worker
+     - DECISION: one phase over the two-atomic ordering "set learn_active before XGrabKeyboard". That ordering closes the 200 ms grab window but is correct only if the store lands BEFORE the request is consumed (a load-then-exchange peek): with the exchange first, a worker preempted between the exchange and the store still leaves both flags false. The single variable makes the guarantee a property of the type instead of an ordering discipline a later edit can break
+     - DECISION: End() is a compare-exchange, not a store. A second learn-hotkey during a live session stores Requested over Active (the restart the daemon loop documents); if it lands during the session's exit, an unconditional Idle store would overwrite it - the request would be lost and the daemon would publish `ended` for it. With the CAS the phase stays Requested and the worker picks the restart up on its next pass
+     - a refused grab clears the grab flag and ends the phase together, so the loop tick never runs against a stale deadline; the tick at the former line ~632 runs only while the grab is held (a real session)
+  2 [nit] TakeLearnedHotkey (src/main.cpp) samples listener_busy BEFORE TryTakeLearnedBinding. The listener publishes the chord and releases the keyboard, and only then ends the phase, so "not busy" read first means the take that follows is final; the other order could take nothing, then see the capture land and the phase go Idle, and publish `ended` with the chord left behind for the next pass
+  3 [nit] a chord whose config.Save() fails is published as `ignored the chord was captured but could not be saved to config.json` instead of `captured <label>`: the TUI shows "Hotkey capture failed: <reason>" and keeps its row instead of "Hotkey set to X" over a config.json that does not hold X. The chord is still applied (ApplyHotkeyBindings) and the daemon log keeps the E line; README and os/LinuxLearnStatus.h list the new reason. The status-file format is unchanged (`ignored <reason>` is an existing outcome)
+  - tests added (tests/test_linux_hotkey_x11.cpp, pure helper): "learn phase: a request is busy until the worker takes it and its session ends (#81)", "learn phase: begin and end act only from their exact predecessor (#81)", "learn phase: a request made during a session's exit restarts it instead of being lost (#81)", "learn phase: a worker restart forgets a stale session but keeps a waiting request (#81)", "learn phase: request, begin and end agree under two threads (#81)"
+  - mutation check (test binary rebuilt per mutation, then restored): End() as an unconditional store -> 3 of the 5 cases fail (11 assertions); Begin() as an unconditional store -> 1 of the 5 fails (3 assertions)
+  - src/core untouched; no Windows files touched
+
+real X server check, round 4 (the real daemon from 677cd14, Xvfb on :99, LWF_HOME in a scratch dir, keys via XTest; /tmp/probe81r4, the reviewer's race.py / scenarios.sh / slowgrab.c reused - the shim delays XGrabKeyboard by 200 ms):
+  start-gap race (send learn-hotkey, press nothing, read learn.status within 300 ms; `ended` stamped for this request is spurious, the budget is 10 s):
+    pre-fix binary (b8026c1), shim 200 ms: "SPURIOUS ended at iter 0: send=18036663 status=(18036710, 'ended', '') (47 ms after send; no key pressed, budget is 10 s)" ... "iterations=10 spurious_ended=10 acks=['ok: learn-hotkey queued']"
+    fixed binary, shim 200 ms:      "iterations=10 spurious_ended=0 acks=['ok: learn-hotkey queued']"
+    fixed binary, shim 200 ms x50:  "iterations=50 spurious_ended=0 acks=['ok: learn-hotkey queued']"
+    fixed binary, no shim x200:     "iterations=200 spurious_ended=0 acks=['ok: learn-hotkey queued']"   (pre-fix without the shim was also 0/200: the real round-trip on Xvfb is too short to hit by chance)
+  Escape under the grab -> ended: "Escape -> '18313085 ended' after 54 ms" (quiet box); eight repeats while two other agents compiled on the 2-core sandbox: 72 / 77 / 110 / 111 / 111 / 116 / 116 / 124 ms, and the pre-fix binary under the same load: 63 / 63 / 107 / 122 ms - the latency is one daemon pass (50 ms sleep + the pass body) and the change adds none
+  zero-grab worker (hotkey_ptt=bogus-chord): "x11 hotkey: 0 grabs installed" / "status: 18314008 captured 0x4b+Ctrl" / "config: \"hotkey_ptt\": \"0x4b+Ctrl\""
+  seeded stale file removed at daemon start: "before start: 999999999999 captured F5" / "after start: (no learn.status)"
+  save failure (a probe shim refusing the rename onto config.json, so ConfigManager::Save() returns false; learn.status stays writable):
+    pre-fix:  "status: 18335996 captured 0x4b+Ctrl" / "config: \"hotkey_ptt\": \"F8\""            <- the stale row the nit describes
+    fixed:    "status: 18459539 ignored the chord was captured but could not be saved to config.json" / "config: \"hotkey_ptt\": \"F8\"" / "tmp files left: 0"; the daemon log keeps "[ERROR] hotkey learned: config.json could not be saved - the chord applies now but will not survive a reload" and "[INFO] hotkey bindings reloaded (2 active)"
+
+gates (scripts/lwf-local-gates.sh <worktree> /tmp/build-81b all, on 677cd14): build exit 0; G1 0 compiler warnings; G2 100% tests passed, doctest 1011 cases / 50242 assertions (1006 + 5); G4 hygiene: OK; no-network: OK
+X11-less proof on 677cd14: -DCMAKE_DISABLE_FIND_PACKAGE_X11=TRUE -> "-- X11 not found: global hotkey (X11) and XTest injection are disabled", no LWF_HAVE_X11 / LWF_HAVE_XTST define, LinuxHotkeyListener.cpp absent from the app target, build exit 0 with 0 warnings, --smoke exit 0 (scratch build dir removed afterwards)
+not verified in this sandbox (round 4): the restart-during-exit interleave is pinned by the pure phase tests, not reproduced on a real server (it needs a learn-hotkey to land inside the microseconds of an exit); the TUI's rendering of the new `ignored` reason was checked through the model's existing Ignored mapping (Failed + detail), not on a real terminal
+
+optimizer pass (2026-12-29, on 677cd14; measured on the 2-core sandbox while other agents compiled - the relative numbers are what matter): NO_IMPROVEMENT
+  daemon loop, new per-pass learn work (TakeLearnedHotkey on an idle pass and on a pass with a session Waiting): micro-benchmark of the exact pass minus the X11 TU (SteadyNowMs + the WorkerAlive / LearnBusy atomic loads + TryTakeLearnedBinding's uncontended mutex + LearnSession::Poll + the X11Listener dynamic_cast), 1e6 iterations x 7 runs: median 33 ns (idle) / 33 ns (Waiting); components: clock_gettime 26 ns, mutex lock/unlock 4 ns, dynamic_cast 2 ns, atomic loads ~0 ns. The existing loop body measured end to end (real daemon idle on Xvfb :99, /proc/<pid>/stat, 4 runs x 15-20 s): 100 / 100 / 125 / 133 us per 50 ms pass (0.20-0.27% of one core; the pre-fix binary b8026c1 measured 100 us under the same conditions). The learn work is 0.03% of the pass body and 7e-7 of the 50 ms period; the daemon never reads learn.status (write-only on an outcome). Nothing to optimize
+  TUI 5 Hz pump while Waiting (PumpHotkeyCapture: ConfigManager::Reload = SettingsStore::Load of the full 62-key config.json, then ReadLearnStatus): Load 250 us median per poll (240-300 us over 5 runs on the loaded box; 42-112 us when quieter) against a stat(mtime, size) of 2.4 us - so yes, config.json is re-read and parsed on every poll although it is unchanged, ~100x the cost of the check that could skip it; ReadLearnStatus 3.2 us (file absent) / 8.8 us (present). End to end (real TUI under an 80x24 pty, daemon on :99, driven into a real capture wait - the daemon logged "hotkey learn mode requested"; /proc/<pid>/schedstat, 3 runs x 8 s): idle 1.4 / 1.5 / 1.6 ms CPU per second, Waiting 2.1 / 2.2 / 2.4 ms per second -> the pump costs ~0.7 ms CPU per second of waiting (0.07% of one core) for at most the 11 s capture window, i.e. <= 8 ms CPU per capture. Reordering (status line first, reload only on the fallback path) saves nothing: the line for THIS capture appears only at the outcome, so every poll during the wait is the fallback path. The only gain would be a (mtime, size) gate - ~100x less per unchanged poll, ~0.7 ms per second of waiting - at the price of a cache key on the fallback path that can miss a rewrite landing in the same kernel timestamp jiffy with the same size. Ceiling ~0.07% of one core, only while a capture waits; the TUI's own 20 Hz redraw loop (1.5 ms per second, all the time) costs twice as much and is outside this diff. Not worth the staleness edge; no change committed

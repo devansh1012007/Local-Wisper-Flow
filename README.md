@@ -43,8 +43,9 @@ user-facing application is branded **Local WisperFlow**.
   the first configure for FetchContent deps (nlohmann/json, doctest, and -
   with `LWF_BUILD_FULL=ON` - llama.cpp, whisper.cpp, miniaudio, gRPC, GLFW,
   Dear ImGui).
-- Full build extras: whisper `ggml` model, optional Qwen GGUF for cleanup,
-  optional ONNX Runtime for the Silero VAD gate.
+- Full build extras: whisper `ggml` model and optional Qwen GGUF for cleanup.
+  The production Linux .deb includes the pinned ONNX Runtime library and
+  Silero VAD v6.3 model; developer full builds may omit VAD unless requested.
 
 ## Build
 
@@ -94,10 +95,55 @@ microphone test and autostart. The command surface:
 | `local-wisper-flow model install\|list\|remove` | model management (consent + hash check) |
 | `local-wisper-flow autostart enable\|disable\|status` | systemd --user unit |
 | `local-wisper-flow --daemon` | run the daemon in the foreground |
-| `local-wisper-flow --trigger toggle\|cancel\|paste-last\|retry` | drive the running daemon (Wayland fallback; `retry` recovers the last failed dictation from memory - no re-speaking, no disk) |
+| `local-wisper-flow --trigger toggle\|cancel\|paste-last\|retry\|learn-hotkey` | drive the running daemon (Wayland fallback; `retry` recovers the last failed dictation from memory - no re-speaking, no disk; `learn-hotkey` captures a new press-to-talk chord, see below) |
 | `local-wisper-flow` | the settings TUI (F2 saves + SIGHUPs the daemon) |
 
 Every setting shows `[applies now]` (live on daemon reload) or `[restart]`.
+
+**Capturing a hotkey (X11).** The TUI cannot watch the keyboard itself - only
+the daemon owns the X11 grab - so the *Hotkeys > Capture Hotkey* row asks the
+daemon to learn the chord: press Enter on it, then press the new chord within
+10 s (a modifier held alone for 0.6 s binds that modifier by itself, e.g.
+`Ctrl`; `Esc` cancels; nothing pressed cancels after 10 s). The daemon saves
+the chord as `hotkey_ptt`, applies it live, logs `hotkey learned: <chord>` and
+writes the outcome of the capture to `<data dir>/learn.status`, which the TUI
+polls while the capture waits. The status line then shows
+`Hotkey set to <chord>` - also when you pressed the current chord again, which
+leaves `hotkey_ptt` unchanged - or `Hotkey capture failed: <reason>`. The row
+needs a clean settings state - save or reload unsaved edits first. The same
+capture is available from a terminal with
+`local-wisper-flow --trigger learn-hotkey` (the outcome is in the daemon log).
+
+It needs the X11 hotkey backend on both sides, and each missing piece has its
+own outcome:
+
+- On a Wayland-native or headless session the TUI's own session has no X11
+  hotkey backend, so it refuses at once:
+  `Hotkey capture failed: hotkey capture needs the X11 hotkey backend (none in
+  this session)`.
+- When the TUI has a display but the daemon runs the evdev backend, or its X11
+  worker has lost the X connection, the daemon starts no learn session and
+  the TUI reports the daemon's reason within a poll:
+  `Hotkey capture failed: the X11 hotkey backend is not active (evdev session
+  or Wayland)` or `Hotkey capture failed: the X11 hotkey worker is not running`
+  (restart the daemon).
+- When a learn session did start but ended without a chord - `Esc`, nothing
+  pressed within 10 s, or the keyboard grab failed - the TUI shows
+  `Hotkey capture failed: capture ended without a chord` (the daemon cannot
+  tell those three apart; the daemon log says which).
+- When the chord was captured but `config.json` could not be written (a
+  read-only data directory, a full disk), the TUI shows
+  `Hotkey capture failed: the chord was captured but could not be saved to
+  config.json` and keeps the row as it is; the chord still works until the
+  daemon reloads (its log says `config.json could not be saved`).
+- `Esc` that reaches the TUI itself (outside the grab) ends the wait with
+  `Hotkey capture failed: cancelled`.
+- A daemon older than this command answers `err: unknown command`; the TUI
+  reports `Hotkey capture failed: the running daemon is too old for hotkey
+  capture (learn-hotkey) - restart it after upgrading`. Such a daemon also
+  writes no status file; a capture that watches only `hotkey_ptt` ends with
+  `Hotkey capture failed: no chord captured (pressing the current hotkey
+  again changes nothing)`.
 Known limits: Ubuntu 24.04 on amd64 and arm64 only; on Wayland the default
 path is the `--trigger` toggle (bind a desktop shortcut to it) - hold-to-talk
 needs the opt-in evdev backend (input group); single-language dictation
@@ -132,11 +178,14 @@ cmake --build build --config Release
 |---|---|---|
 | Whisper `ggml` (e.g. ggml-base.en.bin) | speech-to-text | `whisper_model_path` |
 | Qwen2.5 1.5B Instruct GGUF | cleanup LLM | `llm_model_path` |
-| silero_vad.onnx | silence gating | data dir `models/` |
+| silero_vad.onnx | silence gating | data dir `models/` (overrides the packaged fallback) |
 
-Model files are never shipped by the installer; the onboarding wizard
-downloads them on first run with a SHA-256 check when the entry carries a
-known hash (unverified entries warn in the UI).
+The Linux production `.deb` includes the pinned Silero VAD v6.3 model and
+ONNX Runtime shared library. A user-managed `models/silero_vad.onnx` takes
+precedence; otherwise the daemon loads the packaged model beside its
+executable. Whisper and Qwen model weights are not bundled: the onboarding
+wizard downloads them on first run with SHA-256 verification when the
+catalog entry carries a known hash (unverified entries warn in the UI).
 
 ## First run
 
@@ -371,8 +420,10 @@ transcript text from the log tail before writing anything (FR-14).
 ## Model license notes
 
 whisper.cpp models are distributed under their own licenses (check the model
-page before bundling); Qwen2.5 GGUF follows the Qwen license; silero_vad.onnx
-is MIT. The installer bundles no model weights.
+page before bundling); Qwen2.5 GGUF follows the Qwen license. The Linux
+production `.deb` bundles the Silero VAD v6.3 model under its upstream MIT
+license and the ONNX Runtime shared library (see `NOTICE.md`). Whisper and
+Qwen model weights remain downloaded separately.
 
 ## Documentation
 
