@@ -38,7 +38,7 @@ const struct {
      {"dictation_enabled", "min_hold_ms", "max_recording_ms", "hands_free_silence_ms",
       "release_hangover_ms", "preroll_enabled", "preroll_ms",
       "silence_trim_enabled", "silence_trim_pad_ms", "sound_enabled",
-      "sound_volume", "inject_delay_ms"}},
+      "sound_volume", "inject_delay_ms", "clipboard_restore_delay_ms"}},
     {"Cleanup & commands",
      {"cleanup_enabled", "llm_model_path", "cleanup_min_words", "cleanup_timeout_ms",
       "cleanup_language_policy", "spoken_commands_aggressive", "dictionary_fuzzy",
@@ -180,6 +180,16 @@ void SettingsMenuModel::RefreshItemRows() {
                 row.linux_applies_now = LinuxKeyAppliesOnReload(entry.key);
                 row.value = FormatValue(store_, entry);
                 item_rows_.push_back(std::move(row));
+                // Issue #81: the capture action rides right under the chord
+                // it sets. It is not a schema key (empty key, is_action), so
+                // the group-coverage contract over config keys is untouched.
+                if (key == "hotkey_ptt") {
+                    ItemRow action;
+                    action.label = "Capture Hotkey";
+                    action.value = LearnRowValue();
+                    action.is_action = true;
+                    item_rows_.push_back(std::move(action));
+                }
                 break;
             }
         }
@@ -389,6 +399,11 @@ void SettingsMenuModel::BeginEdit() {
         return;
     }
     const ItemRow& row = item_rows_[item_cursor_];
+    if (row.is_action) {
+        // Issue #81: Enter runs the action - there is nothing to edit.
+        BeginHotkeyCapture();
+        return;
+    }
     if (row.type == SettingsStore::Type::Bool) {
         ToggleBool(row);
         return;
@@ -534,6 +549,22 @@ std::optional<std::string> SettingsMenuModel::CommitEditor() {
 }
 
 std::string SettingsMenuModel::Apply(Action action) {
+    // Issue #81: while the daemon owns the keyboard for a capture, a key
+    // that reaches the TUI was pressed outside the grab - Esc ends the
+    // wait (the daemon's own session ends by Escape or its 10 s timeout);
+    // everything else is swallowed so the menu does not move under a
+    // capture the user cannot see.
+    if (learn_state_ == LearnState::Waiting) {
+        if (action == Action::Back) {
+            CancelHotkeyCapture();
+        }
+        return LearnStatusLine();
+    }
+    // A capture result (Learned/Failed) stays on the status line until the
+    // next action, whatever it is; the action may start a new capture.
+    if (learn_state_ == LearnState::Learned || learn_state_ == LearnState::Failed) {
+        SetLearnState(LearnState::Idle, std::string());
+    }
     switch (action) {
         case Action::Up:
             if (page_ == Page::Picker) {
@@ -766,6 +797,11 @@ std::string SettingsMenuModel::ComposeItemRow(const ItemRow& row, bool selected,
     if (const int pad = value_cols - static_cast<int>(value.size()); pad > 0) {
         line.append(static_cast<std::size_t>(pad), ' ');
     }
+    // Issue #81: an action row is not a config key - it has no apply mode,
+    // so no marker is drawn for it (the line simply ends earlier).
+    if (row.is_action) {
+        return line;
+    }
     line += ' ';
     // The marker is always fully drawn (never the truncated part) and is
     // not padded - trailing spaces at the right edge would wrap.
@@ -797,6 +833,198 @@ std::string SettingsMenuModel::KeysymHint() const {
         std::snprintf(buffer, sizeof(buffer), "%x", value);
         return std::string(buffer);
     }() + " = " + lwf::linuxkeys::KeysymDisplayName(static_cast<std::uint32_t>(value));
+}
+
+// --- Issue #81: hotkey capture (daemon learn mode) ---------------------------
+
+namespace {
+
+// The listener's budget rendered for the status line: whole seconds as
+// "10 s", anything else in milliseconds ("600 ms" - exact, no rounding, the
+// same figure the daemon logs at session start).
+std::string FormatLearnDuration(std::int64_t ms) {
+    if (ms % 1000 == 0) {
+        return std::to_string(ms / 1000) + " s";
+    }
+    return std::to_string(ms) + " ms";
+}
+
+}  // namespace
+
+void SettingsMenuModel::SetLearnCommandSender(LearnCommandSender sender) {
+    learn_sender_ = std::move(sender);
+}
+
+void SettingsMenuModel::SetLearnStatusReader(LearnStatusReader reader) {
+    learn_status_reader_ = std::move(reader);
+}
+
+void SettingsMenuModel::SetClock(Clock clock) {
+    clock_ = std::move(clock);
+}
+
+std::int64_t SettingsMenuModel::ClockNow() const {
+    return clock_ ? clock_() : lwf::linuxplatform::SteadyNowMs();
+}
+
+std::string SettingsMenuModel::LearnRowValue() const {
+    switch (learn_state_) {
+        case LearnState::Idle:
+            return "press Enter, then the new chord";
+        case LearnState::Waiting:
+            return "press the new hotkey now...";
+        case LearnState::Learned:
+            return "set to " + learn_detail_;
+        case LearnState::Failed:
+            return "failed: " + learn_detail_;
+    }
+    return std::string();
+}
+
+std::string SettingsMenuModel::LearnStatusLine() const {
+    switch (learn_state_) {
+        case LearnState::Idle:
+            return std::string();
+        case LearnState::Waiting:
+            // The hold window and the budget are the listener's own
+            // constants, so the hint cannot drift from what the daemon does
+            // (its session-start log line is rendered from the same values).
+            // 75 columns at the current constants: the status line gets
+            // width - 1 columns, and at 80 the old 110-column hint lost
+            // its end ("auto-cancels after 10 s") to FitEllipsis.
+            return "Press the new hotkey (or a modifier held " +
+                   FormatLearnDuration(kModifierOnlyHoldMs) +
+                   "); Esc cancels; " + FormatLearnDuration(kLearnModeTimeoutMs) + " timeout";
+        case LearnState::Learned:
+            return "Hotkey set to " + learn_detail_;
+        case LearnState::Failed:
+            return "Hotkey capture failed: " + learn_detail_;
+    }
+    return std::string();
+}
+
+void SettingsMenuModel::SetLearnState(LearnState state, std::string detail) {
+    learn_state_ = state;
+    learn_detail_ = std::move(detail);
+    RefreshItemRows();
+}
+
+void SettingsMenuModel::BeginHotkeyCapture() {
+    if (!learn_sender_) {
+        SetLearnState(LearnState::Failed, "hotkey capture is not wired in this build");
+        return;
+    }
+    // INVARIANT: Waiting implies a clean model. Every poll re-reads
+    // config.json into the store, which would silently discard unsaved
+    // edits (and the dirty flags would then lie about them), and nothing
+    // can dirty the model while Waiting - Apply swallows every action.
+    if (dirty_) {
+        SetLearnState(LearnState::Failed,
+                      "save or reload unsaved settings first (F2 / r)");
+        return;
+    }
+    // The baseline is taken from the FILE, not from the store as the TUI
+    // last loaded it: the daemon rewrites config.json, so a change made
+    // outside the TUI since that load would otherwise read as this
+    // capture's chord - and a later F2 would write the stale value back.
+    // The model is clean here, so re-reading discards nothing.
+    store_.Load();
+    SetLearnState(LearnState::Idle, std::string());
+    hotkey_at_begin_ = store_.GetString("hotkey_ptt");
+    // Stamped before the send: the daemon stamps the outcome when it
+    // processes the request, which is after this on the same clock, and a
+    // line stamped before it belongs to an earlier capture.
+    learn_sent_at_ms_ = ClockNow();
+    // The ack only says the command entered the daemon's queue; the outcome
+    // arrives through the status file (or, from an older daemon, through
+    // hotkey_ptt changing on disk).
+    const std::string refusal = learn_sender_();
+    if (!refusal.empty()) {
+        SetLearnState(LearnState::Failed, refusal);
+        return;
+    }
+    // The window starts NOW, with the (blocking) send behind us: a slow ack
+    // must not consume part of the time the daemon has to capture in.
+    learn_deadline_ms_ = ClockNow() + kHotkeyCaptureWindowMs;
+    SetLearnState(LearnState::Waiting, std::string());
+}
+
+void SettingsMenuModel::PollHotkeyCapture() {
+    if (learn_state_ != LearnState::Waiting) {
+        return;
+    }
+    // The daemon's line decides whenever it has one for THIS capture: the
+    // stamp test rejects the outcome of an earlier capture that is still
+    // in the file (see os/LinuxLearnStatus.h).
+    if (learn_status_reader_) {
+        const std::optional<lwf::linuxplatform::LearnStatus> status = learn_status_reader_();
+        // Bounded on both sides: >= the send rejects an earlier capture's
+        // line; <= send + window rejects a line from before a reboot (the
+        // monotonic clock restarts at boot - see os/LinuxLearnStatus.h).
+        if (status.has_value() && lwf::linuxplatform::IsLearnStatusForCapture(
+                                      *status, learn_sent_at_ms_, kHotkeyCaptureWindowMs)) {
+            ApplyLearnStatus(*status);
+            return;
+        }
+    }
+    // No status line (a daemon built before #81, or the file could not be
+    // written): the chord itself is the signal. The change is checked
+    // before the deadline: a write the daemon made at the last moment is
+    // still a capture. An empty value is never a chord - a corrupt or
+    // reverted config must not read as "learned".
+    const std::string current = store_.GetString("hotkey_ptt");
+    if (!current.empty() && current != hotkey_at_begin_) {
+        SetLearnState(LearnState::Learned, current);
+        return;
+    }
+    if (ClockNow() >= learn_deadline_ms_) {
+        // The daemon writes the chord it captured, so an unchanged
+        // hotkey_ptt means none was - except that pressing the CURRENT
+        // hotkey again captures it unchanged; say so instead of blaming
+        // the user for not pressing anything.
+        SetLearnState(LearnState::Failed,
+                      "no chord captured (pressing the current hotkey again changes "
+                      "nothing)");
+    }
+}
+
+void SettingsMenuModel::ApplyLearnStatus(const lwf::linuxplatform::LearnStatus& status) {
+    using lwf::linuxplatform::LearnOutcome;
+    switch (status.outcome) {
+        case LearnOutcome::Captured:
+            // The daemon saves the chord BEFORE it publishes `captured`, so
+            // a reload here always finds it. The frontend reloaded before
+            // this poll; if the daemon's rename landed after that reload,
+            // the store still held the OLD chord while the state said
+            // Learned - and a later F2 would have written the old chord
+            // back. Waiting implies a clean model, so the reload discards
+            // nothing. RefreshItemRows below then shows the chord.
+            store_.Load();
+            SetLearnState(LearnState::Learned, status.detail);
+            return;
+        case LearnOutcome::Cancelled:
+            // The listener's own Escape exit; the same word the TUI uses
+            // when Esc reaches it directly.
+            SetLearnState(LearnState::Failed, "cancelled");
+            return;
+        case LearnOutcome::TimedOut:
+            SetLearnState(LearnState::Failed, "no chord captured (the learn session timed out)");
+            return;
+        case LearnOutcome::Ended:
+            // Escape or the budget - the listener keeps which to itself.
+            SetLearnState(LearnState::Failed, "capture ended without a chord");
+            return;
+        case LearnOutcome::Ignored:
+            SetLearnState(LearnState::Failed, status.detail);
+            return;
+    }
+}
+
+void SettingsMenuModel::CancelHotkeyCapture() {
+    if (learn_state_ != LearnState::Waiting) {
+        return;
+    }
+    SetLearnState(LearnState::Failed, "cancelled");
 }
 
 std::vector<std::string> SettingsMenuModel::TailFile(const std::string& path,

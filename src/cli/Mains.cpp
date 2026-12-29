@@ -213,6 +213,7 @@ DoctorInputs GatherDoctorInputs(const std::string& data_dir,
     in.config_path = config_path;
     {
         ConfigManager config(config_path);
+        in.evdev_enabled = config.Store().GetBool("hotkey_evdev_enabled");
         in.model_path = ResolveModelPath(config.WhisperModelPath());
         in.config_ok = !config.Store().CorruptOnLastLoad();
         // #30: the same mic_device read the daemon does (config.Store().
@@ -271,7 +272,12 @@ int DoctorMain() {
             }
         }
     }
-    in.vad_model_present = std::filesystem::is_regular_file(data_dir + "/models/silero_vad.onnx");
+#ifdef LWF_HAVE_VAD
+    in.build_has_vad = true;
+#endif
+    in.vad_model_present =
+        std::filesystem::is_regular_file(data_dir + "/models/silero_vad.onnx") ||
+        std::filesystem::is_regular_file(GetExeDir() + "/silero_vad.onnx");
     in.clipboard_tool = LinuxTextInjector::ChooseClipboardTool(
         LinuxTextInjector::DetectSession());
     in.toasts_available = in.caps.toasts;
@@ -350,6 +356,7 @@ int StatusMain() {
         // saying so on later runs while the .bad lingers and no config.json
         // exists).
         snapshot.config_quarantined = config.Store().CorruptOnLastLoad();
+        snapshot.evdev_enabled = config.Store().GetBool("hotkey_evdev_enabled");
         const std::string model_path = ResolveModelPath(config.WhisperModelPath());
         snapshot.model_name = std::filesystem::path(model_path).filename().string();
         bool exists = false;
@@ -637,6 +644,16 @@ int model::InstallRow(const model::Row& row, bool assume_yes) {
 }
 
 int model::RemoveMain(const std::string& name) {
+    // Issue #80 (2026-12-28): the argument used to be appended to the
+    // models directory unchecked, so `model remove ../config.json` (or any
+    // NAME with a separator / "." / "..") deleted a file OUTSIDE it.
+    // Accept a bare model filename only - the names `model list` prints.
+    if (!model::IsBareModelFilename(name)) {
+        std::cerr << "refusing: '" << name
+                  << "' is not a bare model filename - model remove takes a name from "
+                     "'model list', not a path\n";
+        return 1;
+    }
     const std::string path = model::ModelsDir() + "/" + name;
     if (!std::filesystem::is_regular_file(path)) {
         std::cerr << "not installed: " << name << "\n";
@@ -663,11 +680,20 @@ int setup::SetupMain() {
     std::cout << "\n(1 of 5) Checking your desktop session...\n";
     const lwf::linuxplatform::Session session = lwf::linuxplatform::DetectSession();
     const lwf::linuxplatform::Capabilities caps = lwf::linuxplatform::ProbeCapabilities();
+    const bool evdev_enabled = config.Store().GetBool("hotkey_evdev_enabled");
     std::cout << "  session: " << lwf::linuxplatform::ToString(session) << "\n";
     if (session == lwf::linuxplatform::Session::X11 && caps.x11_hotkey) {
         std::cout << "  hotkey backend: X11 key grab               OK\n";
-    } else if (caps.evdev_hotkey) {
-        std::cout << "  hotkey backend: evdev (opt-in)            OK\n";
+    } else if (session == lwf::linuxplatform::Session::Wayland &&
+               evdev_enabled && caps.evdev_hotkey) {
+        std::cout << "  hotkey backend: evdev (enabled)            OK\n";
+    } else if (session == lwf::linuxplatform::Session::Wayland &&
+               caps.evdev_hotkey && !evdev_enabled) {
+        std::cout << "  hotkey backend: evdev available but DISABLED\n"
+                  << "  enable hotkey_evdev_enabled in the Hotkeys settings to use it\n";
+    } else if (session == lwf::linuxplatform::Session::Wayland && evdev_enabled) {
+        std::cout << "  hotkey backend: evdev enabled but /dev/input is not readable\n"
+                  << "  check the input group (see docs/UBUNTU_DEPS.md)\n";
     } else if (session == lwf::linuxplatform::Session::Wayland) {
         std::cout << "  hotkey backend: none - use the --trigger toggle fallback\n"
                   << "  (bind a desktop shortcut to: local-wisper-flow --trigger toggle)\n"
@@ -810,6 +836,8 @@ int setup::SetupMain() {
             const std::uint32_t keysym = setup::HotkeyKeysymFor(selection);
             config.Store().SetString("hotkey_ptt", "");
             config.Store().SetInt("hotkey_keysym", static_cast<int>(keysym));
+            // An older chord would otherwise override the key just chosen (#57).
+            config.Store().SetString("hotkey_ptt", "");
             if (!config.Save()) {
                 // R14-5: the choice was never persisted - say so and fail
                 // instead of printing success.
@@ -989,6 +1017,24 @@ int setup::SetupMain() {
                               "autostart enable)\n";
             }
         }
+    }
+
+    // --- Done: notify a running daemon ---------------------------------------
+    // Setup writes the Linux-only hotkey keysym into config.json. A running
+    // daemon must reload it now; otherwise the wizard says the new key is set
+    // while the old key remains active until a manual restart.
+    const int running_daemon_pid = lwf::linuxplatform::ReadDaemonPid();
+    if (running_daemon_pid > 0) {
+        if (lwf::linuxplatform::SendReloadToDaemon(running_daemon_pid)) {
+            std::cout << "\n  running daemon notified; hotkey settings reloaded\n";
+        } else {
+            std::cout << "\n  warning: could not notify the running daemon; "
+                         "restart it with systemctl --user restart "
+                         "local-wisper-flow.service\n";
+        }
+    } else {
+        std::cout << "\n  no daemon is currently running; the saved settings will "
+                     "apply at the next start\n";
     }
 
     // --- Done: verify with doctor ----------------------------------------------

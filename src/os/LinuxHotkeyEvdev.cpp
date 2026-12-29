@@ -177,26 +177,19 @@ bool EvdevDeviceIsKeyboard(const std::string& path, std::string& exclude_reason)
 // per scan). R10-3: paths already listened on are skipped - a second open
 // of the same evdev node gives the new fd its own event queue, so every key
 // would fire twice; the skip set is the hot-add dedupe.
-// N-1 (review 2026-12-21): the same selection also enforces the cumulative
-// device-open bound (kEvdevMaxCumulativeDeviceOpens) - the per-scan cap
-// alone cannot bound lifetime opens because this step re-runs on every
-// periodic rescan. cumulative_opens is the caller's session counter and is
-// advanced by selection.new_devices (accepted candidates that would open a
-// new fd, counted even when the open itself then fails - conservative: a
-// failed open only tightens the bound). Start resets the counter per
-// listening session.
+// Issue #67: the selection also checks the active descriptor ceiling. Its
+// count is incremented only after open(2) succeeds and reclaimed when the
+// poller closes a dead descriptor; failed opens and replug cycles do not
+// consume a process-lifetime allowance.
 std::vector<EvdevDevicePoller::Device> OpenEventDevices(
-    const std::set<std::string>& open_paths, std::size_t& cumulative_opens,
-    std::size_t max_cumulative_opens) {
+    const std::set<std::string>& open_paths, std::size_t& active_opens,
+    std::size_t max_active_opens) {
     const EvdevDeviceSelection selection =
         SelectEvdevDevices(ListEventDevices(), EvdevDeviceIsKeyboard, kEvdevMaxDevices,
-                           cumulative_opens, max_cumulative_opens, open_paths);
+                           active_opens, max_active_opens, open_paths);
     for (const std::string& line : selection.excluded) {
         lwf::Log::Info("evdev hotkey: " + line);
     }
-    // N-1: the session counter's per-scan delta (see the header contract for
-    // EvdevDeviceSelection::new_devices).
-    cumulative_opens += selection.new_devices;
     std::vector<EvdevDevicePoller::Device> devices;
     for (const std::string& device : selection.accepted) {
         if (open_paths.count(device) > 0) {
@@ -205,7 +198,11 @@ std::vector<EvdevDevicePoller::Device> OpenEventDevices(
         const int fd = ::open(device.c_str(), O_RDONLY | O_NONBLOCK | O_CLOEXEC);
         if (fd >= 0) {
             devices.push_back(EvdevDevicePoller::Device{fd, device});
+            ++active_opens;  // only a successful, live descriptor consumes capacity
             lwf::Log::Info("evdev hotkey: listening on " + device);
+        } else {
+            lwf::Log::Debug("evdev hotkey: open failed for " + device + ": " +
+                            std::strerror(errno));
         }
     }
     return devices;
@@ -217,15 +214,13 @@ std::vector<EvdevDevicePoller::Device> OpenEventDevices(
 // contract): natural ordering, injected capability probe, cap counted after
 // filtering, one excluded-reason line per rejected candidate. Cap-reached
 // devices are excluded without probing them.
-// N-1 (review 2026-12-21): the cumulative device-open bound rides on the
-// same loop - candidates whose path is not already open consume one budget
-// slot per acceptance and are excluded with the cumulative reason (without
-// probing) once the budget is spent; already-open candidates consume
-// nothing because re-listing them opens nothing.
+// The optional second bound is an active descriptor ceiling. The caller
+// reclaims capacity on every close, so hot-unplug/replug cycles do not spend
+// a process-lifetime budget.
 EvdevDeviceSelection SelectEvdevDevices(
     std::vector<std::string> paths, const EvdevCapabilityProbe& is_keyboard,
-    std::size_t max_devices, std::size_t cumulative_opens,
-    std::size_t max_cumulative_opens, const std::set<std::string>& open_paths) {
+    std::size_t max_devices, std::size_t active_opens,
+    std::size_t max_active_opens, const std::set<std::string>& open_paths) {
     EvdevDeviceSelection selection;
     std::sort(paths.begin(), paths.end(), NaturalLess);
     std::size_t new_accepts = 0;  // N-1: budget slots consumed this scan
@@ -240,11 +235,11 @@ EvdevDeviceSelection SelectEvdevDevices(
         // N-1: checked before the probe, like the cap, so an exhausted
         // budget also stops the per-rescan probe churn; already-open
         // candidates skip this check entirely (they keep being accepted).
-        if (!already_open && cumulative_opens + new_accepts >= max_cumulative_opens) {
+        if (!already_open && active_opens + new_accepts >= max_active_opens) {
             selection.excluded.push_back(
-                path + ": excluded: cumulative device-open bound reached (" +
-                std::to_string(max_cumulative_opens) +
-                " device opens per listener session)");
+                path + ": excluded: active device-open limit reached (" +
+                std::to_string(max_active_opens) +
+                " live keyboard descriptors)");
             continue;
         }
         std::string reason;
@@ -367,14 +362,11 @@ EvdevDevicePoller::StepResult EvdevDevicePoller::StepOnce() {
     if (devices_.empty()) {
         MaybeRescanWhenEmpty();
         if (devices_.empty()) {
-            // poll with no fds still sleeps the timeout, so the idle loop
-            // keeps the original 100 ms cadence without spinning.
             ::poll(nullptr, 0, kPollTimeoutMs);
             result.empty = true;
             return result;
         }
     } else {
-        // R10-3: keep watching for hot-added keyboards while others poll.
         MaybeRescanPeriodically();
     }
 
@@ -387,27 +379,27 @@ EvdevDevicePoller::StepResult EvdevDevicePoller::StepOnce() {
         poll_fds.push_back(pfd);
     }
     const int ready = ::poll(poll_fds.data(), static_cast<nfds_t>(poll_fds.size()),
-                              kPollTimeoutMs);
+                             kPollTimeoutMs);
     if (ready <= 0) {
         result.empty = devices_.empty();
-        return result;  // timeout or EINTR
+        return result;
     }
 
     std::vector<Device> alive;
     alive.reserve(devices_.size());
-    // poll_fds was built in devices_ order and poll(2) preserves it, so
-    // index i in poll_fds is device i; the survivor list keeps its path.
     for (std::size_t i = 0; i < poll_fds.size(); ++i) {
         struct pollfd& pfd = poll_fds[i];
         if ((pfd.revents & (POLLERR | POLLHUP | POLLNVAL)) != 0) {
-            // P0-6 (audit H8): the device is gone (unplug, fd revoked).
-            // Log, close and drop it; re-polling a dead fd returned
-            // instantly forever and burned 100% CPU.
             lwf::Log::Warning("evdev hotkey: device fd " + std::to_string(pfd.fd) +
-                              " failed (POLLERR/POLLHUP/POLLNVAL); closing and "
+                              " failed (POLLERR/POLLHUP/POLLNVAL); closing and " +
                               "dropping it");
+            result.dropped_devices.push_back(devices_[i]);
             ::close(pfd.fd);
             result.dropped_dead = true;
+            // Issue #67: each closed fd returns one device-open budget slot
+            // (see EvdevReplenishCumulativeOpens) so replug cycles stay
+            // budget-neutral.
+            ++result.closed_dead;
             continue;
         }
         alive.push_back(devices_[i]);
@@ -417,7 +409,6 @@ EvdevDevicePoller::StepResult EvdevDevicePoller::StepOnce() {
     }
     devices_ = std::move(alive);
     if (devices_.empty()) {
-        // Start the rescan countdown from the moment the set emptied.
         last_rescan_ms_ = NowMs();
     }
     result.empty = devices_.empty();
@@ -425,10 +416,10 @@ EvdevDevicePoller::StepResult EvdevDevicePoller::StepOnce() {
 }
 
 struct LinuxHotkeyEvdev::Impl {
-    std::mutex state_mutex;  // guards bindings_, tracker_, pressed_
+    std::mutex state_mutex;  // guards bindings_, tracker_, and key state
     std::vector<Binding> bindings;
     HotkeyTracker tracker;
-    std::set<std::uint32_t> pressed;  // worker-side mirror of down keys
+    EvdevKeyState key_state;
 
     std::mutex queue_mutex;
     std::deque<EngineEvent> events;
@@ -437,15 +428,13 @@ struct LinuxHotkeyEvdev::Impl {
     std::atomic<bool> worker_running{false};
     std::atomic<bool> devices_open{false};
 
-    // N-1 (review 2026-12-21): session counter of accepted new-device opens,
-    // bounded by kEvdevMaxCumulativeDeviceOpens and reset at each Start.
-    // Thread-safety by construction, so a plain member needs no lock: Start
-    // resets and increments it before the worker thread exists, the only
-    // other accessor is the worker's scanner (all rescans serialize through
-    // EvdevDevicePoller::StepOnce on that single worker thread), and Stop
-    // joins the worker before returning - no concurrent access is possible.
-    // TSan-clean: thread create/join provide the happens-before edges.
-    std::size_t cumulative_device_opens = 0;
+    // Worker-thread-only set: ignore input from a device until SYN_REPORT
+    // after it signals SYN_DROPPED.
+    std::set<int> sync_dropped_devices;
+
+    // Active descriptor count, not lifetime opens. Incremented only after
+    // successful open and decremented for every fd dropped by the poller.
+    std::size_t active_device_opens = 0;
 
     std::thread worker;
 };
@@ -479,17 +468,12 @@ void LinuxHotkeyEvdev::Start() {
         std::lock_guard<std::mutex> lock(impl_->state_mutex);
         impl_->tracker.SetBindings(impl_->bindings);
     }
-    // N-1: the cumulative device-open bound applies per listening session -
-    // reset here so a Stop/Start cycle (an explicit user action) starts with
-    // a fresh budget. Without the reset, a session that had exhausted the
-    // bound could never start again: the initial open pass would select
-    // nothing and Start would throw. The pathological case the bound targets
-    // (one daemon process rescanning forever) never restarts, so the
-    // per-session bound still caps it.
-    impl_->cumulative_device_opens = 0;
+    // The cap measures live fds only. Stop/Start resets the count, while
+    // ordinary unplug is reclaimed by RunLoop when the poller closes that fd.
+    impl_->active_device_opens = 0;
     std::vector<EvdevDevicePoller::Device> devices = OpenEventDevices(
-        std::set<std::string>{}, impl_->cumulative_device_opens,
-        kEvdevMaxCumulativeDeviceOpens);
+        std::set<std::string>{}, impl_->active_device_opens,
+        kEvdevMaxActiveDeviceOpens);
     if (devices.empty()) {
         throw std::runtime_error(
             "no readable /dev/input/event* devices (Wayland hotkey needs the "
@@ -562,30 +546,85 @@ void LinuxHotkeyEvdev::SetTrackerOptions(const HotkeyTracker::Options& options) 
 }
 
 void LinuxHotkeyEvdev::RunLoop(std::vector<EvdevDevicePoller::Device> devices) {
-    // The poller owns the devices for the lifetime of the loop: it closes
-    // dead ones (P0-6), closes the survivors when the loop exits (Stop
-    // joins this thread first, so nothing else touches the set), and scans
-    // for hot-added keyboards on the default periodic interval (R10-3).
-    // N-1 (review 2026-12-21): the scanner closure threads the session's
-    // cumulative open counter (Impl member; see the thread-safety note
-    // there) and the bound into every rescan - OpenEventDevices applies the
-    // bound through the same pure selection that enforces the per-scan cap.
+    // The poller owns the fds and identifies any that die. Per-device key
+    // ownership lets us synthesize key-up events for only the lost keyboard,
+    // so a missing release cannot leave the tracker stuck in CAPTURING.
     EvdevDevicePoller poller(
         std::move(devices),
         [this](const std::set<std::string>& open_paths) {
-            return OpenEventDevices(open_paths, impl_->cumulative_device_opens,
-                                    kEvdevMaxCumulativeDeviceOpens);
+            return OpenEventDevices(open_paths, impl_->active_device_opens,
+                                    kEvdevMaxActiveDeviceOpens);
         });
+
+    const auto release_device_keys = [this](int fd) {
+        std::vector<EngineEvent> generated;
+        {
+            std::lock_guard<std::mutex> lock(impl_->state_mutex);
+            const std::vector<std::uint32_t> released = impl_->key_state.ReleaseDevice(fd);
+            for (const std::uint32_t vk : released) {
+                RawKeyEvent release;
+                release.vk = vk;
+                release.is_down = false;
+                release.injected = false;
+                release.timestamp_ms = NowMs();
+                TrackerResult result = impl_->tracker.Feed(release);
+                generated.insert(generated.end(), result.events.begin(), result.events.end());
+            }
+        }
+        impl_->sync_dropped_devices.erase(fd);
+        PushEvents(generated);
+    };
 
     while (!impl_->stop.load()) {
         const EvdevDevicePoller::StepResult step = poller.StepOnce();
+        // Issue #67: return one device-open slot for every fd this step
+        // closed as dead (POLLERR/POLLHUP/POLLNVAL). The ceiling counts live
+        // descriptors only, so a replug cycle (open -> dies -> fd closed ->
+        // replug -> open) is budget-neutral and a long-running daemon with
+        // repeated dock/Bluetooth reconnects keeps picking up new keyboards;
+        // only a live fd holds its slot. EvdevReplenishCumulativeOpens floors
+        // at 0. This is the ONE accounting point for closed fds: the loop
+        // below must not decrement again (closed_dead == dropped_devices
+        // size, see StepResult). The worker thread is the sole writer of
+        // active_device_opens between Start and Stop (Start resets it before
+        // the worker exists, Stop joins the worker before returning), so
+        // this decrement races nothing.
+        impl_->active_device_opens = EvdevReplenishCumulativeOpens(
+            impl_->active_device_opens, step.closed_dead);
+        for (const EvdevDevicePoller::Device& dropped : step.dropped_devices) {
+            // Closing an evdev node loses any key-up not yet read. Convert
+            // every key still attributed to this fd into a release.
+            release_device_keys(dropped.fd);
+        }
+
         for (const int fd : step.readable) {
-            // Drain the device; sync events flush the batch.
+            // Drain the device; sync events flush the batch. After
+            // SYN_DROPPED, discard everything through SYN_REPORT and release
+            // the keys this fd had previously reported down.
             for (;;) {
                 InputEvent event{};
                 const ssize_t got = ::read(fd, &event, sizeof(event));
                 if (got != static_cast<ssize_t>(sizeof(event))) {
                     break;  // EAGAIN (drained), EINTR or device gone
+                }
+
+                const bool currently_dropping =
+                    impl_->sync_dropped_devices.count(fd) != 0;
+                const EvdevSyncAction sync_action = EvdevSyncActionForEvent(
+                    currently_dropping, event.type == kEvSyn, event.code);
+                if (sync_action == EvdevSyncAction::BeginDrop) {
+                    impl_->sync_dropped_devices.insert(fd);
+                    lwf::Log::Warning("evdev hotkey: SYN_DROPPED on fd " +
+                                      std::to_string(fd) +
+                                      "; discarding events until SYN_REPORT");
+                    continue;
+                }
+                if (sync_action == EvdevSyncAction::Discard) {
+                    continue;
+                }
+                if (sync_action == EvdevSyncAction::EndDrop) {
+                    release_device_keys(fd);
+                    continue;
                 }
                 if (event.type != kEvKey) {
                     continue;
@@ -593,6 +632,7 @@ void LinuxHotkeyEvdev::RunLoop(std::vector<EvdevDevicePoller::Device> devices) {
                 if (event.value != 0 && event.value != 1) {
                     continue;  // 2 = autorepeat
                 }
+
                 const std::uint32_t keysym = lwf::linuxkeys::EvdevCodeToKeysym(event.code);
                 const std::uint32_t vk = lwf::linuxkeys::KeysymToCoreVk(keysym);
                 if (vk == 0) {
@@ -606,18 +646,22 @@ void LinuxHotkeyEvdev::RunLoop(std::vector<EvdevDevicePoller::Device> devices) {
                 raw.timestamp_ms = NowMs();
 
                 TrackerResult result;
+                bool feed_tracker = false;
                 {
                     std::lock_guard<std::mutex> lock(impl_->state_mutex);
-                    if (raw.is_down) {
-                        impl_->pressed.insert(vk);
-                    } else {
-                        impl_->pressed.erase(vk);
+                    feed_tracker = raw.is_down
+                                       ? impl_->key_state.KeyDown(fd, vk)
+                                       : impl_->key_state.KeyUp(fd, vk);
+                    if (feed_tracker) {
+                        result = impl_->tracker.Feed(raw);
                     }
-                    result = impl_->tracker.Feed(raw);
                 }
-                PushEvents(result.events);
+                if (feed_tracker) {
+                    PushEvents(result.events);
+                }
             }
         }
+
         if (step.readable.empty()) {
             std::vector<EngineEvent> ticked;
             {
@@ -626,6 +670,7 @@ void LinuxHotkeyEvdev::RunLoop(std::vector<EvdevDevicePoller::Device> devices) {
             }
             PushEvents(ticked);
         }
+        impl_->devices_open.store(!poller.IsEmpty());
     }
 }
 

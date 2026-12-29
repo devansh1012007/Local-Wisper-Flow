@@ -1,0 +1,236 @@
+issue #78 - Linux: CLI reports the daemon as not running after a package upgrade
+date: 2026-12-28T18:28:00Z
+
+scope: this branch is the "restart the user service on upgrade" half of the fix the issue suggests.
+  The other half - stripping the " (deleted)" suffix in IsDaemonProcess/MatchesDaemonName
+  (src/os/LinuxPlatform.cpp, tests/test_linux_platform.cpp) - lands via PR #180
+  (origin/fix/linux-daemon-proc-exe-deleted-suffix) and is deliberately NOT touched here.
+
+root cause: dpkg replaces /usr/lib/local-wisper-flow/local-wisper-flow by renaming the new
+  file over the old one. A daemon running at that moment keeps the old inode mapped
+  (/proc/<pid>/exe ends in " (deleted)") and only picks up the new version after a restart.
+  Nothing restarted it: the unit is a systemd USER unit, dpkg knows nothing about it, and
+  the SIGHUP reload re-reads the config, not the executable.
+
+review round (independent review: APPROVED WITH NITS; all seven findings applied):
+  1. --no-block: systemctl otherwise waits for the try-restart job (systemctl-start-unit.c
+     v255 calls bus_wait_for_jobs() unless arg_no_block), so the install could wait on a
+     user's daemon. DECISION: enqueue only - systemctl(1) v255: "By passing this argument,
+     it is only verified and enqueued." '|| true' kept; argv expectation pinned in the test.
+  2. uid filter: the pattern rejected names of 10+ characters although a 32-bit uid has up
+     to 10 digits (uid 1000000000 was skipped silently). Now <= 10 digits plus an explicit
+     POSIX `[ "$uid" -le 4294967294 ]` bound (4294967295 = (uid_t)-1 = UID_INVALID). Checked
+     under dash 0.5.12 and bash 5: same accept/reject table for all boundary inputs.
+  3. session bus precheck: the --machine=<uid>@.host transport goes through the SESSION bus
+     (sd-bus.c bus_set_address_machine, v255 and v257: `systemd-run -M .host -PGq --wait
+     -pUser=<uid> -pPAMName=login systemd-stdio-bridge -punix:path=${XDG_RUNTIME_DIR}/bus`),
+     so systemd/private alone let the call be made in vain on a host without
+     dbus-user-session. The runtime dir must now also hold a `bus` socket (`-S`). The
+     header comment states that the two sockets are a HEURISTIC for a running manager (a
+     SIGKILLed manager or dbus daemon leaves its files behind) and that try-restart is the
+     real gate. The harness plants real AF_UNIX sockets for both paths (bind + close leaves
+     the socket inode that `-S` tests).
+  4. docs/UBUNTU_PROD_SPEC.md FR-01: the exception applies when a previously configured
+     version is configured again (upgrade or reinstall); the postinst runs systemctl as
+     root towards already-running user managers, asking each to try-restart the unit for
+     every user whose runtime dir holds the daemon lock and a live session's sockets;
+     best-effort, never fails the install; a fresh install runs nothing.
+     docs/UBUNTU_DEPS.md names the same condition and the --no-block form.
+  5. UpgradeRestartNotice(): the hint is right only for a unit-managed daemon (one started
+     by hand keeps the lock, so `systemctl --user restart` would start a unit whose process
+     exits on the lock conflict). Now: "restart the daemon to run the new version (under
+     systemd: systemctl --user restart localwisperflow.service; started by hand: stop it and
+     start it again)"; the test pins both halves.
+  6. tests/test_postinst.cpp harness passed LWF_POSTINST_DEBUG, DPKG_DEBUG, LWF_POSTINST_SYSTEMCTL
+     and LWF_POSTINST_UNIT through from the environment (with DPKG_DEBUG=1 the "default:
+     silent" subcase failed - reproduced before the fix). All four are now passed as empty
+     before extra_env (env applies assignments in order, so explicit seams still win), and
+     a new case runs an upgrade with all four set in the parent's environment.
+  7. positive path of ExecutableReplacedOnDisk(): a new case copies this test binary into a
+     temp dir, re-executes the copy as a child (helper test case selected by
+     --test-case=<name>; inert in a normal run), renames a new file over the copy while it
+     runs and has the child report the production probe. Synchronised through two pipes
+     (no sleeps): child signals "running" -> parent renames -> go-ahead -> child probes.
+     Asserted: the child's control probe (before the rename) is 0, its /proc/self/exe ends
+     in " (deleted)" and equals what the parent reads from /proc/<pid>/exe after the
+     rename, and the child's final probe is true (exit status). No CMake helper target was
+     needed, and the pure-string overload suggested as the fallback was not added: the
+     real no-arg function is now exercised for real, and HasDeletedSuffix is already the
+     pure predicate on a string.
+
+re-review round (2026-12-29; independent re-review: 5 nits, all applied; postinst still
+best-effort, never fails the install):
+  a. tests/test_linux_daemon_upgrade.cpp, rename-over handshake: the 30 s bound was not a
+     bound - after poll() returned 0 the parent still did a blocking read() and then a
+     blocking child.Wait() on a child that may be alive. Now the read runs only when
+     poll() > 0, and the failure path SIGKILLs the child (new Child::Kill(), also used by
+     the destructor) before Wait(). Mutant (helper paused before signalling): FAIL after the
+     bound with "poll=0 read=0 wait status=9" - killed, not hung. The errno text in that
+     message is now printed as text (std::strerror returns char*, which doctest streams as
+     a pointer) and only when the read itself failed.
+  b. same file: the access(X_OK) assertion on the copy now carries the hint
+     "(is the temp dir mounted noexec?)" with the directory path (REQUIRE_MESSAGE). Mutant
+     (owner-exec bit removed instead of added): the hint is logged. A noexec temp dir could
+     not be reproduced in this sandbox (no root to mount one).
+  c. packaging/debian/postinst debug switch. dpkg(1) 1.22.22 (local man page, checked):
+     dpkg exports DPKG_MAINTSCRIPT_DEBUG to EVERY maintainer script, "1" only when
+     maintainer-script debugging was requested (`--debug=2`, i.e. DPKG_DEBUG=2) and "0"
+     otherwise (since 1.18.4; dpkg src/main/script.c maintscript_exec:
+     `maintscript_debug = debug_has_flag(dbg_scripts) ? "1" : "0"`); DPKG_DEBUG is dpkg's
+     own octal debug mask (since 1.21.10), not an on/off switch - the old comment's
+     `DPKG_DEBUG=1 dpkg -i` enables "generally helpful progress information" only. The
+     comment is corrected and the script now honours DPKG_MAINTSCRIPT_DEBUG=1 in addition
+     to the LWF_POSTINST_DEBUG seam (which still wins); DPKG_DEBUG counts as a request only
+     when the mask is non-zero (DPKG_DEBUG=0 is now silent). Order: LWF_POSTINST_DEBUG >
+     DPKG_MAINTSCRIPT_DEBUG=1 > non-zero DPKG_DEBUG. 150 environment combinations
+     (LWF_POSTINST_DEBUG unset/empty/1 x DPKG_MAINTSCRIPT_DEBUG unset/0/1 x DPKG_DEBUG
+     unset/empty/0/1/2/000/0002) checked against that rule under dash 0.5.12 and bash 5.2:
+     0 mismatches, exit 0 every time.
+  d. same file, hardening: systemctl no longer depends on PATH by default. Resolution
+     order: the LWF_POSTINST_SYSTEMCTL seam when set (a path, or a bare name for a PATH
+     lookup) > /usr/bin/systemctl when executable (dpkg -L systemd: /usr/bin/systemctl;
+     on a merged-/usr system /bin/systemctl is the same inode) > `command -v systemctl` >
+     the bare name (the call stays `|| true`). Verified under dash and bash: seam unset ->
+     xtrace shows `systemctl=/usr/bin/systemctl` and no call on a tree without candidates;
+     on a copy whose absolute path points nowhere, the command -v fallback runs the fake on
+     PATH; with nothing on PATH and no absolute path the script still exits 0 with no
+     output. The harness now pins LWF_POSTINST_SYSTEMCTL to the bare name "systemctl" (an
+     empty seam would select the production default, the real /usr/bin/systemctl).
+  e. same file as a.: SIGPIPE is blocked around the parent's go-ahead write
+     (WriteByteWithSigpipeBlocked, the WriteAllWithDeadline pattern from
+     src/os/LinuxProcess.cpp: block, write, drain the pending signal with sigtimedwait,
+     restore). Mutant (child exits right after signalling): clean REQUIRE failure, exit 1.
+     Standalone reproduction of the mechanism (pipe whose reader exited): bare write ->
+     process killed by SIGPIPE (exit 141); blocked pattern -> write returns EPIPE and the
+     process survives.
+  new test cases: "postinst keeps systemctl output only when dpkg reports
+  maintainer-script debugging" (3 subcases: =1 kept, =0 silent, seam wins),
+  "postinst treats DPKG_DEBUG as a debug mask, not an on/off switch" (=0 silent, =2 kept),
+  "postinst prefers the absolute systemctl path over PATH when the seam is unset" (textual
+  order pin: the harness cannot run this branch behaviourally on a host that has
+  /usr/bin/systemctl without calling the real one; the PATH fallback is what every other
+  case runs through the bare-name seam). "postinst harness is immune to inherited seams and
+  debug switches" also covers DPKG_MAINTSCRIPT_DEBUG=1 now. The harness pins
+  DPKG_MAINTSCRIPT_DEBUG=0 (dpkg's default).
+
+fix:
+  - packaging/debian/postinst (POSIX sh, set -e, 0755 in git): on `configure` with a
+    non-empty old version (deb-postinst(5): `postinst configure old-version`; dpkg
+    src/main/configure.c passes exactly that one argument - no $3 - and an empty string on
+    a fresh install) it iterates /run/user/<uid> and, for every numeric uid (<= 10 digits,
+    <= 4294967294) whose dir holds the daemon lock (localwisperflow-daemon.lock =
+    SingleInstance::LockFilePath) AND a user manager socket (systemd/private) AND a session
+    bus socket (bus), runs
+    `systemctl --user --no-ask-password --no-block --machine=<uid>@.host try-restart
+    localwisperflow.service || true`.
+    Form per systemctl(1) "-M, --machine=" ("...useful to connect to a specific user's user
+    bus: --user --machine=lennart@.host"); numeric uid accepted on the left of @ (systemd
+    src/libsystemd/sd-bus/sd-bus.c user_and_machine_valid: VALID_USER_ALLOW_NUMERIC;
+    get_user_creds parses numeric first) - verified in systemd v255 and v257 sources.
+    Best-effort: every call is `|| true`, output discarded unless debugging is requested
+    (LWF_POSTINST_DEBUG, or dpkg's DPKG_MAINTSCRIPT_DEBUG=1, or a non-zero DPKG_DEBUG mask -
+    see the re-review round), abort-* actions do nothing, the script always exits 0.
+    systemctl resolves to the LWF_POSTINST_SYSTEMCTL seam when set, else /usr/bin/systemctl,
+    else a PATH lookup (command -v), else the bare name.
+    Test seams (defaults = production): LWF_POSTINST_RUNUSER_DIR, LWF_POSTINST_SYSTEMCTL,
+    LWF_POSTINST_UNIT.
+  - CMakeLists.txt: CPACK_DEBIAN_PACKAGE_CONTROL_EXTRA registered before include(CPack)
+    (which snapshots CPACK_* variables); the packaging comment that claimed "CPack DEB
+    generates no postinst" is corrected.
+  - src/os/LinuxDaemonUpgrade.{h,cpp} (new, Xlib-free): HasDeletedSuffix (exact
+    " (deleted)" suffix), ExecutableReplacedOnDisk (readlink /proc/self/exe; false on
+    probe failure or truncation), UpgradeRestartNotice (the one-line hint, see 5.).
+  - src/main.cpp (3 lines in the RunDaemon reload block + 1 include): on reload, log ONE
+    Warning when ExecutableReplacedOnDisk(): "daemon binary replaced on disk (package
+    upgrade); restart the daemon to run the new version (under systemd: systemctl --user
+    restart localwisperflow.service; started by hand: stop it and start it again)". Covers
+    the daemons the postinst cannot reach.
+  - tests/test_postinst.cpp (Linux block): drives the script under /bin/sh through the
+    LWF_POSTINST_* seams against a fake /run/user tree and a recording fake systemctl;
+    PATH holds only the fake bin dir so the script is pinned to shell builtins +
+    systemctl. 18 cases (15 from the first round plus the three re-review cases named
+    below): upgrade -> exactly one try-restart for the right uid/unit (also
+    several users, in order); fresh install -> nothing; users without lock or without a
+    manager socket skipped; a plain file at systemd/private is not a manager; a plain file
+    at bus is not a session bus; a user without a session bus socket is skipped while one
+    with both sockets is restarted; non-uid dir names never reach systemctl (and are
+    rejected quietly: no "Illegal number" shell noise); ten-digit uids 1000000000 and
+    4294967294 are restarted while 4294967295, 9999999999 and 12345678901 are not; exit 0
+    when systemctl fails; output discarded unless debug; systemctl/unit seams honoured;
+    the harness is immune to inherited seams and debug switches; abort-* restart nothing;
+    missing /run/user tolerated; default unit == cli/Autostart.h kUnitName. The lock file
+    is created at the path SingleInstance::LockFilePath resolves, so the script's lock
+    name cannot drift.
+  - tests/test_linux_daemon_upgrade.cpp (Linux block): 6 cases - exact-marker predicate
+    (with/without the suffix and near misses), the real probe reports false for the intact
+    test process, the rename-over positive path with its helper case, the notice names
+    `under systemd: systemctl --user restart ` + kUnitName and "started by hand" and is
+    one line.
+  - docs: README install/upgrade paragraph; FR-01 amended in docs/UBUNTU_PROD_SPEC.md
+    (precise condition, root systemctl call towards already-running user managers on
+    upgrade/reinstall, never failing the install) + its P2-8 row; docs/UBUNTU_DEPS.md
+    packaging paragraph; docs/PROGRESS.md row IB-78.
+
+gates (scripts/lwf-local-gates.sh, light tree, Release, after the re-review round):
+  G1 build: 0 new warnings (baseline 0; `grep -c "warning:"` on the build log = 0)
+  G2 ctest: 100% tests passed (lwf-tests: 976 cases, 976 passed, 0 failed; baseline 953 +
+    20 from the review round + 3 from the re-review round; 49001 assertions)
+  G4 scripts/check_hygiene.sh: hygiene: OK
+  scripts/check_no_network.sh: no-network: OK
+  light gates ALL GREEN
+
+additional verification:
+  - cpack -G DEB (local light tree, after the review fixes): local-wisper-flow_0.1.0_amd64.deb;
+    `dpkg-deb --ctrl-tarfile | tar -tv` shows ./postinst as -rwxrwxr-x; sha256 of the
+    extracted postinst == sha256 of packaging/debian/postinst.
+  - the extracted .deb postinst run by hand under /bin/dash against a fake /run/user tree
+    with real sockets: uid 1000 (lock + systemd/private + bus) ->
+    `--user --no-ask-password --no-block --machine=1000@.host try-restart
+    localwisperflow.service`; uid 1001 (lock + systemd/private, no bus) -> no call; no
+    output by default; `configure` without an old version -> no call; exit 0 each time.
+  - postinst mutation checks (mutant applied, lwf_tests -tc="*postinst*" run, restored):
+    without --no-block (8 cases fail), without --no-ask-password (8), without the uid upper
+    bound (1), old nine-digit pattern (1), digit pattern removed (1: the quietness
+    assertion - dash's -le would still reject the names, but prints "Illegal number"),
+    without the session-bus check (2), session-bus -S -> -e (1), without the manager-socket
+    check (1), manager-socket -S -> -e (1), without the lock check (1), without `|| true`
+    (1), acting on a fresh install (1) - 12/12 caught.
+  - re-review postinst mutants (mutant applied, the three re-review cases run, restored):
+    DPKG_MAINTSCRIPT_DEBUG treated as non-empty instead of "=1" (2 cases fail: dpkg's "0"
+    would print), DPKG_DEBUG non-empty instead of non-zero mask (1), seam ignored in favour of
+    the absolute path (3), absolute default dropped in favour of PATH (1), LWF_POSTINST_DEBUG no
+    longer winning (1) - 5/5 caught.
+  - re-review test-infrastructure mutants (tests/test_linux_daemon_upgrade.cpp rebuilt per
+    mutant, the rename-over case run, restored): helper never signals (FAIL after the 30 s
+    bound, no hang), copy not executable (hint logged), child dies right after signalling
+    (clean REQUIRE failure, exit 1 instead of death by SIGPIPE) - 3/3 caught. The rename-over
+    case was re-run five times after the changes: stable, no leftover temp dir.
+  - probe mutation checks (mutant applied, lwf_tests -tc=<3 cases> run, restored):
+    readlink path typo (/proc/self/exeX) and an always-false probe are caught ONLY by the
+    rename-over case; an always-true probe fails that case and the intact-executable
+    case - 3/3 caught. The rename-over case was run five times in isolation: stable, no
+    leftover temp dir.
+  - headless light-build daemon (before the review round, still valid for the probe):
+    started from a copied binary (LWF_HOME + XDG_RUNTIME_DIR in /tmp); SIGHUP -> "config
+    reloaded", no notice (control); a new copy renamed over the running binary -> readlink
+    /proc/<pid>/exe = ".../lwf-bin (deleted)"; SIGHUP -> the notice logged exactly once;
+    SIGTERM -> exit 0. The rename-over itself is now automated (7.).
+
+not verified in this sandbox (no root, no dpkg, no systemd user session):
+  - the postinst was never run by a real `dpkg -i` / `apt upgrade`; only through the
+    fake-systemctl harness and by hand under dash with a fake /run/user tree.
+  - `systemctl --user --machine=<uid>@.host` against a real user manager, the
+    $XDG_RUNTIME_DIR/systemd/private and $XDG_RUNTIME_DIR/bus prechecks on a live login
+    session, and behaviour on a host without dbus-user-session (no bus socket -> the user
+    is skipped, the daemon hint covers it). Real X11/Wayland session, Wayland, and
+    Windows: not exercised.
+  - the daemon's notice text after the reword was not re-run through a headless daemon; it
+    is pinned by test (content and one-line shape).
+  - a noexec temp dir (the case the rename-over hint names) was not reproduced: no root to
+    mount one; only the hint's presence was checked, with a non-executable copy.
+  - DPKG_MAINTSCRIPT_DEBUG was never delivered by a real dpkg run (no root, no dpkg -i here):
+    its "0"/"1" contract comes from the local dpkg(1) man page and the dpkg 1.22.22 source
+    (src/main/script.c), and the script was driven with the variable set by hand.
+  - observation outside this branch's scope: tests/test_history_page.cpp reads
+    `src/ui/pages/HistoryPage.*` relative to the working directory, so lwf_tests fails one
+    case when started from the build dir; ctest runs it from the source dir (passes).
