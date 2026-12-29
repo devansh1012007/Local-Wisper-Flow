@@ -375,8 +375,12 @@ TEST_CASE("a learn session ends on the first pass after the listener is no longe
     hung.NoteRequested(1'000);
     const std::int64_t deadline = 1'000 + kLearnModeTimeoutMs + kLearnSettleMs;
     CHECK_FALSE(hung.Poll(deadline - 1, false, true).has_value());
-    REQUIRE(hung.Poll(deadline, false, true).has_value());
-    CHECK(hung.Poll(deadline, false, true)->outcome == LearnOutcome::Ended);
+    const auto at_deadline = hung.Poll(deadline, false, true);
+    REQUIRE(at_deadline.has_value());
+    CHECK(at_deadline->outcome == LearnOutcome::Ended);
+    // The session is finished: a later pass has nothing to report (reading
+    // the empty result would be undefined behaviour).
+    CHECK_FALSE(hung.Poll(deadline, false, true).has_value());
     // The chord wins whatever the listener says.
     LearnSession captured;
     captured.NoteRequested(1'000);
