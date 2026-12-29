@@ -25,6 +25,13 @@ struct CheckResult {
     // " [info]" and never count as red - a dead daemon printed green
     // "[ok]" before, exactly the wrong signal.
     bool informational = false;
+    // #88 (review round 2): "(optional)" names a feature dictation works
+    // without (toasts, clipboard tool, evdev, TERM). The daemon (live) row
+    // for a daemon that is UP but cannot report is advisory-red too, yet
+    // there the suffix reads as "verifying the live daemon is optional" -
+    // the opposite of the warning. False suppresses the suffix; the default
+    // keeps every other advisory row byte-identical.
+    bool optional_suffix = true;
     std::string detail;      // "present, sha256 verified (148 MB)"
     std::string fix;         // one exact fix command, empty when ok
     std::string catalog_id;  // "E-02" when a catalog row backs this state
@@ -117,10 +124,11 @@ bool AllRequiredPass(const std::vector<CheckResult>& results);
 
 // One line per check: " [ok]/[FAIL]/[warn]/[info] name: detail". A failing
 // required row is [FAIL] and gates the exit code; a failing advisory row is
-// [warn] and marked "(optional)"; a state row (session, systemd manager,
-// daemon) is [info]. When a failing row has a fix it gets a "fix:" line,
-// suffixed with the decoded catalog message when the row carries an E-code
-// (U6/U7, 2026-12-21 review). Pure - pinned by tests.
+// [warn] and marked "(optional)" unless the row opts out (optional_suffix);
+// a state row (session, systemd manager, daemon) is [info]. When a failing
+// row has a fix it gets a "fix:" line, suffixed with the decoded catalog
+// message when the row carries an E-code (U6/U7, 2026-12-21 review). Pure -
+// pinned by tests.
 std::vector<std::string> FormatChecks(const std::vector<CheckResult>& results);
 
 // Collects the real inputs (config, session, models.json pin, hashes) and

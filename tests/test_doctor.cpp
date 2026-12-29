@@ -655,6 +655,13 @@ TEST_CASE("#88: without an answer the live row is informational only when nothin
         CHECK(live->detail.find("running (pid 7) but too old to report status") == 0);
         CHECK(live->fix.find("restart it so the new daemon takes over") == 0);
         CHECK(rendered(rows).find(" [warn] ") == 0);
+        // Pinned end to end: this [warn] row carries no "(optional)". That
+        // suffix names a feature dictation works without; on a row that says
+        // "doctor could not verify the live daemon" it would read as
+        // "verifying the daemon is optional" - the opposite of the warning.
+        CHECK(rendered(rows) ==
+              " [warn] daemon (live): running (pid 7) but too old to report status (it predates "
+              "the status command)");
     }
     // A stalled daemon (client deadline) and an unreadable line.
     {

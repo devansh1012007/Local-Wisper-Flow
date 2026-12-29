@@ -624,6 +624,14 @@ std::vector<CheckResult> Diagnose(const DoctorInputs& in) {
                 (probe.outcome == DoctorInputs::DaemonProbe::Unreachable && in.daemon_pid == 0);
             row.informational = nothing_to_report;
             row.ok = nothing_to_report;
+            // #88 (review round 2): the [warn] shapes opt out of the
+            // "(optional)" suffix. Elsewhere it names a feature dictation
+            // works without; here it would read as "checking the live
+            // daemon is optional", and a user who takes that at face value
+            // skips the restart an upgraded install needs.
+            if (!nothing_to_report) {
+                row.optional_suffix = false;
+            }
             const std::string restart =
                 "systemctl --user restart localwisperflow.service, or relaunch "
                 "local-wisper-flow --daemon";
@@ -691,7 +699,10 @@ std::vector<std::string> FormatChecks(const std::vector<CheckResult>& results) {
             line = " [warn] ";
         }
         line += row.name + ": " + row.detail;
-        if (!row.required && !row.informational) {
+        // The suffix says "dictation works without this"; a row that is not
+        // about such a feature (#88: a daemon that is up but cannot report)
+        // opts out.
+        if (!row.required && !row.informational && row.optional_suffix) {
             line += " (optional)";
         }
         lines.push_back(line);
