@@ -1,17 +1,21 @@
 #include <doctest/doctest.h>
 
 #include "os/LinuxProcess.h"
+#include "test_env.h"
 
 #include <pthread.h>
 #include <signal.h>
 #include <sys/wait.h>
 #include <unistd.h>
 
+#include <algorithm>
 #include <atomic>
 #include <chrono>
 #include <csignal>
+#include <cstdlib>
 #include <filesystem>
 #include <fstream>
+#include <string>
 #include <thread>
 #include <vector>
 
@@ -241,4 +245,225 @@ TEST_CASE("timeout kill reaps the child even when waitpid is interrupted (R10-4)
         CHECK(::waitpid(-1, &status, WNOHANG) <= 0);
     }
     ::sigaction(SIGHUP, &previous, nullptr);
+}
+
+// ---- detached child environment (issue #84 review, round 1) -----------------
+
+namespace {
+
+bool HasEntry(const std::vector<std::string>& env, const std::string& entry) {
+    return std::find(env.begin(), env.end(), entry) != env.end();
+}
+
+bool HasName(const std::vector<std::string>& env, const std::string& name) {
+    const std::string prefix = name + "=";
+    for (const std::string& entry : env) {
+        if (entry.compare(0, prefix.size(), prefix) == 0) {
+            return true;
+        }
+    }
+    return false;
+}
+
+// Sets the variable for the case and restores the previous state.
+class ScopedEnv {
+public:
+    ScopedEnv(const char* name, const char* value) : name_(name) {
+        const char* old = std::getenv(name);
+        had_ = old != nullptr;
+        old_ = old != nullptr ? old : "";
+        lwf_test::SetEnv(name, value);
+    }
+    ~ScopedEnv() {
+        if (had_) {
+            lwf_test::SetEnv(name_.c_str(), old_.c_str());
+        } else {
+            lwf_test::UnsetEnv(name_.c_str());
+        }
+    }
+    ScopedEnv(const ScopedEnv&) = delete;
+    ScopedEnv& operator=(const ScopedEnv&) = delete;
+
+private:
+    std::string name_;
+    bool had_ = false;
+    std::string old_;
+};
+
+}  // namespace
+
+TEST_CASE("a detached child's environment is an allowlist: DISPLAY stays, GNANI_API_KEY never does") {
+    // Everything the daemon's environment may carry: the desktop and locale
+    // variables a terminal and the settings TUI need, the project's own data
+    // directory, and the secrets and daemon-only knobs that must not travel.
+    const std::vector<std::string> daemon_env = {
+        "DISPLAY=:0",
+        "WAYLAND_DISPLAY=wayland-0",
+        "XDG_RUNTIME_DIR=/run/user/1000",
+        "XDG_SESSION_TYPE=wayland",
+        "XDG_CONFIG_HOME=/home/u/.config",
+        "XDG_DATA_HOME=/home/u/.local/share",
+        "HOME=/home/u",
+        "USER=u",
+        "LOGNAME=u",
+        "LANG=en_US.UTF-8",
+        "LC_ALL=C",
+        "LC_NUMERIC=de_DE.UTF-8",
+        "TERM=xterm-256color",
+        "PATH=/usr/local/bin:/usr/bin:/bin",
+        "SHELL=/bin/bash",
+        "DBUS_SESSION_BUS_ADDRESS=unix:path=/run/user/1000/bus",
+        "XAUTHORITY=/run/user/1000/.mutter-Xwaylandauth.XYZ",
+        "LWF_HOME=/home/u/.local/share/LocalWisperFlow",
+        "NO_COLOR=1",
+        "ESCDELAY=25",
+        "GNANI_API_KEY=gnani-secret",
+        "ELEVENLABS_API_KEY=eleven-secret",
+        "META_MODEL_API_KEY=meta-secret",
+        "SOME_SERVICE_TOKEN=a-token",
+        "OAUTH_CLIENT_SECRET=a-secret",
+        "DB_PASSWORD=a-password",
+        "XDG_API_KEY=a-prefix-collision",
+        "LC_TOKEN=a-prefix-collision",
+        "LWF_INJECT_MODE=wayland",
+        "LD_PRELOAD=/tmp/evil.so",
+        "BASH_ENV=/tmp/evil.sh",
+        "PROMPT_COMMAND=cat /etc/passwd",
+        "UNRELATED=value",
+        "PATH2=/tmp",  // a NAME prefix match is not an allowlist match
+        "XDG=not-a-prefix-match",  // the prefix is "XDG_" exactly
+    };
+    const std::vector<std::string> child = lwf::process::ChildEnvironment(daemon_env);
+
+    CHECK(HasEntry(child, "DISPLAY=:0"));
+    CHECK(HasEntry(child, "WAYLAND_DISPLAY=wayland-0"));
+    CHECK(HasEntry(child, "XDG_RUNTIME_DIR=/run/user/1000"));
+    CHECK(HasEntry(child, "XDG_SESSION_TYPE=wayland"));
+    CHECK(HasEntry(child, "XDG_CONFIG_HOME=/home/u/.config"));
+    CHECK(HasEntry(child, "XDG_DATA_HOME=/home/u/.local/share"));
+    CHECK(HasEntry(child, "HOME=/home/u"));
+    CHECK(HasEntry(child, "USER=u"));
+    CHECK(HasEntry(child, "LOGNAME=u"));
+    CHECK(HasEntry(child, "LANG=en_US.UTF-8"));
+    CHECK(HasEntry(child, "LC_ALL=C"));
+    CHECK(HasEntry(child, "LC_NUMERIC=de_DE.UTF-8"));
+    CHECK(HasEntry(child, "TERM=xterm-256color"));
+    CHECK(HasEntry(child, "PATH=/usr/local/bin:/usr/bin:/bin"));
+    CHECK(HasEntry(child, "SHELL=/bin/bash"));
+    CHECK(HasEntry(child, "DBUS_SESSION_BUS_ADDRESS=unix:path=/run/user/1000/bus"));
+    CHECK(HasEntry(child, "XAUTHORITY=/run/user/1000/.mutter-Xwaylandauth.XYZ"));
+    CHECK(HasEntry(child, "LWF_HOME=/home/u/.local/share/LocalWisperFlow"));
+    CHECK(HasEntry(child, "NO_COLOR=1"));
+    CHECK(HasEntry(child, "ESCDELAY=25"));
+
+    CHECK_FALSE(HasName(child, "GNANI_API_KEY"));
+    CHECK_FALSE(HasName(child, "ELEVENLABS_API_KEY"));
+    CHECK_FALSE(HasName(child, "META_MODEL_API_KEY"));
+    CHECK_FALSE(HasName(child, "SOME_SERVICE_TOKEN"));
+    CHECK_FALSE(HasName(child, "OAUTH_CLIENT_SECRET"));
+    CHECK_FALSE(HasName(child, "DB_PASSWORD"));
+    // A secret-looking name is refused even under an allowlisted prefix.
+    CHECK_FALSE(HasName(child, "XDG_API_KEY"));
+    CHECK_FALSE(HasName(child, "LC_TOKEN"));
+    CHECK_FALSE(HasName(child, "LWF_INJECT_MODE"));
+    CHECK_FALSE(HasName(child, "LD_PRELOAD"));
+    CHECK_FALSE(HasName(child, "BASH_ENV"));
+    CHECK_FALSE(HasName(child, "PROMPT_COMMAND"));
+    CHECK_FALSE(HasName(child, "UNRELATED"));
+    CHECK_FALSE(HasName(child, "PATH2"));
+    CHECK_FALSE(HasName(child, "XDG"));
+    // Nothing but the allowlist: 20 of the 36 entries survive.
+    CHECK(child.size() == 20);
+    for (const std::string& entry : child) {
+        CHECK(entry.find('=') != std::string::npos);
+    }
+}
+
+TEST_CASE("a detached child's environment skips malformed entries and keeps values with '='") {
+    const std::vector<std::string> child = lwf::process::ChildEnvironment({
+        "DISPLAY=:1", "=noName", "noEqualsSign", "DBUS_SESSION_BUS_ADDRESS=unix:abstract=/tmp/dbus-X,guid=1",
+        "TERM=", "",
+    });
+    REQUIRE(child.size() == 3);
+    CHECK(HasEntry(child, "DISPLAY=:1"));
+    CHECK(HasEntry(child, "DBUS_SESSION_BUS_ADDRESS=unix:abstract=/tmp/dbus-X,guid=1"));
+    CHECK(HasEntry(child, "TERM="));  // set-but-empty stays set
+}
+
+TEST_CASE("a detached child's environment names follow the allowlist rule") {
+    CHECK(lwf::process::IsChildEnvironmentName("DISPLAY"));
+    CHECK(lwf::process::IsChildEnvironmentName("XDG_RUNTIME_DIR"));
+    CHECK(lwf::process::IsChildEnvironmentName("LC_ALL"));
+    CHECK(lwf::process::IsChildEnvironmentName("LANG"));
+    CHECK(lwf::process::IsChildEnvironmentName("DBUS_SESSION_BUS_ADDRESS"));
+    CHECK(lwf::process::IsChildEnvironmentName("LWF_HOME"));
+    CHECK_FALSE(lwf::process::IsChildEnvironmentName("GNANI_API_KEY"));
+    CHECK_FALSE(lwf::process::IsChildEnvironmentName("XDG_API_KEY"));
+    CHECK_FALSE(lwf::process::IsChildEnvironmentName("LC_PASSWORD"));
+    CHECK_FALSE(lwf::process::IsChildEnvironmentName("XDG_RUNTIME_DIR_EXTRA_API_KEY"));
+    CHECK_FALSE(lwf::process::IsChildEnvironmentName(""));
+    CHECK_FALSE(lwf::process::IsChildEnvironmentName("PATH=/bin"));  // a NAME=VALUE is never a name
+    CHECK_FALSE(lwf::process::IsChildEnvironmentName("display"));    // names are case-sensitive
+}
+
+TEST_CASE("spawn detached hands the child the scrubbed environment and its own session") {
+    // The child records its environment names and its session id.
+    ScopedEnv secret("GNANI_API_KEY", "gnani-secret-from-the-test");
+    ScopedEnv token("LWF_TEST_SERVICE_TOKEN", "a-token-from-the-test");
+    ScopedEnv unrelated("LWF_TEST_UNRELATED", "a-plain-daemon-only-variable");
+    ScopedEnv display("DISPLAY", "lwf-detached-display");
+    const std::filesystem::path report =
+        std::filesystem::temp_directory_path() / ("lwf-detached-env-" + lwf_test::PidToken());
+    std::filesystem::remove(report);
+    Command probe;
+    probe.executable = "sh";
+    // "$$" is sh's pid; field 6 of /proc/<pid>/stat is the session id of the
+    // process reading it (a child of sh, so it inherits sh's session).
+    probe.args = {"-c", "env | cut -d= -f1 | sort > \"" + report.string() +
+                         "\"; echo \"$$ $(cut -d' ' -f6 /proc/self/stat)\" >> \"" +
+                         report.string() + "\""};
+    const RunResult spawned = lwf::process::SpawnDetached(probe);
+    REQUIRE(spawned.launched);
+    bool complete = false;
+    std::string text;
+    for (int i = 0; i < 300 && !complete; ++i) {
+        std::ifstream file(report);
+        text = std::string(std::istreambuf_iterator<char>(file), std::istreambuf_iterator<char>());
+        // Environment names carry no space; the session line "pid sid" does.
+        complete = text.find(' ') != std::string::npos;
+        if (!complete) {
+            std::this_thread::sleep_for(std::chrono::milliseconds(10));
+        }
+    }
+    std::filesystem::remove(report);
+    REQUIRE(complete);
+    std::vector<std::string> lines;
+    std::size_t start = 0;
+    while (start < text.size()) {
+        const std::size_t end = text.find('\n', start);
+        lines.push_back(text.substr(start, end == std::string::npos ? text.size() : end - start));
+        start = end == std::string::npos ? text.size() : end + 1;
+    }
+    REQUIRE(lines.size() >= 2);
+    std::vector<std::string> names(lines.begin(), lines.end() - 1);
+    const std::string session_line = lines.back();
+    MESSAGE("child saw " << names.size() << " names: " << text);
+    CHECK(std::find(names.begin(), names.end(), "DISPLAY") != names.end());
+    CHECK(std::find(names.begin(), names.end(), "PATH") != names.end());
+    CHECK(std::find(names.begin(), names.end(), "GNANI_API_KEY") == names.end());
+    CHECK(std::find(names.begin(), names.end(), "LWF_TEST_SERVICE_TOKEN") == names.end());
+    CHECK(std::find(names.begin(), names.end(), "LWF_TEST_UNRELATED") == names.end());
+    // Every name the child shows is one the allowlist admits, except the few
+    // the shell running the probe sets for itself once it has started.
+    for (const std::string& name : names) {
+        const bool shell_own = name == "PWD" || name == "SHLVL" || name == "OLDPWD" || name == "_";
+        CHECK_MESSAGE((shell_own || lwf::process::IsChildEnvironmentName(name)), "leaked: " << name);
+    }
+    // The child leads its own session, not the test process's.
+    const std::size_t space = session_line.find(' ');
+    REQUIRE(space != std::string::npos);
+    const std::string pid = session_line.substr(0, space);
+    const std::string sid = session_line.substr(space + 1);
+    CHECK(pid == sid);
+    CHECK(pid != std::to_string(::getsid(0)));
 }

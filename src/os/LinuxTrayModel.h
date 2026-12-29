@@ -16,6 +16,7 @@
 // reach this header at all.
 
 #include <cstdint>
+#include <functional>
 #include <string>
 #include <vector>
 
@@ -166,14 +167,62 @@ MenuNode BuildMenuLayout(const TrayView& view);
 // The node with `id` (the root for 0), or nullptr when no row has that id.
 const MenuNode* FindMenuNode(const MenuNode& root, int id);
 
+// ---- settings app resolution ----------------------------------------------
+// How ResolveSettingsApp chose the settings binary (for the daemon's log line).
+enum class SettingsAppSource {
+    ExeSibling,  // <daemon executable dir>/local-wisper-flow: absolute, no PATH lookup
+    Path,        // the plain name; the terminal's exec resolves it through PATH
+};
+
+struct SettingsApp {
+    std::string path;
+    SettingsAppSource source = SettingsAppSource::Path;
+};
+
+// The settings TUI is the daemon's own binary run without arguments, so the
+// first choice is "local-wisper-flow" next to the daemon's executable: an
+// absolute path that depends on neither PATH nor the daemon's working
+// directory. The plain name - a PATH lookup by the terminal's exec, the
+// behaviour before the review - is the fallback when that sibling is missing
+// or not runnable. Pure: `exe_dir` is the daemon's executable directory; an
+// empty or relative one counts as unknown and never yields a relative path.
+SettingsApp ResolveSettingsApp(const std::string& exe_dir);
+
 // Best-effort argv that opens the settings TUI (`app`, by default the
 // installed binary name) in a new terminal, or an empty vector when no way is
-// known (the caller shows a notice). Resolution: `xdg-terminal-exec <app>`
-// when that tool is on PATH, else `$TERMINAL -e <app>` when $TERMINAL names a
-// single executable that can be found. $TERMINAL values that look like a
-// command line (whitespace or shell syntax) are refused rather than parsed:
-// the result is always an argv vector for the shell-free runner, never a
-// shell string.
+// known (the caller shows a notice). Terminals are tried in this order:
+// $TERMINAL (the user's explicit choice, run as `<terminal> -e <app>` when it
+// is a single executable that can be found), then the entries of
+// kTerminalCandidates that are on PATH, each with the option its own
+// documentation defines for the command to run. A $TERMINAL that is empty,
+// not a plain executable token (whitespace or shell syntax: a value that
+// looks like a command line is refused rather than parsed) or names nothing
+// findable is skipped and the next candidate is tried. The result is always
+// an argv vector for the shell-free runner, never a shell string.
 std::vector<std::string> SettingsCommand(const std::string& app = "local-wisper-flow");
+
+// The well-known terminal emulators tried after $TERMINAL, in order, with the
+// option that introduces the command to run (nullptr: the command follows the
+// options directly). The flags are each emulator's documented form:
+// xdg-terminal-exec takes the command itself; Debian's x-terminal-emulator
+// alternative supports -e (Debian Policy Manual, "Virtual packages");
+// gnome-terminal takes `--` (its -e is deprecated); konsole and xterm take -e;
+// xfce4-terminal takes -x / --execute. x-terminal-emulator is on every Debian
+// and Ubuntu installation, which is what makes the Settings row work on the
+// stock Ubuntu 24.04 desktop.
+struct TerminalCandidate {
+    const char* executable;
+    const char* command_option;
+};
+constexpr TerminalCandidate kTerminalCandidates[] = {
+    {"xdg-terminal-exec", nullptr}, {"x-terminal-emulator", "-e"}, {"gnome-terminal", "--"},
+    {"konsole", "-e"},               {"xfce4-terminal", "-x"},     {"xterm", "-e"},
+};
+
+// Pure form of SettingsCommand: `terminal_env` is $TERMINAL ("" when unset)
+// and `exists` answers whether an executable can be found.
+std::vector<std::string> BuildSettingsCommand(
+    const std::string& terminal_env, const std::function<bool(const std::string&)>& exists,
+    const std::string& app);
 
 }  // namespace lwf::tray

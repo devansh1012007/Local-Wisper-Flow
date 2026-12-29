@@ -304,6 +304,79 @@ std::string ResolveSessionBusAddress() {
     return "unix:path=" + bus;
 }
 
+std::string SanitizeBusText(const std::string& text, std::size_t max_length) {
+    static const char* const kHex = "0123456789abcdef";
+    const auto is_continuation = [](unsigned char c) { return (c & 0xc0) == 0x80; };
+    std::string safe;
+    safe.reserve(text.size());
+    std::size_t kept = 0;  // bytes of the original kept so far
+    for (std::size_t i = 0; i < text.size();) {
+        const unsigned char c = static_cast<unsigned char>(text[i]);
+        // A UTF-8 sequence is escaped or copied whole.
+        std::size_t length = 1;
+        unsigned code_point = c;
+        if (c >= 0xc2 && c <= 0xdf && i + 1 < text.size() && is_continuation(text[i + 1])) {
+            length = 2;
+            code_point = (c & 0x1f) << 6 | (text[i + 1] & 0x3f);
+        } else if (c >= 0xe0 && c <= 0xef && i + 2 < text.size() && is_continuation(text[i + 1]) &&
+                   is_continuation(text[i + 2])) {
+            length = 3;
+            code_point = (c & 0x0f) << 12 | (text[i + 1] & 0x3f) << 6 | (text[i + 2] & 0x3f);
+        } else if (c >= 0xf0 && c <= 0xf4 && i + 3 < text.size() && is_continuation(text[i + 1]) &&
+                   is_continuation(text[i + 2]) && is_continuation(text[i + 3])) {
+            length = 4;
+            code_point = (c & 0x07) << 18 | (text[i + 1] & 0x3f) << 12 | (text[i + 2] & 0x3f) << 6 |
+                         (text[i + 3] & 0x3f);
+        }
+        const bool control = code_point < 0x20 || code_point == 0x7f ||
+                             (code_point >= 0x80 && code_point <= 0x9f);
+        if (!control && kept + length > max_length) {
+            break;  // the cap ends here; the caller appends the marker
+        }
+        if (control) {
+            switch (code_point) {
+                case '\n':
+                    safe += "\\n";
+                    break;
+                case '\r':
+                    safe += "\\r";
+                    break;
+                case '\t':
+                    safe += "\\t";
+                    break;
+                default:
+                    safe += "\\u";
+                    safe += kHex[(code_point >> 12) & 0xf];
+                    safe += kHex[(code_point >> 8) & 0xf];
+                    safe += kHex[(code_point >> 4) & 0xf];
+                    safe += kHex[code_point & 0xf];
+                    break;
+            }
+        } else {
+            safe.append(text, i, length);
+        }
+        kept += length;
+        i += length;
+    }
+    if (kept < text.size()) {
+        safe += "...";
+    }
+    return safe;
+}
+
+std::string BuildMatchRule(const std::string& interface, const std::string& member,
+                           const std::string& arg0) {
+    if (!IsValidInterfaceName(interface) || !IsValidMemberName(member) ||
+        (!arg0.empty() && !IsValidBusName(arg0))) {
+        return std::string();
+    }
+    std::string rule = "type='signal',interface='" + interface + "',member='" + member + "'";
+    if (!arg0.empty()) {
+        rule += ",arg0='" + arg0 + "'";
+    }
+    return rule;
+}
+
 // ---- Argument writer ------------------------------------------------------
 
 DbusArgWriter::DbusArgWriter(DBusMessage* message)
@@ -832,7 +905,7 @@ SessionBus::~SessionBus() {
     Shutdown();
 }
 
-bool SessionBus::Connect() {
+bool SessionBus::Connect(int timeout_ms) {
     if (connection_ != nullptr) {
         return dbus_connection_get_is_connected(connection_) != FALSE;
     }
@@ -857,17 +930,17 @@ bool SessionBus::Connect() {
         dbus_error_free(&error);
         return false;
     }
+    dbus_error_free(&error);
     // SECURITY: never let a lost bus terminate the process.
     dbus_connection_set_exit_on_disconnect(connection, FALSE);
-    const dbus_bool_t registered = dbus_bus_register(connection, &error);
-    if (!registered) {
-        Warn("registering with the session bus failed: " + ErrorText(error));
-        dbus_error_free(&error);
+    // The filter sees every incoming message first; it hands the subscribed
+    // broadcast signals to their handlers and passes everything else on.
+    if (!dbus_connection_add_filter(connection, &OnAnyMessage, this, nullptr)) {
+        Warn("out of memory while installing the message filter");
         dbus_connection_close(connection);
         dbus_connection_unref(connection);
         return false;
     }
-    dbus_error_free(&error);
     connection_ = connection;
     stop_.store(false);
     try {
@@ -879,7 +952,34 @@ bool SessionBus::Connect() {
         connection_ = nullptr;
         return false;
     }
+    // DECISION: the Hello is sent through the wrapper's own queue-then-wait
+    // path rather than dbus_bus_register. libdbus gives that call a fixed
+    // internal timeout and exposes no way to shorten it (measured: 69 s
+    // against a bus that accepts and never answers), and it would hold the
+    // daemon's main thread for all of it. Nothing here needs the unique name
+    // dbus_bus_register would have stored; the dispatch thread has to run
+    // first because the handshake is driven by dispatching.
+    if (!SayHello(timeout_ms <= 0 ? kConnectTimeoutMs : timeout_ms)) {
+        Shutdown();  // nothing was exported or owned: closes the connection
+        return false;
+    }
     return true;
+}
+
+bool SessionBus::SayHello(int timeout_ms) {
+    MessagePtr call(dbus_message_new_method_call(DBUS_SERVICE_DBUS, DBUS_PATH_DBUS,
+                                                 DBUS_INTERFACE_DBUS, "Hello"),
+                    dbus_message_unref);
+    if (!call) {
+        Warn("out of memory while preparing the Hello call");
+        return false;
+    }
+    std::string unique_name;  // the bus's answer; not needed beyond the check
+    const DbusCallResult result = SendWithReply(call.release(), timeout_ms,
+                                                [&unique_name](DbusArgReader& body) {
+                                                    body.ReadString(unique_name);
+                                                });
+    return result.ok;
 }
 
 bool SessionBus::IsConnected() const {
@@ -1042,10 +1142,85 @@ bool SessionBus::EmitSignal(const std::string& path, const std::string& interfac
     return true;
 }
 
+bool SessionBus::AddMatch(const std::string& interface, const std::string& member,
+                          const DbusSignalHandler& handler, const std::string& arg0) {
+    const std::string rule = BuildMatchRule(interface, member, arg0);
+    if (rule.empty() || !handler) {
+        Warn("cannot subscribe to " + interface + "." + member + ": invalid name or no handler");
+        return false;
+    }
+    if (connection_ == nullptr) {
+        Warn("cannot subscribe to " + interface + "." + member +
+             ": not connected to the session bus");
+        return false;
+    }
+    // DECISION: the AddMatch call goes through CallMethod rather than
+    // dbus_bus_add_match: the latter blocks on libdbus's own fixed timeout,
+    // the former is bounded by the wrapper's (a hung bus must not hold the
+    // caller). The rule itself is what dbus_bus_add_match would have sent.
+    const DbusCallResult registered =
+        CallMethod(DBUS_SERVICE_DBUS, DBUS_PATH_DBUS, DBUS_INTERFACE_DBUS, "AddMatch",
+                   kNameCallTimeoutMs, [&rule](DbusArgWriter& args) { args.WriteString(rule); });
+    if (!registered.ok) {
+        return false;  // CallMethod logged the cause
+    }
+    {
+        std::lock_guard<std::mutex> lock(match_mutex_);
+        subscriptions_.push_back(Subscription{interface, member, arg0, handler});
+    }
+    return true;
+}
+
+DBusHandlerResult SessionBus::OnAnyMessage(DBusConnection*, DBusMessage* message, void* user_data) {
+    return static_cast<SessionBus*>(user_data)->RouteSignal(message);
+}
+
+DBusHandlerResult SessionBus::RouteSignal(DBusMessage* message) {
+    if (dbus_message_get_type(message) != DBUS_MESSAGE_TYPE_SIGNAL) {
+        // Calls and replies are not the filter's: the object tree and the
+        // pending calls take them.
+        return DBUS_HANDLER_RESULT_NOT_YET_HANDLED;
+    }
+    // The first body argument, when the signal has one as a string.
+    const char* arg0 = nullptr;
+    DBusMessageIter body;
+    if (dbus_message_iter_init(message, &body) &&
+        dbus_message_iter_get_arg_type(&body) == DBUS_TYPE_STRING) {
+        dbus_message_iter_get_basic(&body, &arg0);
+    }
+    std::vector<DbusSignalHandler> handlers;
+    {
+        std::lock_guard<std::mutex> lock(match_mutex_);
+        for (const Subscription& subscription : subscriptions_) {
+            if (dbus_message_is_signal(message, subscription.interface.c_str(),
+                                       subscription.member.c_str()) &&
+                (subscription.arg0.empty() ||
+                 (arg0 != nullptr && subscription.arg0 == arg0))) {
+                handlers.push_back(subscription.handler);
+            }
+        }
+    }
+    if (handlers.empty()) {
+        return DBUS_HANDLER_RESULT_NOT_YET_HANDLED;
+    }
+    for (const DbusSignalHandler& handler : handlers) {
+        // Exceptions must not unwind through libdbus's C frames.
+        try {
+            DbusArgReader args(message);
+            handler(args);
+        } catch (const std::exception& e) {
+            Warn("a signal handler threw: " + std::string(e.what()));
+        } catch (...) {
+            Warn("a signal handler threw a non-standard exception");
+        }
+    }
+    return DBUS_HANDLER_RESULT_HANDLED;
+}
+
 DbusCallResult SessionBus::CallMethod(const std::string& destination, const std::string& path,
                                       const std::string& interface, const std::string& member,
                                       int timeout_ms, const DbusArgAppender& append,
-                                      const DbusReplyReader& read_reply) {
+                                      const DbusReplyReader& read_reply, bool log_reply_error) {
     DbusCallResult result;
     if (OnDispatchThread()) {
         result.error_name = DBUS_ERROR_FAILED;
@@ -1087,7 +1262,7 @@ DbusCallResult SessionBus::CallMethod(const std::string& destination, const std:
         }
     }
     return SendWithReply(call.release(), timeout_ms <= 0 ? kDefaultCallTimeoutMs : timeout_ms,
-                         read_reply);
+                         read_reply, log_reply_error);
 }
 
 void SessionBus::Shutdown() {
@@ -1115,6 +1290,10 @@ void SessionBus::Shutdown() {
             dbus_connection_unregister_object_path(connection_, object.first.c_str());
         }
         objects_.clear();
+    }
+    {
+        std::lock_guard<std::mutex> lock(match_mutex_);
+        subscriptions_.clear();  // the dispatch thread is joined: no handler is running
     }
     if (connection_ != nullptr) {
         dbus_connection_close(connection_);
@@ -1323,7 +1502,7 @@ bool SessionBus::SendReply(DBusMessage* reply) {
 }
 
 DbusCallResult SessionBus::SendWithReply(DBusMessage* call, int timeout_ms,
-                                         const DbusReplyReader& read_reply) {
+                                         const DbusReplyReader& read_reply, bool log_reply_error) {
     MessagePtr owner(call, dbus_message_unref);
     DbusCallResult result;
     const char* member = dbus_message_get_member(call);
@@ -1386,7 +1565,12 @@ DbusCallResult SessionBus::SendWithReply(DBusMessage* call, int timeout_ms,
         if (!body.ReadString(result.error_message) || result.error_message.empty()) {
             result.error_message = "the peer returned an error without a message";
         }
-        Warn(what + " returned an error: " + result.error_name + ": " + result.error_message);
+        // Both strings come from the peer: sanitised here so a message with
+        // newlines cannot forge log lines. The caller gets them unchanged.
+        if (log_reply_error) {
+            Warn(what + " returned an error: " + SanitizeBusText(result.error_name) + ": " +
+                 SanitizeBusText(result.error_message));
+        }
         return result;
     }
     if (read_reply) {

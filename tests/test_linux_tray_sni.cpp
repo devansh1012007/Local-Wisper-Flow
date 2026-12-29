@@ -8,6 +8,7 @@
 
 #include "core/DictationFSM.h"
 #include "core/ErrorCode.h"
+#include <unistd.h>
 #include "os/LinuxDbus.h"
 #include "os/LinuxTray.h"
 #include "os/LinuxTrayModel.h"
@@ -18,11 +19,13 @@
 #include <cstdlib>
 #include <dbus/dbus.h>
 #include <iterator>
+#include <memory>
 #include <map>
 #include <set>
 #include <string>
 #include <thread>
 #include <tuple>
+#include <unistd.h>
 #include <vector>
 
 using lwf::tray::ActionForMenuEvent;
@@ -312,6 +315,96 @@ private:
     std::string match_error_;
 };
 
+// A stand-in org.kde.StatusNotifierWatcher inside the test process, built on
+// the wrapper: it answers the host check and the registration the way a real
+// one does, and counts the registrations. Started and stopped to play a
+// watcher that appears after the daemon and one that goes away and returns.
+class StandInWatcher {
+public:
+    bool Start() {
+        if (!bus_) {
+            bus_ = std::make_unique<lwf::dbus::SessionBus>();
+        }
+        if (!bus_->Connect() || !bus_->RequestName("org.kde.StatusNotifierWatcher")) {
+            bus_->Shutdown();
+            return false;
+        }
+        lwf::dbus::DbusInterface watcher;
+        watcher.name = "org.kde.StatusNotifierWatcher";
+        watcher.methods["RegisterStatusNotifierItem"] = [this](lwf::dbus::DbusArgReader& args,
+                                                               lwf::dbus::DbusArgWriter&) {
+            std::string service;
+            if (!args.ReadString(service)) {
+                return lwf::dbus::DbusMethodResult::InvalidArgs("takes the item's service or path");
+            }
+            ++registrations;
+            return lwf::dbus::DbusMethodResult::Ok();
+        };
+        lwf::dbus::DbusInterface properties;
+        properties.name = "org.freedesktop.DBus.Properties";
+        properties.methods["Get"] = [](lwf::dbus::DbusArgReader& args, lwf::dbus::DbusArgWriter& reply) {
+            std::string interface;
+            std::string name;
+            if (!args.ReadString(interface) || !args.ReadString(name)) {
+                return lwf::dbus::DbusMethodResult::InvalidArgs("Get takes an interface and a name");
+            }
+            if (interface != "org.kde.StatusNotifierWatcher" ||
+                name != "IsStatusNotifierHostRegistered") {
+                return lwf::dbus::DbusMethodResult::Error("org.freedesktop.DBus.Error.UnknownProperty",
+                                                          "not ours");
+            }
+            reply.WriteVariant("b", [](lwf::dbus::DbusArgWriter& v) { v.WriteBoolean(true); });
+            return lwf::dbus::DbusMethodResult::Ok();
+        };
+        return bus_->ExportObject("/StatusNotifierWatcher", {watcher, properties});
+    }
+    void Stop() { bus_->Shutdown(); }  // releases the name: NameOwnerChanged with no new owner
+    std::atomic<int> registrations{0};
+
+private:
+    std::unique_ptr<lwf::dbus::SessionBus> bus_;
+};
+
+bool WaitFor(const std::atomic<int>& counter, int expected, int timeout_ms) {
+    const auto deadline = std::chrono::steady_clock::now() + std::chrono::milliseconds(timeout_ms);
+    while (counter.load() < expected && std::chrono::steady_clock::now() < deadline) {
+        std::this_thread::sleep_for(std::chrono::milliseconds(10));
+    }
+    return counter.load() >= expected;
+}
+
+bool NameOwned(const std::string& name) {
+    lwf::dbus::SessionBus client;
+    if (!client.Connect()) {
+        return false;
+    }
+    bool owned = false;
+    const auto result = client.CallMethod(
+        "org.freedesktop.DBus", "/org/freedesktop/DBus", "org.freedesktop.DBus", "NameHasOwner", 2000,
+        [&name](lwf::dbus::DbusArgWriter& args) { args.WriteString(name); },
+        [&owned](lwf::dbus::DbusArgReader& reply) { reply.ReadBoolean(owned); });
+    client.Shutdown();
+    return result.ok && owned;
+}
+
+// The log lines logged after the most recent `marker` line. The ring keeps
+// the last 512 lines process-wide, so cases count from a marker they wrote
+// themselves instead of from the ring's start.
+std::vector<std::string> LinesSince(const std::string& marker) {
+    const std::vector<std::string> all = lwf::Log::RecentLines(512);
+    std::size_t found = all.size();
+    for (std::size_t i = all.size(); i > 0; --i) {
+        if (all[i - 1].find(marker) != std::string::npos) {
+            found = i - 1;
+            break;
+        }
+    }
+    if (found == all.size()) {
+        return all;  // the marker is missing: everything is reported, so the caller fails
+    }
+    return std::vector<std::string>(all.begin() + static_cast<std::ptrdiff_t>(found) + 1, all.end());
+}
+
 // The assertion output of a failed call: the error the peer (or the wrapper)
 // returned.
 std::string Describe(const lwf::dbus::DbusCallResult& result) {
@@ -338,6 +431,111 @@ std::string GetStringProperty(lwf::dbus::SessionBus& client, const std::string& 
 }
 
 }  // namespace
+
+TEST_CASE("tray live: Start() without a tray host logs one Info line and tears down silently") {
+    const char* address = std::getenv("DBUS_SESSION_BUS_ADDRESS");
+    if (address == nullptr) {
+        MESSAGE("skipped: DBUS_SESSION_BUS_ADDRESS is not set (run under dbus-run-session)");
+        return;
+    }
+    // This bus has no org.kde.StatusNotifierWatcher (a desktop with a tray
+    // host would make the host check succeed; that case skips below).
+    lwf::tray::TrayStateTracker tracker(nullptr, true);
+    lwf::tray::TrayActions actions;
+    std::atomic<bool> toggled{false};
+    std::atomic<bool> settings{false};
+    actions.toggle_pause = [&toggled] { toggled.store(true); };
+    actions.open_settings = [&settings] { settings.store(true); };
+    lwf::tray::LinuxTray tray;
+    const std::string marker = "tray-test-marker-" + std::to_string(::getpid());
+    lwf::Log::Info(marker);
+    if (tray.Start(tracker, std::move(actions))) {
+        MESSAGE("skipped: a StatusNotifierWatcher with a registered host answered on this bus");
+        tray.Stop();
+        return;
+    }
+    std::vector<std::string> lines = LinesSince(marker);
+    REQUIRE(lines.size() == 1);
+    CHECK(lines[0].find("[INFO] tray: no tray host - the StatusNotifierWatcher did not answer "
+                        "(org.freedesktop.DBus.Error.ServiceUnknown)") != std::string::npos);
+    CHECK(lines[0].find("[WARN]") == std::string::npos);
+    CHECK_FALSE(tray.Attached());
+    // Nothing was exported, so the teardown has nothing to complain about.
+    tray.Stop();
+    lines = LinesSince(marker);
+    CHECK(lines.size() == 1);
+    // The tracker keeps working without a sink.
+    tracker.OnFsmState(State::IDLE);
+    CHECK(tracker.Current().state == TrayState::Idle);
+}
+
+TEST_CASE("tray live: a late StatusNotifierWatcher registers the item and a returning one registers it "
+          "again") {
+    const char* address = std::getenv("DBUS_SESSION_BUS_ADDRESS");
+    if (address == nullptr) {
+        MESSAGE("skipped: DBUS_SESSION_BUS_ADDRESS is not set (run under dbus-run-session)");
+        return;
+    }
+    lwf::tray::TrayStateTracker tracker(nullptr, true);
+    const auto make_actions = []() {
+        lwf::tray::TrayActions actions;
+        actions.toggle_pause = [] {};
+        actions.open_settings = [] {};
+        return actions;
+    };
+    std::atomic<int> watcher_changes{0};
+    lwf::tray::LinuxTray tray;
+    tray.SetWatcherListener([&watcher_changes] { ++watcher_changes; });
+    // The daemon starts before the shell: no watcher, no host. The item is
+    // not attached, and the tray keeps watching the bus.
+    if (tray.Start(tracker, make_actions())) {
+        MESSAGE("skipped: a StatusNotifierWatcher with a registered host answered on this bus");
+        tray.Stop();
+        return;
+    }
+    CHECK_FALSE(tray.Attached());
+    CHECK_FALSE(NameOwned(lwf::tray::LinuxTray::ItemBusName()));
+
+    StandInWatcher watcher;
+    if (!watcher.Start()) {
+        MESSAGE("skipped: org.kde.StatusNotifierWatcher is owned by another connection on this bus");
+        tray.Stop();
+        return;
+    }
+    // The tray learns of the watcher from the bus, with no call from here.
+    REQUIRE(WaitFor(watcher_changes, 1, 3000));
+    // The daemon's reaction, on its main thread: the startup completes.
+    CHECK(tray.Start(tracker, make_actions()));
+    CHECK(tray.Attached());
+    CHECK(tray.Registered());
+    CHECK(watcher.registrations.load() == 1);
+    CHECK(NameOwned(lwf::tray::LinuxTray::ItemBusName()));
+    REQUIRE(tray.WaitUntilIdleFor(2000));
+
+    // The watcher goes away: the item stays exported and is marked
+    // unregistered - nothing is torn down, no new connection is made.
+    watcher.Stop();
+    REQUIRE(WaitFor(watcher_changes, 2, 3000));
+    tray.HandleWatcherChange();
+    CHECK(tray.Attached());
+    CHECK_FALSE(tray.Registered());
+    CHECK(NameOwned(lwf::tray::LinuxTray::ItemBusName()));
+
+    // It returns: the same item registers again, once.
+    REQUIRE(watcher.Start());
+    REQUIRE(WaitFor(watcher_changes, 3, 3000));
+    tray.HandleWatcherChange();
+    CHECK(tray.Registered());
+    CHECK(watcher.registrations.load() == 2);
+    CHECK(NameOwned(lwf::tray::LinuxTray::ItemBusName()));
+    // A change the tray already handled does not register again.
+    tray.HandleWatcherChange();
+    CHECK(watcher.registrations.load() == 2);
+
+    tray.Stop();
+    CHECK_FALSE(NameOwned(lwf::tray::LinuxTray::ItemBusName()));
+    watcher.Stop();
+}
 
 TEST_CASE("tray live: a second connection reads the item, fires the pause action and sees a "
           "PropertiesChanged") {

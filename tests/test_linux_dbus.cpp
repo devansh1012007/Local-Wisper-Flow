@@ -1,5 +1,6 @@
 #include <doctest/doctest.h>
 
+#include "core/Log.h"
 #include "os/LinuxDbus.h"
 #include "test_env.h"
 
@@ -8,6 +9,9 @@
 #include <sys/un.h>
 #include <unistd.h>
 
+#include <atomic>
+#include <mutex>
+#include <algorithm>
 #include <chrono>
 #include <cstdlib>
 #include <cstring>
@@ -81,6 +85,35 @@ public:
 private:
     int fd_ = -1;
     bool bound_ = false;
+};
+
+// A listening unix socket named "bus" in `dir` with nothing behind it: the
+// connect() handshake completes through the kernel backlog, so a client gets
+// a connection that never answers - the shape of a hung session bus.
+class SilentBusSocket {
+public:
+    explicit SilentBusSocket(const std::filesystem::path& dir) {
+        fd_ = ::socket(AF_UNIX, SOCK_STREAM | SOCK_CLOEXEC, 0);
+        sockaddr_un address {};
+        address.sun_family = AF_UNIX;
+        const std::string path = (dir / "bus").string();
+        std::strncpy(address.sun_path, path.c_str(), sizeof(address.sun_path) - 1);
+        listening_ = fd_ >= 0 &&
+                     ::bind(fd_, reinterpret_cast<const sockaddr*>(&address), sizeof(address)) == 0 &&
+                     ::listen(fd_, 5) == 0;
+    }
+    ~SilentBusSocket() {
+        if (fd_ >= 0) {
+            ::close(fd_);
+        }
+    }
+    SilentBusSocket(const SilentBusSocket&) = delete;
+    SilentBusSocket& operator=(const SilentBusSocket&) = delete;
+    bool listening() const { return listening_; }
+
+private:
+    int fd_ = -1;
+    bool listening_ = false;
 };
 
 // A raw libdbus method-call message: the independent ground truth the
@@ -742,6 +775,220 @@ TEST_CASE("dbus argument reader refuses a string past a byte bound before copyin
     CHECK(value == "untouched");
     CHECK(reader.Failed());
     CHECK(reader.Error().find("longer than 100 bytes") != std::string::npos);
+TEST_CASE("dbus log text cannot carry a forged log line") {
+    using lwf::dbus::SanitizeBusText;
+    // A watcher's error message with newlines, a tab, a carriage return and an
+    // escape sequence: every control character becomes visible, nothing can
+    // start a new log line.
+    const std::string forged = "boom\n[2026-12-29 10:00:00] [INFO] tray: StatusNotifierItem "
+                               "registered\r\n\t[WARN] dbus: forged\x1b[31mred\x7f";
+    const std::string safe = SanitizeBusText(forged);
+    for (char control : std::string("\n\r\t\x1b\x7f")) {
+        CHECK(safe.find(control) == std::string::npos);
+    }
+    CHECK(safe.find("\\n[2026-12-29 10:00:00] [INFO] tray: StatusNotifierItem registered") !=
+          std::string::npos);
+    CHECK(safe.find("\\r\\n\\t[WARN] dbus: forged") != std::string::npos);
+    CHECK(safe.find("\\u001b[31mred\\u007f") != std::string::npos);
+    // The text itself is kept, in order, on the one line.
+    CHECK(safe.find("boom") == 0);
+    CHECK(std::count(safe.begin(), safe.end(), '\n') == 0);
+
+    // Ordinary text - an error name and message - passes through unchanged.
+    const std::string plain = "org.freedesktop.DBus.Error.ServiceUnknown: The name "
+                              "org.kde.StatusNotifierWatcher was not provided by any .service files";
+    CHECK(SanitizeBusText(plain) == plain);
+    CHECK(SanitizeBusText("").empty());
+    // UTF-8 is not touched, and the C1 controls (valid UTF-8 that still steer
+    // a terminal) are escaped like the C0 ones.
+    CHECK(SanitizeBusText("caf\xc3\xa9 \xe2\x80\x94 na\xc3\xafve") == "caf\xc3\xa9 \xe2\x80\x94 na\xc3\xafve");
+    CHECK(SanitizeBusText("a\xc2\x9b" "b") == "a\\u009bb");
+
+    // Length cap: cut text ends in "..." and never splits a UTF-8 sequence.
+    const std::string long_text(1000, 'a');
+    const std::string cut = SanitizeBusText(long_text, 50);
+    CHECK(cut.size() == 53);
+    CHECK(cut == std::string(50, 'a') + "...");
+    std::string accented;
+    for (int i = 0; i < 40; ++i) {
+        accented += "\xc3\xa9";
+    }
+    const std::string cut_accented = SanitizeBusText(accented, 51);
+    CHECK(cut_accented.size() == 53);  // 25 whole characters (50 bytes) plus "..."
+    CHECK(cut_accented.substr(0, 50) == accented.substr(0, 50));
+    CHECK(cut_accented.substr(50) == "...");
+    // Text within the cap is not touched at all.
+    CHECK(SanitizeBusText(plain, 256) == plain);
+    CHECK(SanitizeBusText("abc", 3) == "abc");
+}
+
+TEST_CASE("dbus connect gives up on a bus that accepts and never answers") {
+    // libdbus's own registration (dbus_bus_register) waited 69 s against this
+    // shape of bus on the daemon's main thread; the wrapper bounds the Hello
+    // round trip itself.
+    const std::filesystem::path base =
+        std::filesystem::temp_directory_path() / ("lwf-dbus-silent-" + lwf_test::PidToken());
+    std::error_code ec;
+    std::filesystem::remove_all(base, ec);
+    REQUIRE(std::filesystem::create_directories(base, ec));
+    {
+        SilentBusSocket socket(base);
+        REQUIRE(socket.listening());
+        EnvOverride session("DBUS_SESSION_BUS_ADDRESS",
+                            "unix:path=" + (base / "bus").string());
+        EnvOverride runtime("XDG_RUNTIME_DIR", "");
+        SessionBus bus;
+        const std::size_t before = lwf::Log::RecentLines(1000).size();
+        const auto started = std::chrono::steady_clock::now();
+        CHECK_FALSE(bus.Connect(300));
+        const auto elapsed = std::chrono::duration_cast<std::chrono::milliseconds>(
+                                 std::chrono::steady_clock::now() - started)
+                                 .count();
+        CHECK(elapsed >= 250);   // it did wait for the timeout it was given
+        CHECK(elapsed < 3000);   // and it did not wait for libdbus's own bound
+        CHECK_FALSE(bus.IsConnected());
+        // The failure is reported once, at Warning, naming the cause.
+        std::vector<std::string> lines = lwf::Log::RecentLines(1000);
+        REQUIRE(lines.size() == before + 1);
+        CHECK(lines.back().find("[WARN] dbus: calling Hello on org.freedesktop.DBus failed: "
+                                "org.freedesktop.DBus.Error.NoReply") != std::string::npos);
+        // The failed attempt is torn down: the next one is a fresh attempt,
+        // not a reuse of the half-open connection.
+        CHECK_FALSE(bus.Connect(300));
+        CHECK_FALSE(bus.IsConnected());
+        bus.Shutdown();  // idempotent on a connection that never registered
+    }
+    std::filesystem::remove_all(base, ec);
+}
+
+TEST_CASE("dbus match rule is built from validated names only") {
+    using lwf::dbus::BuildMatchRule;
+    CHECK(BuildMatchRule("org.freedesktop.DBus", "NameOwnerChanged", "org.kde.StatusNotifierWatcher") ==
+          "type='signal',interface='org.freedesktop.DBus',member='NameOwnerChanged',"
+          "arg0='org.kde.StatusNotifierWatcher'");
+    CHECK(BuildMatchRule("org.kde.StatusNotifierWatcher", "StatusNotifierHostRegistered") ==
+          "type='signal',interface='org.kde.StatusNotifierWatcher',"
+          "member='StatusNotifierHostRegistered'");
+    // A name the specification does not allow yields no rule at all: the
+    // rule string is sent to the bus verbatim, so nothing unvalidated may
+    // reach it (a quote in a value would end the quoted term early).
+    CHECK(BuildMatchRule("org.freedesktop.DBus", "NameOwnerChanged", "org.kde.Status'").empty());
+    CHECK(BuildMatchRule("org.freedesktop.DBus", "NameOwnerChanged", "no-dots").empty());
+    CHECK(BuildMatchRule("org.freedesktop.DBus", "bad member", "").empty());
+    CHECK(BuildMatchRule("", "Member", "").empty());
+    CHECK(BuildMatchRule("org.example", "7member", "").empty());
+}
+
+TEST_CASE("dbus live: a subscribed signal reaches its handler, filtered by arg0") {
+    const char* address = std::getenv("DBUS_SESSION_BUS_ADDRESS");
+    if (address == nullptr || *address == '\0') {
+        MESSAGE("skipped: DBUS_SESSION_BUS_ADDRESS is not set (run under dbus-run-session)");
+        return;
+    }
+    const std::string interface = "org.localwisperflow.Test";
+    const std::string emitter_name = "org.localwisperflow.Emitter" + lwf_test::PidToken();
+
+    SessionBus subscriber;
+    REQUIRE(subscriber.Connect());
+    std::atomic<int> pings{0};
+    std::atomic<int> named{0};
+    std::string seen;
+    std::mutex seen_mutex;
+    // Plain signal: no body.
+    REQUIRE(subscriber.AddMatch(interface, "Ping",
+                                [&pings](DbusArgReader&) { ++pings; }));
+    // Signal with a first string argument, filtered on it.
+    REQUIRE(subscriber.AddMatch(interface, "Named",
+                                [&named, &seen, &seen_mutex](DbusArgReader& args) {
+                                    ++named;
+                                    std::string value;
+                                    if (args.ReadString(value)) {
+                                        std::lock_guard<std::mutex> lock(seen_mutex);
+                                        seen = value;
+                                    }
+                                },
+                                "org.example.Wanted"));
+    CHECK_FALSE(subscriber.AddMatch("bad interface", "Ping", [](DbusArgReader&) {}));
+    CHECK_FALSE(subscriber.AddMatch(interface, "Ping", [](DbusArgReader&) {}, "not a name"));
+    CHECK_FALSE(subscriber.AddMatch(interface, "Ping", nullptr));
+    // A second, empty handler for the same rule: every subscriber runs.
+    std::atomic<int> second{0};
+    REQUIRE(subscriber.AddMatch(interface, "Ping", [&second](DbusArgReader&) { ++second; }));
+
+    SessionBus emitter;
+    REQUIRE(emitter.Connect());
+    auto wait_for = [](const std::atomic<int>& counter, int expected) {
+        const auto deadline = std::chrono::steady_clock::now() + std::chrono::seconds(3);
+        while (counter.load() < expected && std::chrono::steady_clock::now() < deadline) {
+            std::this_thread::sleep_for(std::chrono::milliseconds(10));
+        }
+        return counter.load() >= expected;
+    };
+    REQUIRE(emitter.EmitSignal("/lwf/Test", interface, "Ping"));
+    CHECK(wait_for(pings, 1));
+    CHECK(wait_for(second, 1));
+    const auto signal_named = [&](const std::string& value) {
+        return emitter.EmitSignal("/lwf/Test", interface, "Named",
+                                  [&value](DbusArgWriter& body) { body.WriteString(value); });
+    };
+    REQUIRE(signal_named("org.example.Wanted"));
+    CHECK(wait_for(named, 1));
+    {
+        std::lock_guard<std::mutex> lock(seen_mutex);
+        CHECK(seen == "org.example.Wanted");
+    }
+    // A different first argument never reaches the handler (the bus drops it
+    // before the connection sees it); a method call is not a signal either.
+    REQUIRE(signal_named("org.example.Other"));
+    std::this_thread::sleep_for(std::chrono::milliseconds(300));
+    CHECK(named.load() == 1);
+    // Signals from another interface or member are not delivered.
+    REQUIRE(emitter.EmitSignal("/lwf/Test", "org.localwisperflow.Other", "Ping"));
+    std::this_thread::sleep_for(std::chrono::milliseconds(300));
+    CHECK(pings.load() == 1);
+    // Shutdown ends the subscriptions; a late signal is not delivered.
+    subscriber.Shutdown();
+    REQUIRE(emitter.EmitSignal("/lwf/Test", interface, "Ping"));
+    std::this_thread::sleep_for(std::chrono::milliseconds(300));
+    CHECK(pings.load() == 1);
+    emitter.Shutdown();
+}
+
+TEST_CASE("dbus live: a peer's error message with newlines stays on one log line") {
+    const char* address = std::getenv("DBUS_SESSION_BUS_ADDRESS");
+    if (address == nullptr || *address == '\0') {
+        MESSAGE("skipped: DBUS_SESSION_BUS_ADDRESS is not set (run under dbus-run-session)");
+        return;
+    }
+    const std::string name = "org.localwisperflow.Forge" + lwf_test::PidToken();
+    SessionBus peer;
+    REQUIRE(peer.Connect());
+    REQUIRE(peer.RequestName(name));
+    DbusInterface forging;
+    forging.name = "org.localwisperflow.Test";
+    forging.methods["Boom"] = [](DbusArgReader&, DbusArgWriter&) {
+        return DbusMethodResult::Error("org.localwisperflow.Test.Boom",
+                                       "boom\n[2026-12-29 10:00:00] [INFO] tray: forged");
+    };
+    REQUIRE(peer.ExportObject("/lwf/Forge", {forging}));
+
+    SessionBus caller;
+    REQUIRE(caller.Connect());
+    const std::size_t before = lwf::Log::RecentLines(1000).size();
+    const DbusCallResult result = caller.CallMethod(name, "/lwf/Forge", "org.localwisperflow.Test",
+                                                    "Boom");
+    CHECK_FALSE(result.ok);
+    CHECK(result.error_message == "boom\n[2026-12-29 10:00:00] [INFO] tray: forged");  // the caller sees the raw text
+    // The wrapper's own warning carries the escaped text on one line, and no
+    // further line was logged.
+    const std::vector<std::string> lines = lwf::Log::RecentLines(1000);
+    REQUIRE(lines.size() == before + 1);
+    const std::string& warning = lines.back();
+    CHECK(warning.find("returned an error") != std::string::npos);
+    CHECK(warning.find("\\n[2026-12-29 10:00:00] [INFO] tray: forged") != std::string::npos);
+    CHECK(warning.find('\n') == std::string::npos);
+    caller.Shutdown();
+    peer.Shutdown();
 }
 
 TEST_CASE("dbus session address prefers the environment and falls back to the runtime dir socket") {

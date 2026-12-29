@@ -82,6 +82,37 @@ bool IsValidMemberName(const std::string& name);
 // "" when there is no session bus; Connect() then fails cleanly.
 std::string ResolveSessionBusAddress();
 
+// Cap SanitizeBusText applies unless given another one.
+constexpr std::size_t kMaxBusTextLength = 256;
+
+// Makes a bus-supplied string safe on one log line (issue #84 review: a
+// peer's error message containing newlines forged further log lines, and the
+// log feeds the crash-report tail). Control characters - C0 (including the
+// newline, the tab, the carriage return and ESC), DEL and the C1 range - are
+// replaced by their escapes ("\\n", "\\u001b", "\\u009b"); every other byte
+// passes through unchanged (the bus guarantees valid UTF-8). The result is at
+// most max_length bytes plus a trailing "..." when it was cut, and a cut never
+// splits a UTF-8 sequence. Pure.
+std::string SanitizeBusText(const std::string& text,
+                            std::size_t max_length = kMaxBusTextLength);
+
+// ---- Broadcast signals ------------------------------------------------------
+class DbusArgReader;
+// Handler for a subscribed broadcast signal (AddMatch): runs on the dispatch
+// thread with a reader over the signal's body. The same rule as for a method
+// handler applies - return at once; the blocking members refuse on that
+// thread anyway.
+using DbusSignalHandler = std::function<void(DbusArgReader& args)>;
+
+// The match rule AddMatch registers on the bus for a signal: a broadcast of
+// `member` on `interface`, restricted - when `arg0` is not empty - to signals
+// whose first body argument is that bus name (org.freedesktop.DBus
+// NameOwnerChanged carries the changed name there). Pure. Empty when
+// interface, member or arg0 is not a valid name: the rule is sent to the bus
+// as one quoted string, so nothing unvalidated may go into it.
+std::string BuildMatchRule(const std::string& interface, const std::string& member,
+                           const std::string& arg0 = std::string());
+
 // ---- Argument writer -----------------------------------------------------
 // Appends a message body through a DBusMessageIter. Failures are sticky:
 // once Failed() is true every further call returns false and Error() names
@@ -269,6 +300,9 @@ constexpr int kDefaultCallTimeoutMs = 2000;
 // this deadline plus the handler's own remaining run time - never by an
 // unbounded wait inside UnexportObject itself.
 constexpr int kHandlerDrainTimeoutMs = 2000;
+// Bound on the Hello round trip Connect() performs (the connection timeout
+// when the caller gives none).
+constexpr int kConnectTimeoutMs = 3000;
 
 // ---- Session-bus connection ----------------------------------------------
 class SessionBus {
@@ -279,11 +313,15 @@ public:
     SessionBus(const SessionBus&) = delete;
     SessionBus& operator=(const SessionBus&) = delete;
 
-    // Opens a private connection to the session bus (ResolveSessionBusAddress)
-    // and starts the dispatch thread. Idempotent while connected. False (with
-    // a Warning naming the cause) when there is no session bus or the
-    // connection could not be opened.
-    bool Connect();
+    // Opens a private connection to the session bus (ResolveSessionBusAddress),
+    // says Hello and starts the dispatch thread. Idempotent while connected.
+    // False (with one Warning naming the cause) when there is no session bus,
+    // the connection could not be opened, or the bus did not answer the Hello
+    // within timeout_ms - a hung bus must not hold the daemon's main thread
+    // (libdbus's own Hello waits for its fixed internal timeout, measured at
+    // 69 s). A failed attempt leaves nothing behind; a later Connect() starts
+    // over.
+    bool Connect(int timeout_ms = kConnectTimeoutMs);
 
     bool IsConnected() const;
 
@@ -308,12 +346,25 @@ public:
     bool EmitSignal(const std::string& path, const std::string& interface,
                     const std::string& member, const DbusArgAppender& append = nullptr);
 
+    // Subscribes to the broadcast signals of BuildMatchRule(interface, member,
+    // arg0); `handler` runs on the dispatch thread once per delivered signal.
+    // False (with a Warning) when a name is invalid, `handler` is empty,
+    // nothing is connected or the bus refused the rule. Subscriptions end
+    // with Shutdown(); several may share one rule.
+    bool AddMatch(const std::string& interface, const std::string& member,
+                  const DbusSignalHandler& handler, const std::string& arg0 = std::string());
+
     // Blocking method call bounded by timeout_ms, from a non-dispatch thread.
+    // An error reply is logged here at Warning unless log_reply_error is
+    // false, for a caller that reports the failure itself with a line of its
+    // own (the tray's host probe, whose "no tray host" Info line is meant to
+    // be the only one). Local failures are always logged.
     DbusCallResult CallMethod(const std::string& destination, const std::string& path,
                               const std::string& interface, const std::string& member,
                               int timeout_ms = kDefaultCallTimeoutMs,
                               const DbusArgAppender& append = nullptr,
-                              const DbusReplyReader& read_reply = nullptr);
+                              const DbusReplyReader& read_reply = nullptr,
+                              bool log_reply_error = true);
 
     void Shutdown();
 
@@ -324,8 +375,10 @@ private:
     };
 
     static DBusHandlerResult OnMessage(DBusConnection* connection, DBusMessage* message, void* user_data);
+    static DBusHandlerResult OnAnyMessage(DBusConnection* connection, DBusMessage* message, void* user_data);
     static const DBusObjectPathVTable& VTable();
     DBusHandlerResult Dispatch(DBusMessage* message);
+    DBusHandlerResult RouteSignal(DBusMessage* message);  // the filter: signals to their subscribers
     void AnswerPeer(DBusMessage* call, const char* member);
     void ReplyWithError(DBusMessage* call, const std::string& name, const std::string& message);
     void SendOrLog(DBusMessage* call, DBusMessage* reply);
@@ -333,7 +386,9 @@ private:
     void RunDispatch();
     bool OnDispatchThread() const;  // true inside a handler: blocking members refuse
     bool SendReply(DBusMessage* reply);
-    DbusCallResult SendWithReply(DBusMessage* call, int timeout_ms, const DbusReplyReader& read_reply);
+    DbusCallResult SendWithReply(DBusMessage* call, int timeout_ms, const DbusReplyReader& read_reply,
+                                 bool log_reply_error = true);
+    bool SayHello(int timeout_ms);  // the org.freedesktop.DBus.Hello round trip
     bool ReleaseName(const std::string& name);
 
     DBusConnection* connection_ = nullptr;
@@ -349,6 +404,18 @@ private:
     std::condition_variable idle_cv_;
     std::map<std::string, ExportedObject> objects_;
     int in_flight_ = 0;  // guarded by objects_mutex_
+
+    // One AddMatch subscription: what it was registered for and its handler.
+    struct Subscription {
+        std::string interface;
+        std::string member;
+        std::string arg0;  // "" = any first argument
+        DbusSignalHandler handler;
+    };
+    // INVARIANT: the filter copies the handlers it will run under this lock
+    // and runs them with it released, so AddMatch may run concurrently.
+    std::mutex match_mutex_;
+    std::vector<Subscription> subscriptions_;
 };
 
 }  // namespace lwf::dbus

@@ -104,19 +104,28 @@ registers the item `org.kde.StatusNotifierItem-<pid>-1` (object
 Passive when idle, Active while listening, transcribing or paused, and
 NeedsAttention for an error, which stays until the next attempt starts or a
 dictation produces a transcript. The menu holds a disabled `Status: <state>`
-row, a checkable `Paused` row (ticked while dictation is paused; pausing
-cancels a session in flight and persists `dictation_enabled`) and `Settings`,
-which opens
-the settings TUI in a new terminal through `xdg-terminal-exec`, or `$TERMINAL
--e`, when either is available. Clicking the item opens Settings and its
+row, a checkable `Paused` row (ticked while dictation is paused; pausing cancels
+a session in flight and persists `dictation_enabled`) and `Settings`, which opens
+the settings TUI in a new terminal. The TUI is launched by its absolute path
+next to the daemon executable (through `PATH` only when that file is missing,
+and in a scrubbed environment that carries none of the daemon's API keys); the
+terminal is the first of `$TERMINAL -e`, `xdg-terminal-exec`,
+`x-terminal-emulator -e`, `gnome-terminal --`, `konsole -e`,
+`xfce4-terminal -x` and `xterm -e` that is installed. Clicking the item opens
+Settings and its
 secondary activation toggles the pause. The icon is always the themed
 `audio-input-microphone`; the tooltip, the status row and every signal carry the
 state word only - never transcripts, file paths or error details. The tray needs
 the optional libdbus-1 dependency at build time (`scripts/install_ubuntu_deps.sh`
 installs it; without it no tray code is compiled) and is controlled by
 `tray_enabled` (default true, applies on SIGHUP reload). Without a tray host the
-daemon logs `tray: no tray host` once and runs without the item; it never
-retries, and it never starts a session bus of its own.
+daemon logs `tray: no tray host` once and runs without the item, but keeps its
+session-bus connection: when `org.kde.StatusNotifierWatcher` appears later (a
+daemon autostarted at login can be up before the shell loads its tray
+extension) the item registers without a restart or SIGHUP, and when the
+watcher goes away and returns it registers again. The daemon never starts a
+session bus of its own; if the session bus itself is restarted, the item is
+gone until the daemon restarts.
 
 ## Windows build notes (integrated desktop release is not yet available)
 

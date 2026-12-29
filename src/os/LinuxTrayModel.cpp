@@ -205,19 +205,46 @@ const MenuNode* FindMenuNode(const MenuNode& root, int id) {
     return nullptr;
 }
 
+SettingsApp ResolveSettingsApp(const std::string& exe_dir) {
+    SettingsApp app;
+    app.path = "local-wisper-flow";
+    if (!exe_dir.empty() && exe_dir.front() == '/') {
+        const std::string sibling = exe_dir.back() == '/' ? exe_dir + app.path
+                                                          : exe_dir + "/" + app.path;
+        if (lwf::process::Exists(sibling)) {
+            app.path = sibling;
+            app.source = SettingsAppSource::ExeSibling;
+        }
+    }
+    return app;
+}
+
+std::vector<std::string> BuildSettingsCommand(
+    const std::string& terminal_env, const std::function<bool(const std::string&)>& exists,
+    const std::string& app) {
+    // $TERMINAL first: the user's explicit choice, in the -e form the project
+    // has always used for it. A value that cannot be that - unset, empty, a
+    // command line, shell syntax, or a name nothing provides - is skipped.
+    if (!terminal_env.empty() && IsPlainExecutableToken(terminal_env) && exists(terminal_env)) {
+        return {terminal_env, "-e", app};
+    }
+    for (const TerminalCandidate& candidate : kTerminalCandidates) {
+        if (exists(candidate.executable)) {
+            std::vector<std::string> argv = {candidate.executable};
+            if (candidate.command_option != nullptr) {
+                argv.push_back(candidate.command_option);
+            }
+            argv.push_back(app);
+            return argv;
+        }
+    }
+    return {};
+}
+
 std::vector<std::string> SettingsCommand(const std::string& app) {
-    if (lwf::process::Exists("xdg-terminal-exec")) {
-        return {"xdg-terminal-exec", app};
-    }
     const char* terminal_env = std::getenv("TERMINAL");
-    if (terminal_env == nullptr) {
-        return {};
-    }
-    const std::string terminal(terminal_env);
-    if (!IsPlainExecutableToken(terminal) || !lwf::process::Exists(terminal)) {
-        return {};
-    }
-    return {terminal, "-e", app};
+    return BuildSettingsCommand(terminal_env != nullptr ? terminal_env : "", lwf::process::Exists,
+                                app);
 }
 
 }  // namespace lwf::tray

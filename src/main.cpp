@@ -1524,6 +1524,9 @@ int RunDaemon() {
     std::unique_ptr<lwf::tray::LinuxTray> tray_item;
     std::atomic<bool> tray_pause_pending{false};
     std::atomic<bool> tray_settings_pending{false};
+    // Issue #84 review: raised from the D-Bus dispatch thread when the
+    // StatusNotifierWatcher appears on or leaves the session bus.
+    std::atomic<bool> tray_watcher_changed{false};
 #endif
     DaemonBridge bridge(notifier, history, stats, tray);
     // Issue #54: the router's routing decisions persist into stats.json's
@@ -1734,16 +1737,16 @@ int RunDaemon() {
         return actions;
     };
     const auto start_tray = [&]() {
-        if (tray_item != nullptr) {
-            return true;
+        // Issue #84 review: a tray that found no host keeps its bus
+        // connection and watches for the watcher, so the same object
+        // completes the startup when one appears (the watcher-changed
+        // flag below). Start() logs the cause once, or the registration.
+        if (tray_item == nullptr) {
+            tray_item = std::make_unique<lwf::tray::LinuxTray>();
+            tray_item->SetWatcherListener(
+                [&tray_watcher_changed] { tray_watcher_changed.store(true); });
         }
-        auto item = std::make_unique<lwf::tray::LinuxTray>();
-        if (!item->Start(tray, tray_actions())) {
-            return false;  // Start logged the cause once; no retry loop
-        }
-        tray_item = std::move(item);
-        lwf::Log::Info("tray: StatusNotifierItem registered");
-        return true;
+        return tray_item->Start(tray, tray_actions());
     };
     const auto stop_tray = [&]() {
         if (tray_item != nullptr) {
@@ -1773,14 +1776,35 @@ int RunDaemon() {
             engine.SetDictationEnabled(next);
             lwf::Log::Info(std::string("tray: dictation ") + (next ? "resumed" : "paused"));
         }
+        if (tray_watcher_changed.exchange(false) && tray_item != nullptr &&
+            config.Store().GetBool("tray_enabled")) {
+            // Issue #84 review: the StatusNotifierWatcher appeared after the
+            // startup found no host (a daemon autostarted at login can race
+            // the shell), or it left / returned while the item was exported.
+            if (tray_item->Attached()) {
+                tray_item->HandleWatcherChange();
+            } else {
+                start_tray();
+            }
+        }
         if (tray_settings_pending.exchange(false)) {
-            const std::vector<std::string> argv = lwf::tray::SettingsCommand();
+            // Issue #84 review: the TUI is the daemon's own binary, so it is
+            // launched by its absolute path next to the daemon executable
+            // (independent of PATH and of the daemon's working directory);
+            // PATH serves only when that sibling is missing.
+            const lwf::tray::SettingsApp settings_app =
+                lwf::tray::ResolveSettingsApp(GetExeDir());
+            const std::vector<std::string> argv = lwf::tray::SettingsCommand(settings_app.path);
             if (argv.empty()) {
                 notifier.Notify("Local WisperFlow",
-                                "cannot open settings: no terminal emulator found - run "
-                                "local-wisper-flow in a terminal",
+                                "cannot open settings: no terminal emulator found - run " +
+                                    settings_app.path + " in a terminal",
                                 6000, LinuxNotifier::Urgency::Normal);
             } else {
+                lwf::Log::Info("tray: opening settings from '" + settings_app.path +
+                               (settings_app.source == lwf::tray::SettingsAppSource::ExeSibling
+                                    ? "' (next to the daemon executable)"
+                                    : "' (resolved through PATH)"));
                 lwf::process::Command command;
                 command.executable = argv.front();
                 command.args.assign(argv.begin() + 1, argv.end());

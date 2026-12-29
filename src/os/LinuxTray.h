@@ -25,9 +25,13 @@
 //    handed to the TrayActions callbacks there, so those must return at once
 //    (raise a flag the daemon loop drains) - a slow callback stalls every
 //    other D-Bus call of the daemon.
-//  - Start/Stop belong to the daemon main thread and never run concurrently.
-//    Stop detaches the sink, joins the worker, unexports both objects and
-//    then shuts the bus down (name released, connection closed).
+//  - Start/Stop/HandleWatcherChange belong to the daemon main thread and
+//    never run concurrently. Stop detaches the sink, joins the worker,
+//    unexports both objects and then shuts the bus down (name released,
+//    connection closed).
+//  - The watcher subscription (SetWatcherListener) is served on the bus
+//    dispatch thread: the listener must only raise a flag for the main
+//    thread, which answers with Start() or HandleWatcherChange().
 
 #include "os/LinuxTrayStateSource.h"
 
@@ -82,14 +86,19 @@ public:
     // The unique bus name of this process's item: org.kde.StatusNotifierItem-<pid>-1.
     static std::string ItemBusName();
 
-    // Full startup. False, with the cause logged once, when there is no
-    // session bus, no tray host is registered (the watcher is absent or its
+    // Full startup: connect, check for a tray host, own the name, export both
+    // objects, register with the watcher - and keep watching the bus for the
+    // watcher. False, with the cause logged once, when there is no session
+    // bus, no tray host is registered (the watcher is absent or its
     // IsStatusNotifierHostRegistered property is false), the name is taken or
-    // an object cannot be exported. Never retries: a later Start is the
-    // caller's decision. True once the item is exported, the tracker's current
-    // snapshot is published (every property answers from it at once) and the
-    // item is registered with the watcher (a failed registration is logged
-    // and reported as false).
+    // an object cannot be exported. A tray that found no host stays connected
+    // and keeps watching: when org.kde.StatusNotifierWatcher appears later
+    // (a daemon autostarted at login can race the shell) the watcher listener
+    // runs, and the owner's next Start() completes the startup. Every
+    // property answers from the tracker's published snapshot, which is
+    // seeded before the item is registered. True only once the item is
+    // exported AND registered; calling Start() again on an
+    // attached item just brings its registration up to date.
     bool Start(TrayStateTracker& tracker, TrayActions&& actions);
 
     // Everything Start does except the tray-host check and the watcher
@@ -102,9 +111,30 @@ public:
     // for /StatusNotifierItem. Called by Start; a false return is logged.
     bool RegisterWithWatcher();
 
+    // The function run on the D-Bus dispatch thread whenever
+    // org.kde.StatusNotifierWatcher appears on the session bus, leaves it or
+    // reports a registered host. It must return at once and only wake the
+    // owner (raise a flag); the owner answers on its own thread with Start()
+    // while the tray is not attached, or HandleWatcherChange() once it is.
+    // Set it before Start(); it survives Stop().
+    void SetWatcherListener(std::function<void()> listener);
+
+    // The owner's reaction to a watcher change, on the thread that calls
+    // Start()/Stop(): an attached item registers with a watcher that appeared
+    // (and is still marked unregistered until that succeeds), and is marked
+    // unregistered when the watcher left. Nothing to do while not attached:
+    // the owner calls Start() for that case, which needs its tracker and
+    // actions. Idempotent between two watcher changes.
+    void HandleWatcherChange();
+
     // True while the item is exported (between a successful Attach/Start and
-    // Stop).
-    bool Attached() const { return bus_ != nullptr; }
+    // Stop). A tray that found no tray host is connected but not attached.
+    bool Attached() const { return tracker_ != nullptr; }
+
+    // True while the item is registered with the watcher: from a Start() that
+    // succeeded until the watcher leaves the bus, Stop(), or a failed
+    // re-registration. An exported item can be unregistered (no watcher).
+    bool Registered() const { return registered_; }
 
     // Stops the worker, detaches from the tracker, unexports both objects,
     // releases the name and closes the bus - in that order. Idempotent.
@@ -122,6 +152,12 @@ private:
     // bus. False when the watcher is absent, errors, or answers false.
     bool TrayHostRegistered();
 
+    // Subscribes to the watcher's comings and goings on the connected bus.
+    bool WatchWatcher();
+    // Dispatch-thread side of the subscription: records the change and runs
+    // the watcher listener.
+    void OnWatcherPresence(bool present);
+
     // Name, exports, worker, sink - on an already connected bus.
     bool FinishAttach(TrayStateTracker& tracker, TrayActions&& actions);
 
@@ -133,6 +169,15 @@ private:
 
     std::unique_ptr<lwf::dbus::SessionBus> bus_;
     TrayStateTracker* tracker_ = nullptr;  // set by FinishAttach, cleared by Stop
+    bool item_exported_ = false;  // FinishAttach exported /StatusNotifierItem
+    bool menu_exported_ = false;  // FinishAttach exported /MenuBar
+    bool registered_ = false;     // main thread only: RegisterWithWatcher succeeded
+    std::function<void()> watcher_listener_;  // set by the owner before Start; run on the dispatch thread
+    std::atomic<bool> watcher_present_{false};  // written on the dispatch thread
+    // Bumped on the dispatch thread for every watcher change seen;
+    // HandleWatcherChange compares it with the count it last handled.
+    std::atomic<std::uint32_t> watcher_changes_{0};
+    std::uint32_t watcher_handled_ = 0;     // main thread only: changes already acted on
 
     // The published view, read by the bus handlers and written by the worker.
     std::mutex mutex_;
