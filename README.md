@@ -230,6 +230,47 @@ App-specific behavior (paste chord, tone profile) lives in `app_profiles.json` i
 the data dir; dictionary and snippets in `dictionary.json` / `snippets.json`; history in
 `history.jsonl`.
 
+## Per-application profiles on Linux
+
+Issue #87: on X11 the daemon reads the focused window's `WM_CLASS` (its instance
+and class names) and resolves it against `app_profiles.json` in the data dir. A
+matching profile changes three things for that dictation:
+
+| Profile field | Effect on Linux |
+|---|---|
+| `paste_chord` | The chord the injector presses instead of its default (Ctrl+Shift+V for terminal window classes, Ctrl+V elsewhere): `ctrl+shift+v`, `shift+insert`, ... - the same vocabulary as Windows (`ctrl`, `shift`, `alt`, `insert`, `v`). An unknown chord falls back to the default with a warning. |
+| `newline_policy` | `keep` (default) delivers line breaks as text; `join` replaces them with spaces so the dictation is one line - for terminals that would run each pasted line, or apps that treat a pasted line break as Enter. |
+| `prompt_addendum`, `casual`, `trailing_period`, `use_llm` | The LLM cleanup prompt for that app (its instructions are appended to the base prompt); `use_llm: false` skips the model for that app. |
+
+To name an app, run `xprop WM_CLASS` and click its window:
+`WM_CLASS(STRING) = "gnome-terminal-server", "Gnome-terminal"` - the instance
+first, the class second. A rule's `process` regex matches either field
+(unanchored, case-insensitive), so `"process": "gnome-terminal"` matches both.
+The window title is not read on Linux; `title_contains` and `title_regex` rules
+never match there.
+
+```json
+{
+  "rules": [
+    {"match": {"process": "kitty|gnome-terminal|alacritty"}, "profile": "terminal"},
+    {"match": {"process": "slack|discord"}, "profile": "chat"}
+  ],
+  "profiles": {
+    "terminal": {"paste_chord": "ctrl+shift+v", "newline_policy": "join", "use_llm": false},
+    "chat": {"prompt_addendum": "This is a casual chat message. Keep it short.",
+             "casual": true, "trailing_period": false}
+  }
+}
+```
+
+Without `app_profiles.json` the built-in profiles apply their cleanup
+instructions only (their paste chords are Windows defaults), so out of the box
+terminals still get Ctrl+Shift+V and everything else Ctrl+V. The `default`
+profile never changes the paste chord - add a rule for the app instead.
+`app_profiles.json` is read at daemon start; restart the daemon after editing
+it. On Wayland the active window is unknown, so profiles are not applied (the
+daemon logs this at startup).
+
 ## Noise suppression and AGC (opt-in)
 
 Issue #50: fans, keyboards and distant mics hurt accuracy, so there is an optional local
@@ -312,7 +353,8 @@ transcript. Dictionary contents are never written to logs.
 - **AltGr characters**: enable `avoid_altgr_conflict` so the dictation hotkey
   never swallows AltGr chords.
 - **Paste chords**: some apps need a custom paste chord - set it per app in
-  `app_profiles.json`.
+  `app_profiles.json` (on Linux see [Per-application profiles](#per-application-profiles-on-linux);
+  terminals get Ctrl+Shift+V by default).
 
 ## Privacy
 

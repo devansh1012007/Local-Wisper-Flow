@@ -1,0 +1,43 @@
+issue #87 - Feature: per-application profiles on Linux
+date: 2026-12-29T09:05:00Z
+
+fix: the Linux daemon resolves the focused window against app_profiles.json per dictation.
+  - PosixActiveWindow::Get reads WM_CLASS (instance + class) of the focused window on X11
+    (os/ActiveWindow.cpp); the window walk is shared with the injector's terminal probe
+    (os/X11WindowChain.h). Wayland/headless/no-class stay unknown -> default profile.
+  - LinuxTextInjector::SetInjectionOptionsProvider: profile paste chord (Windows chord
+    vocabulary; Xlib-free ParsePasteChord / ResolvePasteChord) and newline_policy join.
+    Without a usable chord the terminal-aware default (Ctrl+Shift+V / Ctrl+V) stands.
+  - os/LinuxAppProfiles.h + src/main.cpp: app_profiles.json, else built-in profiles
+    (cleanup only; their chords are Windows defaults). Cleanup gets the profile's prompt
+    addendum and use_llm per utterance through DictationCleanup::SetContextSource.
+  - CORE (AGENTS.md condition 2, additive): AppProfile::newline_policy (keep | join,
+    default keep; unknown value warns and keeps) and DictationCleanup::SetContextSource
+    (consulted once per utterance on the calling thread, captured by value - never read
+    across threads). Windows sets neither; its behaviour is unchanged.
+  - No config key added: existing keys suffice; a session or app without a matching
+    rule behaves exactly as before. No status/doctor field added (PR #88 owns that line).
+  - New ctest target lwf-x11-tests (Linux + X11 + Xtst): real-server WM_CLASS read and
+    XTest chord cases; without DISPLAY they report the skip and pass.
+
+tests added:
+  tests/test_appcontext.cpp: newline policy loads keep and join and warns on an unknown value (issue #87)
+  tests/test_cleanup.cpp: per-utterance context adds its addendum before the dictated text;
+    per-utterance context can skip the model for that utterance; per-utterance context sits
+    after the startup addendum and is consulted once per utterance; short text never consults
+    the per-utterance context
+  tests/test_linux_app_profiles.cpp: the window class is formatted as instance and class,
+    either of which may be absent; the active profile matches a rule by class or by instance
+    and falls back to default (issue #87); injection options follow the profile: a file
+    profile's chord, the newline policy of any profile; cleanup context carries the profile
+    instructions before the text and honors use_llm; the cleanup prompt follows the active
+    window's profile and never carries the title (issue #87)
+  tests/test_linux_injector.cpp: paste chord parsing mirrors the Windows vocabulary (issue #87);
+    the paste chord falls back to the terminal-aware default without a usable profile chord
+    (issue #87); a profile's newline policy joins lines before delivery and the paste hint names
+    the chord (issue #87); without a newline policy line breaks are delivered as text (issue #87)
+  tests/test_active_window_x11.cpp (lwf_x11_tests, under Xvfb): the active window reads WM_CLASS
+    instance and class of the focused window on X11 (issue #87); the paste chord follows the
+    profile, else the terminal class, on a real X server (issue #87)
+
+gates (lwf-local-gates.sh all, ctest under DISPLAY=:99): see the PROGRESS.md row.
