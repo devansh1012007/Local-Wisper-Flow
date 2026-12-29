@@ -127,6 +127,27 @@ TEST_CASE("core vk to keysym round trips for the tracker-relevant set") {
     }
 }
 
+// Issue #85 (found while rendering captured chords): the forward table maps
+// XK_F1..XK_F24 to the Windows F-key VKs 0x70..0x87, which are NOT their
+// X11 keysyms (0xffbe..) - 0x74 is the letter 't'. The inverse used to hand
+// the VK back as the keysym, so PlanX11Grabs asked the server for the
+// keycode of that letter: a chord captured as F8 was planned as plain 'w'
+// (swallowed system-wide) and never fired. The inverse must be the exact
+// reverse of the forward table.
+TEST_CASE("core vk to keysym: F-key VKs are their X11 keysyms, not letters (#85)") {
+    for (std::uint32_t index = 0; index < 24; ++index) {
+        const std::uint32_t vk = kVkF1 + index;
+        CAPTURE(index);
+        CHECK(CoreVkToKeysym(vk) == XK_F1 + index);
+        CHECK(KeysymToCoreVk(CoreVkToKeysym(vk)) == vk);
+        CHECK(KeysymDisplayName(CoreVkToKeysym(vk)) == "F" + std::to_string(index + 1));
+    }
+    // The letters those bytes would otherwise name stay letters.
+    CHECK(KeysymDisplayName(CoreVkToKeysym(0x74)) != "t");
+    CHECK(KeysymDisplayName(CoreVkToKeysym(0x77)) != "w");
+    CHECK(CoreVkToKeysym(0x88) == 0);  // one past F24: unknown
+}
+
 TEST_CASE("keysym display and parse are inverse for named keys") {
     for (const std::uint32_t keysym :
          {XK_Control_L, XK_Shift_L, XK_Alt_R, XK_Super_L, XK_Escape, XK_Tab, XK_Insert,

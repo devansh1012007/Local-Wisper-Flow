@@ -711,3 +711,52 @@ TEST_CASE("concurrent clients are capped and idle ones reaped (R29-3)") {
     CHECK(clients[0]->ReadAll(100).empty());
     CHECK(clients[0]->Closed());
 }
+
+TEST_CASE("ping probe returns live backend status immediately without queueing (#88)") {
+    using lwf::cli::trigger::Command;
+    CHECK(lwf::cli::trigger::ParseCommand("ping") == Command::Ping);
+    CHECK(lwf::cli::trigger::ParseCommand("ping\n") == Command::Ping);
+    CHECK(std::string(lwf::cli::trigger::CommandName(Command::Ping)) == "ping");
+
+    ScopedRuntime runtime;
+    lwf::cli::trigger::Server server;
+    server.SetStatusProvider([]() {
+        return std::string("engine=ok hotkey=ok capture=ok\nvad=ok state=IDLE");
+    });
+    REQUIRE(server.Start());
+
+    RawClient client(lwf::cli::trigger::SocketPath());
+    REQUIRE(client.Send("ping\n"));
+
+    Command received = Command::PasteLast;
+    // Ping must NOT be emitted from PollCommand's engine queue.
+    CHECK_FALSE(server.PollCommand(received));
+    CHECK(received == Command::PasteLast);
+
+    const std::string reply = client.ReadAll(200);
+    CHECK(reply.find("ok: pong engine=ok hotkey=ok capture=ok vad=ok state=IDLE\n") == 0);
+
+    // Client helper path round-trips Ping via the same server poll loop.
+    std::thread poll_thread([&server]() {
+        Command cmd = Command::PasteLast;
+        for (int i = 0; i < 100; ++i) {
+            server.PollCommand(cmd);
+            std::this_thread::sleep_for(std::chrono::milliseconds(5));
+        }
+    });
+    const lwf::cli::trigger::ClientResult ping_result =
+        lwf::cli::trigger::Send(Command::Ping, 1000);
+    poll_thread.join();
+    CHECK(ping_result.ok);
+    CHECK(ping_result.response.find("ok: pong engine=ok hotkey=ok capture=ok vad=ok state=IDLE") == 0);
+    server.Stop();
+
+    // Without a status provider, ping returns bare "ok: pong\n".
+    lwf::cli::trigger::Server bare_server;
+    REQUIRE(bare_server.Start());
+    RawClient bare_client(lwf::cli::trigger::SocketPath());
+    REQUIRE(bare_client.Send("ping\n"));
+    CHECK_FALSE(bare_server.PollCommand(received));
+    CHECK(bare_client.ReadAll(200) == "ok: pong\n");
+    bare_server.Stop();
+}

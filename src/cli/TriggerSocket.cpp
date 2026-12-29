@@ -76,6 +76,9 @@ std::optional<Command> ParseCommand(const std::string& text) {
     if (trimmed == "learn-hotkey") {
         return Command::LearnHotkey;
     }
+    if (trimmed == "ping") {
+        return Command::Ping;
+    }
     return std::nullopt;
 }
 
@@ -91,6 +94,8 @@ const char* CommandName(Command command) {
             return "retry";
         case Command::LearnHotkey:
             return "learn-hotkey";
+        case Command::Ping:
+            return "ping";
     }
     return "unknown";
 }
@@ -216,6 +221,10 @@ void Server::Stop() {
     }
 }
 
+void Server::SetStatusProvider(std::function<std::string()> provider) {
+    status_provider_ = std::move(provider);
+}
+
 bool Server::PollCommand(Command& out) {
     if (listen_fd_ < 0) {
         return false;
@@ -224,10 +233,24 @@ bool Server::PollCommand(Command& out) {
 
     // Ack a parsed line for the client on fd: the command is queued and
     // acknowledged only when it actually entered the queue (R15-1).
+    // `ping` is a read-only health probe answered directly so it never
+    // mutates engine state or stalls behind a full command queue.
     const auto ack = [this](int fd, const std::optional<Command>& parsed) {
         std::string reply;
         if (!parsed.has_value()) {
             reply = "err: unknown command\n";
+        } else if (*parsed == Command::Ping) {
+            std::string summary;
+            if (status_provider_) {
+                summary = status_provider_();
+                // INVARIANT: the trigger socket reply is strictly one line.
+                for (char& ch : summary) {
+                    if (ch == '\n' || ch == '\r') {
+                        ch = ' ';
+                    }
+                }
+            }
+            reply = summary.empty() ? "ok: pong\n" : ("ok: pong " + summary + "\n");
         } else if (queue_.size() >= kMaxQueued) {
             reply = "err: busy\n";
         } else {

@@ -232,9 +232,15 @@ std::uint32_t CoreVkToKeysym(std::uint32_t vk) {
     // Delete/Win) are handled by the switch above via their named keysym;
     // VK_RWIN/VK_APPS own no key in this vocabulary, so they stay 0 like
     // every unknown VK.
-    if ((vk >= 0x20 && vk <= 0x5F && !CollidesWithVkConstant(vk)) ||
-        (vk >= kVkF1 && vk < kVkF1 + 24)) {
+    if (vk >= 0x20 && vk <= 0x5F && !CollidesWithVkConstant(vk)) {
         return vk;
+    }
+    // The F-key VKs (0x70..0x87, the Windows convention the tracker matches
+    // on) are not X11 keysyms: 0x74 is the letter 't'. KeysymToCoreVk maps
+    // XK_F1..XK_F24 onto them, so the inverse is that offset - handing the
+    // VK back as the keysym made PlanX11Grabs ask for a letter's keycode.
+    if (vk >= kVkF1 && vk < kVkF1 + 24) {
+        return XK_F1 + (vk - kVkF1);
     }
     return 0;
 }
