@@ -427,6 +427,25 @@ TEST_CASE("grab plan holds the cancel key only while armed (D-6)") {
     }
 }
 
+// Issue #85: a chord captured as an F-key is planned as that F-key. The
+// plan resolves each key through CoreVkToKeysym, and the F-key VKs are not
+// keysyms (0x77 is 'w'): before the inverse was corrected, an F8 chord was
+// planned as plain 'w' - swallowed system-wide, while F8 never fired.
+TEST_CASE("grab plan resolves an F-key chord to the F-key's keycode, never a letter (#85)") {
+    const auto handsfree = HotkeyBinding::Parse("F8", BindingRole::HandsFreeToggle);
+    REQUIRE(handsfree.has_value());
+    REQUIRE(handsfree->keys == std::vector<std::uint32_t>{HotkeyBinding::kF1 + 7});
+    const std::vector<X11KeyGrab> grabs = PlanX11Grabs({*handsfree}, false, IdentityKeycode);
+    REQUIRE(grabs.size() == 4);  // the four lock variants
+    for (const X11KeyGrab& grab : grabs) {
+        CHECK(grab.keycode == IdentityKeycode(lwf::linuxkeys::XK_F1 + 7));
+        CHECK(grab.keysym == lwf::linuxkeys::XK_F1 + 7);
+        CHECK(grab.keycode != 0x77);  // the letter 'w'
+        CHECK(grab.modifiers == (grab.modifiers & (kX11LockMask | kX11Mod2Mask)));  // no chord modifiers
+    }
+    CHECK(grabs[0].binding == "HandsFreeToggle (F8)");
+}
+
 TEST_CASE("modifier-only chords grab both left and right physical modifiers") {
     std::vector<Binding> bindings;
     const auto ptt = HotkeyBinding::Parse("Ctrl+Win", BindingRole::PushToTalk);
