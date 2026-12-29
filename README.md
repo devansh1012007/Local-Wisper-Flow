@@ -11,7 +11,12 @@ Cloud transcription is disabled by default and requires explicit consent
 plus a provider API key.
 
 > **Current release status:** Ubuntu 24.04 amd64 is the production release
-> target, distributed as a `.deb`. The Windows portable core is covered by
+> target, distributed as a `.deb`; an arm64 (aarch64) `.deb` is built from
+> the same recipe (issue #89). The arm64 package is built and
+> install-tested in CI on an arm64 runner on every pull request; the
+> release workflow's arm64 job (which publishes the `.deb` to a GitHub
+> release) has not run yet - its first run is pending the next release
+> tag. The Windows portable core is covered by
 > CI, but the integrated desktop GUI host and Windows packaging are still
 > under development. See [Deployment](DEPLOYMENT.md) for the release status.
 
@@ -30,8 +35,9 @@ user-facing application is branded **Local WisperFlow**.
 
 ## Requirements
 
-- Ubuntu 24.04 amd64 for the supported production package.
-- Linux x86_64 for the core build and tests; other distributions are not official release targets.
+- Ubuntu 24.04 on amd64 (x86_64) for the supported production package, and
+  on arm64 (aarch64) for the arm64 package (issue #89).
+- Linux x86_64 and aarch64 for the core build and tests; other architectures and distributions are not official release targets.
 - Windows 10/11 for portable-core development and GUI integration work; the complete desktop app and installer are not currently published.
 - CMake >= 3.16, a C++17 toolchain (MSVC 2022 on Windows), network access on
   the first configure for FetchContent deps (nlohmann/json, doctest, and -
@@ -92,10 +98,19 @@ microphone test and autostart. The command surface:
 | `local-wisper-flow` | the settings TUI (F2 saves + SIGHUPs the daemon) |
 
 Every setting shows `[applies now]` (live on daemon reload) or `[restart]`.
-Known limits: Ubuntu 24.04 amd64 only; on Wayland the default path is the
-`--trigger` toggle (bind a desktop shortcut to it) - hold-to-talk needs the
-opt-in evdev backend (input group); single-language dictation English-first
-(see docs/UBUNTU_PROD_SPEC.md section 9).
+Known limits: Ubuntu 24.04 on amd64 and arm64 only; on Wayland the default
+path is the `--trigger` toggle (bind a desktop shortcut to it) - hold-to-talk
+needs the opt-in evdev backend (input group); single-language dictation
+English-first (see docs/UBUNTU_PROD_SPEC.md section 9).
+
+**Install and upgrade.** `sudo apt install ./local-wisper-flow_<version>_amd64.deb`
+installs the daemon, the CLI/TUI and a per-user systemd unit (enable it with
+`local-wisper-flow autostart enable`). Upgrading the package restarts a daemon
+that is running under that unit automatically whenever the user's systemd
+manager is reachable from the package's postinst; otherwise the daemon keeps
+the previous build until you run `systemctl --user restart
+localwisperflow.service` (the daemon also logs that hint in `lwf.log` on its
+next reload).
 
 ## Windows build notes (integrated desktop release is not yet available)
 
@@ -199,6 +214,7 @@ unknown keys are preserved on save. The important rows:
 | `stt_timeout_ms` | 15000 | per-request cloud timeout (failures fall back to local) |
 | `stt_max_clips` | 40 | cloud request budget per dictation (30 s clips, Gnani/ElevenLabs; Muse uses one request up to 10 min); audio past the budget fails over to local instead of returning truncated text |
 | `inject_delay_ms` | 0 | extra delay before paste for slow apps |
+| `clipboard_restore_delay_ms` | 1500 | on X11 an upper bound: the previous text clipboard goes back as soon as the pasting app has requested the dictation and gone quiet (never earlier than 300 ms after the paste), at the latest after this delay; the timed restore remains only for the xclip fallback (no display, X error, text above the in-process cap); 250-10000 ms |
 | `streaming_stt` | true | commit long dictations in segments at pauses |
 | `streaming_min_segment_ms` | 3000 | minimum audio before a segment may commit |
 | `streaming_pause_ms` | 700 | pause length that commits a segment |

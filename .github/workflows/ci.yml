@@ -196,6 +196,25 @@ jobs:
       - name: Test full
         run: ctest --test-dir build-full --output-on-failure
 
+      # Issue #90: verify the production build-full/ .deb payload installs
+      # cleanly, passes ldd / --smoke / doctor, retains LWF_HOME user data
+      # across reinstall/upgrade, and removes cleanly inside a minimal
+      # ubuntu:24.04 container (avoiding host -dev packages masking missing
+      # runtime deps).
+      - name: Package .deb (build-full) and smoke-test in clean ubuntu:24.04 (Issue #90)
+        shell: bash
+        run: |
+          set -euo pipefail
+          (cd build-full && cpack -G DEB)
+          shopt -s nullglob
+          debs=(build-full/local-wisper-flow_*_amd64.deb)
+          if [ "${#debs[@]}" -ne 1 ]; then
+            echo "::error::expected exactly one local-wisper-flow_*_amd64.deb in build-full, found ${#debs[@]}"
+            exit 1
+          fi
+          docker run --rm -v "$PWD:/work:ro" -w /work ubuntu:24.04 \
+            bash scripts/deb_install_smoke.sh --deb "${debs[0]}"
+
   # ubuntu-26.04 leg: mirror of linux-ubuntu-24 (same steps) for the
   # Ubuntu 26 build check (GitHub issue #108).
   linux-ubuntu-26:
@@ -635,3 +654,217 @@ jobs:
         with:
           name: build-msvc-gui-log
           path: build-msvc-gui.log
+
+  # Issue #89: arm64 packaging leg. GitHub's free arm64 hosted runner runs
+  # the LIGHT half of linux-ubuntu-24 as is (install, build, G1, G2, G4,
+  # privacy, smoke, daemon smoke), then what the issue asks for: this tree
+  # packages a .deb named and stamped for arm64 (CMakeLists.txt derives both
+  # from CMAKE_SYSTEM_PROCESSOR), the package installs with its declared
+  # Depends, the installed binary runs, and an uninstall keeps the user's
+  # data dir. Deliberately NOT added to branch protection: the required-check
+  # list is unchanged and this distinct job name proves the arm64 story on
+  # its own first.
+  #
+  # Install smoke scope, stated: the runner already carries the build's -dev
+  # packages, so the install proves the package's DECLARED Depends resolve
+  # (apt installs whatever is missing, xclip/wl-clipboard included) and that
+  # the payload runs - it cannot prove a clean machine lacks nothing, because
+  # dpkg-shlibdeps already derived the library deps from the binary itself.
+  # The tree is a LIGHT build: doctor's single required failure must be
+  # exactly the speech-engine row (E-01, exit 1) - the data dir permissions
+  # and config rows must pass.
+  linux-arm64-package:
+    name: ubuntu-24.04-arm (core + linux port + .deb install smoke)
+    runs-on: ubuntu-24.04-arm
+    # W10-5: same headroom as the x86_64 light leg plus cpack + the install.
+    timeout-minutes: 90
+    steps:
+      - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
+
+      - name: Install platform dependencies
+        run: |
+          sudo apt-get update -qq
+          # Same set as linux-ubuntu-24 (W10-2: matches
+          # scripts/install_ubuntu_deps.sh and the .deb's own Depends).
+          sudo apt-get install -y --no-install-recommends \
+            libx11-dev libxtst-dev libxi-dev libncurses-dev libnotify-bin libcurl4-openssl-dev
+
+      - name: Test gRPC text-processing mock opt-in contract
+        run: python3 -m unittest discover -s server -p 'test_*.py'
+
+      - name: Configure (core build, platform layer on)
+        run: cmake -S . -B build -DCMAKE_BUILD_TYPE=Release
+
+      - name: Build
+        shell: bash
+        run: cmake --build build -j4 2>&1 | tee build.log
+
+      - name: Check for warnings (G1)
+        run: |
+          test -s build.log
+          if grep -iE "warning:" build.log | grep -v "_deps" | grep -vi "deprecat"; then
+            echo "::error::new warnings in the build"
+            exit 1
+          fi
+
+      - name: Test (G2)
+        run: ctest --test-dir build --output-on-failure
+
+      - name: Hygiene gate (G4)
+        run: sh scripts/check_hygiene.sh
+
+      - name: Privacy gate (no-network)
+        run: sh scripts/check_no_network.sh
+
+      - name: Smoke (L0 banner contract)
+        run: |
+          out=$(./build/local-wisper-flow --smoke)
+          echo "$out"
+          case "$out" in
+            *"Local WisperFlow core build:"*) echo "smoke: OK" ;;
+            *) echo "::error::smoke banner missing"; exit 1 ;;
+          esac
+
+      # Same deadline-polling smoke as linux-ubuntu-24 (R25-5 window).
+      - name: Daemon headless smoke (start, SIGHUP, SIGTERM)
+        env:
+          LWF_HOME: /tmp/lwf-ci-home
+        run: |
+          set -u
+          ./build/local-wisper-flow --daemon &
+          pid=$!
+          state=0
+          for _ in $(seq 1 300); do
+            if grep -qE "daemon (ready|degraded)" "$LWF_HOME/logs/lwf.log" 2>/dev/null; then state=1; break; fi
+            if ! kill -0 $pid 2>/dev/null; then echo "::error::daemon exited early"; exit 1; fi
+            sleep 0.2
+          done
+          if [ "$state" -ne 1 ]; then echo "::error::no daemon state line within 60s"; exit 1; fi
+          kill -HUP $pid
+          reloaded=0
+          for _ in $(seq 1 300); do
+            if grep -q "config reloaded" "$LWF_HOME/logs/lwf.log" 2>/dev/null; then reloaded=1; break; fi
+            if ! kill -0 $pid 2>/dev/null; then echo "::error::daemon exited during reload"; exit 1; fi
+            sleep 0.2
+          done
+          if [ "$reloaded" -ne 1 ]; then echo "::error::no config reloaded line within 60s"; exit 1; fi
+          kill -TERM $pid
+          wait $pid
+          echo "daemon headless smoke: OK"
+
+      # CPACK_DEBIAN_* lives at the bottom of CMakeLists.txt; cpack writes the
+      # package into the build dir (CPACK_INSTALL_CMAKE_PROJECTS points at
+      # this tree). The Architecture control field is the contract under
+      # test: a light build on this runner must produce an arm64 package.
+      - name: Package .deb (cpack -G DEB)
+        shell: bash
+        run: |
+          set -euo pipefail
+          cd build
+          cpack -G DEB
+          shopt -s nullglob
+          debs=(local-wisper-flow_*_arm64.deb)
+          if [ "${#debs[@]}" -ne 1 ]; then
+            echo "::error::expected exactly one local-wisper-flow_*_arm64.deb in build, found ${#debs[@]}"
+            exit 1
+          fi
+          dpkg-deb -I "${debs[0]}" | grep -E '^ (Package|Version|Architecture|Depends):'
+          if ! dpkg-deb -I "${debs[0]}" | grep -q '^ Architecture: arm64$'; then
+            echo "::error::${debs[0]} is not stamped Architecture: arm64"
+            exit 1
+          fi
+          echo "packaged: ${debs[0]}"
+
+      - name: Upload .deb (CI artifact)
+        uses: actions/upload-artifact@cf430e030ddbb5b0abf93d22962f4752f3646cd9 # v7.0.2
+        with:
+          name: local-wisper-flow-arm64-deb
+          path: build/local-wisper-flow_*_arm64.deb
+          if-no-files-found: error
+
+      # Install -> run -> uninstall with the DEFAULT data dir
+      # ($HOME/.local/share/LocalWisperFlow; LWF_HOME/XDG_DATA_HOME honoured
+      # if a future step sets them). The binary runs as the runner user, so
+      # the data dir is the user's, not root's.
+      - name: Install smoke (.deb installs, payload runs, uninstall keeps user data)
+        env:
+          DEBIAN_FRONTEND: noninteractive
+        shell: bash
+        run: |
+          set -euo pipefail
+          shopt -s nullglob
+          debs=(build/local-wisper-flow_*_arm64.deb)
+          if [ "${#debs[@]}" -ne 1 ]; then
+            echo "::error::expected exactly one local-wisper-flow_*_arm64.deb, found ${#debs[@]}"
+            exit 1
+          fi
+          data_dir="${LWF_HOME:-${XDG_DATA_HOME:-$HOME/.local/share}/LocalWisperFlow}"
+          echo "data dir under test: $data_dir"
+
+          # A relative ./path makes apt treat the argument as a local file and
+          # resolve the package's Depends (R25-2: the declared deps must be
+          # satisfiable on the target).
+          sudo apt-get install -y "./${debs[0]}"
+          # The control field is the contract: the installed package must be
+          # the arm64 one (not a foreign-arch or mislabelled package).
+          installed="$(dpkg-query -W -f='${Status} ${Architecture}' local-wisper-flow)"
+          echo "dpkg-query: ${installed}"
+          if ! grep -qx 'install ok installed arm64' <<<"$installed"; then
+            echo "::error::installed package is '${installed}', expected 'install ok installed arm64'"
+            exit 1
+          fi
+
+          # /usr/bin/local-wisper-flow is the exec wrapper around the payload.
+          out=$(/usr/bin/local-wisper-flow --smoke)
+          echo "$out"
+          case "$out" in
+            *"Local WisperFlow core build:"*) echo "install smoke: banner OK" ;;
+            *) echo "::error::installed binary printed no smoke banner"; exit 1 ;;
+          esac
+
+          # doctor on a light build: exit 1, and the ONLY required failure is
+          # the speech-engine row. The data dir permissions and config rows
+          # must be green, and the summary must name that one row alone.
+          # The session is pinned headless (DISPLAY/WAYLAND_DISPLAY unset,
+          # even when a runner image exports them empty): the session row
+          # decides whether the hotkey row is required, so a drifted session
+          # would change the summary line - asserted below by name, so such
+          # a drift fails self-explanatorily.
+          set +e
+          doctor=$(env -u DISPLAY -u WAYLAND_DISPLAY local-wisper-flow doctor 2>&1)
+          doctor_rc=$?
+          set -e
+          echo "$doctor"
+          if [ "$doctor_rc" -ne 1 ]; then
+            echo "::error::doctor exited $doctor_rc - expected 1 (light build: the speech engine row fails)"
+            exit 1
+          fi
+          expect_line() {
+            if ! grep -qxF -- "$1" <<<"$doctor"; then
+              echo "::error::doctor output lacks the line: $1"
+              exit 1
+            fi
+          }
+          expect_prefix() {
+            if ! grep -q -- "$1" <<<"$doctor"; then
+              echo "::error::doctor output lacks a line starting: $1"
+              exit 1
+            fi
+          }
+          expect_line "Local WisperFlow doctor"
+          expect_line " [info] session: headless"
+          expect_prefix '^ \[ok\]   data dir permissions: '
+          expect_prefix '^ \[ok\]   config: '
+          expect_line "required checks: FAILED - speech engine (build); fix commands above"
+
+          # Uninstall: the system files go, the user's data dir stays.
+          test -d "$data_dir" || { echo "::error::data dir $data_dir was not created by the install smoke"; exit 1; }
+          sudo apt-get remove -y local-wisper-flow
+          for path in /usr/bin/local-wisper-flow /usr/lib/local-wisper-flow; do
+            if [ -e "$path" ]; then
+              echo "::error::$path survived apt-get remove"
+              exit 1
+            fi
+          done
+          test -d "$data_dir" || { echo "::error::apt-get remove deleted the user data dir $data_dir"; exit 1; }
+          echo "install smoke: OK (user data kept in $data_dir)"
