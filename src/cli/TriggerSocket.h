@@ -21,6 +21,9 @@
 // way, which the client reports as "daemon too old").
 // `test-hotkey` is answered SYNCHRONOUSLY (Resolver below) instead of being
 // queued: its reply is the fixed vocabulary in os/LinuxHotkeyRules.h.
+// Issue #88 added `ping`: a read-only health probe the Server answers itself
+// with "ok: pong[ <status>]" (SetStatusProvider below) - synchronously like
+// a Resolver reply, but never offered to the Resolver and never queued.
 // The TUI is a separate process and cannot capture a chord itself - only
 // the daemon owns the keyboard grab - so this is how the settings TUI's
 // "Capture Hotkey" row reaches the listener (the learned chord comes back
@@ -57,7 +60,7 @@ namespace lwf::cli::trigger {
 
 // New commands are APPENDED: the text wire format makes the order an
 // implementation detail, but a stable order keeps the enum diffable.
-enum class Command { Toggle, Cancel, PasteLast, Retry, LearnHotkey, TestHotkey };
+enum class Command { Toggle, Cancel, PasteLast, Retry, LearnHotkey, Ping, TestHotkey };
 
 // A parsed command line: the verb and, for the two commands that take one
 // (LearnHotkey, TestHotkey), the chord key. `argument` is empty otherwise.
@@ -66,7 +69,7 @@ struct Request {
     std::string argument;
 };
 
-// "toggle" / "cancel" / "paste-last" / "retry" / "learn-hotkey" /
+// "toggle" / "cancel" / "paste-last" / "retry" / "learn-hotkey" / "ping" /
 // "test-hotkey" (case-sensitive like every other CLI token); whitespace
 // tolerated. Pure - pinned by tests.
 std::optional<Command> ParseCommand(const std::string& text);
@@ -108,22 +111,27 @@ public:
     // Stops listening and unlinks the socket file.
     void Stop();
 
-    // Issue #85: a synchronous reply hook. When set, every parsed line is
-    // offered to it FIRST (on the daemon main thread, inside PollCommand):
-    // a reply means the line is answered with exactly that text and NOT
-    // queued; nullopt means the normal "ok: <command> queued" path. The
-    // daemon installs it for `test-hotkey`, whose reply (grab state / test
-    // progress) must be the answer to the very request, not a later file.
+    // Issue #85: a synchronous reply hook. When set, every parsed line other
+    // than `ping` (a fixed Server answer, below) is offered to it FIRST (on
+    // the daemon main thread, inside PollCommand): a reply means the line is
+    // answered with exactly that text and NOT queued; nullopt means the
+    // normal "ok: <command> queued" path. The daemon installs it for
+    // `test-hotkey`, whose reply (grab state / test progress) must be the
+    // answer to the very request, not a later file.
     using Resolver = std::function<std::optional<std::string>(Command, const std::string&)>;
     void SetResolver(Resolver resolver);
+
+    // Optional read-only readiness summary returned directly for `ping`
+    // probes without queuing an engine event.
+    void SetStatusProvider(std::function<std::string()> provider);
 
     // True when a queued command is ready; `out` receives it (one command
     // per call - a burst drains over successive calls, in order). Must run
     // on the daemon main thread (it drives the engine). Clients are answered
     // "ok: <command> queued" when their command actually entered the queue,
     // "err: busy" when the queue is full, "err: unknown command" for
-    // unparseable lines. The engine action happens in this call's caller,
-    // on this thread.
+    // unparseable lines. `ping` is answered immediately with
+    // "ok: pong[ <status>]" and never enters the command queue.
     bool PollCommand(Command& out);
     // The same drain with the command's argument ("" for none).
     bool PollCommand(Command& out, std::string& argument);
@@ -147,6 +155,7 @@ private:
     std::vector<Client> clients_;
     std::deque<Queued> queue_;  // acked commands awaiting their engine tick
     Resolver resolver_;
+    std::function<std::string()> status_provider_;
 };
 
 struct ClientResult {

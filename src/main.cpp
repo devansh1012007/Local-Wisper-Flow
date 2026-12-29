@@ -942,6 +942,7 @@ int main() {
 #include "audio/TonePlayer.h"
 #endif
 #include "core/CommandModeController.h"
+#include "core/AppContextResolver.h"
 #include "core/AppVersion.h"
 #include "core/CloudKeyterms.h"
 #include "core/ConsentGate.h"
@@ -984,6 +985,8 @@ int main() {
 #include "vad/SileroVadProvider.h"
 #endif
 #include "os/CrashHandler.h"
+#include "os/ActiveWindow.h"
+#include "os/LinuxAppProfiles.h"
 #include "os/DataDir.h"
 #include "os/LinuxDaemonUpgrade.h"
 #include "os/LinuxNotifier.h"
@@ -1005,6 +1008,7 @@ int main() {
 #include "os/LinuxHotkeyRules.h"
 #include "os/LinuxReloadScope.h"
 #include "os/LinuxTextInjector.h"
+#include "os/LinuxTray.h"
 #include "os/SingleInstance.h"
 #include "cli/Autostart.h"
 #include "cli/CalibrateCommand.h"
@@ -1035,9 +1039,11 @@ int main() {
 #include <memory>
 #include <mutex>
 #include <optional>
+#include <set>
 #include <stdexcept>
 #include <string>
 #include <sys/stat.h>
+#include <sys/wait.h>
 #include <thread>
 #include <vector>
 
@@ -1127,6 +1133,11 @@ public:
     void OnError(ErrorCode code, const std::string& detail) override {
         lwf::Log::Error(std::string(ToString(code)) + ": " + detail);
         notifier_.NotifyError(code, detail);
+        {
+            std::lock_guard<std::mutex> lock(tray_error_mutex_);
+            tray_error_ = true;
+            tray_error_detail_ = ToString(code);
+        }
         // P2-4 (FR-14): an injection failure right after a reported result
         // counts as a failed delivery, with the reason. OnDictationResult
         // runs on this same engine thread, so the pending flag is sound.
@@ -1161,6 +1172,7 @@ public:
     void OnDictationInjected() override {
         stats_.RecordDelivery(0);
         result_pending_ = false;
+        ClearTrayError();
         notifier_.Notify("Done", "text was delivered to the focused app", 2000,
                          LinuxNotifier::Urgency::Low);
     }
@@ -1169,6 +1181,7 @@ public:
         // The Linux injector has already shown the actionable paste hint.
         // A clipboard copy is not delivery and must not increment the counter.
         result_pending_ = false;
+        ClearTrayError();
         lwf::Log::Info("dictation copied to clipboard; manual paste still required");
     }
 
@@ -1187,11 +1200,29 @@ public:
         }
     }
 
+    // Issue #84: status-only error projection for the tray indicator.
+    struct TrayErrorState {
+        bool has_error = false;
+        std::string detail;
+    };
+    TrayErrorState GetTrayError() const {
+        std::lock_guard<std::mutex> lock(tray_error_mutex_);
+        return {tray_error_, tray_error_ ? tray_error_detail_ : std::string{}};
+    }
+    void ClearTrayError() {
+        std::lock_guard<std::mutex> lock(tray_error_mutex_);
+        tray_error_ = false;
+        tray_error_detail_.clear();
+    }
+
 private:
     LinuxNotifier& notifier_;
     HistoryStore& history_;
     StatsStore& stats_;
     bool result_pending_ = false;
+    mutable std::mutex tray_error_mutex_;
+    bool tray_error_ = false;
+    std::string tray_error_detail_;
 };
 
 void PrintBanner(ConfigManager& config) {
@@ -1814,6 +1845,56 @@ int RunDaemon() {
     injector->SetClipboardRestoreDelayMs(
         config.Store().GetInt("clipboard_restore_delay_ms"));
 
+    // Issue #87: per-application profiles - the Linux twin of the Windows
+    // composition root (app_profiles.json, else the built-in profiles; the
+    // active window resolved against them per dictation). Both sources run
+    // on the engine thread only. The resolver is immutable after this load,
+    // so the engine thread's reads never race a writer: app_profiles.json is
+    // read at startup and an edit applies at the next daemon restart, as in
+    // the Windows app.
+    // DECISION: the built-in profiles are the Windows defaults, so their
+    // paste chords are not applied here - the injector's own terminal-aware
+    // chord is the better Linux default; a profile from the user's file is
+    // honored in full. Cleanup instructions apply from either source.
+    AppContextResolver app_context;
+    const bool profiles_from_file = app_context.Load(data_dir + "/app_profiles.json");
+    if (profiles_from_file) {
+        lwf::Log::Info("app profiles: " + std::to_string(app_context.ProfileNames().size()) +
+                       " profiles loaded from app_profiles.json");
+    } else {
+        app_context.UseBuiltInProfiles();
+        lwf::Log::Info("app profiles: no app_profiles.json; using the built-in profiles "
+                       "for cleanup only (paste chords stay terminal-aware)");
+    }
+    for (const std::string& warning : app_context.Warnings()) {
+        lwf::Log::Warning("app profiles: " + warning);
+    }
+    if (lwf::linuxplatform::DetectSession() != lwf::linuxplatform::Session::X11) {
+        lwf::Log::Info("app profiles: the active window is unknown on this session "
+                       "(wayland or headless); per-app profiles are not applied");
+    }
+    IActiveWindow* active_window = CreateActiveWindow();
+    // An unknown chord is reported once per profile (not on every
+    // dictation); the set is touched on the injecting thread only, like the
+    // resolver and the active window.
+    std::set<std::string> warned_chord_profiles;
+    injector->SetInjectionOptionsProvider([&app_context, active_window, profiles_from_file,
+                                           &warned_chord_profiles] {
+        const AppProfile& profile =
+            lwf::linuxprofiles::ResolveActiveProfile(app_context, *active_window);
+        const auto options = lwf::linuxprofiles::InjectionOptionsFor(profile, profiles_from_file);
+        const std::string warning =
+            lwf::linuxprofiles::UnknownChordWarning(profile, options, warned_chord_profiles);
+        if (!warning.empty()) {
+            lwf::Log::Warning("app profiles: " + warning);
+        }
+        return options;
+    });
+    cleanup.SetContextSource([&app_context, active_window] {
+        return lwf::linuxprofiles::CleanupContextFor(
+            lwf::linuxprofiles::ResolveActiveProfile(app_context, *active_window));
+    });
+
     // Linux command mode captures the active PRIMARY selection without
     // mutating CLIPBOARD. These dependencies outlive the engine worker.
     LinuxSelectionCapture selection_capture(lwf::linuxplatform::DetectSession());
@@ -1971,6 +2052,12 @@ int RunDaemon() {
     lwf::cli::trigger::Server trigger_server;
     trigger_server.Start();
 
+    // Issue #84: optional StatusNotifierItem tray indicator. Silently degrades
+    // when libdbus-1, DBUS_SESSION_BUS_ADDRESS, or StatusNotifierWatcher is
+    // absent (headless/CI stays unaffected).
+    lwf::linuxtray::LinuxTray tray;
+    tray.Start();
+
     // Issue #81: the learn-outcome file the TUI polls while a capture
     // waits, and the one learn session this daemon can have in flight
     // (a second learn-hotkey request restarts it).
@@ -2025,6 +2112,22 @@ int RunDaemon() {
         EvaluateSpeechRuntimeReadiness(full_speech_build,
                                        local_stt_available,
                                        cloud_stt_available);
+    // Issue #88: answer read-only `ping` health probes with actual backend
+    // readiness and FSM state (no transcripts, no secrets).
+    const bool engine_available = speech_readiness == SpeechRuntimeReadiness::Ready;
+    const bool has_hotkey = hotkey != nullptr;
+    bool has_vad = false;
+#ifdef LWF_HAVE_VAD
+    has_vad = vad_provider != nullptr;
+#endif
+    trigger_server.SetStatusProvider(
+        [engine_available, has_hotkey, capture_available, has_vad, &fsm]() {
+            return std::string("engine=") + (engine_available ? "ok" : "missing") +
+                   " hotkey=" + (has_hotkey ? "ok" : "none") +
+                   " capture=" + (capture_available ? "ok" : "none") +
+                   " vad=" + (has_vad ? "ok" : "none") +
+                   " state=" + ToString(fsm.GetCurrentState());
+        });
     if (speech_readiness == SpeechRuntimeReadiness::BuildUnavailable) {
         notifier.NotifyError(ErrorCode::EngineUnavailable, "");
         lwf::Log::Error("daemon degraded: no speech engine in this build (E-01); "
@@ -2348,6 +2451,10 @@ int RunDaemon() {
                                             "the daemon has no hotkey backend"});
                     }
                     break;
+                case lwf::cli::trigger::Command::Ping:
+                    // Answered immediately by trigger::Server::PollCommand;
+                    // never queued onto the engine event stream.
+                    break;
                 case lwf::cli::trigger::Command::TestHotkey:
                     // Issue #85: answered synchronously by the resolver at
                     // ack time (AnswerHotkeyTest) and never queued; a queued
@@ -2361,6 +2468,85 @@ int RunDaemon() {
         // session's outcome for the TUI.
         if (hotkey != nullptr) {
             TakeLearnedHotkey(*hotkey, config, learn_session, learn_status_path);
+        }
+
+        // Issue #84: drain tray menu actions on the daemon thread so pause/
+        // resume shares the exact engine.SetSettings authority as SIGHUP.
+        lwf::linuxtray::LinuxTrayAction tray_action = lwf::linuxtray::LinuxTrayAction::None;
+        while (tray.PollAction(tray_action)) {
+            switch (tray_action) {
+                case lwf::linuxtray::LinuxTrayAction::TogglePause: {
+                    const bool next_enabled = !settings.dictation_enabled;
+                    config.Store().SetBool("dictation_enabled", next_enabled);
+                    if (!config.Save()) {
+                        lwf::Log::Warning("tray: failed to save config after pause toggle");
+                    }
+                    settings.dictation_enabled = next_enabled;
+                    engine.SetSettings(settings);
+                    lwf::Log::Info(next_enabled ? "tray: dictation resumed"
+                                                : "tray: dictation paused");
+                    break;
+                }
+                case lwf::linuxtray::LinuxTrayAction::OpenSettings: {
+                    // Launch the TUI in a terminal emulator using a double-fork
+                    // so the grandchild is reparented to init and never leaves a
+                    // zombie process when closed; reap the immediate child now.
+                    const auto spawn_detached = [](const char* term) {
+                        std::string self_exe = "local-wisper-flow";
+                        char exe_buf[4096];
+                        const ssize_t exe_len =
+                            ::readlink("/proc/self/exe", exe_buf, sizeof(exe_buf) - 1);
+                        if (exe_len > 0 && static_cast<size_t>(exe_len) < sizeof(exe_buf) - 1) {
+                            exe_buf[exe_len] = '\0';
+                            self_exe.assign(exe_buf, static_cast<size_t>(exe_len));
+                        }
+                        const pid_t pid = ::fork();
+                        if (pid < 0) {
+                            return false;
+                        }
+                        if (pid == 0) {
+                            const pid_t grand = ::fork();
+                            if (grand == 0) {
+                                (void)::setsid();
+                                ::execlp(term, term, "-e", self_exe.c_str(), nullptr);
+                                ::_exit(127);
+                            }
+                            ::_exit(grand < 0 ? 1 : 0);
+                        }
+                        int status = 0;
+                        ::waitpid(pid, &status, 0);
+                        return WIFEXITED(status) && WEXITSTATUS(status) == 0;
+                    };
+                    const char* terminal = std::getenv("TERMINAL");
+                    const char* chosen = nullptr;
+                    if (terminal != nullptr && terminal[0] != '\0' &&
+                        lwf::process::Exists(terminal)) {
+                        chosen = terminal;
+                    } else if (lwf::process::Exists("x-terminal-emulator")) {
+                        chosen = "x-terminal-emulator";
+                    }
+                    if (chosen != nullptr) {
+                        if (spawn_detached(chosen)) {
+                            lwf::Log::Info(std::string("tray: launched settings UI via ") + chosen);
+                        } else {
+                            lwf::Log::Warning(std::string("tray: failed to launch settings UI via ") +
+                                              chosen);
+                        }
+                    } else {
+                        notifier.Notify("Local WisperFlow",
+                                        "run 'local-wisper-flow' in a terminal to open settings",
+                                        4000, LinuxNotifier::Urgency::Low);
+                        lwf::Log::Info("tray: open settings requested (no terminal found)");
+                    }
+                    break;
+                }
+                case lwf::linuxtray::LinuxTrayAction::Quit:
+                    lwf::Log::Info("tray: quit requested");
+                    g_quit_requested = 1;
+                    break;
+                case lwf::linuxtray::LinuxTrayAction::None:
+                    break;
+            }
         }
 
         const State state = fsm.GetCurrentState();
@@ -2382,7 +2568,13 @@ int RunDaemon() {
             // Start cue: at most one per 2 s (P1-13, spec 3.6).
             notifier.NotifyStartCue("Listening...", "release the hotkey to transcribe", 2000,
                                     LinuxNotifier::Urgency::Low);
+            bridge.ClearTrayError();
         }
+        const DaemonBridge::TrayErrorState tray_err = bridge.GetTrayError();
+        const lwf::linuxtray::LinuxTrayState tray_state =
+            lwf::linuxtray::MapFsmStateToTrayState(state, settings.dictation_enabled,
+                                                   tray_err.has_error);
+        tray.UpdateState(tray_state, settings.dictation_enabled, tray_err.detail);
         previous_state = state;
 
         std::this_thread::sleep_for(std::chrono::milliseconds(50));
@@ -2413,6 +2605,7 @@ int RunDaemon() {
     if (hotkey != nullptr) {
         hotkey->Stop();
     }
+    tray.Stop();
     trigger_server.Stop();
     lwf::Log::Info("shutdown complete");
     return 0;
@@ -2480,7 +2673,13 @@ int main(int argc, char** argv) {
         if (argc >= 2) {
             const std::string first = argv[1];
             if (first == "doctor") {
-                return lwf::cli::DoctorMain();
+                const std::vector<std::string> args(argv + 2, argv + argc);
+                const lwf::cli::DoctorArgs parsed = lwf::cli::ParseDoctorArgs(args);
+                if (!parsed.error.empty()) {
+                    std::cerr << parsed.error << std::endl;
+                    return 2;
+                }
+                return lwf::cli::DoctorMain(parsed);
             }
             if (first == "status") {
                 return lwf::cli::StatusMain();
@@ -2661,7 +2860,8 @@ int main(int argc, char** argv) {
                     << "  setup        guided first run (session, key, model, mic, autostart)\n"
                     << "  calibrate    one-click VAD + noise-floor calibration (writes\n"
                     << "               vad_threshold, applies live via SIGHUP)\n"
-                    << "  doctor       check the setup and print exact fix commands\n"
+                    << "  doctor [--e2e]\n"
+                    << "               check setup + behavioral probes (optional guided E2E dictation)\n"
                     << "  status       one-screen summary: daemon, backend, today's counters\n"
                     << "  stt test     check the configured cloud provider (consent + key +\n"
                     << "               connectivity; 0.1 s of silence, no real audio)\n"

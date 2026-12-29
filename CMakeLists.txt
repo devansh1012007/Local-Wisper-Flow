@@ -247,6 +247,7 @@ if(CMAKE_SYSTEM_NAME STREQUAL "Linux")
         src/os/LinuxReloadScope.cpp
         src/os/LinuxHotkeyEvdev.cpp
         src/os/LinuxTextInjector.cpp
+        src/os/LinuxTray.cpp
         src/os/SingleInstance.cpp
         # Issue #78: the Xlib-free "binary replaced on disk" probe behind the
         # daemon's upgrade restart hint (packaging/debian/postinst is the
@@ -322,6 +323,20 @@ if(CMAKE_SYSTEM_NAME STREQUAL "Linux")
         target_include_directories(local-wisper-flow PRIVATE ${CURSES_INCLUDE_DIRS})
         target_compile_definitions(local-wisper-flow PRIVATE LWF_HAVE_CURSES)
         target_link_libraries(local-wisper-flow PRIVATE ${CURSES_LIBRARIES})
+    endif()
+
+    find_package(PkgConfig QUIET)
+    if(PKG_CONFIG_FOUND)
+        pkg_check_modules(DBUS QUIET dbus-1)
+    endif()
+    if(DBUS_FOUND)
+        message(STATUS "libdbus-1 found: StatusNotifierItem tray indicator enabled")
+        target_include_directories(local-wisper-flow PRIVATE ${DBUS_INCLUDE_DIRS})
+        target_compile_definitions(local-wisper-flow PRIVATE LWF_HAVE_DBUS)
+        target_link_libraries(local-wisper-flow PRIVATE ${DBUS_LIBRARIES})
+    else()
+        message(STATUS "libdbus-1 not found: StatusNotifierItem tray indicator disabled "
+                       "(install libdbus-1-dev and rebuild to enable)")
     endif()
 endif()
 
@@ -552,6 +567,7 @@ if(CMAKE_SYSTEM_NAME STREQUAL "Linux")
         src/os/LinuxNotifier.cpp
         src/os/LinuxHotkeyEvdev.cpp
         src/os/LinuxTextInjector.cpp
+        src/os/LinuxTray.cpp
         src/os/SingleInstance.cpp
         # Issue #81: the learn-outcome file's format, session deadline and
         # 0600 atomic writer (Xlib-free, so it is tested here).
@@ -583,6 +599,7 @@ if(CMAKE_SYSTEM_NAME STREQUAL "Linux")
         tests/test_linux_hotkey_x11.cpp
         tests/test_linux_injector.cpp
         tests/test_linux_notifier.cpp
+        tests/test_linux_tray.cpp
         tests/test_linux_downloader.cpp
         tests/test_linux_learn_status.cpp
         # Issue #85: the press-to-capture rules - chord keys, the shadowing
@@ -601,7 +618,34 @@ if(CMAKE_SYSTEM_NAME STREQUAL "Linux")
         # `cmake -P`) - both Linux packaging concerns.
         tests/test_install_deps_arch.cpp
         tests/test_deb_package_arch.cpp
+        # Issue #87: the Linux daemon's app-profile wiring (pure functions over
+        # the core resolver, driven through a fake IActiveWindow).
+        tests/test_linux_app_profiles.cpp
     )
+    # Issue #87: the X11 glue lwf_tests cannot reach (it builds without
+    # LWF_HAVE_X11): the focused window's WM_CLASS (os/ActiveWindow.cpp) and
+    # the XTest paste chord (os/LinuxTextInjector.cpp), exercised against a
+    # real X server. The cases need DISPLAY (Xvfb is enough); without one they
+    # report the skip and pass, so headless CI stays green.
+    if(X11_FOUND AND X11_Xtst_FOUND)
+        add_executable(lwf_x11_tests
+            tests/main.cpp
+            tests/test_active_window_x11.cpp
+            src/os/ActiveWindow.cpp
+            src/os/LinuxNotifier.cpp
+            src/os/LinuxProcess.cpp
+            src/os/LinuxTextInjector.cpp
+            src/os/X11SelectionOwner.cpp
+        )
+        target_include_directories(lwf_x11_tests PRIVATE
+            "${CMAKE_CURRENT_SOURCE_DIR}/src" "${CMAKE_CURRENT_SOURCE_DIR}" ${X11_INCLUDE_DIR})
+        target_compile_definitions(lwf_x11_tests PRIVATE LWF_HAVE_X11 LWF_HAVE_XTST)
+        target_link_libraries(lwf_x11_tests PRIVATE lwf_core doctest::doctest
+            ${X11_LIBRARIES} ${X11_Xtst_LIB})
+        lwf_enable_warnings(lwf_x11_tests)
+        add_test(NAME lwf-x11-tests COMMAND lwf_x11_tests
+                 WORKING_DIRECTORY "${CMAKE_CURRENT_SOURCE_DIR}")
+    endif()
     # The cmake that configured this build, for tests/test_deb_package_arch.cpp
     # (resolved at build time, not through the test-time PATH).
     target_compile_definitions(lwf_tests PRIVATE LWF_CMAKE_COMMAND="${CMAKE_COMMAND}")

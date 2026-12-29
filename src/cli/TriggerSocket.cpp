@@ -76,6 +76,11 @@ std::optional<Command> ParseCommand(const std::string& text) {
     if (trimmed == "learn-hotkey") {
         return Command::LearnHotkey;
     }
+    // Issue #88: a read-only health probe answered by the Server itself
+    // (never queued, never offered to the Resolver).
+    if (trimmed == "ping") {
+        return Command::Ping;
+    }
     // Issue #85: the one-shot chord test - answered by the Server's
     // Resolver (synchronously, never queued) on a daemon that has one.
     if (trimmed == "test-hotkey") {
@@ -140,6 +145,8 @@ const char* CommandName(Command command) {
             return "retry";
         case Command::LearnHotkey:
             return "learn-hotkey";
+        case Command::Ping:
+            return "ping";
         case Command::TestHotkey:
             return "test-hotkey";
     }
@@ -271,6 +278,10 @@ void Server::SetResolver(Resolver resolver) {
     resolver_ = std::move(resolver);
 }
 
+void Server::SetStatusProvider(std::function<std::string()> provider) {
+    status_provider_ = std::move(provider);
+}
+
 bool Server::PollCommand(Command& out) {
     std::string argument;
     return PollCommand(out, argument);
@@ -283,12 +294,27 @@ bool Server::PollCommand(Command& out, std::string& argument) {
     const auto now = std::chrono::steady_clock::now();
 
     // Ack a parsed line for the client on fd: the command is queued and
-    // acknowledged only when it actually entered the queue (R15-1). Issue
-    // #85: a line the Resolver answers is sent that reply and never queued.
+    // acknowledged only when it actually entered the queue (R15-1).
+    // `ping` is a read-only health probe answered directly so it never
+    // mutates engine state or stalls behind a full command queue; it is a
+    // fixed Server answer, so the Resolver never sees it. Issue #85: any
+    // other line the Resolver answers is sent that reply and never queued.
     const auto ack = [this](int fd, const std::optional<Request>& parsed) {
         std::string reply;
         if (!parsed.has_value()) {
             reply = "err: unknown command\n";
+        } else if (parsed->command == Command::Ping) {
+            std::string summary;
+            if (status_provider_) {
+                summary = status_provider_();
+                // INVARIANT: the trigger socket reply is strictly one line.
+                for (char& ch : summary) {
+                    if (ch == '\n' || ch == '\r') {
+                        ch = ' ';
+                    }
+                }
+            }
+            reply = summary.empty() ? "ok: pong\n" : ("ok: pong " + summary + "\n");
         } else if (resolver_) {
             const std::optional<std::string> resolved = resolver_(parsed->command, parsed->argument);
             if (resolved.has_value()) {
