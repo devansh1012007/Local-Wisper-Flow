@@ -1,0 +1,32 @@
+issue #83 - Wayland hotkey through the GlobalShortcuts portal: evdev needs `input` group access
+date: 2026-12-29T13:40:00Z
+
+fix:
+  - capability probe at daemon start on Wayland: one bounded Introspect of org.freedesktop.portal.Desktop
+    at /org/freedesktop/portal/desktop; Supported when the XML names org.freedesktop.portal.GlobalShortcuts,
+    Unsupported on absence or UnknownMethod/UnknownInterface/UnknownObject, Unavailable otherwise
+    (NoReply, ServiceUnknown, Disconnected). No GNOME version test anywhere.
+  - additive config key wayland_hotkey_backend (auto|portal|off, default auto, hot_apply, TUI Hotkeys row);
+    an unknown value resolves to auto with one Warning; a changed value rebuilds the listener on reload.
+  - LinuxHotkeyPortal: CreateSession -> Response(session_handle) -> BindShortcuts(a(sa{sv}), parent_window "")
+    -> Response(shortcuts); Activated/Deactivated feed every chord key into the shared HotkeyTracker
+    (press on Activated, release on Deactivated; cancel armed-gated by the tracker); denied/timeout/
+    portal-left-the-bus/bus-lost -> BackendLost, the daemon rebuilds through the factory (fallback);
+    a changed shortcut set closes the session and rebinds; Stop closes the session and the bus.
+  - LinuxDbus: DbusSignalInfo + AddMatchWithInfo (signal path + sender to the handler) for the
+    by-path Response inbox; UniqueName not needed (the returned handle is used).
+  - status `hotkey:` row, doctor `wayland hotkey portal` row and the daemon capability line render the
+    probe result and the backend in fixed vocabulary; the older phrases are unchanged.
+
+verified (sandbox, 2026-12-29):
+  light gates ALL GREEN: G1 0 warnings; G2 1229 cases / 54254 assertions; hygiene OK; no-network OK
+  live bus: dbus-run-session ctest 1229/1229 (54564 assertions); portal cases 12/12
+  no-D-Bus build (sysroot without libdbus-1): configures "libdbus-1 not found", builds with 0 warnings,
+  portal model cases 4/4 with the feature off
+  wire contract: xdg-desktop-portal data/org.freedesktop.portal.GlobalShortcuts.xml at 1.17.0, 1.18.2 and
+  main 383383e02538; GNOME backend first in xdg-desktop-portal-gnome 48.rc (NEWS) => GNOME 46 lacks it
+  measured on a private bus (GLib 2.84.4 GDBus): unknown interface -> UnknownMethod; Properties.Get on a
+  missing interface -> InvalidArgs (so the probe uses Introspect); no owner -> ServiceUnknown;
+  arg0 match rules do not match an object-path first argument
+not verified: a real compositor (GNOME 48+/KDE) - dialog-on-rebind, modifier-only suggested triggers,
+  the user-facing dialog itself; no Windows impact (Linux lane only; core untouched)

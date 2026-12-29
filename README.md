@@ -144,10 +144,47 @@ own outcome:
   writes no status file; a capture that watches only `hotkey_ptt` ends with
   `Hotkey capture failed: no chord captured (pressing the current hotkey
   again changes nothing)`.
+**Wayland hotkey (the GlobalShortcuts portal).** On Wayland the daemon can
+take its hotkey from the desktop's *global shortcuts portal*
+(`org.freedesktop.portal.GlobalShortcuts` on `org.freedesktop.portal.Desktop`)
+instead of reading `/dev/input` - the evdev backend needs the `input` group,
+and every process of that user may then read every keystroke. With the portal
+the compositor owns the grab: the daemon registers its chords (hold-to-talk,
+hands-free toggle, cancel, command, paste-last) once, the desktop shows a
+dialog where you confirm or change each trigger, and the daemon then only
+learns that one of *its own* shortcuts was pressed or released. No group
+membership is involved. Set `wayland_hotkey_backend` (`auto` by default,
+`portal`, `off`) in *Hotkeys*; `auto` uses the portal when the desktop
+provides it and otherwise behaves exactly as before (evdev opt-in or the
+`--trigger` toggle). The daemon probes the portal at start (one `Introspect`
+call - no GNOME version check) and logs `wayland hotkey: portal=<supported|
+unsupported|unavailable> backend=<portal|portal-unsupported|evdev|none>`;
+`local-wisper-flow doctor` prints the same two words in its
+`wayland hotkey portal` row, `status` names the backend in its `hotkey:` row.
+
+What the portal needs, and what is **not verified**: a desktop whose
+xdg-desktop-portal has a GlobalShortcuts backend - GNOME's backend first
+shipped in GNOME 48 (xdg-desktop-portal-gnome 48.rc), so **Ubuntu 24.04's
+GNOME 46 does not have it**: there the probe says `unsupported`, the daemon
+falls back to today's behaviour with a clear log line and doctor row, and
+nothing fails. Check your desktop with
+`busctl --user introspect org.freedesktop.portal.Desktop /org/freedesktop/portal/desktop | grep -i shortcut`.
+This feature was developed against the portal's published D-Bus contract and
+a stand-in portal on a private bus (tests/test_linux_hotkey_portal.cpp); it
+has **not** been run on a real compositor (GNOME 48+/KDE) in this sandbox -
+whether the desktop re-shows the dialog on every rebind, and how it renders a
+modifier-only suggested trigger (the default `Ctrl+Win` chord has no key to
+suggest, so the dialog asks you to press one), is unverified. A chord you
+assign to *cancel* is a global shortcut for as long as the daemon runs, so
+prefer a dedicated chord over a bare key there. Changing a hotkey rebinds on
+the next reload; denying or ignoring the dialog (10 minutes) makes the daemon
+fall back to the other backends.
+
 Known limits: Ubuntu 24.04 on amd64 and arm64 only; on Wayland the default
 path is the `--trigger` toggle (bind a desktop shortcut to it) - hold-to-talk
-needs the opt-in evdev backend (input group); single-language dictation
-English-first (see docs/UBUNTU_PROD_SPEC.md section 9).
+needs the GlobalShortcuts portal (GNOME 48+; see above) or the opt-in evdev
+backend (input group); single-language dictation English-first (see
+docs/UBUNTU_PROD_SPEC.md section 9).
 
 **Install and upgrade.** `sudo apt install ./local-wisper-flow_<version>_amd64.deb`
 installs the daemon, the CLI/TUI and a per-user systemd unit (enable it with
