@@ -12,6 +12,7 @@
 #include "cli/E2eDictation.h"
 #include "cli/TriggerSocket.h"
 #include "EngineHarness.h"
+#include "core/CommandModeController.h"
 
 #include <doctest/doctest.h>
 
@@ -56,12 +57,39 @@ struct DryRunRig {
     // posted to the engine exactly like RunDaemon does.
     Action TickAndPost() {
         const Action action = oneshot.Tick(h.fsm.CurrentState());
+        Post(action);
+        return action;
+    }
+
+    // Exactly what RunDaemon posts for a controller action: the cancel, or
+    // the RELEASE for the window stop - never a Toggle, which a stale
+    // CAPTURING read could turn into a second, non-dry-run session.
+    void Post(Action action) {
         if (action == Action::Cancel) {
             engine->PostEvent(EngineEventType::Cancel);
         } else if (action == Action::Stop) {
-            engine->PostEvent(EngineEventType::Toggle);
+            engine->PostEvent(EngineEventType::PttRelease);
         }
-        return action;
+    }
+
+    // The user's cancel (Escape, the cancel chord, `--trigger cancel`) as
+    // the daemon loop posts it: recorded for the test first, then posted.
+    void UserCancel() {
+        oneshot.ObserveUserCancel();
+        engine->PostEvent(EngineEventType::Cancel);
+    }
+
+    // The daemon loop's gate for the two actions that act on the engine's
+    // last-result holders (PostLastResultEvent in src/main.cpp): true when
+    // the event was posted, false when the loop dropped it.
+    bool PostLastResultEvent(EngineEventType type) {
+        const bool refused = type == EngineEventType::Retry ? oneshot.BlocksRetry()
+                                                            : oneshot.BlocksPasteLast();
+        if (refused) {
+            return false;
+        }
+        engine->PostEvent(type);
+        return true;
     }
 
     // The socket provider's arm: the one-shot arms, then the Toggle that
@@ -74,6 +102,20 @@ struct DryRunRig {
             engine->PostEvent(EngineEventType::Toggle);
         }
         return reason;
+    }
+
+    // One complete dry run that ends in a result: arm, the Toggle opens the
+    // session, speech moves it to CAPTURING, the silence auto-stop
+    // transcribes it. The provider's transcript decides the verdict.
+    void DryRunToResult() {
+        REQUIRE(Arm() == Reason::None);
+        Drain();
+        h.Speak();
+        Drain();
+        REQUIRE(h.fsm.CurrentState() == State::CAPTURING);
+        h.Silence(60);
+        Drain();
+        REQUIRE(h.fsm.CurrentState() == State::IDLE);
     }
 
     void Drain() { engine->ProcessOne(0); }
@@ -150,7 +192,7 @@ TEST_CASE("the e2e reply is a strict grammar that round-trips every reason (#88)
     ok(123456, 987654321ull);
     for (const Reason reason : {Reason::TimedOut, Reason::SttError, Reason::SttEmpty,
                                 Reason::NoEngine, Reason::MicUnavailable, Reason::Cancelled,
-                                Reason::Busy, Reason::Paused, Reason::NoTest}) {
+                                Reason::DictationInProgress, Reason::Paused, Reason::NoTest}) {
         const std::string line = lwf::cli::e2e::FormatError(reason);
         const Reply reply = lwf::cli::e2e::ParseReply(line);
         REQUIRE(reply.kind == Kind::Error);
@@ -158,6 +200,12 @@ TEST_CASE("the e2e reply is a strict grammar that round-trips every reason (#88)
         CHECK(reply.ms == 0);
         CHECK(line == "err: " + std::string(lwf::cli::e2e::ReasonToken(reason)));
     }
+    // The arm refusal for a dictation in progress is its own token - never
+    // the socket's "err: busy", which means a full queue or the client cap.
+    CHECK(lwf::cli::e2e::ReasonToken(Reason::DictationInProgress) == "dictation-in-progress");
+    CHECK(lwf::cli::e2e::FormatError(Reason::DictationInProgress) == "err: dictation-in-progress");
+    CHECK(lwf::cli::e2e::ParseReply("err: dictation-in-progress").reason ==
+          Reason::DictationInProgress);
     // No speech carries the listened time; it is the only reason that does.
     {
         const std::string line = lwf::cli::e2e::FormatError(Reason::NoSpeech, 10000);
@@ -186,7 +234,8 @@ TEST_CASE("the e2e reply is a strict grammar that round-trips every reason (#88)
                             "ok: e2e armed extra", "ok: e2e pending ", "ok: e2e",
                             "err: no-speech", "err: no-speech ms=", "err: no-speech ms=abc",
                             "err: no-speech ms=-1", "err: no-speech s=10000",
-                            "err: no-speech ms=10000 extra", "err: busy ms=1",
+                            "err: no-speech ms=10000 extra", "err: busy ms=1", "err: busy",
+                            "err: dictation-in-progress ms=1", "err: dictation in progress",
                             "err: paused ms=10000", "err: stt-error class=provider",
                             "err: words=3", "err: the quick brown fox", "err:",
                             "err:  ", "ok: engine=ready", "no reply from the daemon", "",
@@ -210,11 +259,18 @@ TEST_CASE("a final e2e reply maps to one doctor outcome and a pending reply maps
     CHECK(outcome_of("err: no-engine") == Outcome::NoEngine);
     CHECK(outcome_of("err: mic-unavailable") == Outcome::MicUnavailable);
     CHECK(outcome_of("err: cancelled") == Outcome::Cancelled);
-    CHECK(outcome_of("err: busy") == Outcome::Busy);
+    CHECK(outcome_of("err: dictation-in-progress") == Outcome::DictationInProgress);
     CHECK(outcome_of("err: paused") == Outcome::Paused);
     // A poll that finds no test after a successful arm is a daemon that lost
     // the test (it restarted): not a verdict doctor can name as a reason.
     CHECK(outcome_of("err: no-test") == Outcome::Malformed);
+    // The socket's own "err: busy" (a full command queue, or the client
+    // cap) is not part of the e2e vocabulary: it maps to no outcome, so
+    // doctor classifies the raw line itself (an unusable reply) instead of
+    // reading eight idle clients as a dictation in progress.
+    CHECK_FALSE(outcome_of("err: busy").has_value());
+    CHECK(lwf::cli::e2e::ParseReply("err: busy").kind ==
+          lwf::cli::e2e::Reply::Kind::Malformed);
     // Pending shapes and an unusable line are not final.
     CHECK_FALSE(outcome_of("ok: e2e pending").has_value());
     CHECK_FALSE(outcome_of("ok: e2e armed").has_value());
@@ -309,13 +365,13 @@ TEST_CASE("the injection gate passes a normal dictation's delivery mode through 
     CHECK(lwf_test::HasStatus(rig.h.sink.statuses, "copied to clipboard; manual paste required"));
 }
 
-TEST_CASE("a second e2e arm while one is running, or during a normal dictation, is refused as busy (#88)") {
+TEST_CASE("a second e2e arm while one is running, or during a normal dictation, is refused as a dictation in progress (#88)") {
     DryRunRig rig;
     rig.Build();
     CHECK(rig.Arm() == Reason::None);
     rig.Drain();
     CHECK(rig.h.fsm.CurrentState() == State::ARMED);
-    CHECK(rig.Arm() == Reason::Busy);
+    CHECK(rig.Arm() == Reason::DictationInProgress);
     CHECK(rig.oneshot.Reply() == "ok: e2e pending");
     // The refusal posted nothing: one capture, one session.
     rig.Drain();
@@ -330,7 +386,7 @@ TEST_CASE("a second e2e arm while one is running, or during a normal dictation, 
     rig.h.Speak();
     rig.Drain();
     CHECK(rig.h.fsm.CurrentState() == State::CAPTURING);
-    CHECK(rig.Arm() == Reason::Busy);
+    CHECK(rig.Arm() == Reason::DictationInProgress);
     CHECK(rig.oneshot.Reply() == "err: cancelled");
 }
 
@@ -404,6 +460,11 @@ TEST_CASE("an e2e one-shot the engine ends early (its own max recording) reports
 }
 
 TEST_CASE("an e2e one-shot stops a capture still running at its window and transcribes it (#88)") {
+    // The stop is the RELEASE the daemon posts for Action::Stop: in CAPTURING
+    // the release arms the engine's release hangover (the production default
+    // of 200 ms, the same path a real key release takes) and the session is
+    // transcribed once the tail window has passed - with the dry-run gate
+    // still closed, so nothing is injected.
     DryRunRig rig;
     rig.h.settings.hands_free_silence_ms = 0;  // never auto-stops on silence
     rig.Build();
@@ -418,20 +479,83 @@ TEST_CASE("an e2e one-shot stops a capture still running at its window and trans
     const std::int64_t window_end = arm_ms + 3000;
     rig.h.clock.Advance(window_end - 1 - rig.h.clock.NowMs());
     CHECK(rig.TickAndPost() == Action::None);
-    // At the window: one stop (a second Toggle would start a NEW session
-    // once this one has ended), then nothing more.
+    // At the window: one stop (a second one would be posted after this
+    // session has ended), then nothing more.
     rig.h.clock.Advance(1);
     CHECK(rig.TickAndPost() == Action::Stop);
     CHECK(rig.TickAndPost() == Action::None);
+    // The release arms the tail window; the mic stays open through it...
+    rig.Drain();
+    CHECK(rig.h.fsm.CurrentState() == State::CAPTURING);
+    CHECK(rig.oneshot.Reply() == "ok: e2e pending");
+    CHECK(rig.h.injector.injected.empty());
+    // ... and the session ends and is transcribed as a dry run once it
+    // has passed (the worker's Tick fires it; ProcessOne runs the same
+    // Tick).
+    rig.h.clock.Advance(rig.h.settings.release_hangover_ms + 1);
     rig.Drain();
     CHECK(rig.h.fsm.CurrentState() == State::IDLE);
     CHECK(rig.oneshot.Reply() == "ok: e2e words=2 ms=0");
     CHECK(rig.h.injector.injected.empty());
+    CHECK(rig.h.sink.results.empty());
+    CHECK(rig.h.stt.transcribe_count.load() == 1);
     // No second session was started by the stop.
     CHECK(rig.h.capture.start_count.load() == 1);
     rig.h.clock.Advance(10000);
     CHECK(rig.TickAndPost() == Action::None);
     CHECK(rig.h.fsm.CurrentState() == State::IDLE);
+}
+
+// Review round 3: the loop reads the FSM state a moment before it posts, and
+// the engine keeps CAPTURING through its whole session-end prologue, so a
+// window tick can decide "stop" for a session the engine is already ending.
+// The event that reaches the engine afterwards finds it at IDLE: it must be
+// inert there. A Toggle would open a fresh hands-free session with the
+// dry-run gate off - the next thing said would be typed as a normal
+// dictation.
+TEST_CASE("an e2e window stop that read a stale CAPTURING never opens a second session (#88)") {
+    // The engine ends the session on its own (the silence auto-stop) right
+    // after the loop's tick read CAPTURING and asked for the stop.
+    DryRunRig rig;
+    rig.Build();
+    rig.h.stt.transcript = kTranscript;
+    CHECK(rig.Arm() == Reason::None);
+    rig.Drain();
+    rig.h.Speak();
+    rig.Drain();
+    REQUIRE(rig.h.fsm.CurrentState() == State::CAPTURING);
+    // The window closes while the engine has not yet had a turn to end the
+    // session itself (the fake clock moves without the worker ticking): the
+    // controller reads CAPTURING and decides a stop...
+    rig.h.clock.Advance(lwf::cli::e2e::kDefaultSeconds * 1000);
+    REQUIRE(rig.h.fsm.CurrentState() == State::CAPTURING);
+    const Action stop = rig.oneshot.Tick(rig.h.fsm.CurrentState());
+    REQUIRE(stop == Action::Stop);
+    // ... but before the loop's event is popped the engine has finished the
+    // session by itself and the test has its verdict.
+    rig.h.Silence(60);
+    rig.Drain();
+    CHECK(rig.h.fsm.CurrentState() == State::IDLE);
+    CHECK(rig.oneshot.Reply() == "ok: e2e words=11 ms=0");
+    // The stale stop reaches the engine at IDLE: it must be inert - no
+    // second session, no second capture, nothing injected - now and after
+    // the engine has had every chance to act on it.
+    rig.Post(stop);
+    rig.Drain();
+    CHECK(rig.h.fsm.CurrentState() == State::IDLE);
+    CHECK(rig.h.capture.start_count.load() == 1);
+    CHECK(rig.h.capture.capturing.load() == false);
+    CHECK(rig.h.injector.injected.empty());
+    rig.h.Speak();
+    rig.h.Silence(60);
+    rig.Drain();
+    rig.Drain();
+    CHECK(rig.h.fsm.CurrentState() == State::IDLE);
+    CHECK(rig.h.capture.start_count.load() == 1);
+    CHECK(rig.h.stt.transcribe_count.load() == 1);
+    CHECK(rig.h.injector.injected.empty());
+    CHECK(rig.h.sink.results.empty());
+    CHECK(rig.oneshot.Reply() == "ok: e2e words=11 ms=0");
 }
 
 TEST_CASE("an e2e one-shot is cancelled like a normal dictation (#88)") {
@@ -462,11 +586,75 @@ TEST_CASE("an e2e one-shot is cancelled like a normal dictation (#88)") {
         rig.h.Speak();
         rig.Drain();
         CHECK(rig.h.fsm.CurrentState() == State::CAPTURING);
-        rig.engine->PostEvent(EngineEventType::Cancel);
+        rig.UserCancel();
         rig.Drain();
         CHECK(rig.oneshot.Reply() == "err: cancelled");
         CHECK(rig.h.injector.injected.empty());
         CHECK(rig.h.stt.transcribe_count.load() == 0);
+    }
+}
+
+// Review round 3: Escape / the cancel chord while the provider works. The
+// posted cancel aborts the provider, the engine reports that abort as a
+// transcription error and discards the late result - the verdict must still
+// be the user's "cancelled", never "stt-error" (which sends the user to the
+// daemon log for an engine failure that never happened).
+TEST_CASE("a user cancel while the test's transcription runs is reported as cancelled (#88)") {
+    // The fake provider answers normally after the cancel: the engine's own
+    // post-transcription checkpoint discards the result.
+    {
+        DryRunRig rig;
+        rig.Build();
+        rig.h.stt.transcript = kTranscript;
+        rig.h.stt.on_transcribe = [&rig] { rig.UserCancel(); };
+        CHECK(rig.Arm() == Reason::None);
+        rig.Drain();
+        rig.h.Speak();
+        rig.Drain();
+        rig.h.clock.Advance(2000);
+        rig.Drain();  // the auto-stop enters Transcribe; the cancel lands inside it
+        CHECK(rig.h.fsm.CurrentState() == State::IDLE);
+        CHECK(rig.oneshot.Reply() == "err: cancelled");
+        CHECK(rig.h.injector.injected.empty());
+        CHECK(rig.h.sink.results.empty());
+    }
+    // The production shape: LocalWhisperProvider throws when a posted cancel
+    // aborts it, so the engine reports SttFailed. The user's cancel outranks
+    // that error.
+    {
+        DryRunRig rig;
+        rig.Build();
+        rig.h.stt.on_transcribe = [&rig] {
+            rig.UserCancel();
+            throw std::runtime_error("LocalWhisperProvider: transcription cancelled");
+        };
+        CHECK(rig.Arm() == Reason::None);
+        rig.Drain();
+        rig.h.Speak();
+        rig.Drain();
+        rig.h.clock.Advance(2000);
+        rig.Drain();
+        CHECK(rig.h.fsm.CurrentState() == State::IDLE);
+        CHECK(rig.oneshot.Reply() == "err: cancelled");
+        CHECK(rig.h.injector.injected.empty());
+        CHECK(rig.h.sink.results.empty());
+        REQUIRE(rig.h.sink.errors.size() == 1);  // the engine's error line is logged as before
+    }
+    // The daemon's own deadline cancel is not the user's: a transcription
+    // that runs past the result grace still reports the timeout, and a
+    // cancel for a test that is not in flight is not a verdict input.
+    {
+        DryRunRig rig;
+        rig.Build();
+        rig.h.stt.transcript = kTranscript;
+        rig.oneshot.ObserveUserCancel();  // no test in flight: ignored
+        CHECK(rig.Arm() == Reason::None);
+        rig.Drain();
+        rig.h.Speak();
+        rig.Drain();
+        rig.h.clock.Advance(2000);
+        rig.Drain();
+        CHECK(rig.oneshot.Reply() == "ok: e2e words=11 ms=0");
     }
 }
 
@@ -628,6 +816,380 @@ TEST_CASE("an e2e one-shot the engine never takes expires instead of arming the 
     // The window of the expired test never fires a later action.
     rig.h.clock.Advance(20000);
     CHECK(rig.TickAndPost() == Action::None);
+}
+
+// ---- review round 3: what a dry run leaves in the engine's last-result holders ----
+//
+// The engine has no dry-run switch: its paste-last text is written after the
+// injection the gate dropped, and its #53 retry clip is written whenever a
+// transcription throws (which includes the abort a posted cancel causes).
+// The daemon cannot empty either holder, so it refuses the action that
+// would act on one until a REAL dictation has replaced it.
+
+TEST_CASE("after a dry run paste-last is refused until a real dictation delivers text (#88)") {
+    DryRunRig rig;
+    rig.Build();
+    rig.h.stt.transcript = "the user's real paragraph";
+    // A real dictation first: its text is held and paste-last delivers it.
+    lwf_test::PressAndSpeak(rig.h, *rig.engine);
+    REQUIRE(rig.h.injector.injected.size() == 1);
+    CHECK(rig.PostLastResultEvent(EngineEventType::PasteLast));
+    rig.Drain();
+    REQUIRE(rig.h.injector.injected.size() == 2);
+    CHECK(rig.h.injector.injected[1] == "the user's real paragraph");
+    CHECK_FALSE(rig.oneshot.BlocksPasteLast());
+
+    // The dry run: the engine takes its text into the paste-last holder
+    // exactly as it would for a real dictation - that write is core's, and
+    // the daemon lane cannot undo it.
+    rig.h.stt.transcript = kTranscript;
+    rig.DryRunToResult();
+    CHECK(rig.oneshot.Reply() == "ok: e2e words=11 ms=0");
+    CHECK(rig.engine->LastText() == kTranscript);
+
+    // The daemon's gate: paste-last is refused, nothing is typed - the
+    // test's text never stands in for the user's paragraph. (The status log
+    // is reset first: the real paste above already logged its own line.)
+    rig.h.sink.statuses.clear();
+    CHECK(rig.oneshot.BlocksPasteLast());
+    CHECK_FALSE(rig.PostLastResultEvent(EngineEventType::PasteLast));
+    rig.Drain();
+    CHECK(rig.h.injector.injected.size() == 2);
+    CHECK_FALSE(lwf_test::HasStatus(rig.h.sink.statuses, "last transcript delivered"));
+
+    // The retry holder was not touched by a dry run that succeeded: retry
+    // is not refused on its account (the two holders are tracked apart).
+    CHECK_FALSE(rig.oneshot.BlocksRetry());
+
+    // A real dictation replaces the holder: paste-last is back, with the
+    // real text.
+    rig.h.stt.transcript = "the next real dictation";
+    lwf_test::PressAndSpeak(rig.h, *rig.engine);
+    REQUIRE(rig.h.injector.injected.size() == 3);
+    CHECK(rig.engine->LastText() == "the next real dictation");
+    CHECK_FALSE(rig.oneshot.BlocksPasteLast());
+    CHECK(rig.PostLastResultEvent(EngineEventType::PasteLast));
+    rig.Drain();
+    REQUIRE(rig.h.injector.injected.size() == 4);
+    CHECK(rig.h.injector.injected[3] == "the next real dictation");
+    CHECK(lwf_test::HasStatus(rig.h.sink.statuses, "last transcript delivered"));
+
+    // Control, last on purpose (a bypassing paste delivers the test's text
+    // and the delivery callback that follows clears the flag like any real
+    // delivery): without the gate the engine WOULD type what the dry run
+    // left behind - the refusal is what keeps the README's promise.
+    DryRunRig open;
+    open.Build();
+    open.h.stt.transcript = kTranscript;
+    open.DryRunToResult();
+    REQUIRE(open.oneshot.BlocksPasteLast());
+    open.engine->PostEvent(EngineEventType::PasteLast);  // the gate is not consulted
+    open.Drain();
+    REQUIRE(open.h.injector.injected.size() == 1);
+    CHECK(open.h.injector.injected[0] == kTranscript);
+}
+
+TEST_CASE("a dry run that fails, is cancelled or times out while transcribing leaves nothing a later retry can act on (#88)") {
+    // Every cancel that lands while the provider works aborts it, and the
+    // engine holds the aborted clip exactly as it holds a failed
+    // dictation's - the user's Escape and the daemon's own deadline alike.
+    const auto dryRunThatEndsInTranscribe = [](DryRunRig& rig, const char* expected) {
+        CHECK(rig.Arm() == Reason::None);
+        rig.Drain();
+        rig.h.Speak();
+        rig.Drain();
+        rig.h.clock.Advance(2000);
+        rig.Drain();  // the auto-stop enters Transcribe
+        CHECK(rig.h.fsm.CurrentState() == State::IDLE);
+        CHECK(rig.oneshot.Reply() == expected);
+        // The holder holds the test's audio (core's write; the daemon lane
+        // cannot undo it) and the daemon never showed its "retry available"
+        // cue for it.
+        CHECK(rig.engine->RetryAvailable());
+        CHECK(rig.h.sink.retry_available.empty());
+        CHECK(rig.oneshot.BlocksRetry());
+        // A retry through the gate re-transcribes nothing and injects
+        // nothing.
+        rig.h.stt.fail_transcribe = false;
+        rig.h.stt.on_transcribe = nullptr;
+        CHECK_FALSE(rig.PostLastResultEvent(EngineEventType::Retry));
+        rig.Drain();
+        CHECK(rig.h.stt.transcribe_count.load() == 1);
+        CHECK(rig.h.injector.injected.empty());
+        CHECK(rig.h.sink.results.empty());
+        // The paste-last holder was not written: paste-last is not refused
+        // on account of the failed test.
+        CHECK_FALSE(rig.oneshot.BlocksPasteLast());
+    };
+    // The provider throws: stt-error.
+    {
+        DryRunRig rig;
+        rig.Build();
+        rig.h.stt.fail_transcribe = true;
+        dryRunThatEndsInTranscribe(rig, "err: stt-error");
+    }
+    // The user's Escape: the abort throws inside the provider.
+    {
+        DryRunRig rig;
+        rig.Build();
+        rig.h.stt.on_transcribe = [&rig] {
+            rig.UserCancel();
+            throw std::runtime_error("LocalWhisperProvider: transcription cancelled");
+        };
+        dryRunThatEndsInTranscribe(rig, "err: cancelled");
+    }
+    // The daemon's own result-grace cancel: the same abort.
+    {
+        DryRunRig rig;
+        rig.Build();
+        std::int64_t arm_ms = 0;
+        rig.h.stt.on_transcribe = [&rig, &arm_ms] {
+            const std::int64_t hard_deadline = arm_ms + 10000 + lwf::cli::e2e::kResultGraceMs;
+            rig.h.clock.Advance(hard_deadline - rig.h.clock.NowMs());
+            CHECK(rig.TickAndPost() == Action::Cancel);
+            throw std::runtime_error("LocalWhisperProvider: transcription cancelled");
+        };
+        arm_ms = rig.h.clock.NowMs();
+        dryRunThatEndsInTranscribe(rig, "err: timed-out");
+    }
+    // Control: without the gate the engine WOULD re-transcribe the test's
+    // audio and inject it.
+    DryRunRig open;
+    open.Build();
+    open.h.stt.fail_transcribe = true;
+    CHECK(open.Arm() == Reason::None);
+    open.Drain();
+    open.h.Speak();
+    open.Drain();
+    open.h.clock.Advance(2000);
+    open.Drain();
+    REQUIRE(open.oneshot.BlocksRetry());
+    open.h.stt.fail_transcribe = false;
+    open.h.stt.transcript = "recovered from the test's audio";
+    open.engine->PostEvent(EngineEventType::Retry);  // the gate is not consulted
+    open.Drain();
+    CHECK(open.h.stt.transcribe_count.load() == 2);
+    REQUIRE(open.h.injector.injected.size() == 1);
+    CHECK(open.h.injector.injected[0] == "recovered from the test's audio");
+}
+
+TEST_CASE("a real failed dictation after a dry run restores retry (#88)") {
+    DryRunRig rig;
+    rig.Build();
+    rig.h.stt.fail_transcribe = true;
+    CHECK(rig.Arm() == Reason::None);
+    rig.Drain();
+    rig.h.Speak();
+    rig.Drain();
+    rig.h.clock.Advance(2000);
+    rig.Drain();
+    CHECK(rig.oneshot.Reply() == "err: stt-error");
+    CHECK(rig.oneshot.BlocksRetry());
+
+    // The user's next dictation fails for real: its clip replaces the
+    // test's, the daemon's retry cue fires for it, and retry is back.
+    lwf_test::PressAndSpeak(rig.h, *rig.engine);
+    CHECK(rig.h.injector.injected.empty());
+    CHECK(rig.h.sink.results.empty());
+    REQUIRE(rig.h.sink.errors.size() == 2);  // the test's and the real one
+    REQUIRE(rig.h.sink.retry_available.size() == 1);  // only the real hold's cue
+    CHECK(rig.h.sink.retry_available[0]);
+    CHECK_FALSE(rig.oneshot.BlocksRetry());
+
+    // A retry through the gate re-transcribes the REAL clip and injects it.
+    rig.h.stt.fail_transcribe = false;
+    rig.h.stt.transcript = "the recovered paragraph";
+    CHECK(rig.PostLastResultEvent(EngineEventType::Retry));
+    rig.Drain();
+    REQUIRE(rig.h.injector.injected.size() == 1);
+    CHECK(rig.h.injector.injected[0] == "the recovered paragraph");
+    REQUIRE(rig.h.sink.results.size() == 1);
+    CHECK(rig.h.sink.results[0].text == "the recovered paragraph");
+    REQUIRE(rig.h.sink.retry_available.size() == 2);
+    CHECK_FALSE(rig.h.sink.retry_available[1]);
+    CHECK_FALSE(rig.engine->RetryAvailable());
+    CHECK_FALSE(rig.oneshot.BlocksRetry());
+    CHECK_FALSE(rig.oneshot.BlocksPasteLast());
+}
+
+// The other order: the user's real dictation failed first (its clip is
+// held), THEN a dry run succeeded (its text took the paste-last holder), and
+// the user retries their real clip. A retry rewrites the engine's paste-last
+// text without any FSM transition - the delivery callback is the only signal
+// that the holder is real again.
+TEST_CASE("a successful real retry after a dry run restores paste-last (#88)") {
+    DryRunRig rig;
+    rig.Build();
+    rig.h.stt.fail_transcribe = true;
+    lwf_test::PressAndSpeak(rig.h, *rig.engine);
+    CHECK(rig.h.injector.injected.empty());
+    CHECK(rig.engine->RetryAvailable());
+    CHECK_FALSE(rig.oneshot.BlocksRetry());
+
+    rig.h.stt.fail_transcribe = false;
+    rig.h.stt.transcript = kTranscript;
+    rig.DryRunToResult();
+    CHECK(rig.engine->LastText() == kTranscript);
+    CHECK(rig.oneshot.BlocksPasteLast());
+    CHECK_FALSE(rig.oneshot.BlocksRetry());  // the real clip is still the user's
+
+    // The retry is allowed (its clip is real), re-transcribes the real clip
+    // and delivers it - after which paste-last is back with that text.
+    rig.h.stt.transcript = "the recovered paragraph";
+    CHECK(rig.PostLastResultEvent(EngineEventType::Retry));
+    rig.Drain();
+    REQUIRE(rig.h.injector.injected.size() == 1);
+    CHECK(rig.h.injector.injected[0] == "the recovered paragraph");
+    CHECK(rig.engine->LastText() == "the recovered paragraph");
+    CHECK_FALSE(rig.oneshot.BlocksPasteLast());
+    CHECK(rig.PostLastResultEvent(EngineEventType::PasteLast));
+    rig.Drain();
+    REQUIRE(rig.h.injector.injected.size() == 2);
+    CHECK(rig.h.injector.injected[1] == "the recovered paragraph");
+    CHECK(rig.oneshot.Reply() == "ok: e2e words=11 ms=0");
+}
+
+TEST_CASE("paste-last and retry are refused while a test is in flight, and a cancelled armed test leaves the holders as they were (#88)") {
+    DryRunRig rig;
+    rig.Build();
+    rig.h.stt.transcript = "held before the test";
+    lwf_test::PressAndSpeak(rig.h, *rig.engine);
+    REQUIRE(rig.h.injector.injected.size() == 1);
+    // Armed: the session-starting event is queued but not yet taken. An
+    // action posted now would pop inside the test's session and be
+    // swallowed by it.
+    CHECK(rig.Arm() == Reason::None);
+    CHECK(rig.oneshot.BlocksPasteLast());
+    CHECK(rig.oneshot.BlocksRetry());
+    CHECK_FALSE(rig.PostLastResultEvent(EngineEventType::PasteLast));
+    CHECK_FALSE(rig.PostLastResultEvent(EngineEventType::Retry));
+    // Capturing: the same.
+    rig.Drain();
+    rig.h.Speak();
+    rig.Drain();
+    CHECK(rig.h.fsm.CurrentState() == State::CAPTURING);
+    CHECK(rig.oneshot.BlocksPasteLast());
+    CHECK_FALSE(rig.PostLastResultEvent(EngineEventType::PasteLast));
+    // The user cancels: no holder was written, so both actions are back at
+    // once and paste-last still delivers the real text held before.
+    rig.UserCancel();
+    rig.Drain();
+    CHECK(rig.oneshot.Reply() == "err: cancelled");
+    CHECK_FALSE(rig.oneshot.BlocksPasteLast());
+    CHECK_FALSE(rig.oneshot.BlocksRetry());
+    CHECK(rig.PostLastResultEvent(EngineEventType::PasteLast));
+    rig.Drain();
+    REQUIRE(rig.h.injector.injected.size() == 2);
+    CHECK(rig.h.injector.injected[1] == "held before the test");
+}
+
+// A command-mode session writes the engine's paste-last text too (the edited
+// selection) but fires no delivery callback; its successful completion is
+// the one structured signal that the holder is real again.
+TEST_CASE("a real command-mode session after a dry run restores paste-last (#88)") {
+    struct FakeSelection final : ISelectionCapture {
+        std::optional<std::string> CaptureSelection() override { return std::string("selected words"); }
+        void RestoreClipboard() override {}
+    };
+    DryRunRig rig;
+    rig.Build();
+    rig.h.stt.transcript = kTranscript;
+    rig.DryRunToResult();
+    CHECK(rig.engine->LastText() == kTranscript);
+    CHECK(rig.oneshot.BlocksPasteLast());
+
+    FakeSelection selection;
+    lwf_test::ScriptedLlm command_llm;
+    command_llm.reply = "the edited selection";
+    CommandModeController controller(selection, &command_llm, rig.injector);
+    rig.engine->SetCommandController(&controller);
+    rig.h.stt.transcript = "make it past tense";
+    rig.engine->PostEvent(EngineEventType::CommandMode);
+    rig.Drain();
+    CHECK(rig.h.fsm.CurrentState() == State::ARMED);
+    rig.h.Speak();
+    rig.engine->PostEvent(EngineEventType::PttRelease);
+    rig.Drain();
+    lwf_test::FinishReleaseHangover(rig.h, *rig.engine);
+    CHECK(rig.h.fsm.CurrentState() == State::IDLE);
+    REQUIRE(rig.h.injector.injected.size() == 1);
+    CHECK(rig.h.injector.injected[0] == "the edited selection");
+    CHECK(lwf_test::HasStatus(rig.h.sink.statuses, "command applied"));
+    CHECK(rig.engine->LastText() == "the edited selection");
+    // No delivery callback fired for the edit; the completion transition
+    // cleared the flag all the same.
+    CHECK(rig.h.sink.injected_count == 0);
+    CHECK_FALSE(rig.oneshot.BlocksPasteLast());
+    CHECK(rig.PostLastResultEvent(EngineEventType::PasteLast));
+    rig.Drain();
+    REQUIRE(rig.h.injector.injected.size() == 2);
+    CHECK(rig.h.injector.injected[1] == "the edited selection");
+    // The dry run's verdict is untouched by all of this.
+    CHECK(rig.oneshot.Reply() == "ok: e2e words=11 ms=0");
+}
+
+TEST_CASE("a re-arm after a finished test answers pending, not the previous verdict (#88)") {
+    DryRunRig rig;
+    rig.Build();
+    rig.h.stt.transcript = kTranscript;
+    rig.DryRunToResult();
+    CHECK(rig.oneshot.Reply() == "ok: e2e words=11 ms=0");
+    // The next arm starts a new test: the stale verdict is gone at once,
+    // before the engine has even taken the session.
+    CHECK(rig.Arm() == Reason::None);
+    CHECK(rig.oneshot.Reply() == "ok: e2e pending");
+    rig.Drain();
+    CHECK(rig.h.fsm.CurrentState() == State::ARMED);
+    CHECK(rig.oneshot.Reply() == "ok: e2e pending");
+    // This one hears nothing: its own verdict replaces the old one.
+    rig.h.clock.Advance(10000);
+    CHECK(rig.TickAndPost() == Action::Cancel);
+    rig.Drain();
+    CHECK(rig.oneshot.Reply() == "err: no-speech ms=10000");
+    // A refused re-arm (a dictation is in flight) keeps the last verdict.
+    rig.engine->PostEvent(EngineEventType::PttPress);
+    rig.Drain();
+    CHECK(rig.Arm() == Reason::DictationInProgress);
+    CHECK(rig.oneshot.Reply() == "err: no-speech ms=10000");
+}
+
+// Documented behaviour (review round 3): a hands-free hotkey press that the
+// engine has queued ahead of the arm's own Toggle opens the session the
+// test then claims, and the arm's Toggle stops that session before any
+// speech - the verdict is "no speech" and the user's press is consumed. The
+// engine's event queue is FIFO and opaque to the daemon, so the daemon lane
+// cannot tell the two Toggles apart or withdraw either; the test pins the
+// shape (one capture, nothing injected or saved) so a change in the engine
+// that alters it is noticed.
+TEST_CASE("a hotkey toggle queued ahead of the arm is claimed by the test and stopped by the arm's toggle (#88)") {
+    DryRunRig rig;
+    rig.Build();
+    rig.h.stt.transcript = kTranscript;
+    // The hotkey loop runs before the socket poll in the daemon's pass, so
+    // the user's Toggle is queued first...
+    rig.engine->PostEvent(EngineEventType::Toggle);
+    // ... and the arm queues the test's Toggle behind it.
+    CHECK(rig.Arm() == Reason::None);
+    rig.Drain();  // the user's Toggle: the session opens and the test claims it
+    CHECK(rig.h.fsm.CurrentState() == State::ARMED);
+    CHECK(rig.oneshot.Reply() == "ok: e2e pending");
+    rig.Drain();  // the arm's Toggle: stops the armed session before speech
+    CHECK(rig.h.fsm.CurrentState() == State::IDLE);
+    CHECK(rig.oneshot.Reply() == "err: no-speech ms=0");
+    CHECK(rig.h.capture.start_count.load() == 1);
+    CHECK(rig.h.stt.transcribe_count.load() == 0);
+    CHECK(rig.h.injector.injected.empty());
+    CHECK(rig.h.sink.results.empty());
+    CHECK_FALSE(rig.oneshot.BlocksPasteLast());
+    CHECK_FALSE(rig.oneshot.BlocksRetry());
+    // The test is over: nothing the daemon would post afterwards starts a
+    // session, and the next dictation is a normal one.
+    rig.h.clock.Advance(20000);
+    CHECK(rig.TickAndPost() == Action::None);
+    CHECK(rig.h.fsm.CurrentState() == State::IDLE);
+    lwf_test::PressAndSpeak(rig.h, *rig.engine);
+    REQUIRE(rig.h.injector.injected.size() == 1);
+    CHECK(rig.oneshot.Reply() == "err: no-speech ms=0");
 }
 
 TEST_CASE("no e2e reply can carry the transcript (#88)") {

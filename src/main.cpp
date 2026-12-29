@@ -1198,6 +1198,39 @@ std::string ConfigPath(const std::string& data_dir) {
     return ConfigPathWithSeeding(data_dir);
 }
 
+// Issue #88 (review round 3): post an engine event that acts on the engine's
+// last-result holders - PasteLast (the paste-last text) or Retry (the #53
+// retry clip) - unless the one-shot test dictation's gate refuses that
+// action. The engine has no dry-run switch: after a dry run a holder holds
+// the TEST's content until a real dictation replaces it, and while a test is
+// in flight an action posted now would be swallowed by its session. Acting
+// on a holder that holds the test would type the test's text or re-transcribe
+// and inject its audio, so the event is dropped with one fixed log line
+// (`source` is "hotkey" or "trigger") and the function returns false. The
+// trigger socket already refused the same command at ack time; this second
+// gate covers the hotkey and the window between an ack and the post. Every
+// other event type is posted untouched.
+bool PostLastResultEvent(const lwf::cli::e2e::OneShot& oneshot, DictationEngine& engine,
+                         EngineEventType type, const char* source) {
+    bool refused = false;
+    const char* name = "";
+    if (type == EngineEventType::PasteLast) {
+        refused = oneshot.BlocksPasteLast();
+        name = "paste-last";
+    } else if (type == EngineEventType::Retry) {
+        refused = oneshot.BlocksRetry();
+        name = "retry";
+    }
+    if (refused) {
+        lwf::Log::Info(std::string(source) + ": " + name +
+                       " ignored - the engine's last transcript or retry clip holds a test "
+                       "dictation, or a test is running; dictate again first");
+        return false;
+    }
+    engine.PostEvent(type);
+    return true;
+}
+
 int RunDaemon() {
     const std::string data_dir = GetDataDir();
     const std::string logs_dir = data_dir + "/logs";
@@ -1853,6 +1886,14 @@ int RunDaemon() {
             return lwf::cli::e2e::FormatError(reason);
         },
         [&]() -> std::string { return e2e.Reply(); });
+    // Issue #88 (review round 3): paste-last and retry are refused at ack
+    // time while the engine's last-result holder they act on holds a test
+    // dictation's content or a test is in flight (the loop below applies the
+    // same gate again when it posts, and to the hotkey).
+    trigger_server.SetLastResultGate([&e2e](lwf::cli::trigger::Command command) -> bool {
+        return command == lwf::cli::trigger::Command::Retry ? e2e.BlocksRetry()
+                                                            : e2e.BlocksPasteLast();
+    });
 
     State previous_state = State::IDLE;
     while (!g_quit_requested) {
@@ -2047,7 +2088,14 @@ int RunDaemon() {
                 // while paused, while release and cancel always pass through
                 // (the old loop-side gate dropped the release too, so a pause
                 // mid-recording kept the mic hot until max_recording_ms).
-                engine.PostEvent(event.type);
+                // Issue #88 (review round 3): a cancel is the user's - the
+                // one-shot test classifies it as "cancelled" even when it
+                // aborts a running transcription - and a paste-last / retry
+                // hotkey is dropped while the one-shot's gate refuses it.
+                if (event.type == EngineEventType::Cancel) {
+                    e2e.ObserveUserCancel();
+                }
+                PostLastResultEvent(e2e, engine, event.type, "hotkey");
             }
         }
 
@@ -2084,15 +2132,22 @@ int RunDaemon() {
                     break;
                 case lwf::cli::trigger::Command::Cancel:
                     // Cancel stays ungated (R16-1): it can only stop a
-                    // capture in flight, never start one.
+                    // capture in flight, never start one. Issue #88 (review
+                    // round 3): the user's cancel is recorded for the
+                    // one-shot test before it is posted.
+                    e2e.ObserveUserCancel();
                     engine.PostEvent(EngineEventType::Cancel);
                     lwf::Log::Info("trigger: cancel");
                     break;
                 case lwf::cli::trigger::Command::PasteLast:
                     // Issue #19: gated inside the engine like every other
                     // session-starting event - a paused daemon must not inject.
-                    engine.PostEvent(EngineEventType::PasteLast);
-                    lwf::Log::Info("trigger: paste-last");
+                    // Issue #88 (review round 3): dropped while the one-shot
+                    // test's gate refuses it (the socket refused it at ack
+                    // time; this covers a test that ended in between).
+                    if (PostLastResultEvent(e2e, engine, EngineEventType::PasteLast, "trigger")) {
+                        lwf::Log::Info("trigger: paste-last");
+                    }
                     break;
                 case lwf::cli::trigger::Command::Status:
                     // Issue #88: a query answered inside PollCommand from
@@ -2106,16 +2161,19 @@ int RunDaemon() {
                     // since the failure applies at retry time. Gated inside
                     // the engine like PasteLast (a paused daemon must not
                     // inject); with no clip held the engine answers with an
-                    // honest "nothing to retry" status.
-                    engine.PostEvent(EngineEventType::Retry);
-                    lwf::Log::Info("trigger: retry");
+                    // honest "nothing to retry" status. Issue #88 (review
+                    // round 3): dropped while the one-shot test's gate
+                    // refuses it.
+                    if (PostLastResultEvent(e2e, engine, EngineEventType::Retry, "trigger")) {
+                        lwf::Log::Info("trigger: retry");
+                    }
                     break;
             }
         }
 
         // Issue #88 (part 2b): the one-shot test dictation's deadlines. The
         // controller decides (no speech in the window -> cancel; a capture
-        // still running at the window -> stop and transcribe; no result in
+        // still running at the window -> release and transcribe; no result in
         // the result grace -> cancel) and this loop posts the event, from
         // the same thread and into the same event stream as every other
         // engine action. Escape and the cancel chord cancel the test like
@@ -2128,8 +2186,14 @@ int RunDaemon() {
                 engine.PostEvent(EngineEventType::Cancel);
                 break;
             case lwf::cli::e2e::Action::Stop:
-                lwf::Log::Info("e2e: window closed while capturing (stop and transcribe)");
-                engine.PostEvent(EngineEventType::Toggle);
+                // The RELEASE, never a Toggle (review round 3): this state
+                // read can be a moment stale - the engine keeps CAPTURING
+                // through its session-end prologue - and a Toggle popped at
+                // IDLE opens a new hands-free session with the dry-run gate
+                // off. The release is a no-op at IDLE and ends the capture
+                // through the release hangover otherwise.
+                lwf::Log::Info("e2e: window closed while capturing (release and transcribe)");
+                engine.PostEvent(EngineEventType::PttRelease);
                 break;
         }
 

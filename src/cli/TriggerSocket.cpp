@@ -210,6 +210,10 @@ void Server::SetE2eProviders(std::function<std::string(int)> arm,
     e2e_poll_ = std::move(poll);
 }
 
+void Server::SetLastResultGate(std::function<bool(Command)> refused) {
+    last_result_gate_ = std::move(refused);
+}
+
 bool Server::PollCommand(Command& out) {
     if (listen_fd_ < 0) {
         return false;
@@ -232,6 +236,13 @@ bool Server::PollCommand(Command& out) {
             parsed.has_value() ? e2e::Request{} : e2e::ParseRequest(line);
         const bool e2e_arm = request.kind == e2e::Request::Kind::Arm && e2e_arm_;
         const bool e2e_poll = request.kind == e2e::Request::Kind::Poll && e2e_poll_;
+        // Issue #88 (review round 3): paste-last and retry act on the
+        // engine's last-result holders; while the daemon's gate refuses
+        // them they are answered honestly and never queued - a "queued" ack
+        // for a command the loop then drops would be a false ack.
+        const bool last_result_refused =
+            parsed.has_value() && last_result_gate_ &&
+            (*parsed == Command::PasteLast || *parsed == Command::Retry) && last_result_gate_(*parsed);
         if (e2e_arm) {
             reply = e2e_arm_(request.seconds) + "\n";
         } else if (e2e_poll) {
@@ -243,6 +254,8 @@ bool Server::PollCommand(Command& out) {
             reply = std::string(kErrUnknownCommand) + "\n";
         } else if (status) {
             reply = "ok: " + status_provider_() + "\n";
+        } else if (last_result_refused) {
+            reply = std::string(kErrNoRecentDictation) + "\n";
         } else if (queue_.size() >= kMaxQueued) {
             reply = "err: busy\n";
         } else {

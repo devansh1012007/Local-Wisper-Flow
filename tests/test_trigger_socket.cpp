@@ -767,6 +767,107 @@ TEST_CASE("a daemon without e2e providers answers both shapes like an old daemon
     server.Stop();
 }
 
+// Issue #88 (review round 3): paste-last and retry act on the engine's
+// last-result holders, which hold a dry run's content until a real dictation
+// replaces it. While the daemon's gate refuses them the server answers the
+// fixed kErrNoRecentDictation at ack time and never queues them - a
+// "queued" ack for a command the daemon loop would then drop would be a
+// false ack. Every other command, and both commands once the gate opens,
+// queue as before.
+TEST_CASE("paste-last and retry are refused with a fixed reply while the last-result gate is closed (#88)") {
+    using lwf::cli::trigger::Command;
+    ScopedRuntime runtime;
+    lwf::cli::trigger::Server server;
+    REQUIRE(server.Start());
+
+    bool paste_last_refused = true;
+    bool retry_refused = true;
+    int gate_calls = 0;
+    Command last_asked = Command::Toggle;  // sentinel: the gate sees no other command
+    server.SetLastResultGate([&](Command command) {
+        ++gate_calls;
+        last_asked = command;
+        return command == Command::Retry ? retry_refused : paste_last_refused;
+    });
+
+    RawClient client(lwf::cli::trigger::SocketPath());
+    Command received = Command::Status;  // sentinel
+    int queued = 0;
+
+    // Gate closed: both are refused by name, nothing is queued, and the
+    // reply is neither "err: busy" (the queue / client cap) nor a "ok:".
+    REQUIRE(client.Send("paste-last\nretry\ntoggle\n"));
+    for (int i = 0; i < 20; ++i) {
+        if (server.PollCommand(received)) {
+            ++queued;
+        }
+    }
+    const std::string refused = client.ReadAll(300);
+    CHECK(CountLines(refused, std::string(lwf::cli::trigger::kErrNoRecentDictation) + "\n") == 2);
+    CHECK(refused.find("err: busy") == std::string::npos);
+    CHECK(CountLines(refused, "ok: toggle queued\n") == 1);
+    CHECK(queued == 1);
+    CHECK(received == Command::Toggle);
+    CHECK(gate_calls == 2);  // toggle never asks the gate
+
+    // The gate is asked per command: a holder that is real again lets its
+    // action through while the other stays refused.
+    paste_last_refused = false;
+    REQUIRE(client.Send("paste-last\nretry\n"));
+    for (int i = 0; i < 20; ++i) {
+        if (server.PollCommand(received)) {
+            ++queued;
+        }
+    }
+    const std::string half_open = client.ReadAll(300);
+    CHECK(CountLines(half_open, "ok: paste-last queued\n") == 1);
+    CHECK(CountLines(half_open, std::string(lwf::cli::trigger::kErrNoRecentDictation) + "\n") == 1);
+    CHECK(queued == 2);
+    CHECK(received == Command::PasteLast);
+    CHECK(last_asked == Command::Retry);
+
+    // Gate open: the ordinary ack.
+    retry_refused = false;
+    REQUIRE(client.Send("retry\n"));
+    for (int i = 0; i < 20; ++i) {
+        if (server.PollCommand(received)) {
+            ++queued;
+        }
+    }
+    CHECK(client.ReadAll(300) == "ok: retry queued\n");
+    CHECK(queued == 3);
+    CHECK(received == Command::Retry);
+
+    // The reply is outside the e2e vocabulary: doctor never misreads it.
+    CHECK(lwf::cli::e2e::ParseReply(lwf::cli::trigger::kErrNoRecentDictation).kind ==
+          lwf::cli::e2e::Reply::Kind::Malformed);
+
+    server.Stop();
+}
+
+// A daemon without the gate (one predating it) queues both commands as
+// before - nothing changes for it.
+TEST_CASE("a daemon without the last-result gate queues paste-last and retry as before (#88)") {
+    using lwf::cli::trigger::Command;
+    ScopedRuntime runtime;
+    lwf::cli::trigger::Server server;
+    REQUIRE(server.Start());
+    RawClient client(lwf::cli::trigger::SocketPath());
+    REQUIRE(client.Send("paste-last\nretry\n"));
+    Command received = Command::Toggle;
+    int queued = 0;
+    for (int i = 0; i < 20; ++i) {
+        if (server.PollCommand(received)) {
+            ++queued;
+        }
+    }
+    CHECK(queued == 2);
+    CHECK(received == Command::Retry);
+    CHECK(CountLines(client.ReadAll(300), " queued\n") == 2);
+
+    server.Stop();
+}
+
 // The other "no status" path doctor must report: a daemon that accepts the
 // connection but never polls (its main loop is stalled) leaves the client
 // to hit its deadline. The reply is not an "err:" line, and the connection

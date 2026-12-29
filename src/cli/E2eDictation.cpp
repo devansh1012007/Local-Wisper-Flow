@@ -224,8 +224,8 @@ std::optional<Outcome> FinalOutcome(const Reply& reply) {
             return Outcome::MicUnavailable;
         case Reason::Cancelled:
             return Outcome::Cancelled;
-        case Reason::Busy:
-            return Outcome::Busy;
+        case Reason::DictationInProgress:
+            return Outcome::DictationInProgress;
         case Reason::Paused:
             return Outcome::Paused;
         // A poll with no armed test after a successful arm: the daemon lost
@@ -270,7 +270,7 @@ Reason OneShot::Arm(const Preconditions& pre, int seconds) {
         return Reason::MicUnavailable;
     }
     if (pre.fsm_state != State::IDLE || phase_ == Phase::Armed || phase_ == Phase::Running) {
-        return Reason::Busy;
+        return Reason::DictationInProgress;
     }
     phase_ = Phase::Armed;
     arm_ms_ = clock_.NowMs();
@@ -280,12 +280,19 @@ Reason OneShot::Arm(const Preconditions& pre, int seconds) {
     hard_cancel_posted_ = false;
     deadline_reason_ = Reason::None;
     listened_ms_ = 0;
+    user_cancel_seen_ = false;
     error_seen_ = false;
     words_ = 0;
     result_seen_ = false;
     result_ms_ = 0;
     reason_ = Reason::None;
     ms_ = 0;
+    // DECISION: the holder flags are deliberately NOT reset here. They
+    // describe the engine's last-result holders, which a new arm leaves as
+    // they are: this test's session may overwrite them (then the flags are
+    // set again), may end before touching them (a cancelled armed session:
+    // the previous dry run's content is still there), or may follow a real
+    // dictation that already cleared them.
     return Reason::None;
 }
 
@@ -318,7 +325,10 @@ Action OneShot::Tick(State fsm_state) {
         return Action::Cancel;
     }
     // A session still capturing is stopped and what it heard is transcribed
-    // - once: a second stop would start a new session once this one ends.
+    // - once. The loop posts the RELEASE for it (Action::Stop): the state
+    // read above can be a moment stale (the engine keeps CAPTURING through
+    // its session-end prologue), and a Toggle that popped at IDLE would open
+    // a new, non-dry-run session.
     if (fsm_state == State::CAPTURING && !stop_posted_) {
         stop_posted_ = true;
         return Action::Stop;
@@ -352,6 +362,15 @@ std::string OneShot::Reply() const {
     return FormatError(reason_, ms_);
 }
 
+void OneShot::ObserveUserCancel() {
+    const std::lock_guard<std::mutex> lock(mutex_);
+    // A cancel for a test that is not in flight belongs to a normal
+    // dictation (or to nothing) and is not a verdict input.
+    if (phase_ == Phase::Armed || phase_ == Phase::Running) {
+        user_cancel_seen_ = true;
+    }
+}
+
 void OneShot::ObserveTransition(State previous, Trigger trigger, State current) {
     const std::lock_guard<std::mutex> lock(mutex_);
     if (phase_ == Phase::Armed && previous == State::IDLE) {
@@ -363,6 +382,17 @@ void OneShot::ObserveTransition(State previous, Trigger trigger, State current) 
     }
     if (phase_ == Phase::Running && current == State::IDLE) {
         Finalize(previous, trigger);
+        return;
+    }
+    // A session the test does not own ended through SST_COMPLETE into IDLE:
+    // the engine's only two "emit succeeded" exits - ReportAndInject after
+    // it wrote the paste-last text, and a command-mode edit after it wrote
+    // the edited text - end exactly this way (every failure, discard and
+    // cancel leaves through SST_FAILED, CANCEL or HOTKEY_RELEASE). The
+    // command-mode exit fires no delivery callback, so this transition is
+    // the one structured signal that its text replaced the holder.
+    if (current == State::IDLE && trigger == Trigger::SST_COMPLETE) {
+        last_text_is_test_ = false;
     }
 }
 
@@ -371,6 +401,15 @@ void OneShot::ObserveError(ErrorCode code) {
     if (phase_ == Phase::Running && !error_seen_) {
         error_seen_ = true;
         error_ = code;
+    }
+    // The engine holds the session's clip in its retry holder after a
+    // transcription error, unconditionally - and a cancel posted while the
+    // provider works aborts it, which the real provider reports as exactly
+    // this error. The hold's own notification (OnRetryAvailable) follows
+    // and sets the flag again; setting it here too means the flag cannot
+    // lag the holder even if that notification were ever skipped.
+    if (phase_ == Phase::Running && code == ErrorCode::SttFailed) {
+        retry_clip_is_test_ = true;
     }
 }
 
@@ -382,6 +421,12 @@ bool OneShot::ObserveResult(std::string_view text) {
     words_ = CountWords(text);
     result_seen_ = true;
     result_ms_ = static_cast<std::uint64_t>(clock_.NowMs());
+    // The engine assigns its paste-last text right after the injection this
+    // result precedes - and the gate, which is still closed, lets that
+    // assignment through unchanged. The flag is set a few statements early
+    // (before the assignment): a paste-last refused in that gap is refused
+    // for the right reason a moment soon, never for the wrong one.
+    last_text_is_test_ = true;
     return true;
 }
 
@@ -395,11 +440,42 @@ bool OneShot::Running() const {
     return phase_ == Phase::Running;
 }
 
+bool OneShot::BlocksPasteLast() const {
+    const std::lock_guard<std::mutex> lock(mutex_);
+    return phase_ == Phase::Armed || phase_ == Phase::Running || last_text_is_test_;
+}
+
+bool OneShot::BlocksRetry() const {
+    const std::lock_guard<std::mutex> lock(mutex_);
+    return phase_ == Phase::Armed || phase_ == Phase::Running || retry_clip_is_test_;
+}
+
+void OneShot::ObserveRealDelivery() {
+    const std::lock_guard<std::mutex> lock(mutex_);
+    last_text_is_test_ = false;
+}
+
+void OneShot::ObserveTestRetryClip(bool available) {
+    const std::lock_guard<std::mutex> lock(mutex_);
+    if (phase_ == Phase::Running) {
+        retry_clip_is_test_ = available;
+    }
+}
+
+void OneShot::ObserveRealRetryState() {
+    const std::lock_guard<std::mutex> lock(mutex_);
+    // A real clip is held now, or the holder is empty: either way it is not
+    // a dry run's audio any more.
+    retry_clip_is_test_ = false;
+}
+
 void OneShot::Finalize(State previous, Trigger trigger) {
     // Precedence: what the engine delivered outranks what the main thread
-    // decided at a deadline, which outranks what the engine reported as an
-    // error (after a deadline's cancel, an error is the cancel's
-    // consequence), which outranks the shape of the final transition.
+    // decided at a deadline, which outranks the user's cancel, which
+    // outranks what the engine reported as an error (after a deadline's
+    // cancel or the user's, an error - the provider's abort - is the
+    // cancel's consequence), which outranks the shape of the final
+    // transition.
     const std::int64_t now = clock_.NowMs();
     if (result_seen_) {
         reason_ = Reason::None;
@@ -412,6 +488,12 @@ void OneShot::Finalize(State previous, Trigger trigger) {
     } else if (deadline_reason_ != Reason::None) {
         reason_ = deadline_reason_;
         ms_ = listened_ms_;
+    } else if (user_cancel_seen_) {
+        // Escape / the cancel chord. In ARMED and CAPTURING the engine's
+        // final transition says the same (CANCEL below); while the provider
+        // works, the cancel aborts it, and the engine reports that abort
+        // as a transcription error - the user's action, not an STT failure.
+        reason_ = Reason::Cancelled;
     } else if (error_seen_) {
         reason_ = ReasonFor(error_);
     } else if (trigger == Trigger::CANCEL) {

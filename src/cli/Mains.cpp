@@ -40,6 +40,7 @@
 #include <filesystem>
 #include <fstream>
 #include <iostream>
+#include <memory>
 #include <optional>
 #include <sys/stat.h>
 #include <thread>
@@ -326,7 +327,8 @@ lwf::cli::e2e::Probe RunGuidedDictation() {
     if (armed.kind == Reply::Kind::Armed) {
         std::cout << "listening - speak now (up to " << seconds << " s) ..." << std::endl;
     } else if (const std::optional<Outcome> refused = e2e::FinalOutcome(armed)) {
-        // An "err: <reason>" refusal: paused, busy, no engine, no microphone.
+        // An "err: <reason>" refusal: paused, a dictation in progress, no
+        // engine, no microphone.
         probe.outcome = *refused;
         return probe;
     } else {

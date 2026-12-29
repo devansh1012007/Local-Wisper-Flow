@@ -452,19 +452,27 @@ std::vector<CheckResult> Diagnose(const DoctorInputs& in) {
         add(row);
     }
 
-    // VAD LOAD (issue #88, part 2a) - required in a FULL build that has VAD
-    // support: the same factory the daemon uses (DoctorMain) loads the file
-    // whose presence the row above reports. A build without VAD support
-    // (no ONNX Runtime at configure time) says so and never gates -
-    // dictation works without silence gating. The VAD model has no catalog
-    // pin, so a loader that rejects a readable file can only be the honest
-    // generic class; its fix names the re-fetch. As above, the daemon
-    // vouches for the load (vad=active), never for the file.
+    // VAD LOAD (issue #88, part 2a) - ADVISORY in every build shape, like
+    // the presence row above it and the daemon (live) row's `vad=off` (a
+    // state, never a failure): dictation works without silence gating - the
+    // engine degrades to no gating, push-to-talk ends on the release and
+    // the guided dictation ends on its window - so a missing or rejected
+    // VAD model must not turn doctor red for a setup that dictates (review
+    // round 3: the row used to be required in a FULL build with VAD support,
+    // which failed doctor - exit 1 - for a working configuration while the
+    // row right above it called the same missing file "optional"). The same
+    // factory the daemon uses (DoctorMain) still loads the file, so the row
+    // keeps its honest load verdict and fix command; a build without VAD
+    // support (no ONNX Runtime at configure time) says so and never loads.
+    // The VAD model has no catalog pin, so a loader that rejects a readable
+    // file can only be the honest generic class; its fix names the re-fetch.
+    // As above, the daemon vouches for the load (vad=active), never for the
+    // file.
     {
         const DaemonLoadedModels daemon = WhatTheDaemonLoaded(in.daemon_probe);
         CheckResult row;
         row.name = "vad";
-        row.required = in.build_has_engine && in.build_has_vad;
+        row.required = false;
         if (!in.build_has_engine) {
             row.informational = true;
             row.ok = true;
@@ -981,7 +989,7 @@ std::vector<CheckResult> Diagnose(const DoctorInputs& in) {
                 row.fix = "run local-wisper-flow doctor --e2e again and let the test finish - "
                           "Escape or the cancel chord ends it like any dictation";
                 break;
-            case Outcome::Busy:
+            case Outcome::DictationInProgress:
                 row.ok = false;
                 row.detail = "the daemon was busy";
                 row.fix = "finish or cancel the dictation in progress, then run "

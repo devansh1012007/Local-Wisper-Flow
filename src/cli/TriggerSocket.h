@@ -39,6 +39,15 @@
 // the test's fixed-vocabulary verdict (cli/E2eDictation.h). Neither line
 // enters the command queue. Without providers both answer "err: unknown
 // command" like every other command a daemon predates.
+//
+// Issue #88 (review round 3): a dry run leaves its content in the engine's
+// last-result holders (the paste-last text and the #53 retry clip) until a
+// real dictation replaces it. While the daemon's last-result gate (below)
+// answers true, `paste-last` and `retry` are refused when their line is
+// parsed - with the fixed reply kErrNoRecentDictation, never queued - so a
+// client is never told "queued" for an action the daemon would drop. The
+// daemon loop applies the same gate again when it posts a queued command
+// (the state can change between the ack and the post) and to the hotkey.
 
 #include <chrono>
 #include <deque>
@@ -61,6 +70,11 @@ const char* CommandName(Command command);
 // The reply a server gives a line it cannot parse. Shared with doctor,
 // which reads it back as "this daemon predates the status probe".
 inline constexpr char kErrUnknownCommand[] = "err: unknown command";
+// Issue #88 (review round 3): the reply to `paste-last` / `retry` while the
+// daemon's last-result holders hold a test dictation's content (or a test
+// is in flight). Deliberately not "err: busy": that is the queue-full and
+// the client-cap reply, which are two other situations.
+inline constexpr char kErrNoRecentDictation[] = "err: no-recent-dictation";
 
 // $XDG_RUNTIME_DIR/localwisperflow.sock, else <data dir>/localwisperflow.sock
 // (never /tmp - same policy as the single-instance lock, P1-10). N-4: the
@@ -112,15 +126,26 @@ public:
     // lines exactly like a daemon that predates them.
     void SetE2eProviders(std::function<std::string(int)> arm, std::function<std::string()> poll);
 
+    // Issue #88 (review round 3): the daemon's last-result gate. Called on
+    // the daemon main thread from inside PollCommand, once per `paste-last`
+    // or `retry` line (never for any other command), and must not block; it
+    // only reads the one-shot's state. While it answers true for a command
+    // that command is refused with kErrNoRecentDictation and never queued -
+    // the engine's last-result holder it acts on holds a test dictation's
+    // content, or a test is in flight. Without a gate both queue as before.
+    void SetLastResultGate(std::function<bool(Command)> refused);
+
     // True when a queued command is ready; `out` receives it (one command
     // per call - a burst drains over successive calls, in order). Must run
     // on the daemon main thread (it drives the engine). Clients are answered
     // "ok: <command> queued" when their command actually entered the queue,
     // "err: busy" when the queue is full, "err: unknown command" for
-    // unparseable lines. A `status` line (Issue #88) and the two `e2e` lines
-    // (Issue #88, part 2b) are answered "ok: ..." straight from their
-    // providers and never queued, so they never reach `out`. The engine
-    // action happens in this call's caller, on this thread.
+    // unparseable lines, "err: no-recent-dictation" for `paste-last` /
+    // `retry` while the last-result gate refuses them. A `status` line
+    // (Issue #88) and the two `e2e` lines (Issue #88, part 2b) are answered
+    // "ok: ..." straight from their providers and never queued, so they
+    // never reach `out`. The engine action happens in this call's caller,
+    // on this thread.
     bool PollCommand(Command& out);
 
 private:
@@ -138,6 +163,7 @@ private:
     std::function<std::string()> status_provider_;  // Issue #88; empty = no status
     std::function<std::string(int)> e2e_arm_;       // Issue #88 part 2b; empty = none
     std::function<std::string()> e2e_poll_;         // Issue #88 part 2b; empty = none
+    std::function<bool(Command)> last_result_gate_;   // Issue #88 round 3; empty = none
 };
 
 struct ClientResult {

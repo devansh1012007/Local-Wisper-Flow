@@ -27,7 +27,10 @@
 //             "err: no-engine"                     the daemon cannot transcribe
 //             "err: mic-unavailable"               the microphone did not open
 //             "err: cancelled"                     Escape / the cancel chord
-//             "err: busy"                          a dictation is in progress
+//             "err: dictation-in-progress"          a dictation is in progress
+//                                                       (never "err: busy": the
+//                                                       socket's own queue-full
+//                                                       and client-cap reply)
 //             "err: paused"                        dictation is paused
 //             "err: no-test"                       the poll found no armed test
 //
@@ -37,6 +40,19 @@
 // and keeps src/core untouched: the engine runs its ordinary hands-free path
 // (the same FSM states the TUI and `status` report), and the dry-run effects
 // are the daemon's own injector gate and sink decorator.
+//
+// What the engine RETAINS after a dry run (review round 3): the engine has
+// no dry-run switch, so its two last-result holders take the test's content
+// exactly as for a real dictation - the paste-last text (last_text_, written
+// after every injection the gate dropped) and the #53 retry clip (written
+// whenever a transcription throws, which includes every cancel that aborts
+// a running transcription). The daemon cannot empty either holder through
+// an existing interface, so it does the next best thing: OneShot remembers
+// that a holder holds a dry run's content (BlocksPasteLast / BlocksRetry) and
+// the daemon loop and trigger socket refuse the matching action until a
+// REAL dictation replaces it - a delivered transcript restores paste-last, a
+// real transcription failure (or a retry that consumed a real clip)
+// restores retry. Nothing of the test can then be typed or re-transcribed.
 //
 // Xlib-free and header-only for the grammar on purpose: lwf_tests builds
 // without X11, so the vocabulary, the parsers and the outcome mapping are
@@ -97,7 +113,11 @@ enum class Reason {
     NoEngine,
     MicUnavailable,
     Cancelled,
-    Busy,
+    // A dictation (or a test) is in progress. Deliberately not "busy": the
+    // trigger socket already answers "err: busy" for a full command queue
+    // and for its client cap, and doctor must not read eight idle clients
+    // as "a dictation is in progress".
+    DictationInProgress,
     Paused,
     NoTest,
 };
@@ -120,8 +140,8 @@ constexpr std::string_view ReasonToken(Reason reason) {
             return "mic-unavailable";
         case Reason::Cancelled:
             return "cancelled";
-        case Reason::Busy:
-            return "busy";
+        case Reason::DictationInProgress:
+            return "dictation-in-progress";
         case Reason::Paused:
             return "paused";
         case Reason::NoTest:
@@ -133,7 +153,7 @@ constexpr std::string_view ReasonToken(Reason reason) {
 // Every reason that is a wire token, in the order the header lists them.
 inline constexpr std::array<Reason, 10> kReasons{
     Reason::NoSpeech,     Reason::TimedOut,    Reason::SttError, Reason::SttEmpty,
-    Reason::NoEngine,     Reason::MicUnavailable, Reason::Cancelled, Reason::Busy,
+    Reason::NoEngine,     Reason::MicUnavailable, Reason::Cancelled, Reason::DictationInProgress,
     Reason::Paused,       Reason::NoTest,
 };
 
@@ -177,7 +197,7 @@ enum class Outcome {
     NoEngine,
     MicUnavailable,
     Cancelled,
-    Busy,
+    DictationInProgress,
     Paused,
 };
 
@@ -216,11 +236,13 @@ struct Preconditions {
 // existing path and observes it through the FSM listener and the sink,
 // then answers a fixed-vocabulary reply.
 //
-// Threads: Arm / Tick / Reply run on the daemon's main thread (the socket
-// provider and the loop tick); Observe* run on the engine worker thread
-// (the FSM transition listener and the sink callbacks). A single mutex
-// serialises them - the callbacks are a handful per session, so the cost is
-// nothing against the simplicity of one consistent state.
+// Threads: Arm / Tick / Reply / ObserveUserCancel run on the daemon's main
+// thread (the socket provider and the loop tick); ObserveTransition /
+// ObserveError / ObserveResult and the real-dictation observations run on
+// the engine worker thread (the FSM transition listener and the sink
+// callbacks). A single mutex serialises them - the callbacks are a handful
+// per session, so the cost is nothing against the simplicity of one
+// consistent state.
 //
 // Lifecycle: Idle -> Armed (Arm) -> Running (the first transition out of
 // IDLE claims the test) -> Done (the transition back to IDLE, or an
@@ -228,11 +250,26 @@ struct Preconditions {
 // callback and the injection that follows it happen before the session's
 // final transition on the same thread, so they always see the same verdict.
 // A test the engine never claims expires after kClaimGraceMs.
+//
+// What the test leaves in the engine's last-result holders outlives the
+// test: the two flags below (last_text_is_test_, retry_clip_is_test_) are
+// set while the test runs and are cleared only by a REAL dictation's sink
+// signals - never by Arm, by an expiry or by the test's own end.
 // What the daemon loop must post to the engine after a OneShot::Tick.
 enum class Action {
     None,
     Cancel,  // post Cancel: end the session without transcribing
-    Stop,    // post Toggle: stop a capture at the window and transcribe it
+    // Post PttRelease (never Toggle): stop a capture at the window and
+    // transcribe it. The loop reads the FSM state a moment before it posts,
+    // and StopAndTranscribe keeps the FSM in CAPTURING through the whole
+    // session-end prologue, so a Tick that saw CAPTURING can hand out a stop
+    // for a session that is already ending. A Toggle popped at IDLE would
+    // open a NEW hands-free session with the dry-run gate off; the release
+    // has no transition from IDLE (a no-op there), is drained as a no-op when
+    // it lands while the engine is busy finishing, and in CAPTURING it ends
+    // the session through the release hangover exactly like a real key
+    // release - so the audio is still transcribed as a dry run.
+    Stop,
 };
 
 // The engine has this long to take the session-starting event before the
@@ -248,14 +285,21 @@ public:
     explicit OneShot(const IClock& clock);
 
     // Refuses (and arms nothing) on a false precondition or a test already
-    // in flight (Busy); on None the caller posts the engine event that
-    // starts the session. Main thread.
+    // in flight (DictationInProgress); on None the caller posts the engine
+    // event that starts the session. Main thread.
     Reason Arm(const Preconditions& pre, int seconds);
     // Once per daemon loop iteration: applies the window and the hard
     // deadline. Main thread.
     Action Tick(State fsm_state);
     // The poll reply. Holds the last verdict until the next Arm. Main thread.
     std::string Reply() const;
+    // Main thread: the USER cancelled (Escape, the cancel chord,
+    // `--trigger cancel`) while the test was armed or running. Recorded
+    // before the cancel is posted, so the engine can act on it only after
+    // the flag is set. The daemon's own deadline cancels never come through
+    // here - they are already decided by the deadline. Not a verdict input
+    // for a test that is not in flight.
+    void ObserveUserCancel();
 
     // Engine thread: every FSM transition, in order.
     void ObserveTransition(State previous, Trigger trigger, State current);
@@ -273,6 +317,37 @@ public:
     // True while the test's session is running: the injection gate drops
     // the text.
     bool Running() const;
+
+    // ---- the engine's last-result holders ----------------------------------
+    //
+    // True while the daemon must NOT let the engine's PasteLast (resp.
+    // Retry) action through - the hotkey loop and the trigger socket both
+    // ask. Each is true while a test is in flight (Armed or Running: an
+    // action posted now would pop inside the test's session and be
+    // swallowed by it, or act on a holder the test is about to overwrite)
+    // or while THAT holder still holds a dry run's content - the engine's
+    // paste-last text (its last_text_, written after every injection the
+    // gate dropped) or its retry clip (written whenever a transcription
+    // throws, which includes every cancel that aborts a running one). The
+    // two are tracked separately on purpose: a dry run that succeeded
+    // replaces the paste-last text but leaves the retry clip as it was
+    // (possibly the user's own failed dictation), and a dry run that failed
+    // does the reverse - a refusal must never hide a holder that is real.
+    bool BlocksPasteLast() const;
+    bool BlocksRetry() const;
+    // Engine thread (DryRunSink): a REAL injection or clipboard copy reached
+    // the daemon's sink - the engine writes the paste-last text right before
+    // it fires the delivery callback, so the holder is real again.
+    void ObserveRealDelivery();
+    // Engine thread (DryRunSink): the test's session changed the retry
+    // holder - `available` is the engine's own notification that a clip is
+    // now held (the test's audio) or was consumed (nothing held).
+    void ObserveTestRetryClip(bool available);
+    // Engine thread (DryRunSink): a REAL retry-availability change reached
+    // the daemon's sink (a real dictation's failure holds its clip, or a
+    // retry consumed a real clip) - the retry holder no longer holds a dry
+    // run's audio.
+    void ObserveRealRetryState();
 
 private:
     enum class Phase { Idle, Armed, Running, Done };
@@ -293,6 +368,7 @@ private:
     // the engine only reports the consequence of the deadline's cancel.
     Reason deadline_reason_ = Reason::None;
     std::uint64_t listened_ms_ = 0;
+    bool user_cancel_seen_ = false;
     bool error_seen_ = false;
     ErrorCode error_ = ErrorCode::Unknown;
     std::size_t words_ = 0;
@@ -300,6 +376,17 @@ private:
     std::uint64_t result_ms_ = 0;
     Reason reason_ = Reason::None;  // Done: None = words were recognised
     std::uint64_t ms_ = 0;          // Done: the time the reason reports
+    // The engine's paste-last text (last_text_) is a dry run's: set when the
+    // test consumes a result (the engine assigns the holder right after the
+    // gated injection), cleared by ObserveRealDelivery or by a real
+    // session's successful completion transition.
+    bool last_text_is_test_ = false;
+    // The engine's retry clip (retry_pcm_) is a dry run's: set when the
+    // test's transcription fails (the engine holds the clip unconditionally
+    // after that error - including the abort a posted cancel causes) and
+    // when the hold's own notification arrives; cleared by
+    // ObserveRealRetryState.
+    bool retry_clip_is_test_ = false;
 };
 
 // The daemon's injection gate: while the one-shot's session runs, text
@@ -334,7 +421,8 @@ private:
 // (errors, results, transitions arrive through the FSM listener) and holds
 // back the effects a dry run must not have - the history record, the usage
 // counters, the delivery toasts and the delivery status lines. Everything
-// else reaches the daemon's sink unchanged.
+// else reaches the daemon's sink unchanged, and the two REAL-dictation
+// signals below also clear the one-shot's holder flags.
 class DryRunSink final : public IEngineSink {
 public:
     DryRunSink(IEngineSink& inner, OneShot& oneshot) : inner_(inner), oneshot_(oneshot) {}
@@ -358,10 +446,14 @@ public:
         inner_.OnDictationResult(entry);
     }
 
+    // A delivery that passed ConsumesDelivery() belongs to a real dictation
+    // (or a real paste-last / retry): the engine's paste-last text is real
+    // from here on.
     void OnDictationInjected() override {
         if (oneshot_.ConsumesDelivery()) {
             return;
         }
+        oneshot_.ObserveRealDelivery();
         inner_.OnDictationInjected();
     }
 
@@ -369,11 +461,24 @@ public:
         if (oneshot_.ConsumesDelivery()) {
             return;
         }
+        oneshot_.ObserveRealDelivery();
         inner_.OnDictationCopied();
     }
 
     void OnPartialTranscript(const std::string& text) override { inner_.OnPartialTranscript(text); }
-    void OnRetryAvailable(bool available) override { inner_.OnRetryAvailable(available); }
+
+    // The engine announces a held clip right after the STT error it holds
+    // it for. While the test runs that clip is the TEST's audio: the daemon
+    // must neither show its "retry available" toast (it would invite a
+    // retry of the test) nor forget that the holder is no longer real.
+    void OnRetryAvailable(bool available) override {
+        if (oneshot_.Running()) {
+            oneshot_.ObserveTestRetryClip(available);
+            return;
+        }
+        oneshot_.ObserveRealRetryState();
+        inner_.OnRetryAvailable(available);
+    }
 
 private:
     IEngineSink& inner_;

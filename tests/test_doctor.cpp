@@ -798,13 +798,19 @@ const char* const kVadCompiledOutDetail =
 const char* const kByDaemonDetail = "loaded by the running daemon";
 
 // The one rendered line of a named row (its detail line, not its fix line),
-// byte-identical to what FormatChecks prints for it.
+// byte-identical to what FormatChecks prints for it - including the
+// "(optional)" suffix the formatter gives a non-required, non-informational
+// row that has not opted out (the advisory vad load row since review round 3).
 std::string RenderedRow(const std::vector<lwf::cli::CheckResult>& rows, const char* name) {
     const auto* row = Find(rows, name);
     REQUIRE(row != nullptr);
     const char* tag = row->informational ? " [info] " : (row->ok ? " [ok]   "
                                       : (row->required ? " [FAIL] " : " [warn] "));
-    return tag + std::string(name) + ": " + row->detail;
+    std::string line = tag + std::string(name) + ": " + row->detail;
+    if (!row->required && !row->informational && row->optional_suffix) {
+        line += " (optional)";
+    }
+    return line;
 }
 
 lwf::cli::DoctorInputs NotProbed(lwf::cli::DoctorInputs in) {
@@ -848,17 +854,24 @@ TEST_CASE("#88: the load rows are informational in a light build and required in
         CHECK(required_failures == 1);
         CHECK_FALSE(lwf::cli::AllRequiredPass(rows));
     }
-    // Full build: both rows are required and a load that succeeded passes.
+    // Full build: the speech model is required (without it nothing can
+    // transcribe); the VAD load is advisory (review round 3: dictation works
+    // without silence gating, like the presence row above it and the daemon
+    // row's vad=off say) - and a load that succeeded passes either way.
     {
         const auto rows = lwf::cli::Diagnose(BaseInputs());
-        for (const char* name : {"model", "vad"}) {
-            const auto* row = Find(rows, name);
-            REQUIRE(row != nullptr);
-            CHECK(row->required);
-            CHECK_FALSE(row->informational);
-            CHECK(row->ok);
-            CHECK(row->fix.empty());
-        }
+        const auto* model = Find(rows, "model");
+        REQUIRE(model != nullptr);
+        CHECK(model->required);
+        CHECK_FALSE(model->informational);
+        CHECK(model->ok);
+        CHECK(model->fix.empty());
+        const auto* vad = Find(rows, "vad");
+        REQUIRE(vad != nullptr);
+        CHECK_FALSE(vad->required);
+        CHECK_FALSE(vad->informational);
+        CHECK(vad->ok);
+        CHECK(vad->fix.empty());
         CHECK(RenderedRow(rows, "model").find(" [ok]   ") == 0);
         CHECK(RenderedRow(rows, "vad").find(" [ok]   ") == 0);
         CHECK(lwf::cli::AllRequiredPass(rows));
@@ -941,7 +954,7 @@ TEST_CASE("#88: the model row names each reason class from a fixed vocabulary an
     }
 }
 
-TEST_CASE("#88: the vad row names each reason class and fails doctor; compiled out is informational") {
+TEST_CASE("#88: the vad row names each reason class as an advisory warning; compiled out is informational") {
     struct Shape {
         LoadState state;
         const char* detail;
@@ -970,12 +983,24 @@ TEST_CASE("#88: the vad row names each reason class and fails doctor; compiled o
         REQUIRE(vad != nullptr);
         CHECK(vad->detail == shape.detail);
         CHECK_FALSE(vad->ok);
-        CHECK(vad->required);
+        // Review round 3: ADVISORY, like the presence row directly above and
+        // the daemon (live) row's vad=off - dictation works without silence
+        // gating, so a missing or rejected VAD model is a warning with its
+        // fix command, never a red doctor for a setup that dictates.
+        CHECK_FALSE(vad->required);
         CHECK_FALSE(vad->informational);
         CHECK(vad->fix == shape.fix);
         CHECK(vad->catalog_id.empty());
-        CHECK_FALSE(lwf::cli::AllRequiredPass(rows));
-        CHECK(RenderedRow(rows, "vad").find(" [FAIL] vad: ") == 0);
+        CHECK(lwf::cli::AllRequiredPass(rows));
+        CHECK(RenderedRow(rows, "vad").find(" [warn] vad: ") == 0);
+        // The presence row beside it agrees: advisory, and red for the same
+        // reason.
+        const auto* presence = Find(rows, "silence gating (VAD)");
+        REQUIRE(presence != nullptr);
+        CHECK_FALSE(presence->required);
+        CHECK(presence->ok == in.vad_model_present);
+        // the model row is unaffected
+        CHECK(Find(rows, "model")->ok);
     }
     // A full build without VAD support (no ONNX Runtime at configure time)
     // says so and never gates: dictation works without silence gating.
@@ -1026,20 +1051,30 @@ TEST_CASE("#88: a daemon that already loaded the models vouches for the rows - n
     {
         lwf::cli::DoctorInputs in = NotProbed(LiveDaemon(HealthyX11()));
         const auto rows = lwf::cli::Diagnose(in);
-        for (const char* name : {"model", "vad"}) {
-            const auto* row = Find(rows, name);
-            REQUIRE(row != nullptr);
-            CHECK(row->ok);
-            CHECK(row->required);
-            CHECK_FALSE(row->informational);
-            CHECK(row->detail == kByDaemonDetail);
-            CHECK(row->fix.empty());
-        }
+        const auto* model = Find(rows, "model");
+        const auto* vad = Find(rows, "vad");
+        REQUIRE(model != nullptr);
+        REQUIRE(vad != nullptr);
+        CHECK(model->ok);
+        CHECK(model->required);
+        CHECK_FALSE(model->informational);
+        CHECK(model->detail == kByDaemonDetail);
+        CHECK(model->fix.empty());
+        // The vad row is advisory in every shape (review round 3); a
+        // vouching daemon still passes it.
+        CHECK(vad->ok);
+        CHECK_FALSE(vad->required);
+        CHECK_FALSE(vad->informational);
+        CHECK(vad->detail == kByDaemonDetail);
+        CHECK(vad->fix.empty());
         CHECK(RenderedRow(rows, "model") == " [ok]   model: loaded by the running daemon");
         CHECK(lwf::cli::AllRequiredPass(rows));
     }
     // Per field: a ready engine vouches for the model even though the
-    // daemon's VAD is off; the VAD then comes from doctor's own load.
+    // daemon's VAD is off; the VAD then comes from doctor's own load. That
+    // verdict is advisory (review round 3): a missing VAD model is a warning
+    // beside a vouching model, not a red doctor - dictation works without
+    // silence gating, exactly as the daemon's vad=off line says.
     {
         DaemonStatus status = HealthyX11();
         status.vad = kVadOff;
@@ -1051,8 +1086,10 @@ TEST_CASE("#88: a daemon that already loaded the models vouches for the rows - n
         const auto* vad = Find(rows, "vad");
         REQUIRE(vad != nullptr);
         CHECK_FALSE(vad->ok);
+        CHECK_FALSE(vad->required);
         CHECK(vad->detail == "missing file");
-        CHECK_FALSE(lwf::cli::AllRequiredPass(rows));
+        CHECK(RenderedRow(rows, "vad").find(" [warn] vad: missing file") == 0);
+        CHECK(lwf::cli::AllRequiredPass(rows));
     }
     // The daemon vouches for the LOAD, never for the file: doctor's own
     // configured file is still triaged when the load is delegated, so one
@@ -1356,7 +1393,7 @@ TEST_CASE("#88: the dictation (e2e) row is informational when not run and requir
     for (const Outcome outcome : {Outcome::Unreachable, Outcome::TooOld, Outcome::Malformed,
                                   Outcome::NoSpeech, Outcome::TimedOut, Outcome::SttError,
                                   Outcome::SttEmpty, Outcome::NoEngine, Outcome::MicUnavailable,
-                                  Outcome::Cancelled, Outcome::Busy, Outcome::Paused}) {
+                                  Outcome::Cancelled, Outcome::DictationInProgress, Outcome::Paused}) {
         const auto rows = lwf::cli::Diagnose(E2eRun(outcome, 0, 10000, "err: no-test"));
         const auto* row = Find(rows, "dictation (e2e)");
         REQUIRE(row != nullptr);
@@ -1423,7 +1460,7 @@ TEST_CASE("#88: the dictation (e2e) row names every outcome from a fixed vocabul
          " [FAIL] dictation (e2e): cancelled (Escape or the cancel chord)",
          "run local-wisper-flow doctor --e2e again and let the test finish - Escape or the cancel "
          "chord ends it like any dictation"},
-        {Outcome::Busy, 0, 0, "",
+        {Outcome::DictationInProgress, 0, 0, "",
          " [FAIL] dictation (e2e): the daemon was busy",
          "finish or cancel the dictation in progress, then run local-wisper-flow doctor --e2e again"},
         {Outcome::Paused, 0, 0, "",
@@ -1518,7 +1555,7 @@ TEST_CASE("#88: no dictation (e2e) line can carry transcript text") {
     for (const Outcome outcome : {Outcome::NotRun, Outcome::Unreachable, Outcome::TooOld,
                                   Outcome::Words, Outcome::NoSpeech, Outcome::TimedOut,
                                   Outcome::SttError, Outcome::SttEmpty, Outcome::NoEngine,
-                                  Outcome::MicUnavailable, Outcome::Cancelled, Outcome::Busy,
+                                  Outcome::MicUnavailable, Outcome::Cancelled, Outcome::DictationInProgress,
                                   Outcome::Paused}) {
         for (const std::string& line :
              lwf::cli::FormatChecks(lwf::cli::Diagnose(E2eRun(outcome, 9, 1200, transcript)))) {
