@@ -184,7 +184,11 @@ daemon logs `tray: no tray host` once and runs without the item, but keeps its
 session-bus connection: when `org.kde.StatusNotifierWatcher` appears later (a
 daemon autostarted at login can be up before the shell loads its tray
 extension) the item registers without a restart or SIGHUP, and when the
-watcher goes away and returns it registers again. The daemon never starts a
+watcher goes away and returns it registers again. A watcher that is up but
+does not answer in time (a shell still busy at login) is asked again after
+5 s, 15 s and 60 s and on every SIGHUP; each outcome is logged once. Only the
+bus daemon's own owner announcements and the watcher's own signals are acted
+on. The daemon never starts a
 session bus of its own; if the session bus itself is restarted, the item is
 gone until the daemon restarts.
 

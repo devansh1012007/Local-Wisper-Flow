@@ -1,0 +1,45 @@
+issue #84 - round 2 review fixes (four MINOR findings and the NITs)
+date: 2026-12-29T03:57:00Z
+branch: feat/issue-84-tray-indicator (on 2b913c4)
+review: download/review-84/round2.md
+
+fix: MINOR 1 sender matching (68b4e32) - BuildMatchRule/AddMatch take an optional sender; the tray
+  subscribes with sender='org.freedesktop.DBus' (NameOwnerChanged) and
+  sender='org.kde.StatusNotifierWatcher' (StatusNotifierHostRegistered). RouteSignal checks the sender
+  of every delivered message (SignalSenderMatches): a unique name and org.freedesktop.DBus verbatim, a
+  well-known name against the owner the bus last reported (NameOwnerChanged rule plus one GetNameOwner,
+  guarded by a change counter so a late answer never overwrites a newer owner). The bus rule and the
+  check both follow an owner change (probe: a rule added before the name had an owner still delivers).
+fix: MINOR 2 one registration per watcher change (f549dee) - owner changes and host-registered
+  signals are counted apart; HandleWatcherChange registers on an owner change and on a host signal
+  only while unregistered.
+fix: MINOR 3 timeout recovery (f549dee) - Start() on an attached item runs ProbeHostAndRegister()
+  again when unregistered; the daemon loop calls start_tray() on TrayRetrySchedule (5 s, 15 s, 60 s,
+  then stop; Reset when registered or stopped); LogOutcome logs each outcome once per change.
+fix: MINOR 4 export order (f549dee) - published_ is seeded from tracker.Current() right after
+  tracker_ is set, before the first ExportObject.
+fix: NITs (f549dee) - Attach() checks tracker_ instead of bus_; COLORTERM, TERMINFO, TERMINFO_DIRS,
+  GDK_BACKEND, QT_QPA_PLATFORM added to the child environment allowlist.
+
+gates (scripts/lwf-local-gates.sh /tmp/wt/feat_issue-84-tray-indicator /tmp/build-84i all): build 0
+  `warning:` lines; ctest 100% tests passed out of 1; hygiene: OK; no-network: OK
+live bus (dbus-run-session -- ctest --test-dir /tmp/build-84i -R lwf-tests): 100% tests passed
+  (65.16 s); dbus-run-session -- lwf_tests -sf="*test_linux_tray*,*test_linux_dbus*": 85/85 cases,
+  4 runs out of 4 after the poller's call timeout was raised to 300 ms (100 ms raced the item's
+  dispatch period)
+real daemon (light build, private bus, no display, watcher_stub from the review emits
+  StatusNotifierHostRegistered 0.5 s after owning its name): 1 "tray: StatusNotifierItem registered"
+  line, 1 registration at the stub, SIGTERM exit 0
+new cases (9): dbus a subscription's sender is checked against the delivered message's sender /
+  dbus live: a subscription with a sender hears its owner only and follows a new owner / tray live:
+  forged watcher signals from another connection are ignored / tray live: a StatusNotifierHostRegistered
+  from the watcher that has the item does not register it again / tray retry schedule: 5 s, 15 s and
+  60 s after a failure, then nothing until reset / tray live: a watcher that times out once is asked
+  again by the next Start() / tray live: a client polling the item's bus name never reads an empty
+  Status / tray live: Attach() after a Start() that found no host attaches the item; the environment
+  allowlist case gains the five terminal/toolkit names
+red first: the forged-signal case failed on the unfixed code (3 listener runs, a second registration,
+  a tray log line). Mutation checks for findings 2-5 were not run.
+not verified: a real desktop tray host (UBUNTU_TEST_MATRIX T15 stays pending manual); the daemon
+  loop's retry was not exercised against a stalling watcher on the real daemon (the tray-level cases
+  cover the stalled probe and the stalled registration); ThreadSanitizer not run on this branch.

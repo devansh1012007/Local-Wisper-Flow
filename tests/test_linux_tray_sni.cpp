@@ -825,7 +825,7 @@ TEST_CASE("tray live: a client polling the item's bus name never reads an empty 
         while (!stop_polling.load()) {
             std::string status;
             const auto result = client.CallMethod(
-                destination, "/StatusNotifierItem", "org.freedesktop.DBus.Properties", "Get", 100,
+                destination, "/StatusNotifierItem", "org.freedesktop.DBus.Properties", "Get", 300,
                 [](DbusArgWriter& args) {
                     args.WriteString("org.kde.StatusNotifierItem");
                     args.WriteString("Status");
@@ -846,16 +846,17 @@ TEST_CASE("tray live: a client polling the item's bus name never reads an empty 
         client.Shutdown();
     });
     REQUIRE(WaitFor(poller_ready, 1, 3000));
-    // Two seconds of attach/stop cycles: the poller's calls that a Stop()
-    // drops cost it one short timeout each, so it keeps polling throughout.
-    const auto until = std::chrono::steady_clock::now() + std::chrono::seconds(2);
+    // Three seconds of attach/stop cycles. The call's timeout is three dispatch
+    // periods of the item (a reply is written on the next one), and a call a
+    // Stop() drops costs the poller one timeout, so it keeps polling.
+    const auto until = std::chrono::steady_clock::now() + std::chrono::seconds(3);
     int cycles = 0;
     while (std::chrono::steady_clock::now() < until) {
         lwf::tray::LinuxTray tray;
         REQUIRE(tray.Attach(tracker, make_actions()));
         // Attached for a moment, so the poller meets the exported item; the
         // window under test is the attach itself, which every cycle repeats.
-        std::this_thread::sleep_for(std::chrono::milliseconds(40));
+        std::this_thread::sleep_for(std::chrono::milliseconds(120));
         tray.Stop();
         ++cycles;
     }
@@ -1042,7 +1043,7 @@ TEST_CASE("tray live: a second connection reads the item, fires the pause action
     tray.Stop();
     CHECK_FALSE(tray.Attached());
     const auto gone = client.CallMethod(
-        destination, "/StatusNotifierItem", "org.freedesktop.DBus.Properties", "Get", 100,
+        destination, "/StatusNotifierItem", "org.freedesktop.DBus.Properties", "Get", 300,
         [](lwf::dbus::DbusArgWriter& args) {
             args.WriteString("org.kde.StatusNotifierItem");
             args.WriteString("Status");
