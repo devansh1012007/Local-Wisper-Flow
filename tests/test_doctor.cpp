@@ -442,6 +442,11 @@ TEST_CASE("#88: a healthy live daemon is a required row that passes") {
     // - a capability, not a verified paste.
     CHECK(live->detail.find("injection: xtest (XTest paste is enabled for this session)") !=
           std::string::npos);
+    // capture=ok is the daemon's start-up verdict only (the flag its capture
+    // constructor sets; nothing updates it when the device is lost later),
+    // so the line claims exactly that and not an open microphone "now".
+    CHECK(live->detail.find("capture: ok (microphone opened when the daemon started; a later "
+                            "device loss is not reported here)") != std::string::npos);
     // the row renders as one [ok] line followed by its field lines
     const auto lines = lwf::cli::FormatChecks(rows);
     const auto it = std::find_if(lines.begin(), lines.end(), [](const std::string& l) {

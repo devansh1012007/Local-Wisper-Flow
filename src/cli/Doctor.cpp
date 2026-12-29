@@ -538,10 +538,16 @@ std::vector<CheckResult> Diagnose(const DoctorInputs& in) {
             // anything but engine=unavailable is a full build (a light
             // build has no engine to report), so its "unavailable" is a
             // microphone it failed to open - the daemon's problem whatever
-            // this doctor's own build is.
+            // this doctor's own build is. capture=ok itself is only the
+            // start-up verdict: the daemon's capture constructor sets the
+            // flag once and nothing updates it - not a device lost later
+            // (#26 recovery), not a failed device switch on reload - so the
+            // line claims exactly that.
             std::string capture_line;
             if (s.capture == kCaptureOk) {
-                capture_line = "capture: ok (the daemon's microphone is open)";
+                capture_line =
+                    "capture: ok (microphone opened when the daemon started; a later device "
+                    "loss is not reported here)";
             } else {
                 capture_line = "capture: unavailable (the daemon could not open a microphone)";
                 if (in.build_has_capture || s.engine != kEngineUnavailable) {
