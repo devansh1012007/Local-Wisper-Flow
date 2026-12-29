@@ -36,6 +36,7 @@
 
 #include <chrono>
 #include <deque>
+#include <functional>
 #include <optional>
 #include <string>
 #include <sys/stat.h>
@@ -46,9 +47,9 @@ namespace lwf::cli::trigger {
 
 // New commands are APPENDED: the text wire format makes the order an
 // implementation detail, but a stable order keeps the enum diffable.
-enum class Command { Toggle, Cancel, PasteLast, Retry, LearnHotkey };
+enum class Command { Toggle, Cancel, PasteLast, Retry, LearnHotkey, Ping };
 
-// "toggle" / "cancel" / "paste-last" / "retry" / "learn-hotkey"
+// "toggle" / "cancel" / "paste-last" / "retry" / "learn-hotkey" / "ping"
 // (case-sensitive like every other CLI token); whitespace tolerated. Pure -
 // pinned by tests.
 std::optional<Command> ParseCommand(const std::string& text);
@@ -85,13 +86,17 @@ public:
     // Stops listening and unlinks the socket file.
     void Stop();
 
+    // Optional read-only readiness summary returned directly for `ping`
+    // probes without queuing an engine event.
+    void SetStatusProvider(std::function<std::string()> provider);
+
     // True when a queued command is ready; `out` receives it (one command
     // per call - a burst drains over successive calls, in order). Must run
     // on the daemon main thread (it drives the engine). Clients are answered
     // "ok: <command> queued" when their command actually entered the queue,
     // "err: busy" when the queue is full, "err: unknown command" for
-    // unparseable lines. The engine action happens in this call's caller,
-    // on this thread.
+    // unparseable lines. `ping` is answered immediately with
+    // "ok: pong[ <status>]" and never enters the command queue.
     bool PollCommand(Command& out);
 
 private:
@@ -106,6 +111,7 @@ private:
     int listen_fd_ = -1;
     std::vector<Client> clients_;
     std::deque<Command> queue_;  // acked commands awaiting their engine tick
+    std::function<std::string()> status_provider_;
 };
 
 struct ClientResult {
