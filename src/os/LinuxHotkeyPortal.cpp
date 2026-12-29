@@ -235,6 +235,9 @@ void PortalShortcutState::BeginProbe() {
 }
 
 bool PortalShortcutState::OnVersionResult(std::uint32_t version) {
+    if (phase_ == Phase::Failed || phase_ == Phase::Stopped) {
+        return false;
+    }
     if (version < kMinPortalVersion) {
         phase_ = Phase::Failed;
         last_error_ = "GlobalShortcuts portal version is unsupported";
@@ -246,6 +249,9 @@ bool PortalShortcutState::OnVersionResult(std::uint32_t version) {
 
 bool PortalShortcutState::OnCreateSessionResponse(std::uint32_t response,
                                                   const std::string& session_handle) {
+    if (phase_ == Phase::Failed || phase_ == Phase::Stopped) {
+        return false;
+    }
     if (response != 0) {
         phase_ = Phase::Failed;
         last_error_ = "portal CreateSession rejected (response=" + std::to_string(response) + ")";
@@ -262,6 +268,9 @@ bool PortalShortcutState::OnCreateSessionResponse(std::uint32_t response,
 }
 
 bool PortalShortcutState::OnBindShortcutsResponse(std::uint32_t response) {
+    if (phase_ == Phase::Failed || phase_ == Phase::Stopped) {
+        return false;
+    }
     if (response != 0) {
         phase_ = Phase::Failed;
         last_error_ = "portal BindShortcuts rejected (response=" + std::to_string(response) + ")";
@@ -786,7 +795,12 @@ void LinuxHotkeyPortal::Start() {
     {
         std::lock_guard<std::mutex> lock(mutex_);
         state_.BeginProbe();
+        starting_ = true;
+        pending_start_signals_.clear();
         specs = lwf::linuxportal::BuildShortcutSpecs(bindings_);
+        if (specs.empty()) {
+            starting_ = false;
+        }
     }
     if (specs.empty()) {
         throw std::runtime_error("no hotkey bindings configured for GlobalShortcuts portal");
@@ -795,24 +809,29 @@ void LinuxHotkeyPortal::Start() {
     lwf::linuxportal::IPortalBackend::Callbacks callbacks;
     callbacks.on_shortcut = [this](const std::string& shortcut_id, bool activated,
                                    std::int64_t ts_ms) {
-        std::optional<EngineEvent> ev;
-        {
-            std::lock_guard<std::mutex> lock(mutex_);
-            ev = state_.OnShortcutSignal(shortcut_id, activated, ts_ms);
+        std::lock_guard<std::mutex> lock(mutex_);
+        if (starting_) {
+            pending_start_signals_.push_back(PendingSignal{false, shortcut_id, activated, ts_ms});
+            return;
         }
-        if (ev.has_value()) {
-            EnqueueEvent(*ev);
+        if (std::optional<EngineEvent> ev =
+                state_.OnShortcutSignal(shortcut_id, activated, ts_ms);
+            ev.has_value()) {
+            events_.push_back(*ev);
         }
     };
     callbacks.on_session_closed = [this](std::int64_t ts_ms) {
-        std::optional<EngineEvent> ev;
         {
             std::lock_guard<std::mutex> lock(mutex_);
-            ev = state_.OnSessionClosed(ts_ms);
-        }
-        running_.store(false);
-        if (ev.has_value()) {
-            EnqueueEvent(*ev);
+            if (starting_) {
+                pending_start_signals_.push_back(PendingSignal{true, {}, false, ts_ms});
+                running_.store(false);
+                return;
+            }
+            if (std::optional<EngineEvent> ev = state_.OnSessionClosed(ts_ms); ev.has_value()) {
+                events_.push_back(*ev);
+            }
+            running_.store(false);
         }
         lwf::Log::Warning("GlobalShortcuts portal session closed by desktop");
     };
@@ -821,24 +840,54 @@ void LinuxHotkeyPortal::Start() {
     std::string error;
     if (!backend_->Start(specs, std::move(callbacks), session_handle, error)) {
         std::lock_guard<std::mutex> lock(mutex_);
+        starting_ = false;
+        pending_start_signals_.clear();
         (void)state_.OnCreateSessionResponse(1, {});
         throw std::runtime_error(error.empty() ? "GlobalShortcuts portal failed to start" : error);
     }
 
     std::string validation_error;
+    bool saw_session_close = false;
     {
         std::lock_guard<std::mutex> lock(mutex_);
+        starting_ = false;
         if (!state_.OnVersionResult(lwf::linuxportal::kMinPortalVersion) ||
             !state_.OnCreateSessionResponse(0, session_handle) ||
             !state_.OnBindShortcutsResponse(0)) {
             validation_error = state_.LastError();
+            pending_start_signals_.clear();
+        } else {
+            for (const PendingSignal& sig : pending_start_signals_) {
+                if (sig.is_session_closed) {
+                    if (std::optional<EngineEvent> ev = state_.OnSessionClosed(sig.ts_ms);
+                        ev.has_value()) {
+                        events_.push_back(*ev);
+                    }
+                    saw_session_close = true;
+                    break;
+                }
+                if (std::optional<EngineEvent> ev =
+                        state_.OnShortcutSignal(sig.shortcut_id, sig.activated, sig.ts_ms);
+                    ev.has_value()) {
+                    events_.push_back(*ev);
+                }
+            }
+            pending_start_signals_.clear();
+            if (saw_session_close) {
+                validation_error = state_.LastError();
+                running_.store(false);
+            } else {
+                running_.store(true);
+            }
         }
+    }
+    if (saw_session_close) {
+        lwf::Log::Warning("GlobalShortcuts portal session closed by desktop");
     }
     if (!validation_error.empty()) {
         backend_->Stop();
         throw std::runtime_error(validation_error);
     }
-    running_.store(true);
 }
 
 void LinuxHotkeyPortal::Stop() {
@@ -889,9 +938,4 @@ lwf::linuxportal::PortalShortcutState::Phase LinuxHotkeyPortal::Phase() const {
 std::string LinuxHotkeyPortal::SessionHandle() const {
     std::lock_guard<std::mutex> lock(mutex_);
     return state_.SessionHandle();
-}
-
-void LinuxHotkeyPortal::EnqueueEvent(EngineEvent event) {
-    std::lock_guard<std::mutex> lock(mutex_);
-    events_.push_back(event);
 }

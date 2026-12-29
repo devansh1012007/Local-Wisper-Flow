@@ -169,7 +169,8 @@ Session DetectSession() {
 Capabilities ProbeCapabilities() {
     Capabilities caps;
     caps.x11_hotkey = X11BuildEnabled() && LinuxHotkeyListener::DisplayAvailable();
-    caps.portal_hotkey = LinuxHotkeyPortal::PortalAvailable();
+    caps.portal_hotkey =
+        (DetectSession() == Session::Wayland) && LinuxHotkeyPortal::PortalAvailable();
     caps.evdev_hotkey = LinuxHotkeyEvdev::DevicesAvailable();
     caps.xtest_inject = XtstBuildEnabled();
     caps.tui = TuiBuildEnabled();

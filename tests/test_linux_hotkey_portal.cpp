@@ -313,3 +313,92 @@ TEST_CASE("LinuxHotkeyPortal rejects empty bindings list") {
     LinuxHotkeyPortal listener({}, std::move(backend));
     CHECK_THROWS_AS(listener.Start(), std::runtime_error);
 }
+
+TEST_CASE("LinuxHotkeyPortal preserves early shortcut signals fired during Start") {
+    class EarlySignalBackend final : public IPortalBackend {
+    public:
+        bool IsAvailable() override { return true; }
+        bool Start(const std::vector<PortalShortcutSpec>&,
+                   Callbacks callbacks,
+                   std::string& session_handle_out,
+                   std::string&) override {
+            saved_callbacks = std::move(callbacks);
+            saved_callbacks.on_shortcut("ptt", true, 777);
+            saved_callbacks.on_shortcut("ptt", false, 888);
+            session_handle_out = "/org/freedesktop/portal/desktop/session/1_42/early";
+            return true;
+        }
+        void Stop() override {}
+        Callbacks saved_callbacks;
+    };
+
+    std::vector<Binding> bindings = {
+        MakeBinding(BindingRole::PushToTalk, {HotkeyBinding::kCtrl, HotkeyBinding::kWin}),
+    };
+    LinuxHotkeyPortal listener(bindings, std::make_unique<EarlySignalBackend>());
+    listener.Start();
+    CHECK(listener.Phase() == PortalShortcutState::Phase::Active);
+
+    EngineEvent ev;
+    REQUIRE(listener.PollEvent(ev));
+    CHECK(ev.type == EngineEventType::PttPress);
+    CHECK(ev.timestamp_ms == 777);
+
+    REQUIRE(listener.PollEvent(ev));
+    CHECK(ev.type == EngineEventType::PttRelease);
+    CHECK(ev.timestamp_ms == 888);
+    CHECK_FALSE(listener.PollEvent(ev));
+}
+
+TEST_CASE("LinuxHotkeyPortal does not overwrite Failed when session closes during Start") {
+    class EarlyCloseBackend final : public IPortalBackend {
+    public:
+        int stop_calls = 0;
+        bool IsAvailable() override { return true; }
+        bool Start(const std::vector<PortalShortcutSpec>&,
+                   Callbacks callbacks,
+                   std::string& session_handle_out,
+                   std::string&) override {
+            callbacks.on_shortcut("ptt", true, 900);
+            callbacks.on_session_closed(910);
+            // Stray signal after close must be ignored.
+            callbacks.on_shortcut("toggle", true, 920);
+            session_handle_out = "/org/freedesktop/portal/desktop/session/1_42/early_close";
+            return true;
+        }
+        void Stop() override { ++stop_calls; }
+    };
+
+    auto backend = std::make_unique<EarlyCloseBackend>();
+    EarlyCloseBackend* raw = backend.get();
+    std::vector<Binding> bindings = {
+        MakeBinding(BindingRole::PushToTalk, {HotkeyBinding::kCtrl, HotkeyBinding::kWin}),
+        MakeBinding(BindingRole::HandsFreeToggle, {HotkeyBinding::kAlt, HotkeyBinding::kSpace}),
+    };
+    LinuxHotkeyPortal listener(bindings, std::move(backend));
+    CHECK_THROWS_AS(listener.Start(), std::runtime_error);
+    CHECK(listener.Phase() == PortalShortcutState::Phase::Failed);
+    CHECK(raw->stop_calls >= 1);
+
+    EngineEvent ev;
+    REQUIRE(listener.PollEvent(ev));
+    CHECK(ev.type == EngineEventType::PttPress);
+    CHECK(ev.timestamp_ms == 900);
+
+    REQUIRE(listener.PollEvent(ev));
+    CHECK(ev.type == EngineEventType::PttRelease);
+    CHECK(ev.timestamp_ms == 910);
+    CHECK_FALSE(listener.PollEvent(ev));
+}
+
+TEST_CASE("portal state machine refuses to overwrite Failed or Stopped via late responses") {
+    PortalShortcutState state;
+    state.BeginProbe();
+    REQUIRE(state.OnVersionResult(1));
+    REQUIRE(state.OnSessionClosed(100).has_value() == false);
+    CHECK(state.GetPhase() == PortalShortcutState::Phase::Failed);
+    CHECK_FALSE(state.OnVersionResult(1));
+    CHECK_FALSE(state.OnCreateSessionResponse(0, "/session/late"));
+    CHECK_FALSE(state.OnBindShortcutsResponse(0));
+    CHECK(state.GetPhase() == PortalShortcutState::Phase::Failed);
+}

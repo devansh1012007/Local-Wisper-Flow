@@ -179,12 +179,19 @@ public:
     std::string SessionHandle() const;
 
 private:
-    void EnqueueEvent(EngineEvent event);
+    struct PendingSignal {
+        bool is_session_closed = false;
+        std::string shortcut_id;
+        bool activated = false;
+        std::int64_t ts_ms = 0;
+    };
 
     mutable std::mutex mutex_;
     std::vector<Binding> bindings_;
     std::unique_ptr<lwf::linuxportal::IPortalBackend> backend_;
     lwf::linuxportal::PortalShortcutState state_;
     std::deque<EngineEvent> events_;
+    bool starting_ = false;
+    std::vector<PendingSignal> pending_start_signals_;
     std::atomic<bool> running_{false};
 };
