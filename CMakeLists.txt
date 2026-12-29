@@ -266,6 +266,11 @@ if(CMAKE_SYSTEM_NAME STREQUAL "Linux")
     find_package(X11 QUIET)
     if(X11_FOUND)
         list(APPEND LWF_LINUX_SOURCES src/os/LinuxHotkeyListener.cpp)
+        # Issue #63: the in-process X11 CLIPBOARD owner (Xlib glue around the
+        # portable decisions in src/os/X11SelectionPolicy.h). App only: the
+        # tests pin the policy header and drive the injector through the
+        # LinuxSelectionOwner seam instead.
+        list(APPEND LWF_LINUX_SOURCES src/os/X11SelectionOwner.cpp)
     else()
         message(STATUS "X11 not found: global hotkey (X11) and XTest injection are disabled")
     endif()
@@ -478,6 +483,10 @@ add_executable(lwf_tests
     # (the IInferenceProvider default silently dropped the streaming
     # prompt). Compiles the header directly against tests/Fakes.h.
     tests/local_provider_stack_test.cpp
+    # Issue #63: the Xlib-free decisions of the in-process X11 CLIPBOARD
+    # owner (target negotiation, text encoding, restore-after-paste policy).
+    # Portable by design so lwf_tests pins them without an X server.
+    tests/test_x11_selection_policy.cpp
 )
 target_include_directories(lwf_tests PRIVATE "${CMAKE_CURRENT_SOURCE_DIR}/src" "${CMAKE_CURRENT_SOURCE_DIR}")
 target_compile_definitions(lwf_tests PRIVATE LWF_SOURCE_DIR="${CMAKE_CURRENT_SOURCE_DIR}")
@@ -575,7 +584,16 @@ if(CMAKE_SYSTEM_NAME STREQUAL "Linux")
         # hot_apply flags (privacy switches reported live).
         tests/test_linux_reload_scope.cpp
         tests/test_tui_model.cpp
+        # Issue #89: the architecture selection of the ONNX Runtime installer
+        # (dry-run flags + a fake uname on PATH) and the Debian package
+        # architecture mapping (cmake/DebianPackageArch.cmake run through
+        # `cmake -P`) - both Linux packaging concerns.
+        tests/test_install_deps_arch.cpp
+        tests/test_deb_package_arch.cpp
     )
+    # The cmake that configured this build, for tests/test_deb_package_arch.cpp
+    # (resolved at build time, not through the test-time PATH).
+    target_compile_definitions(lwf_tests PRIVATE LWF_CMAKE_COMMAND="${CMAKE_COMMAND}")
 endif()
 
 add_executable(lwf-bench bench/lwf_bench.cpp)
@@ -779,6 +797,7 @@ if(LWF_BUILD_FULL)
                 # their only app-side consumers, so they ride the LWF_GUI
                 # registration here (InsightsPage -> InsightsModel,
                 # TransformsPage -> TransformStore + TextDiff).
+                src/audio/CaptureDevices.cpp
                 src/core/InsightsModel.cpp
                 src/core/TextDiff.cpp
                 src/core/TransformStore.cpp
@@ -1004,10 +1023,16 @@ if(CMAKE_SYSTEM_NAME STREQUAL "Linux")
 
     set(CPACK_PACKAGE_NAME "local-wisper-flow")
     set(CPACK_PACKAGE_VERSION "${PROJECT_VERSION}")
-    # Canonical Debian filename: local-wisper-flow_0.1.0_amd64.deb (CPack
-    # would otherwise append -Linux).
-    set(CPACK_SYSTEM_NAME amd64)
-    set(CPACK_PACKAGE_FILE_NAME "${CPACK_PACKAGE_NAME}_${PROJECT_VERSION}_amd64")
+    # Canonical Debian filename: local-wisper-flow_0.1.0_amd64.deb on x86_64,
+    # local-wisper-flow_0.1.0_arm64.deb on aarch64 (CPack would otherwise
+    # append -Linux). Issue #89: the architecture follows the BUILD target
+    # (CMAKE_SYSTEM_PROCESSOR) through cmake/DebianPackageArch.cmake, which
+    # fails the configure on any other architecture instead of packaging a
+    # mislabelled .deb.
+    include("${CMAKE_CURRENT_SOURCE_DIR}/cmake/DebianPackageArch.cmake")
+    lwf_debian_package_arch(LWF_DEBIAN_ARCH "${CMAKE_SYSTEM_PROCESSOR}")
+    set(CPACK_SYSTEM_NAME "${LWF_DEBIAN_ARCH}")
+    set(CPACK_PACKAGE_FILE_NAME "${CPACK_PACKAGE_NAME}_${PROJECT_VERSION}_${LWF_DEBIAN_ARCH}")
     set(CPACK_PACKAGE_DESCRIPTION_SUMMARY
         "Local-first voice dictation for Ubuntu 24.04 - hold a key, speak, release")
     set(CPACK_PACKAGE_DESCRIPTION
@@ -1017,7 +1042,7 @@ if(CMAKE_SYSTEM_NAME STREQUAL "Linux")
     set(CPACK_DEBIAN_PACKAGE_MAINTAINER "Local WisperFlow project")
     set(CPACK_DEBIAN_PACKAGE_SECTION "sound")
     set(CPACK_DEBIAN_PACKAGE_PRIORITY "optional")
-    set(CPACK_DEBIAN_PACKAGE_ARCHITECTURE "amd64")
+    set(CPACK_DEBIAN_PACKAGE_ARCHITECTURE "${LWF_DEBIAN_ARCH}")
     # Runtime deps, issue #76 (2026-12-28): the shipped binary links
     # libcurl, libncurses/libtinfo, libX11 and libXtst - those entries are
     # now AUTO-DERIVED by dpkg-shlibdeps from the actual binary (exact
