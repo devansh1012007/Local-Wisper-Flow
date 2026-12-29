@@ -8,7 +8,7 @@
 
 #include "core/DictationFSM.h"
 #include "core/ErrorCode.h"
-#include <unistd.h>
+#include "core/Log.h"
 #include "os/LinuxDbus.h"
 #include "os/LinuxTray.h"
 #include "os/LinuxTrayModel.h"

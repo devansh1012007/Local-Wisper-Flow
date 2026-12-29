@@ -775,6 +775,8 @@ TEST_CASE("dbus argument reader refuses a string past a byte bound before copyin
     CHECK(value == "untouched");
     CHECK(reader.Failed());
     CHECK(reader.Error().find("longer than 100 bytes") != std::string::npos);
+}
+
 TEST_CASE("dbus log text cannot carry a forged log line") {
     using lwf::dbus::SanitizeBusText;
     // A watcher's error message with newlines, a tab, a carriage return and an
