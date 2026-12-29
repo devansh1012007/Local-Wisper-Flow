@@ -212,11 +212,17 @@ TEST_CASE("trigger command parsing") {
     CHECK(lwf::cli::trigger::ParseCommand("status") == Command::Status);
     CHECK(lwf::cli::trigger::ParseCommand(" status\r\n") == Command::Status);
     CHECK_FALSE(lwf::cli::trigger::ParseCommand("Status").has_value());
-    CHECK_FALSE(lwf::cli::trigger::ParseCommand("learn-hotkey").has_value());
     CHECK(std::string(lwf::cli::trigger::CommandName(Command::Status)) == "status");
     CHECK(lwf::cli::trigger::ParseCommand(" retry\r\n") == Command::Retry);
     CHECK(lwf::cli::trigger::ParseCommand("toggle\n") == Command::Toggle);
     CHECK(lwf::cli::trigger::ParseCommand(" toggle\r\n") == Command::Toggle);
+    // Issue #81: learn-hotkey asks the daemon to start X11 learn mode (the
+    // TUI cannot capture a chord itself - only the daemon owns the grab).
+    CHECK(lwf::cli::trigger::ParseCommand("learn-hotkey") == Command::LearnHotkey);
+    CHECK(lwf::cli::trigger::ParseCommand(" learn-hotkey\r\n") == Command::LearnHotkey);
+    CHECK_FALSE(lwf::cli::trigger::ParseCommand("learn_hotkey").has_value());
+    CHECK_FALSE(lwf::cli::trigger::ParseCommand("LEARN-HOTKEY").has_value());
+    CHECK_FALSE(lwf::cli::trigger::ParseCommand("learn-hotkey-v2").has_value());
     CHECK_FALSE(lwf::cli::trigger::ParseCommand("TOGGLE").has_value());
     CHECK_FALSE(lwf::cli::trigger::ParseCommand("paste_last").has_value());
     CHECK_FALSE(lwf::cli::trigger::ParseCommand("RETRY").has_value());
@@ -227,6 +233,35 @@ TEST_CASE("trigger command parsing") {
     CHECK(std::string(lwf::cli::trigger::CommandName(Command::Toggle)) == "toggle");
     CHECK(std::string(lwf::cli::trigger::CommandName(Command::PasteLast)) == "paste-last");
     CHECK(std::string(lwf::cli::trigger::CommandName(Command::Retry)) == "retry");
+    CHECK(std::string(lwf::cli::trigger::CommandName(Command::LearnHotkey)) == "learn-hotkey");
+}
+
+// Issue #81: the learn-hotkey refusal reasons the TUI shows. A daemon built
+// before the command existed answers the generic "err: unknown command" -
+// that must read as "daemon too old", not as a typo; every other refusal
+// (not reachable, busy, timed out) is already user-facing and passes through.
+TEST_CASE("a learn-hotkey refusal names an old daemon as the reason (#81)") {
+    lwf::cli::trigger::ClientResult result;
+    result.ok = true;
+    result.response = "ok: learn-hotkey queued";
+    CHECK(lwf::cli::trigger::LearnHotkeyRefusalReason(result).empty());
+
+    result.ok = false;
+    result.response = "err: unknown command";
+    const std::string old = lwf::cli::trigger::LearnHotkeyRefusalReason(result);
+    CHECK(old.find("too old") != std::string::npos);
+    CHECK(old.find("learn-hotkey") != std::string::npos);
+
+    result.response = "daemon not reachable (/run/user/1000/localwisperflow.sock): "
+                      "No such file or directory - is the daemon running? "
+                      "(local-wisper-flow --daemon)";
+    CHECK(lwf::cli::trigger::LearnHotkeyRefusalReason(result) == result.response);
+
+    result.response = "err: busy";
+    CHECK(lwf::cli::trigger::LearnHotkeyRefusalReason(result) == "err: busy");
+
+    result.response = "no reply from the daemon";
+    CHECK(lwf::cli::trigger::LearnHotkeyRefusalReason(result) == "no reply from the daemon");
 }
 
 // Issue #88 (part 1): the status line is a fixed vocabulary on both sides -
@@ -549,6 +584,54 @@ TEST_CASE("a retry command round-trips through the socket (#53)") {
     REQUIRE(got);
     CHECK(received == Command::Retry);
     CHECK(client.ReadAll(200).find("ok: retry queued") != std::string::npos);
+
+    server.Stop();
+}
+
+// Issue #81: learn-hotkey is a first-class protocol citizen - the same
+// queue / honest "ok: learn-hotkey queued" ack / one-command-per-poll drain
+// contract as toggle and retry, and the real client sends exactly the line
+// the server parses (CommandName and ParseCommand agree on the wire token).
+TEST_CASE("a learn-hotkey command round-trips through the socket (#81)") {
+    using lwf::cli::trigger::Command;
+    ScopedRuntime runtime;
+    lwf::cli::trigger::Server server;
+    REQUIRE(server.Start());
+
+    RawClient client(lwf::cli::trigger::SocketPath());
+    REQUIRE(client.Send(std::string(lwf::cli::trigger::CommandName(Command::LearnHotkey)) +
+                        "\n"));
+
+    Command received = Command::PasteLast;  // sentinel: never LearnHotkey
+    bool got = false;
+    for (int i = 0; i < 100 && !got; ++i) {
+        if (server.PollCommand(received)) {
+            got = true;
+        }
+    }
+    REQUIRE(got);
+    CHECK(received == Command::LearnHotkey);
+    CHECK(client.ReadAll(200).find("ok: learn-hotkey queued") != std::string::npos);
+
+    // The real client against the real server: the full send/ack exchange.
+    // A daemon-side thread drives PollCommand at the daemon's cadence while
+    // the client blocks on its reply (same shape as the toggle round-trip).
+    Command sent = Command::PasteLast;  // sentinel: never LearnHotkey
+    std::thread daemon_loop([&server, &sent]() {
+        for (int i = 0; i < 200; ++i) {
+            if (server.PollCommand(sent)) {
+                return;
+            }
+            std::this_thread::sleep_for(std::chrono::milliseconds(10));
+        }
+    });
+    const lwf::cli::trigger::ClientResult result =
+        lwf::cli::trigger::Send(Command::LearnHotkey, 3000);
+    daemon_loop.join();
+
+    CHECK(result.ok);
+    CHECK(result.response.find("ok: learn-hotkey queued") != std::string::npos);
+    CHECK(sent == Command::LearnHotkey);
 
     server.Stop();
 }

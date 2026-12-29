@@ -32,7 +32,7 @@ Runtime data files (downloaded on first run, with an explicit click):
 | Artifact | License | Source | Checked |
 |---|---|---|---|
 | Whisper `ggml-*.bin` weights (e.g. ggml-base.en.bin, ggml-small.bin, ggml-large-v3-turbo.bin) | MIT | https://huggingface.co/ggerganov/whisper.cpp (official whisper.cpp release weights) | 2026-11-13 |
-| Silero VAD model (`silero_vad.onnx`) | MIT | https://github.com/snakers4/silero-vad | confirm the exact file's header before redistributing it inside the full/offline installer |
+| Silero VAD model (`silero_vad.onnx`, v6.3) | MIT | https://github.com/snakers4/silero-vad/tree/v6.3 | 2026-12-28 (upstream v6.3 release and MIT license checked) |
 | Qwen2.5-1.5B-Instruct `q4_k_m` GGUF | Apache-2.0 | https://huggingface.co/Qwen/Qwen2.5-1.5B-Instruct-GGUF (official Qwen GGUF repo; base model card https://huggingface.co/Qwen/Qwen2.5-1.5B-Instruct) | 2026-11-13 |
 
 Cloud speech-to-text providers (strictly opt-in behind the consent gate in
@@ -51,6 +51,10 @@ Fonts: the GUI currently renders with the Dear ImGui default bitmap font.
 If a TTF font is added later it must be licensed under the SIL Open Font
 License (OFL) or equivalent redistributable license, and its copyright
 notice must be appended here.
+
+The bundled Silero VAD v6.3 model is distributed under the upstream MIT license;
+its copyright is held by the Silero Team (2020-present). The package includes this
+notice alongside the model and ONNX Runtime shared library.
 
 If you redistribute Local WisperFlow, keep this notice, the LICENSE file, and the
 license of every component you ship with it. The full/offline installer

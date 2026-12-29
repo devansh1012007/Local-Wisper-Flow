@@ -85,14 +85,14 @@ struct DoctorInputs {
     std::string model_expected_sha;    // pin from models.json ("" = unpinned)
     std::string model_actual_sha;      // computed hash ("" = not computed)
     std::uint64_t model_size_bytes = 0;
-    bool vad_model_present = false;    // data dir models/silero_vad.onnx
+    bool build_has_vad = false;          // compiled with ONNX Runtime + Silero provider (LWF_HAVE_VAD)
+    bool vad_model_present = false;      // data-dir copy or packaged model beside executable
     // Issue #88 (part 2a): the load verdicts behind the "model" and "vad"
     // rows. Filled only by a FULL build's doctor (DoctorMain); the report
     // leaves them NotRun and the rows say so. `build_has_vad` is
     // LWF_HAVE_VAD in this binary (a light build never has it).
     LoadProbe model_load;
     LoadProbe vad_load;
-    bool build_has_vad = false;
     std::string data_dir;
     std::string config_path;
     bool config_ok = false;            // parsed without corruption

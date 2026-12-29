@@ -397,7 +397,12 @@ int DoctorMain(bool e2e) {
             }
         }
     }
-    in.vad_model_present = std::filesystem::is_regular_file(data_dir + "/models/silero_vad.onnx");
+#ifdef LWF_HAVE_VAD
+    in.build_has_vad = true;
+#endif
+    in.vad_model_present =
+        std::filesystem::is_regular_file(data_dir + "/models/silero_vad.onnx") ||
+        std::filesystem::is_regular_file(GetExeDir() + "/silero_vad.onnx");
     in.clipboard_tool = LinuxTextInjector::ChooseClipboardTool(
         LinuxTextInjector::DetectSession());
     in.toasts_available = in.caps.toasts;

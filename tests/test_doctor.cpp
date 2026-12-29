@@ -34,6 +34,7 @@ lwf::cli::DoctorInputs BaseInputs() {
     in.caps.evdev_hotkey = false;
     in.build_has_engine = true;
     in.build_has_capture = true;
+    in.build_has_vad = true;
     in.model_path = "/data/models/ggml-base.en.bin";
     in.model_exists = true;
     in.model_expected_sha = std::string(64, 'a');
@@ -41,7 +42,6 @@ lwf::cli::DoctorInputs BaseInputs() {
     in.model_size_bytes = 147964211ull;
     in.vad_model_present = true;
     // #88 (part 2a): a full build with VAD that loaded both models itself.
-    in.build_has_vad = true;
     in.model_load.state = lwf::cli::LoadProbe::State::Loaded;
     in.model_load.ms = 812;
     in.vad_load.state = lwf::cli::LoadProbe::State::Loaded;
@@ -95,6 +95,34 @@ TEST_CASE("a configured desktop passes every required check") {
     // 14 original rows + microphone selection + test device + daemon (live)
     // (#88 part 1) + model + vad (#88 part 2a) + dictation (e2e) (#88 part 2b).
     CHECK(rows.size() == 20);
+}
+
+TEST_CASE("VAD doctor row does not pass when a model exists but the binary lacks ONNX support") {
+    lwf::cli::DoctorInputs in = BaseInputs();
+    in.build_has_vad = false;       // model file alone is not enough
+    in.vad_model_present = true;
+
+    const auto rows = lwf::cli::Diagnose(in);
+    const auto* vad = Find(rows, "silence gating (VAD)");
+    REQUIRE(vad != nullptr);
+    CHECK_FALSE(vad->ok);
+    CHECK_FALSE(vad->required);
+    CHECK(vad->detail.find("built without ONNX VAD") != std::string::npos);
+    CHECK(vad->fix.find("LWF_REQUIRE_VAD=ON") != std::string::npos);
+}
+
+TEST_CASE("VAD doctor row reports a missing model when the provider is compiled") {
+    lwf::cli::DoctorInputs in = BaseInputs();
+    in.build_has_vad = true;
+    in.vad_model_present = false;
+
+    const auto rows = lwf::cli::Diagnose(in);
+    const auto* vad = Find(rows, "silence gating (VAD)");
+    REQUIRE(vad != nullptr);
+    CHECK_FALSE(vad->ok);
+    // The detail names the exact file (more actionable than "model is
+    // missing"): "Silero VAD provider built, but silero_vad.onnx is missing".
+    CHECK(vad->detail.find("silero_vad.onnx is missing") != std::string::npos);
 }
 
 TEST_CASE("light build fails the required engine row with E-01") {

@@ -239,6 +239,9 @@ if(CMAKE_SYSTEM_NAME STREQUAL "Linux")
         src/os/LinuxDownloader.cpp
         src/os/LinuxKeysym.cpp
         src/os/LinuxHotkeyBindings.cpp
+        # Issue #81: the daemon -> TUI learn-outcome file (Xlib-free; the
+        # daemon writes it, the TUI reads it).
+        src/os/LinuxLearnStatus.cpp
         src/os/LinuxProcess.cpp
         src/os/LinuxNotifier.cpp
         src/os/LinuxPlatform.cpp
@@ -248,6 +251,7 @@ if(CMAKE_SYSTEM_NAME STREQUAL "Linux")
         src/os/LinuxReloadScope.cpp
         src/os/LinuxHotkeyEvdev.cpp
         src/os/LinuxTextInjector.cpp
+        src/os/LinuxTray.cpp
         src/os/SingleInstance.cpp
         # Issue #78: the Xlib-free "binary replaced on disk" probe behind the
         # daemon's upgrade restart hint (packaging/debian/postinst is the
@@ -323,6 +327,20 @@ if(CMAKE_SYSTEM_NAME STREQUAL "Linux")
         target_include_directories(local-wisper-flow PRIVATE ${CURSES_INCLUDE_DIRS})
         target_compile_definitions(local-wisper-flow PRIVATE LWF_HAVE_CURSES)
         target_link_libraries(local-wisper-flow PRIVATE ${CURSES_LIBRARIES})
+    endif()
+
+    find_package(PkgConfig QUIET)
+    if(PKG_CONFIG_FOUND)
+        pkg_check_modules(DBUS QUIET dbus-1)
+    endif()
+    if(DBUS_FOUND)
+        message(STATUS "libdbus-1 found: StatusNotifierItem tray indicator enabled")
+        target_include_directories(local-wisper-flow PRIVATE ${DBUS_INCLUDE_DIRS})
+        target_compile_definitions(local-wisper-flow PRIVATE LWF_HAVE_DBUS)
+        target_link_libraries(local-wisper-flow PRIVATE ${DBUS_LIBRARIES})
+    else()
+        message(STATUS "libdbus-1 not found: StatusNotifierItem tray indicator disabled "
+                       "(install libdbus-1-dev and rebuild to enable)")
     endif()
 endif()
 
@@ -561,7 +579,11 @@ if(CMAKE_SYSTEM_NAME STREQUAL "Linux")
         src/os/LinuxNotifier.cpp
         src/os/LinuxHotkeyEvdev.cpp
         src/os/LinuxTextInjector.cpp
+        src/os/LinuxTray.cpp
         src/os/SingleInstance.cpp
+        # Issue #81: the learn-outcome file's format, session deadline and
+        # 0600 atomic writer (Xlib-free, so it is tested here).
+        src/os/LinuxLearnStatus.cpp
         # Issue #141: the reload-scope formatter (pure, Xlib-free).
         src/os/LinuxReloadScope.cpp
         # D-11/D-1 (review 2026-12-21): downloader helpers compiled into the
@@ -589,7 +611,9 @@ if(CMAKE_SYSTEM_NAME STREQUAL "Linux")
         tests/test_linux_hotkey_x11.cpp
         tests/test_linux_injector.cpp
         tests/test_linux_notifier.cpp
+        tests/test_linux_tray.cpp
         tests/test_linux_downloader.cpp
+        tests/test_linux_learn_status.cpp
         tests/test_datadir_permissions.cpp
         tests/test_singleinstance.cpp
         # Issue #141: the daemon's reload-scope line follows the schema's
@@ -917,6 +941,27 @@ if(LWF_BUILD_FULL)
 
     set(ONNXRUNTIME_DIR "${CMAKE_CURRENT_SOURCE_DIR}/third_party/onnxruntime" CACHE PATH
         "Path to an extracted ONNX Runtime C++ distribution (must contain include/ and lib/)")
+    option(LWF_REQUIRE_VAD
+        "Fail configuration unless ONNX Runtime and the pinned Silero VAD model are available"
+        OFF)
+    set(LWF_SILERO_MODEL "${CMAKE_CURRENT_SOURCE_DIR}/models/silero_vad.onnx")
+
+    if(LWF_REQUIRE_VAD)
+        if(NOT EXISTS "${ONNXRUNTIME_DIR}/include/onnxruntime_cxx_api.h")
+            message(FATAL_ERROR
+                "LWF_REQUIRE_VAD=ON but ONNX Runtime is missing under '${ONNXRUNTIME_DIR}'. "
+                "Run scripts/install_ubuntu_deps.sh first.")
+        endif()
+        if(NOT EXISTS "${ONNXRUNTIME_DIR}/lib/libonnxruntime.so")
+            message(FATAL_ERROR
+                "LWF_REQUIRE_VAD=ON but libonnxruntime.so is missing under '${ONNXRUNTIME_DIR}/lib'.")
+        endif()
+        if(NOT EXISTS "${LWF_SILERO_MODEL}")
+            message(FATAL_ERROR
+                "LWF_REQUIRE_VAD=ON but models/silero_vad.onnx is missing. "
+                "Run scripts/install_ubuntu_deps.sh with LWF_HOME set to the repository root.")
+        endif()
+    endif()
 
     if(EXISTS "${ONNXRUNTIME_DIR}/include/onnxruntime_cxx_api.h")
         add_library(onnxruntime SHARED IMPORTED)
@@ -938,6 +983,22 @@ if(LWF_BUILD_FULL)
             target_sources(local-wisper-flow PRIVATE src/vad/SileroVadProvider.cpp)
             target_compile_definitions(local-wisper-flow PRIVATE LWF_HAVE_VAD)
             target_link_libraries(local-wisper-flow PRIVATE onnxruntime)
+            if(CMAKE_SYSTEM_NAME STREQUAL "Linux")
+                # The packaged ONNX runtime sits beside the executable in
+                # /usr/lib/local-wisper-flow; $ORIGIN keeps it relocatable.
+                set_target_properties(local-wisper-flow PROPERTIES
+                    BUILD_RPATH "${ONNXRUNTIME_DIR}/lib"
+                    INSTALL_RPATH "$ORIGIN")
+            endif()
+        endif()
+
+        if(CMAKE_SYSTEM_NAME STREQUAL "Linux")
+            # Keep both the linker-name symlink and its versioned SONAME target.
+            file(GLOB _LWF_ONNXRUNTIME_LIBS
+                CONFIGURE_DEPENDS "${ONNXRUNTIME_DIR}/lib/libonnxruntime.so*")
+            if(LWF_REQUIRE_VAD AND NOT _LWF_ONNXRUNTIME_LIBS)
+                message(FATAL_ERROR "ONNX Runtime shared library files were not found.")
+            endif()
         endif()
 
         add_executable(vad-selftest
@@ -1021,6 +1082,23 @@ if(CMAKE_SYSTEM_NAME STREQUAL "Linux")
     install(FILES packaging/local-wisper-flow.png
             DESTINATION share/icons/hicolor/48x48/apps
             COMPONENT lwf)
+    # The pinned VAD model is shipped next to the daemon executable. At
+    # runtime the daemon prefers a per-user copy and falls back to this
+    # read-only packaged copy.
+    if(EXISTS "${LWF_SILERO_MODEL}")
+        install(FILES "${LWF_SILERO_MODEL}"
+                DESTINATION lib/local-wisper-flow
+                COMPONENT lwf)
+    elseif(LWF_REQUIRE_VAD)
+        message(FATAL_ERROR "Cannot package VAD: models/silero_vad.onnx is missing.")
+    endif()
+    if(_LWF_ONNXRUNTIME_LIBS)
+        install(FILES ${_LWF_ONNXRUNTIME_LIBS}
+                DESTINATION lib/local-wisper-flow
+                COMPONENT lwf)
+    elseif(LWF_REQUIRE_VAD)
+        message(FATAL_ERROR "Cannot package VAD: libonnxruntime.so files are missing.")
+    endif()
     # Issue #77 (2026-12-28): NOTICE.md carries the third-party
     # attribution table (whisper.cpp, llama.cpp, miniaudio, imgui, glfw,
     # nlohmann/json, ONNX Runtime - version, license, source for each)
@@ -1069,6 +1147,14 @@ if(CMAKE_SYSTEM_NAME STREQUAL "Linux")
     set(CPACK_DEBIAN_PACKAGE_DEPENDS
         "libnotify-bin | notification-daemon, xclip, wl-clipboard")
     set(CPACK_DEBIAN_PACKAGE_SHLIBDEPS ON)
+    # Issues #58/#59: the bundled ONNX Runtime is a private library that
+    # ships beside the daemon behind a $ORIGIN RUNPATH. Point
+    # dpkg-shlibdeps at its build-tree directory (CPackDeb passes it as
+    # -l<dir>) so the daemon's libonnxruntime.so reference resolves to the
+    # packaged copy rather than to an unknown system package.
+    if(ONNXRUNTIME_DIR)
+        set(CPACK_DEBIAN_PACKAGE_SHLIBDEPS_PRIVATE_DIRS "${ONNXRUNTIME_DIR}/lib")
+    endif()
     set(CPACK_GENERATOR "DEB")
     set(CPACK_PACKAGING_INSTALL_PREFIX "/usr")
     # Install ONLY our lwf component (see the COMPONENT note above): keeps

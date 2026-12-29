@@ -990,9 +990,20 @@ int main() {
 #include "os/LinuxSelectionCapture.h"
 #include "os/LinuxPlatform.h"
 #include "os/LinuxHotkeyEvdev.h"
+#ifdef LWF_HAVE_X11
+// Issue #81: the concrete X11 listener for learn mode (BeginLearnMode /
+// TryTakeLearnedBinding sit beside IHotkeyListener, not on it). The header
+// is Xlib-free; the TU that defines the class is compiled only when X11
+// was found - exactly what this define says - and without it the
+// dynamic_cast below would reference an undefined typeinfo.
 #include "os/LinuxHotkeyListener.h"
+#endif
+// Issue #81: the learn-outcome file the TUI polls (Xlib-free; written in
+// every build shape).
+#include "os/LinuxLearnStatus.h"
 #include "os/LinuxReloadScope.h"
 #include "os/LinuxTextInjector.h"
+#include "os/LinuxTray.h"
 #include "os/SingleInstance.h"
 #include "cli/Autostart.h"
 #include "cli/CalibrateCommand.h"
@@ -1028,6 +1039,7 @@ int main() {
 #include <stdexcept>
 #include <string>
 #include <sys/stat.h>
+#include <sys/wait.h>
 #include <thread>
 #include <vector>
 
@@ -1117,6 +1129,11 @@ public:
     void OnError(ErrorCode code, const std::string& detail) override {
         lwf::Log::Error(std::string(ToString(code)) + ": " + detail);
         notifier_.NotifyError(code, detail);
+        {
+            std::lock_guard<std::mutex> lock(tray_error_mutex_);
+            tray_error_ = true;
+            tray_error_detail_ = ToString(code);
+        }
         // P2-4 (FR-14): an injection failure right after a reported result
         // counts as a failed delivery, with the reason. OnDictationResult
         // runs on this same engine thread, so the pending flag is sound.
@@ -1151,6 +1168,7 @@ public:
     void OnDictationInjected() override {
         stats_.RecordDelivery(0);
         result_pending_ = false;
+        ClearTrayError();
         notifier_.Notify("Done", "text was delivered to the focused app", 2000,
                          LinuxNotifier::Urgency::Low);
     }
@@ -1159,6 +1177,7 @@ public:
         // The Linux injector has already shown the actionable paste hint.
         // A clipboard copy is not delivery and must not increment the counter.
         result_pending_ = false;
+        ClearTrayError();
         lwf::Log::Info("dictation copied to clipboard; manual paste still required");
     }
 
@@ -1177,11 +1196,29 @@ public:
         }
     }
 
+    // Issue #84: status-only error projection for the tray indicator.
+    struct TrayErrorState {
+        bool has_error = false;
+        std::string detail;
+    };
+    TrayErrorState GetTrayError() const {
+        std::lock_guard<std::mutex> lock(tray_error_mutex_);
+        return {tray_error_, tray_error_ ? tray_error_detail_ : std::string{}};
+    }
+    void ClearTrayError() {
+        std::lock_guard<std::mutex> lock(tray_error_mutex_);
+        tray_error_ = false;
+        tray_error_detail_.clear();
+    }
+
 private:
     LinuxNotifier& notifier_;
     HistoryStore& history_;
     StatsStore& stats_;
     bool result_pending_ = false;
+    mutable std::mutex tray_error_mutex_;
+    bool tray_error_ = false;
+    std::string tray_error_detail_;
 };
 
 void PrintBanner(ConfigManager& config) {
@@ -1197,6 +1234,197 @@ std::string ConfigPath(const std::string& data_dir) {
     // os/DataDir.cpp so every CLI subcommand seeds identically.
     return ConfigPathWithSeeding(data_dir);
 }
+
+#ifdef LWF_HAVE_X11
+// Issue #81: the concrete X11 listener behind the IHotkeyListener the loop
+// holds, or null when the backend is evdev. Learn mode (XGrabKeyboard on the
+// whole keyboard) exists only there.
+LinuxHotkeyListener* X11Listener(IHotkeyListener* hotkey) {
+    return dynamic_cast<LinuxHotkeyListener*>(hotkey);
+}
+#endif
+
+// P1-8 (FR-16, UP-N10): apply the configured bindings to the live listener -
+// the X11 backend re-grabs on its next loop pass and the evdev backend swaps
+// its tracker bindings under its own lock, so a changed hotkey takes effect
+// without a restart. Issue #81 factored the SIGHUP reload's hotkey step so
+// a chord learned through the trigger socket is applied through the SAME
+// path: one definition of "the listener's bindings match config.json".
+// INVARIANT: stays outside the LWF_HAVE_X11 guard - it talks to the
+// IHotkeyListener interface only, so an X11-less build (evdev or no backend)
+// still reloads bindings.
+void ApplyHotkeyBindings(IHotkeyListener& hotkey, ConfigManager& config) {
+    const std::vector<Binding> reloaded =
+        lwf::linuxplatform::LoadBindingsLinux(config.Store());
+    hotkey.UpdateBindings(reloaded);
+    lwf::Log::Info("hotkey bindings reloaded (" +
+                   std::to_string(reloaded.size()) + " active)");
+}
+
+// Issue #81: publish how a learn request ended to the TUI
+// (<data dir>/learn.status, see os/LinuxLearnStatus.h). The outcome itself
+// is logged where it is decided; this only reports a write that failed, in
+// which case the TUI falls back to watching hotkey_ptt and its own window.
+void PublishLearnStatus(const std::string& status_path,
+                        const lwf::linuxplatform::LearnStatus& status) {
+    if (!lwf::linuxplatform::WriteLearnStatus(status_path, status)) {
+        lwf::Log::Error("hotkey learn mode: the outcome could not be written to " +
+                        status_path);
+    }
+}
+
+#ifdef LWF_HAVE_X11
+// Issue #81: the trigger socket's learn-hotkey command (the TUI's "Capture
+// Hotkey" row, or `--trigger learn-hotkey`). Only the X11 listener can
+// learn. The listener's own worker logs the session ("press the new
+// hotkey ...") and owns its Escape / 10 s exits; the outcome reaches the
+// TUI through the status file - here at once when no session can start,
+// otherwise from TakeLearnedHotkey on a later loop pass.
+void RequestHotkeyLearn(IHotkeyListener* hotkey, const std::string& status_path,
+                        lwf::linuxplatform::LearnSession& session) {
+    lwf::Log::Info("hotkey learn mode requested");
+    const std::int64_t now = lwf::linuxplatform::SteadyNowMs();
+    LinuxHotkeyListener* x11 = X11Listener(hotkey);
+    // Issue #81 (round 3): the gate is worker LIVENESS (WorkerAlive), not
+    // HookInstalled - that flag only says a chord is grabbed, and a daemon
+    // started with an unparseable hotkey_ptt installs zero grabs although
+    // its worker learns perfectly well; it refused every capture until a
+    // restart. A dead worker (lost X connection, never reconnects - P2-11)
+    // would leave the TUI waiting out its whole capture window.
+    const std::optional<std::string> refusal =
+        lwf::linuxplatform::LearnRequestRefusal(x11 != nullptr,
+                                                x11 != nullptr && x11->WorkerAlive());
+    if (refusal.has_value()) {
+        lwf::Log::Warning("hotkey learn mode ignored: " + *refusal +
+                          (x11 == nullptr ? std::string()
+                                          : " (the X connection may have been lost; "
+                                            "restart the daemon)"));
+        PublishLearnStatus(status_path,
+                           {now, lwf::linuxplatform::LearnOutcome::Ignored, *refusal});
+        return;
+    }
+    x11->BeginLearnMode();
+    session.NoteRequested(now);
+}
+
+// Issue #81: a chord captured in learn mode is persisted as hotkey_ptt and
+// applied exactly like a SIGHUP reload. The listener publishes the chord
+// already serialized (HotkeyBinding::Serialize); it is parsed back so an
+// unparseable value can never reach config.json, and the success log
+// carries the chord's label and nothing else. Every pass also lets the
+// session publish `ended` once the listener's budget (plus a settle
+// margin) has passed without a chord - the listener keeps its own
+// Escape / timeout exits to itself, so both read as "ended" here.
+// DECISION: hotkey_keysym (the legacy single-key int) is left untouched -
+// a learned chord has exactly the standing of a chord typed into the
+// hotkey_ptt row, no more. LoadBindingsLinux keeps both a hotkey_ptt chord
+// and a configured keysym active; making an explicit chord exclusive is
+// the loader change tracked by PR fix/hotkey-chord-replaces-keysym.
+void TakeLearnedHotkey(IHotkeyListener& hotkey, ConfigManager& config,
+                       lwf::linuxplatform::LearnSession& session,
+                       const std::string& status_path) {
+    LinuxHotkeyListener* x11 = X11Listener(&hotkey);
+    if (x11 == nullptr) {
+        return;
+    }
+    const std::int64_t now = lwf::linuxplatform::SteadyNowMs();
+    // The listener still owes an outcome while its learn phase is not Idle
+    // (LinuxHotkeyListener::LearnBusy: the request is waiting for the
+    // worker, or its session is active); a worker that lost its X
+    // connection owes nothing. Escape therefore reaches the status file one
+    // pass (~50 ms) after the listener handled it, not at the budget's
+    // deadline.
+    // INVARIANT: sampled BEFORE the take. The listener publishes the chord
+    // and releases the keyboard, and only then leaves the active phase, so
+    // "not busy" read first means the take below is final - taken the other
+    // way round, a capture landing between the take and this sample read as
+    // `ended` with the chord left behind for the next pass.
+    const bool listener_busy = x11->WorkerAlive() && x11->LearnBusy();
+    std::string learned;
+    const bool took_binding = x11->TryTakeLearnedBinding(learned);
+    std::optional<lwf::linuxplatform::LearnStatus> outcome =
+        session.Poll(now, took_binding, listener_busy);
+    if (!took_binding) {
+        if (outcome.has_value()) {
+            lwf::Log::Info("hotkey learn mode ended without a chord (the listener logged "
+                           "the reason: Escape, its own budget, or a refused keyboard "
+                           "grab)");
+            PublishLearnStatus(status_path, *outcome);
+        }
+        return;
+    }
+    const std::optional<Binding> binding =
+        HotkeyBinding::Parse(learned, BindingRole::PushToTalk);
+    if (!binding.has_value()) {
+        lwf::Log::Error("hotkey learn mode captured an unparseable chord; nothing saved");
+        outcome->outcome = lwf::linuxplatform::LearnOutcome::Ignored;
+        outcome->detail = "the captured chord could not be read; nothing was saved";
+        PublishLearnStatus(status_path, *outcome);
+        return;
+    }
+    const std::string label = HotkeyBinding::Serialize(*binding);
+    // Issue #81 (round 3): re-read config.json first. Save() writes the
+    // in-memory store, which would silently revert a known key hand-edited
+    // since the last SIGHUP; the reload makes the file the base of the save.
+    // Corrupt / clamped values are surfaced like the SIGHUP path (a corrupt
+    // file is moved aside by the load and would otherwise be overwritten
+    // silently by the save below).
+    config.Reload();
+    for (const std::string& clamped : config.Store().ClampedOnLastLoad()) {
+        lwf::Log::Warning(std::string("config value clamped: ") + clamped);
+    }
+    if (config.Store().CorruptOnLastLoad()) {
+        lwf::Log::Error("hotkey learned: config.json was corrupt; moved aside and "
+                        "the reloaded defaults (or backup) plus the chord were saved");
+    }
+    config.Store().SetString("hotkey_ptt", label);
+    const bool saved = config.Save();
+    if (!saved) {
+        // The chord is applied below regardless: it works until the next
+        // SIGHUP reload re-reads the file it could not be written to.
+        lwf::Log::Error("hotkey learned: config.json could not be saved - the chord "
+                        "applies now but will not survive a reload");
+        // Issue #81 (round 4): `captured` would make the TUI report "Hotkey
+        // set to <chord>" and re-read a config.json that does not hold it
+        // (a stale row). `ignored` carries the reason instead, and the TUI
+        // shows the failure and keeps its row.
+        outcome->outcome = lwf::linuxplatform::LearnOutcome::Ignored;
+        outcome->detail = "the chord was captured but could not be saved to config.json";
+    }
+    lwf::Log::Info("hotkey learned: " + label);
+    ApplyHotkeyBindings(hotkey, config);
+    // Published after the save: a TUI that reads "captured" finds the
+    // chord in config.json on its next reload.
+    if (saved) {
+        outcome->detail = label;
+    }
+    PublishLearnStatus(status_path, *outcome);
+}
+#else
+// Issue #81: LinuxHotkeyListener.cpp is compiled only when X11 was found
+// (CMakeLists.txt), so none of its types exist here. The learn-hotkey
+// command still reaches the daemon from a TUI built against X11 headers or
+// from `--trigger learn-hotkey`; it is answered honestly - logged, and
+// published to the TUI as "ignored" - and nothing is grabbed. Without
+// these stubs the X11-less configure - a supported shape ("a configure on
+// a minimal box still produces a working daemon") - failed to compile
+// main.cpp.
+void RequestHotkeyLearn(IHotkeyListener*, const std::string& status_path,
+                        lwf::linuxplatform::LearnSession&) {
+    lwf::Log::Info("hotkey learn mode requested");
+    lwf::Log::Warning("built without X11: hotkey capture ignored");
+    PublishLearnStatus(status_path, {lwf::linuxplatform::SteadyNowMs(),
+                                     lwf::linuxplatform::LearnOutcome::Ignored,
+                                     "built without X11"});
+}
+
+void TakeLearnedHotkey(IHotkeyListener&, ConfigManager&, lwf::linuxplatform::LearnSession&,
+                       const std::string&) {
+    // No X11 listener exists in this build, so no session is ever pending
+    // and no chord can be learned.
+}
+#endif
+
 
 // Issue #88 (review round 3): post an engine event that acts on the engine's
 // last-result holders - PasteLast (the paste-last text) or Retry (the #53
@@ -1668,8 +1896,17 @@ int RunDaemon() {
 #ifdef LWF_HAVE_VAD
     std::unique_ptr<SileroVadProvider> vad_provider;
     try {
+        std::string vad_model_path = data_dir + "/models/silero_vad.onnx";
+        if (!std::filesystem::is_regular_file(vad_model_path)) {
+            // Production .debs ship the pinned model beside the executable;
+            // a user-managed data-dir copy still takes precedence.
+            const std::string packaged_model = GetExeDir() + "/silero_vad.onnx";
+            if (std::filesystem::is_regular_file(packaged_model)) {
+                vad_model_path = packaged_model;
+            }
+        }
         vad_provider = std::make_unique<SileroVadProvider>(
-            data_dir + "/models/silero_vad.onnx", static_cast<float>(config.VadThreshold()));
+            vad_model_path, static_cast<float>(config.VadThreshold()));
     } catch (const std::exception& e) {
         lwf::Log::Warning(std::string("vad model failed to load; running without silence "
                                      "gating: ") +
@@ -1699,6 +1936,26 @@ int RunDaemon() {
     // daemon stays up without it when the path is unusable.
     lwf::cli::trigger::Server trigger_server;
     trigger_server.Start();
+
+    // Issue #84: optional StatusNotifierItem tray indicator. Silently degrades
+    // when libdbus-1, DBUS_SESSION_BUS_ADDRESS, or StatusNotifierWatcher is
+    // absent (headless/CI stays unaffected).
+    lwf::linuxtray::LinuxTray tray;
+    tray.Start();
+
+    // Issue #81: the learn-outcome file the TUI polls while a capture
+    // waits, and the one learn session this daemon can have in flight
+    // (a second learn-hotkey request restarts it).
+    const std::string learn_status_path = lwf::linuxplatform::LearnStatusPath(data_dir);
+    lwf::linuxplatform::LearnSession learn_session;
+    // Issue #81 (round 3): the status file holds CLOCK_MONOTONIC stamps,
+    // which restart at boot - a line kept across a reboot could pass the
+    // TUI's stamp test ("Hotkey set to <old chord>" on the first capture
+    // after a reboot). A daemon start (every boot starts one) removes it.
+    if (!lwf::linuxplatform::RemoveLearnStatus(learn_status_path)) {
+        lwf::Log::Warning("hotkey learn mode: a stale status file could not be "
+                          "removed at start: " + learn_status_path);
+    }
 
     // P0-1 (audit L3 + UP-N5, FR-12): honest readiness. The daemon may say
     // "ready" only when a hotkey backend exists AND the speech engine is
@@ -1812,16 +2069,22 @@ int RunDaemon() {
 #endif
         // The interface has no backend name; the concrete Linux listener
         // types are the only honest source (same capability-discovery
-        // pattern as the providers' dynamic_cast in core).
+        // pattern as the providers' dynamic_cast in core). The X11 listener
+        // is compiled only when X11 was found (issue #81), so its typeinfo
+        // does not exist in an X11-less build: that build can only run the
+        // evdev backend or none, and says so without naming the type.
         std::string_view hotkey_token = kHotkeyNone;
         if (dynamic_cast<const LinuxHotkeyEvdev*>(hotkey.get()) != nullptr) {
             hotkey_token = kHotkeyEvdev;
-        } else if (const auto* x11 = dynamic_cast<const LinuxHotkeyListener*>(hotkey.get())) {
+        }
+#ifdef LWF_HAVE_X11
+        else if (const auto* x11 = dynamic_cast<const LinuxHotkeyListener*>(hotkey.get())) {
             // HookInstalled() is the worker's atomic: false means the X11
             // listener is up but holds no key grab (every binding failed to
             // grab, or none is configured) - no hotkey event can arrive.
             hotkey_token = x11->HookInstalled() ? kHotkeyX11 : kHotkeyX11Ungrabbed;
         }
+#endif
         // The same session decision LinuxTextInjector::InjectText makes.
         std::string_view injection_token = kInjectionNone;
         switch (LinuxTextInjector::DetectSession()) {
@@ -1979,13 +2242,11 @@ int RunDaemon() {
             // P1-8 (FR-16, UP-N10): apply the hotkey binding immediately -
             // the X11 backend re-grabs on its next loop pass and the evdev
             // backend swaps its tracker bindings under its own lock, so a
-            // changed hotkey takes effect without a restart.
+            // changed hotkey takes effect without a restart. Issue #81: the
+            // step lives in ApplyHotkeyBindings so a learned chord (which
+            // never passes through here) is applied the same way.
             if (hotkey != nullptr) {
-                const std::vector<Binding> reloaded =
-                    lwf::linuxplatform::LoadBindingsLinux(config.Store());
-                hotkey->UpdateBindings(reloaded);
-                lwf::Log::Info("hotkey bindings reloaded (" +
-                               std::to_string(reloaded.size()) + " active)");
+                ApplyHotkeyBindings(*hotkey, config);
             } else {
                 // R13-1: a daemon started before the graphical session
                 // (systemd unit race) used to keep its null hotkey forever.
@@ -2168,6 +2429,108 @@ int RunDaemon() {
                         lwf::Log::Info("trigger: retry");
                     }
                     break;
+                case lwf::cli::trigger::Command::LearnHotkey:
+                    // Issue #81: the TUI cannot grab the keyboard itself -
+                    // the daemon's X11 listener learns the chord on its
+                    // worker; the loop takes the result below and the TUI
+                    // reads it from the status file.
+                    if (hotkey != nullptr) {
+                        RequestHotkeyLearn(hotkey.get(), learn_status_path, learn_session);
+                    } else {
+                        lwf::Log::Warning(
+                            "hotkey learn mode requested with no hotkey backend; ignored");
+                        PublishLearnStatus(learn_status_path,
+                                           {lwf::linuxplatform::SteadyNowMs(),
+                                            lwf::linuxplatform::LearnOutcome::Ignored,
+                                            "the daemon has no hotkey backend"});
+                    }
+                    break;
+            }
+        }
+        // Issue #81: a chord captured in learn mode (requested above, or by
+        // `--trigger learn-hotkey`) is saved as hotkey_ptt and applied like a
+        // reload on this thread, in loop order; the same pass publishes the
+        // session's outcome for the TUI.
+        if (hotkey != nullptr) {
+            TakeLearnedHotkey(*hotkey, config, learn_session, learn_status_path);
+        }
+
+        // Issue #84: drain tray menu actions on the daemon thread so pause/
+        // resume shares the exact engine.SetSettings authority as SIGHUP.
+        lwf::linuxtray::LinuxTrayAction tray_action = lwf::linuxtray::LinuxTrayAction::None;
+        while (tray.PollAction(tray_action)) {
+            switch (tray_action) {
+                case lwf::linuxtray::LinuxTrayAction::TogglePause: {
+                    const bool next_enabled = !settings.dictation_enabled;
+                    config.Store().SetBool("dictation_enabled", next_enabled);
+                    if (!config.Save()) {
+                        lwf::Log::Warning("tray: failed to save config after pause toggle");
+                    }
+                    settings.dictation_enabled = next_enabled;
+                    engine.SetSettings(settings);
+                    lwf::Log::Info(next_enabled ? "tray: dictation resumed"
+                                                : "tray: dictation paused");
+                    break;
+                }
+                case lwf::linuxtray::LinuxTrayAction::OpenSettings: {
+                    // Launch the TUI in a terminal emulator using a double-fork
+                    // so the grandchild is reparented to init and never leaves a
+                    // zombie process when closed; reap the immediate child now.
+                    const auto spawn_detached = [](const char* term) {
+                        std::string self_exe = "local-wisper-flow";
+                        char exe_buf[4096];
+                        const ssize_t exe_len =
+                            ::readlink("/proc/self/exe", exe_buf, sizeof(exe_buf) - 1);
+                        if (exe_len > 0 && static_cast<size_t>(exe_len) < sizeof(exe_buf) - 1) {
+                            exe_buf[exe_len] = '\0';
+                            self_exe.assign(exe_buf, static_cast<size_t>(exe_len));
+                        }
+                        const pid_t pid = ::fork();
+                        if (pid < 0) {
+                            return false;
+                        }
+                        if (pid == 0) {
+                            const pid_t grand = ::fork();
+                            if (grand == 0) {
+                                (void)::setsid();
+                                ::execlp(term, term, "-e", self_exe.c_str(), nullptr);
+                                ::_exit(127);
+                            }
+                            ::_exit(grand < 0 ? 1 : 0);
+                        }
+                        int status = 0;
+                        ::waitpid(pid, &status, 0);
+                        return WIFEXITED(status) && WEXITSTATUS(status) == 0;
+                    };
+                    const char* terminal = std::getenv("TERMINAL");
+                    const char* chosen = nullptr;
+                    if (terminal != nullptr && terminal[0] != '\0' &&
+                        lwf::process::Exists(terminal)) {
+                        chosen = terminal;
+                    } else if (lwf::process::Exists("x-terminal-emulator")) {
+                        chosen = "x-terminal-emulator";
+                    }
+                    if (chosen != nullptr) {
+                        if (spawn_detached(chosen)) {
+                            lwf::Log::Info(std::string("tray: launched settings UI via ") + chosen);
+                        } else {
+                            lwf::Log::Warning(std::string("tray: failed to launch settings UI via ") +
+                                              chosen);
+                        }
+                    } else {
+                        notifier.Notify("Local WisperFlow",
+                                        "run 'local-wisper-flow' in a terminal to open settings",
+                                        4000, LinuxNotifier::Urgency::Low);
+                        lwf::Log::Info("tray: open settings requested (no terminal found)");
+                    }
+                    break;
+                }
+                case lwf::linuxtray::LinuxTrayAction::Quit:
+                    lwf::Log::Info("tray: quit requested");
+                    g_quit_requested = 1;
+                    break;
+                case lwf::linuxtray::LinuxTrayAction::None:
+                    break;
             }
         }
 
@@ -2208,7 +2571,13 @@ int RunDaemon() {
             // Start cue: at most one per 2 s (P1-13, spec 3.6).
             notifier.NotifyStartCue("Listening...", "release the hotkey to transcribe", 2000,
                                     LinuxNotifier::Urgency::Low);
+            bridge.ClearTrayError();
         }
+        const DaemonBridge::TrayErrorState tray_err = bridge.GetTrayError();
+        const lwf::linuxtray::LinuxTrayState tray_state =
+            lwf::linuxtray::MapFsmStateToTrayState(state, settings.dictation_enabled,
+                                                   tray_err.has_error);
+        tray.UpdateState(tray_state, settings.dictation_enabled, tray_err.detail);
         previous_state = state;
 
         std::this_thread::sleep_for(std::chrono::milliseconds(50));
@@ -2239,6 +2608,7 @@ int RunDaemon() {
     if (hotkey != nullptr) {
         hotkey->Stop();
     }
+    tray.Stop();
     trigger_server.Stop();
     lwf::Log::Info("shutdown complete");
     return 0;
@@ -2465,14 +2835,16 @@ int main(int argc, char** argv) {
                 if (i + 1 >= argc) {
                     // R16-4: a valueless --trigger used to fall through to
                     // the unknown-flag message; name the real problem.
-                    std::cerr << "usage: local-wisper-flow --trigger toggle|cancel|paste-last|retry|status"
+                    std::cerr << "usage: local-wisper-flow --trigger "
+                                 "toggle|cancel|paste-last|retry|learn-hotkey|status"
                               << std::endl;
                     return 2;
                 }
                 const auto command = lwf::cli::trigger::ParseCommand(argv[i + 1]);
                 ++i;
                 if (!command.has_value()) {
-                    std::cerr << "usage: local-wisper-flow --trigger toggle|cancel|paste-last|retry|status"
+                    std::cerr << "usage: local-wisper-flow --trigger "
+                                 "toggle|cancel|paste-last|retry|learn-hotkey|status"
                               << std::endl;
                     return 2;
                 }
@@ -2487,10 +2859,12 @@ int main(int argc, char** argv) {
                     << "  --daemon     background service: hotkey -> dictate -> inject\n"
                     << "  --smoke      print the build banner and exit 0\n"
                     << "  --version    print the version\n"
-                    << "  --trigger toggle|cancel|paste-last|retry|status\n"
+                    << "  --trigger toggle|cancel|paste-last|retry|learn-hotkey|status\n"
                     << "               send a command to the running daemon (FR-05 fallback\n"
-                    << "               - retry recovers the last failed dictation, #53; status\n"
-                    << "               prints the daemon's live backend line, #88)\n"
+                    << "               - retry recovers the last failed dictation, #53;\n"
+                    << "               learn-hotkey starts X11 learn mode: press the new\n"
+                    << "               chord within 10 s, it is saved as hotkey_ptt, #81;\n"
+                    << "               status prints the daemon's live backend line, #88)\n"
                     << "  setup        guided first run (session, key, model, mic, autostart)\n"
                     << "  calibrate    one-click VAD + noise-floor calibration (writes\n"
                     << "               vad_threshold, applies live via SIGHUP)\n"

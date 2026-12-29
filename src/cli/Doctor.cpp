@@ -436,18 +436,22 @@ std::vector<CheckResult> Diagnose(const DoctorInputs& in) {
         }
     }
 
-    // VAD model (ONNX) - advisory: dictation works without it (silence
-    // gating degrades, documented).
+    // VAD is available only when BOTH the binary contains the provider and
+    // a model file can be found. Checking the file alone falsely reported
+    // healthy VAD on builds that skipped ONNX Runtime at configure time.
     {
         CheckResult row;
         row.name = "silence gating (VAD)";
         row.required = false;
-        row.ok = in.vad_model_present;
-        if (in.vad_model_present) {
-            row.detail = "silero_vad.onnx present";
+        row.ok = in.build_has_vad && in.vad_model_present;
+        if (!in.build_has_vad) {
+            row.detail = "this binary was built without ONNX VAD support";
+            row.fix = "install ONNX Runtime, then rebuild with LWF_REQUIRE_VAD=ON";
+        } else if (in.vad_model_present) {
+            row.detail = "Silero VAD provider and model available";
         } else {
-            row.detail = "silero_vad.onnx missing - no silence gating";
-            row.fix = "scripts/install_ubuntu_deps.sh  # fetches silero_vad.onnx";
+            row.detail = "Silero VAD provider built, but silero_vad.onnx is missing";
+            row.fix = "scripts/install_ubuntu_deps.sh  # fetches the pinned model";
         }
         add(row);
     }

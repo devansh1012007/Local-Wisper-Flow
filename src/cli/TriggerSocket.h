@@ -10,6 +10,19 @@
 // with SO_PEERCRED and any other uid is refused, on top of the 0600 socket
 // mode. Issue #53 added `retry`: re-run transcription of the last failed
 // dictation's held audio through the current provider and inject it.
+// Issue #81 added `learn-hotkey`: ask the daemon to start X11 learn mode.
+// The TUI is a separate process and cannot capture a chord itself - only
+// the daemon owns the keyboard grab - so this is how the settings TUI's
+// "Capture Hotkey" row reaches the listener (the learned chord comes back
+// through config.json's hotkey_ptt, which the daemon writes and saves).
+//
+// Wire format and compatibility: a command is ONE CASE-SENSITIVE TEXT LINE
+// (CommandName + "\n"), never a numeric enum, so a new command is purely
+// additive. A daemon that does not know a token answers "err: unknown
+// command" and queues nothing - which is exactly how a pre-#81 daemon
+// answers "learn-hotkey" (LearnHotkeyRefusalReason turns that into the
+// "daemon too old" reason the TUI shows), and how this daemon answers a
+// command from a future client. Neither side crashes or blocks.
 //
 // Queue semantics (R15-1): every accepted command line enters an internal
 // queue and is acked "ok: queued" only when it actually did - a full queue
@@ -60,10 +73,13 @@
 
 namespace lwf::cli::trigger {
 
-enum class Command { Toggle, Cancel, PasteLast, Retry, Status };
+// New commands are APPENDED: the text wire format makes the order an
+// implementation detail, but a stable order keeps the enum diffable.
+enum class Command { Toggle, Cancel, PasteLast, Retry, LearnHotkey, Status };
 
-// "toggle" / "cancel" / "paste-last" / "retry" / "status" (case-sensitive
-// like every other CLI token); whitespace tolerated. Pure - pinned by tests.
+// "toggle" / "cancel" / "paste-last" / "retry" / "learn-hotkey" / "status"
+// (case-sensitive like every other CLI token); whitespace tolerated. Pure -
+// pinned by tests.
 std::optional<Command> ParseCommand(const std::string& text);
 const char* CommandName(Command command);
 
@@ -175,6 +191,14 @@ struct ClientResult {
     bool connected = false;
     std::string response;   // full reply line for the user
 };
+
+// Issue #81: the user-facing reason a LearnHotkey request did NOT start
+// ("" when the daemon queued it, i.e. result.ok). An "err: unknown command"
+// reply means the running daemon predates the command - reported as "daemon
+// too old" instead of looking like a typo; every other reply (not
+// reachable, busy, no reply) is already user-facing and passes through
+// unchanged. Pure - pinned by tests.
+std::string LearnHotkeyRefusalReason(const ClientResult& result);
 
 // The `--trigger` client: connects to SocketPath() with a deadline, sends
 // the command, reads the one-line reply. ok=false carries the reason.
