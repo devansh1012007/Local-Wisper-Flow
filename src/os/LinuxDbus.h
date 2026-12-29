@@ -80,6 +80,20 @@ bool IsValidMemberName(const std::string& name);
 // "" when there is no session bus; Connect() then fails cleanly.
 std::string ResolveSessionBusAddress();
 
+// Cap SanitizeBusText applies unless given another one.
+constexpr std::size_t kMaxBusTextLength = 256;
+
+// Makes a bus-supplied string safe on one log line (issue #84 review: a
+// peer's error message containing newlines forged further log lines, and the
+// log feeds the crash-report tail). Control characters - C0 (including the
+// newline, the tab, the carriage return and ESC), DEL and the C1 range - are
+// replaced by their escapes ("\\n", "\\u001b", "\\u009b"); every other byte
+// passes through unchanged (the bus guarantees valid UTF-8). The result is at
+// most max_length bytes plus a trailing "..." when it was cut, and a cut never
+// splits a UTF-8 sequence. Pure.
+std::string SanitizeBusText(const std::string& text,
+                            std::size_t max_length = kMaxBusTextLength);
+
 // ---- Argument writer -----------------------------------------------------
 // Appends a message body through a DBusMessageIter. Failures are sticky:
 // once Failed() is true every further call returns false and Error() names

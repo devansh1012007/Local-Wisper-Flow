@@ -213,8 +213,9 @@ bool LinuxTray::TrayHostRegistered() {
             reply.ReadVariant([&registered](DbusArgReader& value) { value.ReadBoolean(registered); });
         });
     if (!result.ok) {
-        lwf::Log::Info("tray: no tray host - the StatusNotifierWatcher did not answer "
-                       "(" + result.error_name + ")");
+        // The error name is the peer's text: sanitised before it reaches the log.
+        lwf::Log::Info("tray: no tray host - the StatusNotifierWatcher did not answer (" +
+                       lwf::dbus::SanitizeBusText(result.error_name) + ")");
         return false;
     }
     if (!registered) {
@@ -233,8 +234,11 @@ bool LinuxTray::RegisterWithWatcher() {
         lwf::dbus::kDefaultCallTimeoutMs,
         [](DbusArgWriter& args) { args.WriteString(kItemPath); });
     if (!result.ok) {
-        lwf::Log::Warning("tray: RegisterStatusNotifierItem failed: " + result.error_name + ": " +
-                          result.error_message);
+        // Error name and message are the watcher's text: sanitised so a
+        // hostile or buggy watcher cannot forge log lines.
+        lwf::Log::Warning("tray: RegisterStatusNotifierItem failed: " +
+                          lwf::dbus::SanitizeBusText(result.error_name) + ": " +
+                          lwf::dbus::SanitizeBusText(result.error_message));
         return false;
     }
     return true;

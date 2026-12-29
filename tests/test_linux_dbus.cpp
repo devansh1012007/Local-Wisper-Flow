@@ -1,5 +1,6 @@
 #include <doctest/doctest.h>
 
+#include "core/Log.h"
 #include "os/LinuxDbus.h"
 #include "test_env.h"
 
@@ -8,6 +9,7 @@
 #include <sys/un.h>
 #include <unistd.h>
 
+#include <algorithm>
 #include <chrono>
 #include <cstdlib>
 #include <cstring>
@@ -724,6 +726,90 @@ TEST_CASE("dbus argument reader reports mismatches instead of returning garbage"
         REQUIRE(reader.ReadInt32(number));
         CHECK(number == 9);
     }
+}
+
+TEST_CASE("dbus log text cannot carry a forged log line") {
+    using lwf::dbus::SanitizeBusText;
+    // A watcher's error message with newlines, a tab, a carriage return and an
+    // escape sequence: every control character becomes visible, nothing can
+    // start a new log line.
+    const std::string forged = "boom\n[2026-12-29 10:00:00] [INFO] tray: StatusNotifierItem "
+                               "registered\r\n\t[WARN] dbus: forged\x1b[31mred\x7f";
+    const std::string safe = SanitizeBusText(forged);
+    for (char control : std::string("\n\r\t\x1b\x7f")) {
+        CHECK(safe.find(control) == std::string::npos);
+    }
+    CHECK(safe.find("\\n[2026-12-29 10:00:00] [INFO] tray: StatusNotifierItem registered") !=
+          std::string::npos);
+    CHECK(safe.find("\\r\\n\\t[WARN] dbus: forged") != std::string::npos);
+    CHECK(safe.find("\\u001b[31mred\\u007f") != std::string::npos);
+    // The text itself is kept, in order, on the one line.
+    CHECK(safe.find("boom") == 0);
+    CHECK(std::count(safe.begin(), safe.end(), '\n') == 0);
+
+    // Ordinary text - an error name and message - passes through unchanged.
+    const std::string plain = "org.freedesktop.DBus.Error.ServiceUnknown: The name "
+                              "org.kde.StatusNotifierWatcher was not provided by any .service files";
+    CHECK(SanitizeBusText(plain) == plain);
+    CHECK(SanitizeBusText("").empty());
+    // UTF-8 is not touched, and the C1 controls (valid UTF-8 that still steer
+    // a terminal) are escaped like the C0 ones.
+    CHECK(SanitizeBusText("caf\xc3\xa9 \xe2\x80\x94 na\xc3\xafve") == "caf\xc3\xa9 \xe2\x80\x94 na\xc3\xafve");
+    CHECK(SanitizeBusText("a\xc2\x9b" "b") == "a\\u009bb");
+
+    // Length cap: cut text ends in "..." and never splits a UTF-8 sequence.
+    const std::string long_text(1000, 'a');
+    const std::string cut = SanitizeBusText(long_text, 50);
+    CHECK(cut.size() == 53);
+    CHECK(cut == std::string(50, 'a') + "...");
+    std::string accented;
+    for (int i = 0; i < 40; ++i) {
+        accented += "\xc3\xa9";
+    }
+    const std::string cut_accented = SanitizeBusText(accented, 51);
+    CHECK(cut_accented.size() == 53);  // 25 whole characters (50 bytes) plus "..."
+    CHECK(cut_accented.substr(0, 50) == accented.substr(0, 50));
+    CHECK(cut_accented.substr(50) == "...");
+    // Text within the cap is not touched at all.
+    CHECK(SanitizeBusText(plain, 256) == plain);
+    CHECK(SanitizeBusText("abc", 3) == "abc");
+}
+
+TEST_CASE("dbus live: a peer's error message with newlines stays on one log line") {
+    const char* address = std::getenv("DBUS_SESSION_BUS_ADDRESS");
+    if (address == nullptr || *address == '\0') {
+        MESSAGE("skipped: DBUS_SESSION_BUS_ADDRESS is not set (run under dbus-run-session)");
+        return;
+    }
+    const std::string name = "org.localwisperflow.Forge" + lwf_test::PidToken();
+    SessionBus peer;
+    REQUIRE(peer.Connect());
+    REQUIRE(peer.RequestName(name));
+    DbusInterface forging;
+    forging.name = "org.localwisperflow.Test";
+    forging.methods["Boom"] = [](DbusArgReader&, DbusArgWriter&) {
+        return DbusMethodResult::Error("org.localwisperflow.Test.Boom",
+                                       "boom\n[2026-12-29 10:00:00] [INFO] tray: forged");
+    };
+    REQUIRE(peer.ExportObject("/lwf/Forge", {forging}));
+
+    SessionBus caller;
+    REQUIRE(caller.Connect());
+    const std::size_t before = lwf::Log::RecentLines(1000).size();
+    const DbusCallResult result = caller.CallMethod(name, "/lwf/Forge", "org.localwisperflow.Test",
+                                                    "Boom");
+    CHECK_FALSE(result.ok);
+    CHECK(result.error_message == "boom\n[2026-12-29 10:00:00] [INFO] tray: forged");  // the caller sees the raw text
+    // The wrapper's own warning carries the escaped text on one line, and no
+    // further line was logged.
+    const std::vector<std::string> lines = lwf::Log::RecentLines(1000);
+    REQUIRE(lines.size() == before + 1);
+    const std::string& warning = lines.back();
+    CHECK(warning.find("returned an error") != std::string::npos);
+    CHECK(warning.find("\\n[2026-12-29 10:00:00] [INFO] tray: forged") != std::string::npos);
+    CHECK(warning.find('\n') == std::string::npos);
+    caller.Shutdown();
+    peer.Shutdown();
 }
 
 TEST_CASE("dbus session address prefers the environment and falls back to the runtime dir socket") {

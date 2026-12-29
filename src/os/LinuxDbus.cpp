@@ -303,6 +303,66 @@ std::string ResolveSessionBusAddress() {
     return "unix:path=" + bus;
 }
 
+std::string SanitizeBusText(const std::string& text, std::size_t max_length) {
+    static const char* const kHex = "0123456789abcdef";
+    const auto is_continuation = [](unsigned char c) { return (c & 0xc0) == 0x80; };
+    std::string safe;
+    safe.reserve(text.size());
+    std::size_t kept = 0;  // bytes of the original kept so far
+    for (std::size_t i = 0; i < text.size();) {
+        const unsigned char c = static_cast<unsigned char>(text[i]);
+        // A UTF-8 sequence is escaped or copied whole.
+        std::size_t length = 1;
+        unsigned code_point = c;
+        if (c >= 0xc2 && c <= 0xdf && i + 1 < text.size() && is_continuation(text[i + 1])) {
+            length = 2;
+            code_point = (c & 0x1f) << 6 | (text[i + 1] & 0x3f);
+        } else if (c >= 0xe0 && c <= 0xef && i + 2 < text.size() && is_continuation(text[i + 1]) &&
+                   is_continuation(text[i + 2])) {
+            length = 3;
+            code_point = (c & 0x0f) << 12 | (text[i + 1] & 0x3f) << 6 | (text[i + 2] & 0x3f);
+        } else if (c >= 0xf0 && c <= 0xf4 && i + 3 < text.size() && is_continuation(text[i + 1]) &&
+                   is_continuation(text[i + 2]) && is_continuation(text[i + 3])) {
+            length = 4;
+            code_point = (c & 0x07) << 18 | (text[i + 1] & 0x3f) << 12 | (text[i + 2] & 0x3f) << 6 |
+                         (text[i + 3] & 0x3f);
+        }
+        const bool control = code_point < 0x20 || code_point == 0x7f ||
+                             (code_point >= 0x80 && code_point <= 0x9f);
+        if (!control && kept + length > max_length) {
+            break;  // the cap ends here; the caller appends the marker
+        }
+        if (control) {
+            switch (code_point) {
+                case '\n':
+                    safe += "\\n";
+                    break;
+                case '\r':
+                    safe += "\\r";
+                    break;
+                case '\t':
+                    safe += "\\t";
+                    break;
+                default:
+                    safe += "\\u";
+                    safe += kHex[(code_point >> 12) & 0xf];
+                    safe += kHex[(code_point >> 8) & 0xf];
+                    safe += kHex[(code_point >> 4) & 0xf];
+                    safe += kHex[code_point & 0xf];
+                    break;
+            }
+        } else {
+            safe.append(text, i, length);
+        }
+        kept += length;
+        i += length;
+    }
+    if (kept < text.size()) {
+        safe += "...";
+    }
+    return safe;
+}
+
 // ---- Argument writer ------------------------------------------------------
 
 DbusArgWriter::DbusArgWriter(DBusMessage* message)
@@ -1356,7 +1416,10 @@ DbusCallResult SessionBus::SendWithReply(DBusMessage* call, int timeout_ms,
         if (!body.ReadString(result.error_message) || result.error_message.empty()) {
             result.error_message = "the peer returned an error without a message";
         }
-        Warn(what + " returned an error: " + result.error_name + ": " + result.error_message);
+        // Both strings come from the peer: sanitised here so a message with
+        // newlines cannot forge log lines. The caller gets them unchanged.
+        Warn(what + " returned an error: " + SanitizeBusText(result.error_name) + ": " +
+             SanitizeBusText(result.error_message));
         return result;
     }
     if (read_reply) {
