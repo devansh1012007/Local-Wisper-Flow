@@ -533,15 +533,18 @@ std::vector<CheckResult> Diagnose(const DoctorInputs& in) {
             // Capture: the daemon's own E-10 verdict - with no microphone
             // nothing reaches the engine, whatever engine= says. Same
             // ownership rule as the engine check above: a core daemon has
-            // no capture by build and a core doctor's microphone row already
-            // reports that (E-01), so only a capture-capable doctor counts
-            // "unavailable" as the daemon's problem.
+            // no capture by build and a core doctor's microphone row
+            // already reports that (E-01). But a daemon that answers
+            // anything but engine=unavailable is a full build (a light
+            // build has no engine to report), so its "unavailable" is a
+            // microphone it failed to open - the daemon's problem whatever
+            // this doctor's own build is.
             std::string capture_line;
             if (s.capture == kCaptureOk) {
                 capture_line = "capture: ok (the daemon's microphone is open)";
             } else {
                 capture_line = "capture: unavailable (the daemon could not open a microphone)";
-                if (in.build_has_capture) {
+                if (in.build_has_capture || s.engine != kEngineUnavailable) {
                     fail("the daemon has no microphone capture",
                          "connect a microphone (see the microphone row above), then restart the "
                          "daemon (systemctl --user restart localwisperflow.service, or relaunch "

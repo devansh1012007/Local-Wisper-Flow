@@ -511,10 +511,12 @@ TEST_CASE("#88: a daemon without microphone capture fails doctor") {
     CHECK(both->detail.find("the speech model failed to load in the daemon; the daemon has no "
                             "microphone capture") != std::string::npos);
     CHECK(both->fix.find("speech model row") != std::string::npos);
-    // A core doctor: a core daemon has no capture by build, and the
-    // microphone row already reports that (E-01) - the live row does not
-    // pile a second, misleading "connect a microphone" onto it.
-    status.engine = lwf::cli::trigger::status::kEngineReady;
+    // A core doctor against a CORE daemon. A light build has no engine, so
+    // it always answers engine=unavailable: that daemon has no capture by
+    // build and the doctor's microphone row already reports it (E-01) - the
+    // live row does not pile a second, misleading "connect a microphone"
+    // onto it.
+    status.engine = lwf::cli::trigger::status::kEngineUnavailable;
     lwf::cli::DoctorInputs core = LiveDaemon(status);
     core.build_has_engine = false;
     core.build_has_capture = false;
@@ -524,6 +526,21 @@ TEST_CASE("#88: a daemon without microphone capture fails doctor") {
     CHECK(core_live->ok);
     CHECK(core_live->fix.empty());
     CHECK(core_live->detail.find("capture: unavailable") != std::string::npos);
+    // A core doctor against a FULL daemon that could not open its
+    // microphone. This doctor cannot capture either, but the daemon's
+    // engine token proves the daemon has capture code (only a light build
+    // answers engine=unavailable), so the missing microphone is the
+    // daemon's own failure and the row fails.
+    status.engine = lwf::cli::trigger::status::kEngineReady;
+    lwf::cli::DoctorInputs light = LiveDaemon(status);
+    light.build_has_engine = false;
+    light.build_has_capture = false;
+    const auto light_rows = lwf::cli::Diagnose(light);
+    const auto* light_live = Find(light_rows, "daemon (live)");
+    REQUIRE(light_live != nullptr);
+    CHECK_FALSE(light_live->ok);
+    CHECK(light_live->detail.find("the daemon has no microphone capture") != std::string::npos);
+    CHECK(light_live->fix.find("restart the daemon") != std::string::npos);
 }
 
 TEST_CASE("#88: no working hotkey fails on X11 and is advisory elsewhere") {
