@@ -21,6 +21,7 @@
 
 #include <algorithm>
 #include <cstdint>
+#include <cstdio>
 #include <optional>
 #include <set>
 #include <string>
@@ -241,6 +242,97 @@ inline std::vector<ChordConflict> FindChordConflicts(const std::string& key, con
     return conflicts;
 }
 
+// The user-facing label of a stored chord (HotkeyBinding::Serialize output
+// or text typed into a settings row): every key by the name of the key the
+// user pressed. The core VK goes through CoreVkToKeysym and
+// KeysymDisplayName, so letters and digits read as "K" and "1" instead of
+// their codes "0x4b" and "0x31", which the binding parser stores and core's
+// own names spell. Next to a main key the Alt family is shown as one Alt (a
+// learned Alt chord carries both the generic Alt and the left code); a
+// modifier-only Alt chord keeps its side ("LeftAlt" / "RightAlt"). Modifiers
+// come first, in a fixed order.
+// INVARIANT: display only. config.json, learn.status, the trigger-socket
+// reply and the listener's grab names keep the stored text - the settings
+// editor starts from it (the parser takes "0x4b", not "K"), and an older
+// build reads it back unchanged. Text that does not parse, and a code the
+// Linux key table does not know, are shown as stored. Pure, Xlib-free.
+inline std::string DisplayChord(const std::string& stored) {
+    const std::optional<Binding> parsed = HotkeyBinding::Parse(stored, BindingRole::PushToTalk);
+    if (!parsed.has_value()) {
+        return stored;
+    }
+    const auto name_of = [](std::uint32_t vk) -> std::string {
+        if (vk == HotkeyBinding::kSpace) {
+            return "Space";  // the keysym's display name is a bare space
+        }
+        const std::uint32_t keysym = lwf::linuxkeys::CoreVkToKeysym(vk);
+        if (keysym == 0) {
+            // The same spelling Serialize gives an unknown code.
+            char buffer[16];
+            std::snprintf(buffer, sizeof(buffer), "0x%x", vk);
+            return buffer;
+        }
+        return lwf::linuxkeys::KeysymDisplayName(keysym);
+    };
+    bool ctrl = false;
+    bool shift = false;
+    bool alt = false;
+    std::set<std::uint32_t> alt_sides;
+    bool win = false;
+    std::vector<std::string> main_keys;
+    for (const std::uint32_t vk : parsed->keys) {
+        switch (vk) {
+            case HotkeyBinding::kCtrl:
+                ctrl = true;
+                break;
+            case HotkeyBinding::kShift:
+                shift = true;
+                break;
+            case HotkeyBinding::kAlt:
+                alt = true;
+                break;
+            case HotkeyBinding::kLeftAlt:
+            case HotkeyBinding::kRightAlt:
+                alt = true;
+                alt_sides.insert(vk);
+                break;
+            case HotkeyBinding::kWin:
+                win = true;
+                break;
+            default:
+                main_keys.push_back(name_of(vk));
+                break;
+        }
+    }
+    std::string label;
+    const auto add = [&label](const std::string& name) {
+        if (!label.empty()) {
+            label += "+";
+        }
+        label += name;
+    };
+    if (ctrl) {
+        add("Ctrl");
+    }
+    if (shift) {
+        add("Shift");
+    }
+    if (alt) {
+        if (main_keys.empty() && alt_sides.size() == 1) {
+            add(*alt_sides.begin() == HotkeyBinding::kLeftAlt ? "LeftAlt" : "RightAlt");
+        } else {
+            add("Alt");
+        }
+    }
+    if (win) {
+        add("Win");
+    }
+    for (const std::string& main_key : main_keys) {
+        add(main_key);
+    }
+    return label;
+}
+
 // One line naming the conflicts ("push-to-talk hotkey (Ctrl+K)").
 inline std::string JoinChordConflicts(const std::vector<ChordConflict>& conflicts) {
     std::string joined;
@@ -248,7 +340,8 @@ inline std::string JoinChordConflicts(const std::vector<ChordConflict>& conflict
         if (!joined.empty()) {
             joined += ", ";
         }
-        joined += std::string(ChordKeyLabel(conflict.key)) + " (" + conflict.label + ")";
+        joined += std::string(ChordKeyLabel(conflict.key)) + " (" + DisplayChord(conflict.label) +
+                  ")";
     }
     return joined;
 }

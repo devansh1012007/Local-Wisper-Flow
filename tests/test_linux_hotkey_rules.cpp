@@ -183,8 +183,10 @@ TEST_CASE("conflicts name every other binding the chord shadows, never itself (#
     REQUIRE(superset.size() == 2);
     CHECK(superset[0].key == "hotkey_ptt");
     CHECK(superset[1].key == "hotkey_cancel");
+    // The line renders each chord for the user (DisplayChord: modifiers
+    // first), not in the stored, alphabetically sorted spelling.
     CHECK(JoinChordConflicts(superset) ==
-          "push-to-talk hotkey (Ctrl+F13+Shift), cancel hotkey (Ctrl+F13)");
+          "push-to-talk hotkey (Ctrl+Shift+F13), cancel hotkey (Ctrl+F13)");
 
     // The binding's own current value is never reported as a conflict with
     // itself (the cancel chord below it still is).
@@ -386,6 +388,53 @@ TEST_CASE("the test-chord reply vocabulary is fixed and the parser refuses every
 // hands-free recording), or a stale "fired"/"notseen" for a chord the user
 // was never asked to press. The whole decision is AnswerChordTest, pure:
 // the Xlib lookups (the chord's grab coverage) are passed in.
+// Review round 1, major 5: the binding parser stores letters and digits as
+// their code (Ctrl+K is "Ctrl+0x4b"), and the TUI, the conflict message and
+// the setup showed exactly that. DisplayChord renders the stored form as
+// the key names the user pressed - display only: config.json, learn.status
+// and the socket reply keep the stored text, which is also what the editor
+// starts from and what the listener names its grabs by.
+TEST_CASE("a stored chord is shown by its key names, not its codes (#85)") {
+    using lwf::linuxplatform::hotkey::DisplayChord;
+    using lwf::linuxplatform::hotkey::JoinChordConflicts;
+    CHECK(DisplayChord("Ctrl+0x4b") == "Ctrl+K");
+    CHECK(DisplayChord("0x4b") == "K");
+    CHECK(DisplayChord("0x31") == "1");
+    CHECK(DisplayChord("0x30") == "0");
+    CHECK(DisplayChord("0x41") == "A");
+    CHECK(DisplayChord("Leftalt") == "LeftAlt");
+    CHECK(DisplayChord("Rightalt") == "RightAlt");
+    CHECK(DisplayChord("Alt") == "Alt");
+    CHECK(DisplayChord("Ctrl+RightAlt") == "Ctrl+RightAlt");
+    CHECK(DisplayChord("Ctrl+Shift+F13") == "Ctrl+Shift+F13");
+    CHECK(DisplayChord("0x74") == "F5");  // the F-key VK is its keysym offset
+    CHECK(DisplayChord("f5") == "F5");
+    CHECK(DisplayChord("0xd") == "Enter");
+    CHECK(DisplayChord("0x20") == "Space");
+    CHECK(DisplayChord("0x2d") == "Insert");
+    CHECK(DisplayChord("Super+0x4b") == "Win+K");
+    CHECK(DisplayChord("escape") == "Escape");
+    // An unknown code keeps its stored spelling - never a blank or a guess.
+    CHECK(DisplayChord("Ctrl+0xf9") == "Ctrl+0xf9");
+    CHECK(DisplayChord("0xf9") == "0xf9");
+    // Text that is not a chord is returned unchanged (the caller shows what
+    // it was given).
+    CHECK(DisplayChord("not+a+chord") == "not+a+chord");
+    CHECK(DisplayChord("") == "");
+    CHECK(DisplayChord(" ") == " ");
+    // A learned Alt chord carries the generic Alt and the left code (the
+    // state mask synthesizes both): one Alt is shown, modifiers first.
+    CHECK(DisplayChord("0x4b+Alt+Ctrl+Leftalt") == "Ctrl+Alt+K");
+    CHECK(DisplayChord("0x4b+Alt") == "Alt+K");
+    CHECK(DisplayChord("0x4b+Rightalt") == "Alt+K");
+    // Modifier order is fixed whatever the stored order.
+    CHECK(DisplayChord("0x4b+Win+Alt+Shift+Ctrl") == "Ctrl+Shift+Alt+Win+K");
+    // The conflict line renders the other binding the same way.
+    const std::vector<ChordConflict> conflicts = {{"hotkey_cancel", "Ctrl+0x4b"},
+                                                  {"hotkey_ptt", "Rightalt"}};
+    CHECK(JoinChordConflicts(conflicts) == "cancel hotkey (Ctrl+K), push-to-talk hotkey (RightAlt)");
+}
+
 TEST_CASE("the test-hotkey answer belongs to the requested chord, never to another session (#85)") {
     using Status = ChordTestSession::Status;
     using lwf::linuxplatform::hotkey::AnswerChordTest;
