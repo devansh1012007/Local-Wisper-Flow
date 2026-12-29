@@ -834,7 +834,6 @@ int setup::SetupMain() {
                 std::cout << "  no current key set - using the default\n";
             }
             const std::uint32_t keysym = setup::HotkeyKeysymFor(selection);
-            config.Store().SetString("hotkey_ptt", "");
             config.Store().SetInt("hotkey_keysym", static_cast<int>(keysym));
             // An older chord would otherwise override the key just chosen (#57).
             config.Store().SetString("hotkey_ptt", "");

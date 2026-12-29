@@ -13,6 +13,7 @@
 #ifdef LWF_HAVE_X11
 #include <X11/Xlib.h>
 #include <X11/keysym.h>
+#include <cerrno>
 #include <poll.h>
 #endif
 
@@ -148,6 +149,14 @@ std::optional<CaptureResult> ChordCaptureState::OnKeyEvent(
             keys.push_back(mod);
         }
         keys.push_back(vk);
+
+        const bool has_left_alt =
+            std::find(keys.begin(), keys.end(), HotkeyBinding::kLeftAlt) != keys.end();
+        const bool has_right_alt =
+            std::find(keys.begin(), keys.end(), HotkeyBinding::kRightAlt) != keys.end();
+        if (has_left_alt || has_right_alt) {
+            keys.erase(std::remove(keys.begin(), keys.end(), HotkeyBinding::kAlt), keys.end());
+        }
 
         CaptureResult result;
         result.status = CaptureStatus::Captured;
@@ -344,6 +353,9 @@ CaptureResult CaptureNextChord(std::int64_t timeout_ms) {
         pfd.events = POLLIN;
         const int ready = ::poll(&pfd, 1, 50);
         if (ready < 0) {
+            if (errno == EINTR) {
+                continue;
+            }
             CaptureResult result;
             result.status = CaptureStatus::Error;
             result.message = "poll failed while capturing hotkey";

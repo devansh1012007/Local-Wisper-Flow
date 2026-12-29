@@ -868,6 +868,8 @@ void TuiApp::DrawHotkeyCapture() {
         mvprintw(row++, 2, "Press 'c' or Enter to capture the next chord.");
         mvprintw(row++, 2, "Press 'e' to type the chord as text instead.");
         mvprintw(row++, 2, "Press Esc to cancel without changing this setting.");
+        mvprintw(row++, 2,
+                 "Note: if the daemon holds the grab, use 'e' or the Capture Hotkey row.");
     } else if (!model_.capture_error().empty()) {
         mvprintw(row++, 2, "Validation failed: %s",
                  SettingsMenuModel::FitEllipsis(model_.capture_error(), width - 22).c_str());
@@ -945,8 +947,8 @@ void TuiApp::DrawOverlay() {
         mvprintw(row++, 2, "j/k or arrows   move");
         mvprintw(row++, 2, "Enter           open group / edit value / toggle");
         mvprintw(row++, 2, "                mic row: pick from a device list + live meter");
-        mvprintw(row++, 2, "                hotkey rows: press-to-capture (with text fallback)");
-        mvprintw(row++, 2, "                Capture Hotkey row: press the new chord (X11)");
+        mvprintw(row++, 2, "                hotkey chord rows: in-process capture (or 'e' text)");
+        mvprintw(row++, 2, "                Capture Hotkey row: daemon learn mode (X11, hotkey_ptt)");
         mvprintw(row++, 2, "h/l or Esc      back / open");
         mvprintw(row++, 2, "F2 or s         save + reload daemon (SIGHUP)");
         mvprintw(row++, 2, "r               reload from disk (asks when unsaved)");

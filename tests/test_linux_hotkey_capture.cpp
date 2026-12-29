@@ -49,6 +49,18 @@ TEST_CASE("chord capture state: modifier + key chord captures on non-modifier pr
     REQUIRE(result->keys.size() == 3);
 }
 
+TEST_CASE("chord capture state: modifier + key strips generic Alt when side Alt is held") {
+    lwf::linuxhotkey::ChordCaptureState state(10'000);
+    CHECK_FALSE(
+        state.OnKeyEvent(true, HotkeyBinding::kRightAlt, true, false, {}, 100).has_value());
+    const auto result = state.OnKeyEvent(true, HotkeyBinding::kF1 + 8, false, false,
+                                         {HotkeyBinding::kAlt, HotkeyBinding::kRightAlt}, 200);
+    REQUIRE(result.has_value());
+    CHECK(result->status == lwf::linuxhotkey::CaptureStatus::Captured);
+    CHECK(result->binding == "F9+Rightalt");
+    REQUIRE(result->keys.size() == 2);
+}
+
 TEST_CASE("chord capture state: standalone non-modifier key captures immediately") {
     lwf::linuxhotkey::ChordCaptureState state(10'000);
     const auto result =
