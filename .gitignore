@@ -31,6 +31,11 @@ build-tsan/
 
 # zig -c runs in the repo root leave MSVC-format objects behind (G3 runs)
 *.obj
+
+# Core dumps a crashing test binary leaves in the repo root (ctest runs
+# lwf_tests from the source dir): never commit them.
+/core
+/core.[0-9]*
 /build-light/
 
 # light-gates.sh local build log (scripts/light-gates.sh)

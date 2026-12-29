@@ -156,14 +156,21 @@ chord under exactly that key (so a captured cancel chord replaces `Escape`).
 Two limits follow from learn mode itself: Escape always cancels a capture, so
 the cancel chord cannot be captured as Escape (type it instead), and a chord
 whose key name the binding parser does not accept cannot be captured either -
-the parser takes named keys, F1-F24 and `0x..` codes, so letters are captured
-as their code (for example `Ctrl+0x4b` for Ctrl+K).
+the parser takes named keys, F1-F24 and `0x..` codes. A captured letter is
+therefore STORED as its code (`"hotkey_ptt": "Ctrl+0x4b"` for Ctrl+K), which
+is also what the settings editor starts from and what must be typed by hand;
+everything you read - the chord's row, the capture row, the status line, the
+conflict warning and the setup output - shows it by its key names (`Ctrl+K`).
 
 *Shadowing warning.* Before the daemon saves a captured chord it checks it
 against every other binding with one rule: the same main key(s) and a subset
 or superset of the modifiers (Ctrl+F13 shadows Ctrl+Shift+F13, and
-Ctrl+Shift+F13 shadows Ctrl+F13; `Ctrl` shadows `Ctrl+Shift`). A shadowing
-chord is NOT saved; the status line reads `<chord> shadows <other binding>
+Ctrl+Shift+F13 shadows Ctrl+F13; `Ctrl` shadows `Ctrl+Shift`), against the
+chords the daemon is really bound to (an empty `hotkey_ptt` still counts
+through the legacy Right Alt key). The two Alt keys are one family next to a
+main key (`Alt+K` and `LeftAlt+K` are the same chord) but different keys for a
+modifier-only chord: Left Alt never shadows Right Alt. A shadowing chord is
+NOT saved; the status line reads `<chord> shadows <other binding>
 (<its chord>) - Enter keeps it, Esc cancels`. Enter writes the chord into the
 settings like a typed edit (F2 then saves it and SIGHUPs the daemon, which
 applies hot keys live); Esc keeps the previous chord.
@@ -180,17 +187,22 @@ then watches for the chord to fire on the daemon's own event path for 5 s:
 Press the chord while the status line shows the countdown: the chord's action
 does not run during a test (the daemon consumes the event), and the result is
 `The chord fired` or `The chord was not seen - press it within seconds of
-Enter, or try again`. Esc ends the TUI's wait. The cancel chord is grabbed
-only while dictating (the engine arms it), so its grab state reads `not
-grabbed` while idle - the daemon still arms it for the test's window, so
-pressing it fires.
+Enter, or try again`. Esc ends the TUI's wait; the daemon keeps the test for
+the rest of its 5 s window on its own clock (after the window nothing is
+consumed and nothing stays grabbed, whether or not a client is polling), and
+starting a test of another chord ends it at once. The cancel chord is grabbed
+only while dictating (the engine arms it), so its grab state while idle reads
+`grabbed only while dictating - press it anyway` - the daemon arms its grab for
+the test's window, so pressing it fires.
 
 *Setup.* `local-wisper-flow setup` offers the same capture as option 3 (or 4
 when a key is already set) of step 2: "Press a key combination to capture
 it". It asks the running daemon, shows the captured chord, prints the same
 shadowing warning (keep or cancel), saves a kept chord through the normal
 config path and reloads the daemon, then runs the chord test and prints
-`the chord fired` or `the chord was not seen`. A daemon that predates this
+`the chord fired` or `the chord was not seen`. The menu's `current:` line names
+the chord push-to-talk is bound to right now and is offered again after a
+capture. A daemon that predates this
 command answers `err: unknown command`, reported as "daemon too old for chord
 capture / testing - restart it after upgrading".
 
