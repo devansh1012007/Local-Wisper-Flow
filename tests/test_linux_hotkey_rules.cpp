@@ -97,7 +97,8 @@ TEST_CASE("the shadowing rule: same keys and a subset or superset of modifiers (
     CHECK(ChordsShadow(Chord("Ctrl+Shift"), Chord("Ctrl")));
     CHECK_FALSE(ChordsShadow(Chord("Ctrl"), Chord("Shift")));
     CHECK(ChordsShadow(Chord("Ctrl"), Chord("Ctrl")));
-    // Either physical Alt is the same family.
+    // Either physical Alt is the same family next to a main key (the sides
+    // of a modifier-only chord are the next test case).
     CHECK(ChordsShadow(Chord("LeftAlt+F13"), Chord("RightAlt+F13")));
     CHECK(ChordsShadow(Chord("Alt+F13"), Chord("RightAlt+F13")));
     CHECK(ChordsShadow(Chord("RightAlt"), Chord("RightAlt+Shift")));
@@ -106,6 +107,53 @@ TEST_CASE("the shadowing rule: same keys and a subset or superset of modifiers (
     // Two main keys: the whole set must match.
     CHECK(ChordsShadow(Chord("Ctrl+F13+F14"), Chord("F13+F14")));
     CHECK_FALSE(ChordsShadow(Chord("Ctrl+F13+F14"), Chord("Ctrl+F13")));
+}
+
+// Review round 1, major 3: a modifier-only chord is grabbed as the physical
+// key itself and the key's own event carries its side (Alt_L -> LeftAlt,
+// Alt_R -> RightAlt - the x11 keyboard model lists both as separate learned
+// chords), so the two Alt keys fire independently and never shadow each
+// other. With a main key the family stays merged: the state mask
+// synthesizes Alt and LeftAlt for either physical key, so Alt+K and
+// LeftAlt+K both match. A generic "Alt" binding matches either side (and
+// never fires alone, see test_linux_hotkey_x11.cpp).
+TEST_CASE("modifier-only chords: Left Alt and Right Alt are different keys (#85)") {
+    using lwf::linuxplatform::hotkey::ChordsShadow;
+    using lwf::linuxplatform::hotkey::FindChordConflicts;
+    CHECK_FALSE(ChordsShadow(Chord("LeftAlt"), Chord("RightAlt")));
+    CHECK_FALSE(ChordsShadow(Chord("RightAlt"), Chord("LeftAlt")));
+    CHECK_FALSE(ChordsShadow(Chord("LeftAlt+Shift"), Chord("RightAlt+Shift")));
+    CHECK_FALSE(ChordsShadow(Chord("Ctrl+LeftAlt"), Chord("Ctrl+RightAlt")));
+    CHECK_FALSE(ChordsShadow(Chord("LeftAlt+Shift"), Chord("RightAlt")));
+    // The generic Alt matches either side, in both directions.
+    CHECK(ChordsShadow(Chord("Alt"), Chord("RightAlt")));
+    CHECK(ChordsShadow(Chord("RightAlt"), Chord("Alt")));
+    CHECK(ChordsShadow(Chord("Alt"), Chord("LeftAlt")));
+    CHECK(ChordsShadow(Chord("Alt+Shift"), Chord("LeftAlt+Shift")));
+    // The subset rule still holds within one side.
+    CHECK(ChordsShadow(Chord("LeftAlt"), Chord("LeftAlt+Shift")));
+    CHECK(ChordsShadow(Chord("Ctrl+RightAlt"), Chord("RightAlt")));
+    CHECK(ChordsShadow(Chord("Ctrl+LeftAlt"), Chord("Ctrl")));  // Ctrl fires first
+    CHECK_FALSE(ChordsShadow(Chord("LeftAlt"), Chord("Ctrl")));
+    // With a main key the family is one: both physical Alts synthesize Alt.
+    CHECK(ChordsShadow(Chord("LeftAlt+F13"), Chord("RightAlt+F13")));
+    CHECK(ChordsShadow(Chord("LeftAlt+F13"), Chord("Alt+F13")));
+    CHECK(ChordsShadow(Chord("Ctrl+RightAlt+F13"), Chord("Ctrl+LeftAlt+F13")));
+
+    // The setup's recommended push-to-talk key is Right Alt: a user who
+    // binds Left Alt for hands-free gets no warning, one who binds Right
+    // Alt for hands-free does.
+    const std::string path = TempConfig("altsides");
+    std::remove(path.c_str());
+    SettingsStore store(path.c_str());
+    store.SetString("hotkey_ptt", "RightAlt");
+    CHECK(FindChordConflicts("hotkey_handsfree", Chord("LeftAlt"), store).empty());
+    CHECK(FindChordConflicts("hotkey_handsfree", Chord("LeftAlt+Shift"), store).empty());
+    const std::vector<ChordConflict> conflicts =
+        FindChordConflicts("hotkey_handsfree", Chord("RightAlt"), store);
+    REQUIRE(conflicts.size() == 1);
+    CHECK(conflicts[0].key == "hotkey_ptt");
+    std::remove(path.c_str());
 }
 
 TEST_CASE("conflicts name every other binding the chord shadows, never itself (#85)") {

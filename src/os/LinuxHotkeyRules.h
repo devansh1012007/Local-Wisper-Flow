@@ -109,7 +109,8 @@ inline std::string BindingGrabName(const Binding& binding) {
 // --- the shadowing rule ------------------------------------------------------
 
 // The modifier family a core VK belongs to (0 for a non-modifier). Alt, LeftAlt
-// and RightAlt are one family: an Alt chord shadows either physical Alt.
+// and RightAlt are one family; for modifier-only chords ChordsShadow still
+// tells the two physical Alt keys apart through ChordShape::alt_sides.
 inline std::uint32_t ModifierFamily(std::uint32_t vk) {
     if (vk == HotkeyBinding::kCtrl) {
         return 1;
@@ -130,16 +131,34 @@ inline std::uint32_t ModifierFamily(std::uint32_t vk) {
 struct ChordShape {
     std::set<std::uint32_t> main_keys;  // non-modifier VKs
     std::set<std::uint32_t> modifiers;  // modifier families
+    // Modifier-only chords only: the physical Alt keys the chord uses
+    // (kLeftAlt, kRightAlt; the generic kAlt stands for both). Empty for a
+    // chord with a main key or without any Alt.
+    std::set<std::uint32_t> alt_sides;
 };
 
 inline ChordShape ShapeOf(const Binding& binding) {
     ChordShape shape;
+    const bool modifier_only = std::none_of(
+        binding.keys.begin(), binding.keys.end(), [](std::uint32_t vk) {
+            return ModifierFamily(vk) == 0;
+        });
     for (const std::uint32_t vk : binding.keys) {
         const std::uint32_t family = ModifierFamily(vk);
         if (family != 0) {
             shape.modifiers.insert(family);
         } else {
             shape.main_keys.insert(vk);
+        }
+        if (modifier_only && family == 3) {
+            if (vk == HotkeyBinding::kLeftAlt) {
+                shape.alt_sides.insert(HotkeyBinding::kLeftAlt);
+            } else if (vk == HotkeyBinding::kRightAlt) {
+                shape.alt_sides.insert(HotkeyBinding::kRightAlt);
+            } else {
+                shape.alt_sides.insert(HotkeyBinding::kLeftAlt);
+                shape.alt_sides.insert(HotkeyBinding::kRightAlt);
+            }
         }
     }
     return shape;
@@ -150,12 +169,27 @@ inline ChordShape ShapeOf(const Binding& binding) {
 // chord is complete before the superset can be, so pressing the superset
 // fires the subset first and the two can never both be useful (Ctrl shadows
 // Ctrl+Shift+K). Modifier-only chords compare their modifier sets the same
-// way (Ctrl shadows Ctrl+Shift; Ctrl and Shift do not shadow).
+// way (Ctrl shadows Ctrl+Shift; Ctrl and Shift do not shadow) - with one
+// exception: their Alt keys must share a side. A modifier-only chord is
+// grabbed as the physical key itself and the key's own event carries its
+// side, so Left Alt and Right Alt fire independently and never shadow each
+// other (review round 1, major 3); a generic Alt binding matches either.
+// With a main key the Alt family stays merged: the event's state mask
+// synthesizes Alt and LeftAlt for either physical key, so Alt+K and
+// LeftAlt+K both match.
 inline bool ChordsShadow(const Binding& a, const Binding& b) {
     const ChordShape shape_a = ShapeOf(a);
     const ChordShape shape_b = ShapeOf(b);
     if (shape_a.main_keys != shape_b.main_keys) {
         return false;
+    }
+    if (!shape_a.alt_sides.empty() && !shape_b.alt_sides.empty()) {
+        const bool shares_side = std::any_of(
+            shape_a.alt_sides.begin(), shape_a.alt_sides.end(),
+            [&shape_b](std::uint32_t side) { return shape_b.alt_sides.count(side) != 0; });
+        if (!shares_side) {
+            return false;
+        }
     }
     return std::includes(shape_a.modifiers.begin(), shape_a.modifiers.end(),
                          shape_b.modifiers.begin(), shape_b.modifiers.end()) ||
