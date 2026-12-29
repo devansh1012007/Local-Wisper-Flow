@@ -103,3 +103,50 @@ gates after merging origin/main (573ff6d), lwf-local-gates.sh all with DISPLAY=:
   G1 0 warnings; G2 ctest 2/2 - lwf-tests 1141 cases / 53108 assertions, lwf-x11-tests 3 cases /
   23 assertions under Xvfb (3 cases / 2 assertions without DISPLAY); ctest also 2/2 with DISPLAY
   unset; G4 hygiene OK; no-network OK.
+
+optimization pass (b343766 -> tip), scratch counter harness outside the repo (operator new +
+malloc family + Xlib entry points + _XReply interposed in the benchmark executable; Xvfb :99,
+Release flags -O3 -DNDEBUG, single thread; median of 2000 X11 calls / 20000 Resolve calls,
+3 runs):
+  WM_CLASS read, EWMH path (_NET_ACTIVE_WINDOW -> top-level with WM_CLASS), per call:
+    round trips 8 (_XReply count): XOpenDisplay+XCloseDisplay 4, XInternAtom 1,
+    XGetWindowProperty(_NET_ACTIVE_WINDOW) 1, XGetClassHint 1, XSync 1; XQueryTree 0,
+    XGetInputFocus 0, XFetchName 0; malloc-family calls 72 (Xlib 68, of which the connection
+    alone is 50; std::string 4); median 166-211 us across runs (open+close alone 114-131 us).
+    Ancestor walk: 1 XGetClassHint per visited window, 1 XQueryTree per level climbed (each on
+    a distinct window, none repeated), bounded at 12 levels; XGetInputFocus fallback +1 round
+    trip. Owner probe for comparison: 171-283 us (adds /proc/<pid>/status).
+  AppContextResolver::Resolve per call: built-ins, non-matching window 14.0 us / 80
+    allocations (6 std::regex constructions); built-ins, match at rule 3: 3.4 us; user file
+    (2 rules) 1.9-3.5 us. Two calls per dictation -> at most 28 us.
+  newline join, 177-byte 3-line transcript: join 1 allocation (NormalizeWhitespace's buffer),
+    keep 1 -> 0 after the change (real LinuxTextInjector::InjectText on the X11 typing path:
+    keep 111 -> 110 malloc-family calls, join 120 -> 120).
+
+fix (optimization pass):
+  - LinuxTextInjector::InjectText: the delivered text is now an lvalue on both arms of the
+    newline-policy ternary, so "keep" (the default) no longer copies the transcript once per
+    dictation; same bytes, same empty-after-join check, same downstream calls.
+  - not changed, by measurement: the X11 read (8 round trips, two thirds of them the
+    connection the file opens per call like the owner probe - ownership model kept), the second
+    read at injection time (the window may change during the LLM cleanup wait; paste-last and
+    command mode inject without a cleanup read), AppContextResolver::Resolve (a compiled-regex
+    hoist is a second core change for at most 28 us per dictation).
+  - review round 2 nits: Bounded() cuts on a UTF-8 code point boundary (new test);
+    <set> moved into the POSIX block of src/main.cpp; FormatWindowClass and
+    FinishWindowClassRead declared only outside _WIN32; README wording for a rule that targets
+    "default" and for Wayland with an empty-matching regex; the class-read test case puts the
+    log level back (ScopedLogLevel; Log has no getter, so the target is the suite's initial
+    level, Info).
+
+tests added in the optimization pass (exact TEST_CASE name):
+  tests/test_linux_app_profiles.cpp: a bounded profile name is cut on a UTF-8 code point boundary
+
+gates at the tip, lwf-local-gates.sh all with DISPLAY=:99 (Xvfb :99): G1 0 warnings; G2 ctest
+  2/2 - lwf-tests 1142 cases / 53118 assertions, lwf-x11-tests 3 cases / 23 assertions; ctest
+  2/2 with DISPLAY unset (lwf-x11-tests 3 cases / 2 assertions); G3 all 7 Windows-only adapter
+  TUs compile clean (zig 0.17.1; a probe TU including os/ActiveWindow.h compiles clean for the
+  Windows target; src/main.cpp's _WIN32 branch needs vendor headers that are not on this box);
+  G4 hygiene OK; no-network OK. TSan (CI flags: -fsanitize=thread -fPIE -g, -O1 -g -DNDEBUG,
+  TSAN_OPTIONS=halt_on_error=0 exitcode=0 log_path=...): ctest 2/2 with and without DISPLAY,
+  0 report files.
