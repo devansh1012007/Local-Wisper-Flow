@@ -6,7 +6,7 @@ Local WisperFlow is a desktop application, not a hosted web service. The publish
 
 Shipping today:
 
-- **Ubuntu `.deb`:** `local-wisper-flow_<version>_amd64.deb`, built by the `ubuntu-release` job of the release workflow (`cpack -G DEB`), published with a `SHA256SUMS.txt` covering the `.deb`.
+- **Ubuntu `.deb`:** `local-wisper-flow_<version>_amd64.deb`, built by the `ubuntu-release` job of the release workflow (`cpack -G DEB`), published with a `SHA256SUMS.txt` covering the `.deb`. The arm64 package `local-wisper-flow_<version>_arm64.deb` comes from the `ubuntu-release-arm64` job on an arm64 runner and is attached to the same release with its own `SHA256SUMS-arm64.txt` (issue #89).
 
 Parked with the Windows GUI (KINK-10) — returns with the GUI revival:
 

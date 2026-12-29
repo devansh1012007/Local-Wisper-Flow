@@ -350,7 +350,13 @@ struct LinuxTray::Impl {
                     sig = "(sa(iiay)ss)";
                 } else {
                     dbus_message_unref(reply);
-                    return DBUS_HANDLER_RESULT_NOT_YET_HANDLED;
+                    DBusMessage* err_reply = dbus_message_new_error(
+                        msg, DBUS_ERROR_UNKNOWN_PROPERTY, "Unknown StatusNotifierItem property");
+                    if (err_reply != nullptr) {
+                        dbus_connection_send(conn, err_reply, nullptr);
+                        dbus_message_unref(err_reply);
+                    }
+                    return DBUS_HANDLER_RESULT_HANDLED;
                 }
                 DBusMessageIter iter;
                 DBusMessageIter variant;
@@ -388,6 +394,12 @@ struct LinuxTray::Impl {
                 break;
             }
             case SniMethodKind::MenuGetLayout: {
+                dbus_int32_t parent_id = kMenuIdRoot;
+                DBusMessageIter req_iter;
+                if (dbus_message_iter_init(msg, &req_iter) &&
+                    dbus_message_iter_get_arg_type(&req_iter) == DBUS_TYPE_INT32) {
+                    dbus_message_iter_get_basic(&req_iter, &parent_id);
+                }
                 const auto items = BuildTrayMenu(snap.state, snap.dictation_enabled);
                 DBusMessageIter iter;
                 DBusMessageIter root;
@@ -396,14 +408,30 @@ struct LinuxTray::Impl {
                 dbus_message_iter_init_append(reply, &iter);
                 dbus_message_iter_append_basic(&iter, DBUS_TYPE_UINT32, &rev);
                 dbus_message_iter_open_container(&iter, DBUS_TYPE_STRUCT, nullptr, &root);
-                dbus_int32_t root_id = kMenuIdRoot;
-                dbus_message_iter_append_basic(&root, DBUS_TYPE_INT32, &root_id);
+                dbus_message_iter_append_basic(&root, DBUS_TYPE_INT32, &parent_id);
                 dbus_message_iter_open_container(&root, DBUS_TYPE_ARRAY, "{sv}", &root_props);
-                AppendVariantString(&root_props, "children-display", "submenu");
+                if (parent_id == kMenuIdRoot) {
+                    AppendVariantString(&root_props, "children-display", "submenu");
+                } else {
+                    for (const LinuxTrayMenuItem& item : items) {
+                        if (item.id == parent_id) {
+                            if (item.separator) {
+                                AppendVariantString(&root_props, "type", "separator");
+                            } else {
+                                AppendVariantString(&root_props, "label", item.label.c_str());
+                            }
+                            AppendVariantBool(&root_props, "enabled", item.enabled ? TRUE : FALSE);
+                            AppendVariantBool(&root_props, "visible", item.visible ? TRUE : FALSE);
+                            break;
+                        }
+                    }
+                }
                 dbus_message_iter_close_container(&root, &root_props);
                 dbus_message_iter_open_container(&root, DBUS_TYPE_ARRAY, "v", &children);
-                for (const LinuxTrayMenuItem& item : items) {
-                    AppendMenuItemNode(&children, item);
+                if (parent_id == kMenuIdRoot) {
+                    for (const LinuxTrayMenuItem& item : items) {
+                        AppendMenuItemNode(&children, item);
+                    }
                 }
                 dbus_message_iter_close_container(&root, &children);
                 dbus_message_iter_close_container(&iter, &root);

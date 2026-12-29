@@ -266,6 +266,9 @@ private:
 struct X11KeyGrab {
     std::uint32_t keycode = 0;
     unsigned int modifiers = 0;
+    // Human-readable binding retained through grab planning so a
+    // BadAccess/BadValue can identify the shortcut that was skipped.
+    std::string binding;
 };
 
 // R28-1: Stop()'s join policy, pinned as a pure seam. RunLoop exits on its
@@ -309,6 +312,8 @@ inline std::vector<X11KeyGrab> PlanX11Grabs(const std::vector<Binding>& bindings
         if (binding.role == BindingRole::Cancel && !cancel_armed) {
             continue;  // D-6: idle users keep the cancel key
         }
+        const std::string binding_name =
+            std::string(ToString(binding.role)) + " (" + HotkeyBinding::Serialize(binding) + ")";
         unsigned int modmask = 0;
         struct ModifierParticipant {
             std::uint32_t vk = 0;
@@ -377,7 +382,7 @@ inline std::vector<X11KeyGrab> PlanX11Grabs(const std::vector<Binding>& bindings
                 return;
             }
             for (const unsigned int lock : lock_masks) {
-                grabs.push_back(X11KeyGrab{keycode, mask | lock});
+                grabs.push_back(X11KeyGrab{keycode, mask | lock, binding_name});
             }
         };
         if (!main_keys.empty()) {
@@ -416,6 +421,24 @@ inline std::vector<X11KeyGrab> PlanX11Grabs(const std::vector<Binding>& bindings
     return grabs;
 }
 
+// A failed XGrabKey request affects only that keycode/modifier variant.
+// Keep the accepted variants so an optional collision cannot tear down
+// unrelated PTT or toggle shortcuts. Mismatched result lengths fail closed.
+inline std::vector<X11KeyGrab> FilterSuccessfulX11Grabs(
+    const std::vector<X11KeyGrab>& candidates, const std::vector<bool>& installed) {
+    if (candidates.size() != installed.size()) {
+        return {};
+    }
+    std::vector<X11KeyGrab> result;
+    result.reserve(candidates.size());
+    for (std::size_t index = 0; index < candidates.size(); ++index) {
+        if (installed[index]) {
+            result.push_back(candidates[index]);
+        }
+    }
+    return result;
+}
+
 // UP-N2 (learn-mode lockup): what one keyboard event - or the deadline -
 // does to an ACTIVE learn session. Learn mode XGrabKeyboards the whole
 // keyboard, and the old exit condition was ONLY a non-modifier KeyPress:
@@ -427,12 +450,15 @@ inline std::vector<X11KeyGrab> PlanX11Grabs(const std::vector<Binding>& bindings
 //     timeout winning over a capture press; the worker loop feeds the same
 //     predicate "nothing pressed" so the deadline fires between events too;
 //   - a non-modifier KeyPress before the deadline captures (unchanged);
-//   - modifiers alone never exit (unchanged).
+//   - a modifier press never captures by itself (unchanged for this
+//     single-event table): IB-81 moved the modifier-only case into
+//     LearnModifierTracker below, which captures a modifier held alone
+//     for kModifierOnlyHoldMs between events.
 // (Ignore, not None: X11's X.h defines None as a macro, and this header is
 // compiled into the Xlib TU.)
 enum class LearnExit {
-    Ignore,   // keep learning: releases and modifier-only presses
-    Capture,  // the event's key completes the new binding
+    Ignore,   // keep learning: releases, and modifier presses (they only start a candidate)
+    Capture,  // the event's key - or the lone held modifier - completes the new binding
     Cancel,   // release the keyboard without learning anything
 };
 
@@ -440,6 +466,18 @@ enum class LearnExit {
 // than any deliberate chord needs and short enough that a swallowed
 // keyboard is a nuisance, not a lockup.
 inline constexpr std::int64_t kLearnModeTimeoutMs = 10'000;
+
+// IB-81: how long a modifier must be held alone - no other key pressed -
+// before learn mode captures it as a modifier-only chord ("Ctrl" by
+// itself). A modifier press cannot capture at once: the user may be
+// starting a chord (Ctrl+K), so the press only starts a candidate and this
+// window is what tells "Ctrl" apart from "Ctrl+K". 600 ms is several times
+// the natural gap between the keys of a chord and a fraction of the 10 s
+// session budget. A server without detectable auto-repeat (W04-4: every
+// release is honored) emits a synthetic release at its repeat delay; one
+// that lands after this window still captures (maturity is checked first),
+// so only a repeat delay shorter than the window can cancel the candidate.
+inline constexpr std::int64_t kModifierOnlyHoldMs = 600;
 
 inline LearnExit EvaluateLearnEvent(bool is_press, bool is_modifier, bool is_escape,
                                     std::int64_t now_ms, std::int64_t deadline_ms) {
@@ -454,6 +492,250 @@ inline LearnExit EvaluateLearnEvent(bool is_press, bool is_modifier, bool is_esc
     }
     return LearnExit::Capture;
 }
+
+// IB-81: the core VK a learned modifier is stored as - exactly what the
+// event path (KeysymToCoreVk in HandlePendingEvents) produces for the same
+// keysym, so the binding the tracker matches on is the VK the key reports
+// when it is pressed again. 0 for anything that is not a modifier keysym
+// (the set IsModifierKeysym covers); every modifier keysym maps to a
+// nonzero VK (pinned by test), so a modifier the listener classifies is
+// always bindable.
+// DECISION: Alt_L -> kVkLeftAlt ("Leftalt"), Alt_R and AltGr
+// (ISO_Level3_Shift) -> kVkRightAlt ("Rightalt") - never the generic
+// kVkAlt. An Alt key's own event carries its left or right code; kVkAlt is
+// only synthesized from the Mod1 state bit for chords (AddStateModifiers)
+// and HotkeyTracker matches VKs exactly, so a learned "Alt" could never
+// fire. The physical key the user held decides the side. (The labels are
+// core's canonical spellings of kVkLeftAlt / kVkRightAlt, which
+// HotkeyBinding::Parse accepts back case-insensitively.)
+inline std::uint32_t ModifierVkForKeysym(std::uint32_t keysym) {
+    return lwf::linuxkeys::IsModifierKeysym(keysym) ? lwf::linuxkeys::KeysymToCoreVk(keysym) : 0;
+}
+
+// IB-81: the VK of a modifier family that the X state mask reports but
+// whose physical key the learn session never saw pressed (held before the
+// keyboard was grabbed). The mask carries no side, so the family takes the
+// VK ModifierVkForKeysym gives either Control key, either Shift key or
+// either Super key; Mod1 takes kVkLeftAlt, the code the chord synthesis
+// derives from Mod1 for either physical Alt. 0 for anything else.
+inline std::uint32_t ModifierFamilyVk(unsigned int family_mask) {
+    switch (family_mask) {
+        case kX11ControlMask:
+            return lwf::linuxkeys::kVkCtrl;
+        case kX11ShiftMask:
+            return lwf::linuxkeys::kVkShift;
+        case kX11Mod1Mask:
+            return lwf::linuxkeys::kVkLeftAlt;
+        case kX11Mod4Mask:
+            return lwf::linuxkeys::kVkWin;
+        default:
+            return 0;
+    }
+}
+
+// IB-81 (learn-mode modifier-only chords): the pure, Xlib-free state of
+// one learn session. EvaluateLearnEvent sees one event at a time, so a
+// modifier press - which must not capture at once, the user may be starting
+// a chord (Ctrl+K) - could never become a binding and a modifier-only
+// hotkey was unlearnable on X11. This tracker carries the lone-modifier
+// candidate between events:
+//   - a modifier press starts the candidate, and a further modifier press
+//     extends it (Ctrl, then Win) and restarts the hold window, so the
+//     captured chord is every modifier held; a repeat press of a modifier
+//     already held changes nothing (held keys auto-repeat). The candidate
+//     is the physical keys the session saw pressed (their exact VKs: the
+//     side of an Alt key is known from its keysym) plus every family the
+//     event's state mask adds - a modifier held before the session began,
+//     whose press the session never saw;
+//   - the candidate is captured once the held modifiers have stayed alone
+//     for kModifierOnlyHoldMs: OnTick reports it between events, and an
+//     event arriving after the window reports it too, so a release after
+//     the window captures instead of losing the hold to tick timing;
+//   - a non-modifier KeyPress inside the window captures the chord on that
+//     key (today's behaviour, decided by EvaluateLearnEvent) and drops the
+//     candidate;
+//   - a modifier release inside the window rebuilds the candidate from
+//     what is still held - the release's state mask still carries every
+//     held modifier including the released key itself, so the key's own
+//     family is removed from it - and restarts the hold window when
+//     anything remains (Ctrl+Shift, Ctrl released: "Shift" is still a
+//     candidate); with nothing left the candidate is cancelled and the
+//     session stays active until the deadline;
+//   - Escape and the deadline cancel exactly as before, a matured candidate
+//     notwithstanding.
+// After a Capture decision ModifierOnlyPending() says which binding was
+// captured: true - the lone held modifiers (HeldModifierVks()); false - the
+// event's own key plus its state mask. The caller resets the tracker when
+// the session ends.
+class LearnModifierTracker {
+public:
+    // xkey_state: the event's X modifier mask (event.xkey.state) - the
+    // tracked modifiers held immediately BEFORE the event, so a press
+    // excludes its own key and a release still includes it. An integer in
+    // the pinned kX11*Mask bits keeps the tracker Xlib-free.
+    LearnExit OnEvent(bool is_press, bool is_modifier, bool is_escape, std::uint32_t keysym,
+                      unsigned int xkey_state, std::int64_t now_ms, std::int64_t deadline_ms) {
+        const LearnExit immediate =
+            EvaluateLearnEvent(is_press, is_modifier, is_escape, now_ms, deadline_ms);
+        if (immediate == LearnExit::Cancel) {
+            Reset();
+            return immediate;
+        }
+        if (HeldAloneFor(now_ms, kModifierOnlyHoldMs)) {
+            return LearnExit::Capture;  // held alone long enough: the modifiers ARE the chord
+        }
+        if (is_modifier) {
+            if (is_press) {
+                held_keysyms_.insert(keysym);
+            } else {
+                held_keysyms_.erase(keysym);
+            }
+            // The families held once this event has happened: the mask
+            // without the released key's own bit, plus every key the session
+            // saw pressed (the mask carries no side, so it cannot tell that
+            // a second key of the released family is still down).
+            unsigned int held_families = xkey_state & kX11TrackedModifierMask;
+            if (!is_press) {
+                held_families &= ~ModifierMaskForVk(ModifierVkForKeysym(keysym));
+            }
+            for (const std::uint32_t held : held_keysyms_) {
+                held_families |= ModifierMaskForVk(ModifierVkForKeysym(held));
+            }
+            Rebuild(held_families, now_ms, /*restart_window=*/!is_press);
+            return LearnExit::Ignore;
+        }
+        if (immediate == LearnExit::Capture) {
+            Reset();  // the chord ends on this key: not a modifier-only capture
+        }
+        return immediate;
+    }
+
+    // Between events: the deadline cancels (the worker loop's "nothing
+    // pressed" check), a matured candidate captures, otherwise keep learning.
+    LearnExit OnTick(std::int64_t now_ms, std::int64_t deadline_ms) {
+        if (EvaluateLearnEvent(false, false, false, now_ms, deadline_ms) == LearnExit::Cancel) {
+            Reset();
+            return LearnExit::Cancel;
+        }
+        return HeldAloneFor(now_ms, kModifierOnlyHoldMs) ? LearnExit::Capture : LearnExit::Ignore;
+    }
+
+    // True while a lone-modifier candidate is pending, and after a
+    // modifier-only Capture (until Reset) - see the class comment.
+    bool ModifierOnlyPending() const { return pending_; }
+
+    // The core VKs of the pending candidate's held modifiers, ascending (the
+    // key order HotkeyBinding::Serialize expects).
+    std::vector<std::uint32_t> HeldModifierVks() const {
+        return std::vector<std::uint32_t>(held_.begin(), held_.end());
+    }
+
+    void Reset() {
+        pending_ = false;
+        held_.clear();
+        held_keysyms_.clear();
+        held_since_ms_ = 0;
+    }
+
+private:
+    bool HeldAloneFor(std::int64_t now_ms, std::int64_t hold_ms) const {
+        return pending_ && now_ms - held_since_ms_ >= hold_ms;
+    }
+
+    // Rebuilds the candidate's VKs from the physical keys the session saw
+    // held (their exact VKs) plus the families only the state mask reports
+    // (ModifierFamilyVk), then starts or keeps the hold window: always
+    // (re)started after a release - what remains must be held alone afresh
+    // - and on a press only when the candidate changed, so an auto-repeat
+    // press of a held key leaves the window running. Nothing held leaves
+    // no candidate.
+    void Rebuild(unsigned int held_families, std::int64_t now_ms, bool restart_window) {
+        std::set<std::uint32_t> rebuilt;
+        for (const std::uint32_t keysym : held_keysyms_) {
+            rebuilt.insert(ModifierVkForKeysym(keysym));
+        }
+        for (const unsigned int family :
+             {kX11ControlMask, kX11ShiftMask, kX11Mod1Mask, kX11Mod4Mask}) {
+            if ((held_families & family) == 0) {
+                continue;
+            }
+            const bool represented = std::any_of(
+                rebuilt.begin(), rebuilt.end(),
+                [family](std::uint32_t vk) { return ModifierMaskForVk(vk) == family; });
+            if (!represented) {
+                rebuilt.insert(ModifierFamilyVk(family));
+            }
+        }
+        if (rebuilt.empty()) {
+            Reset();
+            return;
+        }
+        if (!pending_ || restart_window || rebuilt != held_) {
+            held_since_ms_ = now_ms;
+        }
+        held_ = std::move(rebuilt);
+        pending_ = true;
+    }
+
+    bool pending_ = false;
+    std::set<std::uint32_t> held_;  // core VKs of the candidate's held modifiers
+    // The physical modifier keysyms still down that the session saw pressed
+    // (learn mode holds the whole keyboard, so every press arrives).
+    std::set<std::uint32_t> held_keysyms_;
+    std::int64_t held_since_ms_ = 0;
+};
+
+// IB-81 (round 4): the ONE cross-thread state of learn mode. The daemon
+// loop ends its learn session on the first pass that finds the listener not
+// busy (LearnBusy feeds LearnSession::Poll), so "busy" must hold without a
+// gap from the request until the session's exit is complete. Two flags
+// could not: the worker consumed learn_requested, then blocked in the
+// XGrabKeyboard round-trip, and only then set learn_active - a daemon pass
+// inside that window read both false and published `ended` for a session
+// that was starting (reproduced 10/10 with a 200 ms grab).
+// INVARIANT: Request() is the only unconditional store; every other
+// transition is a compare-exchange from its exact predecessor. The phase
+// is therefore never read Idle between a request and the session's exit,
+// and a request that arrives DURING an exit (a second learn-hotkey
+// restarts the session) is not overwritten: End() leaves it Requested for
+// the worker's next pass.
+// DECISION: one phase over the two-atomic ordering ("set learn_active
+// before the grab"). That ordering closes the grab window but is correct
+// only if the store lands before the request is consumed (a load-then-
+// exchange peek) - an ordering discipline a later edit can break, whereas
+// the single variable makes the guarantee a property of the type.
+class LearnPhaseState {
+public:
+    enum class Phase { Idle, Requested, Active };
+
+    // The requester (daemon thread, BeginLearnMode): a learn request is
+    // waiting for the worker. A request during a live session restarts it.
+    void Request() { phase_.store(Phase::Requested); }
+
+    // The worker, once per loop pass: takes the waiting request as the
+    // session it is about to start (the caller then grabs the keyboard).
+    // False when there was no request to take.
+    bool Begin() {
+        Phase expected = Phase::Requested;
+        return phase_.compare_exchange_strong(expected, Phase::Active);
+    }
+
+    // The session's exit is complete (capture, cancel, a refused grab, or a
+    // worker restart that cuts a session): back to Idle. False when a new
+    // request arrived meanwhile - it stays Requested for the next pass.
+    bool End() {
+        Phase expected = Phase::Active;
+        return phase_.compare_exchange_strong(expected, Phase::Idle);
+    }
+
+    // True while the listener still owes an outcome: a request is waiting
+    // for the worker or its session is active.
+    bool Busy() const { return phase_.load() != Phase::Idle; }
+    Phase phase() const { return phase_.load(); }
+
+private:
+    std::atomic<Phase> phase_{Phase::Idle};
+};
 
 class LinuxHotkeyListener final : public IHotkeyListener {
 public:
@@ -475,6 +757,26 @@ public:
     void BeginLearnMode();
     bool TryTakeLearnedBinding(std::string& out);
     bool HookInstalled() const;
+    // Issue #81: whether at least one chord is grabbed - refreshed on every
+    // re-grab. NOT a liveness signal (a daemon started with an unparseable
+    // hotkey_ptt installs zero grabs); use WorkerAlive for that.
+    template <class Grabs>
+    static bool AnyGrabInstalled(const Grabs& grabs) {
+        return std::any_of(grabs.begin(), grabs.end(),
+                           [](const auto& grab) { return grab.keycode != 0; });
+    }
+    // True from the moment the worker's X connection is open until its loop
+    // exits (a lost connection, a failed restart). Learn mode needs this,
+    // not HookInstalled: the keyboard grab works with zero chord grabs.
+    bool WorkerAlive() const;
+    // True from a learn request until its session's exit is complete (the
+    // chord, if any, is published and the keyboard released). The daemon
+    // ends its learn session on the first pass that sees this false (and
+    // takes a chord first - sampled BEFORE the take, so "not busy" means
+    // the take is final). One atomic phase (LearnPhaseState) is behind it:
+    // the two flags it replaced were both false while the worker sat in
+    // the XGrabKeyboard round-trip.
+    bool LearnBusy() const;
 
     // True when an X server is reachable (DISPLAY set and connects).
     static bool DisplayAvailable();
@@ -486,6 +788,10 @@ private:
     void RunLoop();
     void HandlePendingEvents(void* display);
     void HandleLearnEvent(void* display, const void* event, std::uint32_t keysym);
+    // IB-81: the capture exit shared by the chord path (the event's key) and
+    // the modifier-only path (the lone held modifiers) - ungrab + synthesis
+    // reset + publish the learned binding.
+    void CaptureLearnedBinding(void* display, std::vector<std::uint32_t> keys);
     // UP-N2: the cancel exit (Escape/timeout) - ungrab + synthesis reset + log.
     void CancelLearnMode(void* display, const char* log_line);
     void PushEvents(const std::vector<EngineEvent>& events);

@@ -775,6 +775,18 @@ int main() {
                             config.Store().GetInt("noise_suppression_strength");
                         new_settings.agc_enabled = config.Store().GetBool("agc_enabled");
                         engine.SetSettings(new_settings);
+                        // Issue #141: history_enabled is a privacy switch, so
+                        // the ApplySettings path pushes it into the store the
+                        // same way the Linux SIGHUP reload does. Today that
+                        // re-applies the startup value: no Windows control
+                        // writes history_enabled yet (MainWindow never calls
+                        // Store().Set* for it) and this platform never reloads
+                        // the config from disk. The call keeps the path
+                        // correct for when a control is added. It is safe from
+                        // the UI thread: HistoryStore::Append checks enabled_
+                        // under the same mutex SetEnabled takes, and the
+                        // engine worker appends from its own thread.
+                        history.SetEnabled(config.Store().GetBool("history_enabled"));
                         // Issue #49: the GUI's VAD sensitivity slider writes
                         // vad_threshold; push it into the running engine the
                         // same live way the Linux daemon's SIGHUP reload does,
@@ -929,6 +941,7 @@ int main() {
 #include "audio/MiniaudioCapture.h"
 #include "audio/TonePlayer.h"
 #endif
+#include "core/CommandModeController.h"
 #include "core/AppVersion.h"
 #include "core/CloudKeyterms.h"
 #include "core/ConsentGate.h"
@@ -972,20 +985,36 @@ int main() {
 #endif
 #include "os/CrashHandler.h"
 #include "os/DataDir.h"
+#include "os/LinuxDaemonUpgrade.h"
 #include "os/LinuxNotifier.h"
+#include "os/LinuxSelectionCapture.h"
 #include "os/LinuxPlatform.h"
+#ifdef LWF_HAVE_X11
+// Issue #81: the concrete X11 listener for learn mode (BeginLearnMode /
+// TryTakeLearnedBinding sit beside IHotkeyListener, not on it). The header
+// is Xlib-free; the TU that defines the class is compiled only when X11
+// was found - exactly what this define says - and without it the
+// dynamic_cast below would reference an undefined typeinfo.
+#include "os/LinuxHotkeyListener.h"
+#endif
+// Issue #81: the learn-outcome file the TUI polls (Xlib-free; written in
+// every build shape).
+#include "os/LinuxLearnStatus.h"
+#include "os/LinuxReloadScope.h"
 #include "os/LinuxTextInjector.h"
 #include "os/LinuxTray.h"
 #include "os/SingleInstance.h"
 #include "cli/Autostart.h"
 #include "cli/CalibrateCommand.h"
 #include "cli/Doctor.h"
+#include "cli/LibraryCommand.h"
 #include "cli/ModelCommand.h"
 #include "cli/SetupFlow.h"
 #include "cli/StatusCommand.h"
 #include "cli/SttTest.h"
 #include "cli/TriggerSocket.h"
 #include "core/StatsStore.h"
+#include "core/SpeechRuntimeReadiness.h"
 #ifdef LWF_HAVE_CURSES
 #include "ui/tui/TuiApp.h"
 #endif
@@ -1099,9 +1128,9 @@ public:
         notifier_.NotifyError(code, detail);
         {
             std::lock_guard<std::mutex> lock(tray_error_mutex_);
+            tray_error_ = true;
             tray_error_detail_ = ToString(code);
         }
-        tray_error_.store(true, std::memory_order_release);
         // P2-4 (FR-14): an injection failure right after a reported result
         // counts as a failed delivery, with the reason. OnDictationResult
         // runs on this same engine thread, so the pending flag is sound.
@@ -1165,14 +1194,17 @@ public:
     }
 
     // Issue #84: status-only error projection for the tray indicator.
-    bool HasTrayError() const { return tray_error_.load(std::memory_order_acquire); }
-    std::string TrayErrorDetail() const {
+    struct TrayErrorState {
+        bool has_error = false;
+        std::string detail;
+    };
+    TrayErrorState GetTrayError() const {
         std::lock_guard<std::mutex> lock(tray_error_mutex_);
-        return tray_error_detail_;
+        return {tray_error_, tray_error_ ? tray_error_detail_ : std::string{}};
     }
     void ClearTrayError() {
-        tray_error_.store(false, std::memory_order_release);
         std::lock_guard<std::mutex> lock(tray_error_mutex_);
+        tray_error_ = false;
         tray_error_detail_.clear();
     }
 
@@ -1181,8 +1213,8 @@ private:
     HistoryStore& history_;
     StatsStore& stats_;
     bool result_pending_ = false;
-    std::atomic<bool> tray_error_{false};
     mutable std::mutex tray_error_mutex_;
+    bool tray_error_ = false;
     std::string tray_error_detail_;
 };
 
@@ -1199,6 +1231,196 @@ std::string ConfigPath(const std::string& data_dir) {
     // os/DataDir.cpp so every CLI subcommand seeds identically.
     return ConfigPathWithSeeding(data_dir);
 }
+
+#ifdef LWF_HAVE_X11
+// Issue #81: the concrete X11 listener behind the IHotkeyListener the loop
+// holds, or null when the backend is evdev. Learn mode (XGrabKeyboard on the
+// whole keyboard) exists only there.
+LinuxHotkeyListener* X11Listener(IHotkeyListener* hotkey) {
+    return dynamic_cast<LinuxHotkeyListener*>(hotkey);
+}
+#endif
+
+// P1-8 (FR-16, UP-N10): apply the configured bindings to the live listener -
+// the X11 backend re-grabs on its next loop pass and the evdev backend swaps
+// its tracker bindings under its own lock, so a changed hotkey takes effect
+// without a restart. Issue #81 factored the SIGHUP reload's hotkey step so
+// a chord learned through the trigger socket is applied through the SAME
+// path: one definition of "the listener's bindings match config.json".
+// INVARIANT: stays outside the LWF_HAVE_X11 guard - it talks to the
+// IHotkeyListener interface only, so an X11-less build (evdev or no backend)
+// still reloads bindings.
+void ApplyHotkeyBindings(IHotkeyListener& hotkey, ConfigManager& config) {
+    const std::vector<Binding> reloaded =
+        lwf::linuxplatform::LoadBindingsLinux(config.Store());
+    hotkey.UpdateBindings(reloaded);
+    lwf::Log::Info("hotkey bindings reloaded (" +
+                   std::to_string(reloaded.size()) + " active)");
+}
+
+// Issue #81: publish how a learn request ended to the TUI
+// (<data dir>/learn.status, see os/LinuxLearnStatus.h). The outcome itself
+// is logged where it is decided; this only reports a write that failed, in
+// which case the TUI falls back to watching hotkey_ptt and its own window.
+void PublishLearnStatus(const std::string& status_path,
+                        const lwf::linuxplatform::LearnStatus& status) {
+    if (!lwf::linuxplatform::WriteLearnStatus(status_path, status)) {
+        lwf::Log::Error("hotkey learn mode: the outcome could not be written to " +
+                        status_path);
+    }
+}
+
+#ifdef LWF_HAVE_X11
+// Issue #81: the trigger socket's learn-hotkey command (the TUI's "Capture
+// Hotkey" row, or `--trigger learn-hotkey`). Only the X11 listener can
+// learn. The listener's own worker logs the session ("press the new
+// hotkey ...") and owns its Escape / 10 s exits; the outcome reaches the
+// TUI through the status file - here at once when no session can start,
+// otherwise from TakeLearnedHotkey on a later loop pass.
+void RequestHotkeyLearn(IHotkeyListener* hotkey, const std::string& status_path,
+                        lwf::linuxplatform::LearnSession& session) {
+    lwf::Log::Info("hotkey learn mode requested");
+    const std::int64_t now = lwf::linuxplatform::SteadyNowMs();
+    LinuxHotkeyListener* x11 = X11Listener(hotkey);
+    // Issue #81 (round 3): the gate is worker LIVENESS (WorkerAlive), not
+    // HookInstalled - that flag only says a chord is grabbed, and a daemon
+    // started with an unparseable hotkey_ptt installs zero grabs although
+    // its worker learns perfectly well; it refused every capture until a
+    // restart. A dead worker (lost X connection, never reconnects - P2-11)
+    // would leave the TUI waiting out its whole capture window.
+    const std::optional<std::string> refusal =
+        lwf::linuxplatform::LearnRequestRefusal(x11 != nullptr,
+                                                x11 != nullptr && x11->WorkerAlive());
+    if (refusal.has_value()) {
+        lwf::Log::Warning("hotkey learn mode ignored: " + *refusal +
+                          (x11 == nullptr ? std::string()
+                                          : " (the X connection may have been lost; "
+                                            "restart the daemon)"));
+        PublishLearnStatus(status_path,
+                           {now, lwf::linuxplatform::LearnOutcome::Ignored, *refusal});
+        return;
+    }
+    x11->BeginLearnMode();
+    session.NoteRequested(now);
+}
+
+// Issue #81: a chord captured in learn mode is persisted as hotkey_ptt and
+// applied exactly like a SIGHUP reload. The listener publishes the chord
+// already serialized (HotkeyBinding::Serialize); it is parsed back so an
+// unparseable value can never reach config.json, and the success log
+// carries the chord's label and nothing else. Every pass also lets the
+// session publish `ended` once the listener's budget (plus a settle
+// margin) has passed without a chord - the listener keeps its own
+// Escape / timeout exits to itself, so both read as "ended" here.
+// DECISION: hotkey_keysym (the legacy single-key int) is left untouched -
+// a learned chord has exactly the standing of a chord typed into the
+// hotkey_ptt row, no more. LoadBindingsLinux keeps both a hotkey_ptt chord
+// and a configured keysym active; making an explicit chord exclusive is
+// the loader change tracked by PR fix/hotkey-chord-replaces-keysym.
+void TakeLearnedHotkey(IHotkeyListener& hotkey, ConfigManager& config,
+                       lwf::linuxplatform::LearnSession& session,
+                       const std::string& status_path) {
+    LinuxHotkeyListener* x11 = X11Listener(&hotkey);
+    if (x11 == nullptr) {
+        return;
+    }
+    const std::int64_t now = lwf::linuxplatform::SteadyNowMs();
+    // The listener still owes an outcome while its learn phase is not Idle
+    // (LinuxHotkeyListener::LearnBusy: the request is waiting for the
+    // worker, or its session is active); a worker that lost its X
+    // connection owes nothing. Escape therefore reaches the status file one
+    // pass (~50 ms) after the listener handled it, not at the budget's
+    // deadline.
+    // INVARIANT: sampled BEFORE the take. The listener publishes the chord
+    // and releases the keyboard, and only then leaves the active phase, so
+    // "not busy" read first means the take below is final - taken the other
+    // way round, a capture landing between the take and this sample read as
+    // `ended` with the chord left behind for the next pass.
+    const bool listener_busy = x11->WorkerAlive() && x11->LearnBusy();
+    std::string learned;
+    const bool took_binding = x11->TryTakeLearnedBinding(learned);
+    std::optional<lwf::linuxplatform::LearnStatus> outcome =
+        session.Poll(now, took_binding, listener_busy);
+    if (!took_binding) {
+        if (outcome.has_value()) {
+            lwf::Log::Info("hotkey learn mode ended without a chord (the listener logged "
+                           "the reason: Escape, its own budget, or a refused keyboard "
+                           "grab)");
+            PublishLearnStatus(status_path, *outcome);
+        }
+        return;
+    }
+    const std::optional<Binding> binding =
+        HotkeyBinding::Parse(learned, BindingRole::PushToTalk);
+    if (!binding.has_value()) {
+        lwf::Log::Error("hotkey learn mode captured an unparseable chord; nothing saved");
+        outcome->outcome = lwf::linuxplatform::LearnOutcome::Ignored;
+        outcome->detail = "the captured chord could not be read; nothing was saved";
+        PublishLearnStatus(status_path, *outcome);
+        return;
+    }
+    const std::string label = HotkeyBinding::Serialize(*binding);
+    // Issue #81 (round 3): re-read config.json first. Save() writes the
+    // in-memory store, which would silently revert a known key hand-edited
+    // since the last SIGHUP; the reload makes the file the base of the save.
+    // Corrupt / clamped values are surfaced like the SIGHUP path (a corrupt
+    // file is moved aside by the load and would otherwise be overwritten
+    // silently by the save below).
+    config.Reload();
+    for (const std::string& clamped : config.Store().ClampedOnLastLoad()) {
+        lwf::Log::Warning(std::string("config value clamped: ") + clamped);
+    }
+    if (config.Store().CorruptOnLastLoad()) {
+        lwf::Log::Error("hotkey learned: config.json was corrupt; moved aside and "
+                        "the reloaded defaults (or backup) plus the chord were saved");
+    }
+    config.Store().SetString("hotkey_ptt", label);
+    const bool saved = config.Save();
+    if (!saved) {
+        // The chord is applied below regardless: it works until the next
+        // SIGHUP reload re-reads the file it could not be written to.
+        lwf::Log::Error("hotkey learned: config.json could not be saved - the chord "
+                        "applies now but will not survive a reload");
+        // Issue #81 (round 4): `captured` would make the TUI report "Hotkey
+        // set to <chord>" and re-read a config.json that does not hold it
+        // (a stale row). `ignored` carries the reason instead, and the TUI
+        // shows the failure and keeps its row.
+        outcome->outcome = lwf::linuxplatform::LearnOutcome::Ignored;
+        outcome->detail = "the chord was captured but could not be saved to config.json";
+    }
+    lwf::Log::Info("hotkey learned: " + label);
+    ApplyHotkeyBindings(hotkey, config);
+    // Published after the save: a TUI that reads "captured" finds the
+    // chord in config.json on its next reload.
+    if (saved) {
+        outcome->detail = label;
+    }
+    PublishLearnStatus(status_path, *outcome);
+}
+#else
+// Issue #81: LinuxHotkeyListener.cpp is compiled only when X11 was found
+// (CMakeLists.txt), so none of its types exist here. The learn-hotkey
+// command still reaches the daemon from a TUI built against X11 headers or
+// from `--trigger learn-hotkey`; it is answered honestly - logged, and
+// published to the TUI as "ignored" - and nothing is grabbed. Without
+// these stubs the X11-less configure - a supported shape ("a configure on
+// a minimal box still produces a working daemon") - failed to compile
+// main.cpp.
+void RequestHotkeyLearn(IHotkeyListener*, const std::string& status_path,
+                        lwf::linuxplatform::LearnSession&) {
+    lwf::Log::Info("hotkey learn mode requested");
+    lwf::Log::Warning("built without X11: hotkey capture ignored");
+    PublishLearnStatus(status_path, {lwf::linuxplatform::SteadyNowMs(),
+                                     lwf::linuxplatform::LearnOutcome::Ignored,
+                                     "built without X11"});
+}
+
+void TakeLearnedHotkey(IHotkeyListener&, ConfigManager&, lwf::linuxplatform::LearnSession&,
+                       const std::string&) {
+    // No X11 listener exists in this build, so no session is ever pending
+    // and no chord can be learned.
+}
+#endif
 
 int RunDaemon() {
     const std::string data_dir = GetDataDir();
@@ -1432,6 +1654,8 @@ int RunDaemon() {
         lwf::Log::Warning("unknown stt_provider '" + stt_provider_name + "'; using local");
     }
 #endif
+    // Preserve provider readiness before ownership is moved into SttRouter.
+    const bool cloud_stt_available = cloud_provider != nullptr;
     SttRoutingConfig stt_routing;
     // Issue #20: provider and consent are live sources reading the same
     // SettingsStore the settings surfaces write (Get* are mutex-guarded, so
@@ -1498,6 +1722,14 @@ int RunDaemon() {
     auto injector = lwf::linuxplatform::CreateTextInjector();
     injector->SetNotifier(&notifier);
     injector->SetInjectDelayMs(config.Store().GetInt("inject_delay_ms"));
+    injector->SetClipboardRestoreDelayMs(
+        config.Store().GetInt("clipboard_restore_delay_ms"));
+
+    // Linux command mode captures the active PRIMARY selection without
+    // mutating CLIPBOARD. These dependencies outlive the engine worker.
+    LinuxSelectionCapture selection_capture(lwf::linuxplatform::DetectSession());
+    CommandModeController command_controller(
+        selection_capture, cleanup_llm_available ? llm : nullptr, *injector);
 
     // --- engine -------------------------------------------------------------
     HistoryStore history(data_dir + "/history.jsonl",
@@ -1542,22 +1774,26 @@ int RunDaemon() {
     // Issue #47: opt-in pre-roll buffer (schema rows preroll_enabled, default
     // off, and preroll_ms, default 350, range 0..1000): when enabled the
     // engine holds the mic open between dictations (rolling capture) and
-    // prepends the pre-press window to the next session's STT input. Restart
-    // - only: the SIGHUP reload block does not push EngineSettings into the
-    // running engine (FR-16), same class as the other engine keys.
+    // prepends the pre-press window to the next session's STT input. Live
+    // (hot_apply=true, issue #141 - a privacy switch): the SIGHUP reload
+    // block refreshes these two fields on this snapshot and pushes it with
+    // SetSettings, which rebuilds the pre-roll ring and closes rolling
+    // capture when disabled.
     settings.preroll_enabled = config.Store().GetBool("preroll_enabled");
     settings.preroll_ms = config.Store().GetInt("preroll_ms");
     // Issue #51: opt-in trim of leading/trailing silence from the STT-bound
     // audio at the recorded VAD speech span; the pad is kept around it.
-    // Restart-only class like the other engine settings (see the reload log
-    // below) - the SIGHUP reload does not push EngineSettings.
+    // Restart-only (hot_apply=false): the SIGHUP reload pushes this startup
+    // snapshot with only dictation_enabled and the pre-roll keys refreshed
+    // (see the reload block below), so these fields keep their startup
+    // values until a restart.
     settings.silence_trim_enabled = config.Store().GetBool("silence_trim_enabled");
     settings.silence_trim_pad_ms = config.Store().GetInt("silence_trim_pad_ms");
     // Issue #50: optional local DSP stage (noise suppression + AGC) on the
     // capture stream, before VAD and STT (src/audio/Dsp.h). Restart-only
-    // class like the other engine settings (the SIGHUP reload does not push
-    // EngineSettings; the engine applies the flags per session at
-    // BeginCapture).
+    // (hot_apply=false) for the same reason as the trim keys above - the
+    // reload never refreshes these fields on the snapshot it pushes; the
+    // engine applies the flags per session at BeginCapture.
     settings.noise_suppression_enabled = config.Store().GetBool("noise_suppression_enabled");
     settings.noise_suppression_strength =
         config.Store().GetInt("noise_suppression_strength");
@@ -1605,8 +1841,17 @@ int RunDaemon() {
 #ifdef LWF_HAVE_VAD
     std::unique_ptr<SileroVadProvider> vad_provider;
     try {
+        std::string vad_model_path = data_dir + "/models/silero_vad.onnx";
+        if (!std::filesystem::is_regular_file(vad_model_path)) {
+            // Production .debs ship the pinned model beside the executable;
+            // a user-managed data-dir copy still takes precedence.
+            const std::string packaged_model = GetExeDir() + "/silero_vad.onnx";
+            if (std::filesystem::is_regular_file(packaged_model)) {
+                vad_model_path = packaged_model;
+            }
+        }
         vad_provider = std::make_unique<SileroVadProvider>(
-            data_dir + "/models/silero_vad.onnx", static_cast<float>(config.VadThreshold()));
+            vad_model_path, static_cast<float>(config.VadThreshold()));
     } catch (const std::exception& e) {
         lwf::Log::Warning(std::string("vad model failed to load; running without silence "
                                      "gating: ") +
@@ -1614,9 +1859,11 @@ int RunDaemon() {
     }
     DictationEngine engine(audio_ref, vad_provider.get(), stt_router, pipeline, *injector, fsm,
                            clock, bridge, settings);
+    engine.SetCommandController(&command_controller);
 #else
     DictationEngine engine(audio_ref, /*vad=*/nullptr, stt_router, pipeline, *injector, fsm,
                            clock, bridge, settings);
+    engine.SetCommandController(&command_controller);
 #endif
 #ifdef LWF_BUILD_FULL
     if (tone_player != nullptr) {
@@ -1641,6 +1888,20 @@ int RunDaemon() {
     lwf::linuxtray::LinuxTray tray;
     tray.Start();
 
+    // Issue #81: the learn-outcome file the TUI polls while a capture
+    // waits, and the one learn session this daemon can have in flight
+    // (a second learn-hotkey request restarts it).
+    const std::string learn_status_path = lwf::linuxplatform::LearnStatusPath(data_dir);
+    lwf::linuxplatform::LearnSession learn_session;
+    // Issue #81 (round 3): the status file holds CLOCK_MONOTONIC stamps,
+    // which restart at boot - a line kept across a reboot could pass the
+    // TUI's stamp test ("Hotkey set to <old chord>" on the first capture
+    // after a reboot). A daemon start (every boot starts one) removes it.
+    if (!lwf::linuxplatform::RemoveLearnStatus(learn_status_path)) {
+        lwf::Log::Warning("hotkey learn mode: a stale status file could not be "
+                          "removed at start: " + learn_status_path);
+    }
+
     // P0-1 (audit L3 + UP-N5, FR-12): honest readiness. The daemon may say
     // "ready" only when a hotkey backend exists AND the speech engine is
     // available; otherwise it reports the first missing piece and never
@@ -1652,22 +1913,38 @@ int RunDaemon() {
     // (ModelLoadFailed / ModelMissing, with the reason) - reporting E-01
     // "no speech engine in this build" ON TOP of that both double-notifies
     // and misleads (it tells a full-build user to install the full package
-    // they are already running).
-    bool engine_available = false;
-    bool model_load_failed = false;
+    // they are already running). The classifier keeps the three states
+    // apart: a light build (E-01), a full build with no provider at all
+    // (E-02), and a full build with at least one live provider (the ready
+    // path - a failed local model next to a consented cloud provider
+    // dictates through the cloud).
+    bool full_speech_build = false;
+    bool local_stt_available = false;
 #ifdef LWF_BUILD_FULL
-    engine_available = local_stt != nullptr;
-    model_load_failed = !engine_available;
+    full_speech_build = true;
+    local_stt_available = local_stt != nullptr;
 #endif
-    if (model_load_failed) {
-        lwf::Log::Error("daemon degraded: the speech model failed to load (see the "
-                        "model error above); dictation unavailable - run "
-                        "local-wisper-flow model list and doctor");
-    } else if (!engine_available) {
+    const SpeechRuntimeReadiness speech_readiness =
+        EvaluateSpeechRuntimeReadiness(full_speech_build,
+                                       local_stt_available,
+                                       cloud_stt_available);
+    if (speech_readiness == SpeechRuntimeReadiness::BuildUnavailable) {
         notifier.NotifyError(ErrorCode::EngineUnavailable, "");
         lwf::Log::Error("daemon degraded: no speech engine in this build (E-01); "
                         "dictation unavailable - install the full package or rebuild "
                         "with LWF_BUILD_FULL=ON (see docs/UBUNTU_DEPS.md)");
+    } else if (speech_readiness == SpeechRuntimeReadiness::ProviderUnavailable) {
+        // The binary has the full STT engine, but none of its configured
+        // providers initialized: the model failed to load (the load-time
+        // handler above already notified the specific cause - no second
+        // notification here) and no consented cloud provider took its place.
+        // In the common local case this is E-02 (the model is missing or
+        // invalid); it must never be mislabeled as E-01.
+        lwf::Log::Error("daemon degraded: the speech model failed to load (see the "
+                        "model error above) and no cloud STT provider "
+                        "initialized (E-02); dictation unavailable - check the "
+                        "model file, cloud consent and provider credentials; run "
+                        "local-wisper-flow model list and doctor");
     } else if (hotkey == nullptr) {
         notifier.Notify("Dictation daemon",
                         "no global hotkey in this session - dictation unavailable",
@@ -1719,14 +1996,16 @@ int RunDaemon() {
             // engine thread reads the same knobs inside TextPipeline /
             // LinuxTextInjector. Every setter below is now race-safe:
             // notifier enabled_ went atomic with P1-13, spoken aggressive_,
-            // cleanup enabled_ and injector inject_delay_ms_ are atomic
+            // cleanup enabled_ and injector inject_delay_ms_ / clipboard
+            // restore delay are atomic
             // scalars, and the snippet mode swaps a copy-on-write
             // shared_ptr under a small mutex (std::string move-assign was a
             // torn-read hazard).
             notifier.SetEnabled(config.Store().GetBool("daemon_toasts"));
             injector->SetInjectDelayMs(config.Store().GetInt("inject_delay_ms"));
+            injector->SetClipboardRestoreDelayMs(
+                config.Store().GetInt("clipboard_restore_delay_ms"));
             spoken.SetAggressive(config.Store().GetBool("spoken_commands_aggressive"));
-            snippets.SetMode(config.Store().GetString("snippet_mode"));
             cleanup.SetEnabled(cleanup_llm_available &&
                                config.Store().GetBool("cleanup_enabled"));
             // Issue #19: push the live pause switch into the engine (hot key
@@ -1777,13 +2056,11 @@ int RunDaemon() {
             // P1-8 (FR-16, UP-N10): apply the hotkey binding immediately -
             // the X11 backend re-grabs on its next loop pass and the evdev
             // backend swaps its tracker bindings under its own lock, so a
-            // changed hotkey takes effect without a restart.
+            // changed hotkey takes effect without a restart. Issue #81: the
+            // step lives in ApplyHotkeyBindings so a learned chord (which
+            // never passes through here) is applied the same way.
             if (hotkey != nullptr) {
-                const std::vector<Binding> reloaded =
-                    lwf::linuxplatform::LoadBindingsLinux(config.Store());
-                hotkey->UpdateBindings(reloaded);
-                lwf::Log::Info("hotkey bindings reloaded (" +
-                               std::to_string(reloaded.size()) + " active)");
+                ApplyHotkeyBindings(*hotkey, config);
             } else {
                 // R13-1: a daemon started before the graphical session
                 // (systemd unit race) used to keep its null hotkey forever.
@@ -1799,55 +2076,82 @@ int RunDaemon() {
                                     LinuxNotifier::Urgency::Low);
                 }
             }
+            // Reload dictionary enforcement and snippets by swapping
+            // immutable snapshots. TextPipeline atomically acquires a shared
+            // snapshot at the start of each utterance, so an in-flight
+            // dictation may finish on the previous data but never races a
+            // mutation of PersonalDictionary or SnippetStore.
+            auto refreshed_dictionary = std::make_shared<PersonalDictionary>();
+            if (!refreshed_dictionary->Load(data_dir + "/dictionary.json")) {
+                lwf::Log::Warning("dictionary reload: no usable dictionary; "
+                                  "the empty dictionary is now active");
+            }
+            pipeline.SetDictionary(refreshed_dictionary);
+
+            auto refreshed_snippets = std::make_shared<SnippetStore>();
+            if (!refreshed_snippets->Load(data_dir + "/snippets.json")) {
+                refreshed_snippets->SetEntries({});
+                lwf::Log::Warning("snippet reload: no usable snippets; "
+                                  "the empty snippet set is now active");
+            }
+            refreshed_snippets->SetMode(config.Store().GetString("snippet_mode"));
+            pipeline.SetSnippets(refreshed_snippets);
+            // The schema-derived reload-scope line below names config keys
+            // only; the dictionary.json / snippets.json content is not a key,
+            // so the snapshot swap gets its own line (same reason as the
+            // prompt-prefix line in the full-build block below).
+            lwf::Log::Info("dictionary and snippets reloaded");
 #ifdef LWF_BUILD_FULL
-            // Issue #24: the reload is the dictionary-change hook - a
-            // hand-edited (or TUI-written) dictionary.json reaches the local
-            // prompt prefix without a restart. The file is read into a FRESH
-            // object on purpose: the engine worker thread concurrently
-            // Enforces from the shared `dictionary`, and PersonalDictionary is
-            // not thread-safe, so the reload must not mutate it (the same
-            // read-only discipline the other reload setters follow, see the
-            // P1-5 note above). Only the provider sees the refresh, through
-            // its mutex-guarded SetPromptPrefix. The Enforce-side dictionary
-            // stays the startup snapshot until a restart - the pre-existing
-            // UP-N10 reload gap, unchanged here.
-            {
-                PersonalDictionary prompt_dictionary;
-                prompt_dictionary.Load(data_dir + "/dictionary.json");
-                if (local_stt) {
-                    local_stt->SetPromptPrefix(
-                        DictionaryPromptPrefix(prompt_dictionary));
-                }
+            // The local provider's prompt prefix is separately protected by
+            // its mutex; feed it the same new dictionary snapshot. Cloud
+            // provider keyterms are captured at startup and remain restart-only.
+            if (local_stt) {
+                local_stt->SetPromptPrefix(DictionaryPromptPrefix(*refreshed_dictionary));
+                // The old reload-scope literal also named "dictionary prompt
+                // prefix" as live; the schema-derived line below cannot (it is
+                // not a key), hence this separate line. The prefix is pushed
+                // from the snapshot even when the load above warned: the
+                // corrupt / unsupported cases already warn from inside Load
+                // and the reload logs the empty dictionary, so an unreadable
+                // file clears the prefix rather than leaving a stale glossary.
+                lwf::Log::Info("dictionary prompt prefix refreshed");
             }
 #endif
-            // Honest scope (FR-16): what a reload does NOT touch. The schema's
-            // hot_apply flag carries the Linux reload truth (kink 3,
-            // 2026-12-19): every restart-only key is hot_apply=false, and the
-            // TUI labels + MarkSaved's restart list read the schema directly.
-            // The 2026-12-21 post-fix wave landed the engine-settings keys
-            // (quiet_speech_boost restored with hot_apply=false to match this
-            // restart-only contract; command_timeout_ms / dictionary_fuzzy /
-            // debug_log_transcripts wired at startup and, on Windows, in the
-            // ApplySettings rebuild via engine.SetSettings). A Linux reload
-            // still does not push EngineSettings into the running engine -
-            // that would be the FR-16 follow-up, and the restart list below
-            // states the current truth.
+            // Honest scope (FR-16): what a reload does and does NOT touch -
+            // derived, not hand-written (issue #141). The schema's hot_apply
+            // flag carries the Linux reload truth (kink 3, 2026-12-19): every
+            // key the reload block above pushes into the running objects is
+            // hot_apply=true, and the TUI labels + MarkSaved's restart list
+            // read the same flag (SettingsMenuModel::LinuxKeyAppliesOnReload).
+            // FormatReloadScope partitions the schema keys by that flag, so
+            // these lines cannot drift from the block above again - the way
+            // the old literal did (pre-roll listed restart-only, history folded
+            // into a restart-only wildcard). The privacy switches are live
+            // since #141: history_enabled through HistoryStore::SetEnabled,
+            // and preroll_enabled / preroll_ms through the SetSettings push,
+            // which refreshes exactly those fields plus dictation_enabled on
+            // the startup snapshot - every other EngineSettings field keeps
+            // its startup value until a restart. Info names the live keys and
+            // only counts the restart-only keys: listing all of them made a
+            // ~1.2 KB line that also named Windows-only keys (hotkey_code,
+            // mini_x, ...) a Linux restart never reads either; the full list
+            // rides at Debug. Three live effects are not config keys and so
+            // are not named by the line: the hotkey bindings (reloaded above),
+            // the dictionary.json / snippets.json snapshots (swapped and logged
+            // above) and, in full builds, the dictionary.json prompt prefix
+            // (logged above as well).
             if (!reload_corrupt) {
-                lwf::Log::Info(
-                    "config reloaded (live: hotkey bindings, daemon_toasts, "
-                    "inject_delay_ms, spoken_commands_aggressive, snippet_mode, "
-                    "cleanup_enabled, dictation_enabled, dictionary prompt "
-                    "prefix, vad_threshold, mic_device [full builds - re-"
-                    "opens the capture before the next dictation]); "
-                    "restart-only keys NOT "
-                    "applied: engine settings (min_hold_ms, max_recording_ms, "
-                    "hands_free_silence_ms, release_hangover_ms, streaming_*, "
-                    "quiet_speech_boost, command_timeout_ms, dictionary_fuzzy, "
-                    "debug_log_transcripts, preroll_enabled, preroll_ms, "
-                    "silence_trim_enabled, silence_trim_pad_ms), "
-                    "sound_*, history_*, cleanup_min_words, "
-                    "cleanup_timeout_ms, model/stt paths, dictionary "
-                    "enforcement");
+                std::vector<std::string> reloaded_keys;
+                for (const SettingsStore::SchemaEntry& entry : SettingsStore::Schema()) {
+                    reloaded_keys.emplace_back(entry.key);
+                }
+                const lwf::linuxplatform::ReloadScope scope =
+                    lwf::linuxplatform::FormatReloadScope(reloaded_keys, config.Store());
+                lwf::Log::Info(scope.InfoLine());
+                lwf::Log::Debug(scope.DebugLine());
+            }
+            if (lwf::linuxplatform::ExecutableReplacedOnDisk()) {
+                lwf::Log::Warning(lwf::linuxplatform::UpgradeRestartNotice());
             }
         }
 
@@ -1917,7 +2221,30 @@ int RunDaemon() {
                     engine.PostEvent(EngineEventType::Retry);
                     lwf::Log::Info("trigger: retry");
                     break;
+                case lwf::cli::trigger::Command::LearnHotkey:
+                    // Issue #81: the TUI cannot grab the keyboard itself -
+                    // the daemon's X11 listener learns the chord on its
+                    // worker; the loop takes the result below and the TUI
+                    // reads it from the status file.
+                    if (hotkey != nullptr) {
+                        RequestHotkeyLearn(hotkey.get(), learn_status_path, learn_session);
+                    } else {
+                        lwf::Log::Warning(
+                            "hotkey learn mode requested with no hotkey backend; ignored");
+                        PublishLearnStatus(learn_status_path,
+                                           {lwf::linuxplatform::SteadyNowMs(),
+                                            lwf::linuxplatform::LearnOutcome::Ignored,
+                                            "the daemon has no hotkey backend"});
+                    }
+                    break;
             }
+        }
+        // Issue #81: a chord captured in learn mode (requested above, or by
+        // `--trigger learn-hotkey`) is saved as hotkey_ptt and applied like a
+        // reload on this thread, in loop order; the same pass publishes the
+        // session's outcome for the TUI.
+        if (hotkey != nullptr) {
+            TakeLearnedHotkey(*hotkey, config, learn_session, learn_status_path);
         }
 
         // Issue #84: drain tray menu actions on the daemon thread so pause/
@@ -1942,6 +2269,14 @@ int RunDaemon() {
                     // so the grandchild is reparented to init and never leaves a
                     // zombie process when closed; reap the immediate child now.
                     const auto spawn_detached = [](const char* term) {
+                        std::string self_exe = "local-wisper-flow";
+                        char exe_buf[4096];
+                        const ssize_t exe_len =
+                            ::readlink("/proc/self/exe", exe_buf, sizeof(exe_buf) - 1);
+                        if (exe_len > 0 && static_cast<size_t>(exe_len) < sizeof(exe_buf) - 1) {
+                            exe_buf[exe_len] = '\0';
+                            self_exe.assign(exe_buf, static_cast<size_t>(exe_len));
+                        }
                         const pid_t pid = ::fork();
                         if (pid < 0) {
                             return false;
@@ -1949,7 +2284,8 @@ int RunDaemon() {
                         if (pid == 0) {
                             const pid_t grand = ::fork();
                             if (grand == 0) {
-                                ::execlp(term, term, "-e", "local-wisper-flow", nullptr);
+                                (void)::setsid();
+                                ::execlp(term, term, "-e", self_exe.c_str(), nullptr);
                                 ::_exit(127);
                             }
                             ::_exit(grand < 0 ? 1 : 0);
@@ -2003,11 +2339,11 @@ int RunDaemon() {
                                     LinuxNotifier::Urgency::Low);
             bridge.ClearTrayError();
         }
+        const DaemonBridge::TrayErrorState tray_err = bridge.GetTrayError();
         const lwf::linuxtray::LinuxTrayState tray_state =
             lwf::linuxtray::MapFsmStateToTrayState(state, settings.dictation_enabled,
-                                                   bridge.HasTrayError());
-        tray.UpdateState(tray_state, settings.dictation_enabled,
-                         bridge.HasTrayError() ? bridge.TrayErrorDetail() : std::string{});
+                                                   tray_err.has_error);
+        tray.UpdateState(tray_state, settings.dictation_enabled, tray_err.detail);
         previous_state = state;
 
         std::this_thread::sleep_for(std::chrono::milliseconds(50));
@@ -2180,6 +2516,39 @@ int main(int argc, char** argv) {
                           << " | model list | model remove NAME" << std::endl;
                 return 2;
             }
+            if (first == "dictionary" || first == "snippet" || first == "history") {
+                // Issue #86: the CLI front for the three text stores - no
+                // more hand-editing JSON. The library layer (LibraryCommand)
+                // owns arity, output lines and exit codes; the glue only
+                // resolves the data-dir paths, prints and propagates. The
+                // history construction mirrors the daemon's (compaction
+                // parity); the history_enabled flag is NOT consulted - it
+                // gates recording in the daemon, not reading here.
+                const std::string action = argc >= 3 ? argv[2] : "";
+                const std::vector<std::string> args(argv + 3, argv + argc);
+                const std::string data_dir = GetDataDir();
+                lwf::cli::library::CommandResult result;
+                if (first == "dictionary") {
+                    result = lwf::cli::library::Dictionary(data_dir + "/dictionary.json",
+                                                          action, args);
+                } else if (first == "snippet") {
+                    result = lwf::cli::library::Snippets(data_dir + "/snippets.json",
+                                                        action, args);
+                } else {
+                    // The daemon's own construction (RunDaemon reads the
+                    // same two keys through ConfigPath) so compaction
+                    // behavior is identical.
+                    ConfigManager config(ConfigPath(data_dir));
+                    result = lwf::cli::library::History(
+                        data_dir + "/history.jsonl",
+                        config.Store().GetInt("history_max_entries"),
+                        config.Store().GetInt("history_max_age_days"), action, args);
+                }
+                for (const std::string& line : result.lines) {
+                    std::cout << line << "\n";
+                }
+                return result.exit_code;
+            }
             if (first == "autostart") {
                 const std::string action = argc >= 3 ? argv[2] : "status";
                 // W08-8/U5: only Kind::Ok exits 0. NotSupported used to
@@ -2222,14 +2591,16 @@ int main(int argc, char** argv) {
                 if (i + 1 >= argc) {
                     // R16-4: a valueless --trigger used to fall through to
                     // the unknown-flag message; name the real problem.
-                    std::cerr << "usage: local-wisper-flow --trigger toggle|cancel|paste-last|retry"
+                    std::cerr << "usage: local-wisper-flow --trigger "
+                                 "toggle|cancel|paste-last|retry|learn-hotkey"
                               << std::endl;
                     return 2;
                 }
                 const auto command = lwf::cli::trigger::ParseCommand(argv[i + 1]);
                 ++i;
                 if (!command.has_value()) {
-                    std::cerr << "usage: local-wisper-flow --trigger toggle|cancel|paste-last|retry"
+                    std::cerr << "usage: local-wisper-flow --trigger "
+                                 "toggle|cancel|paste-last|retry|learn-hotkey"
                               << std::endl;
                     return 2;
                 }
@@ -2244,9 +2615,11 @@ int main(int argc, char** argv) {
                     << "  --daemon     background service: hotkey -> dictate -> inject\n"
                     << "  --smoke      print the build banner and exit 0\n"
                     << "  --version    print the version\n"
-                    << "  --trigger toggle|cancel|paste-last|retry\n"
+                    << "  --trigger toggle|cancel|paste-last|retry|learn-hotkey\n"
                     << "               send a command to the running daemon (FR-05 fallback\n"
-                    << "               - retry recovers the last failed dictation, #53)\n"
+                    << "               - retry recovers the last failed dictation, #53;\n"
+                    << "               learn-hotkey starts X11 learn mode: press the new\n"
+                    << "               chord within 10 s, it is saved as hotkey_ptt, #81)\n"
                     << "  setup        guided first run (session, key, model, mic, autostart)\n"
                     << "  calibrate    one-click VAD + noise-floor calibration (writes\n"
                     << "               vad_threshold, applies live via SIGHUP)\n"
