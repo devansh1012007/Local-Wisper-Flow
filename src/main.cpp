@@ -1613,8 +1613,17 @@ int RunDaemon() {
 #ifdef LWF_HAVE_VAD
     std::unique_ptr<SileroVadProvider> vad_provider;
     try {
+        std::string vad_model_path = data_dir + "/models/silero_vad.onnx";
+        if (!std::filesystem::is_regular_file(vad_model_path)) {
+            // Production .debs ship the pinned model beside the executable;
+            // a user-managed data-dir copy still takes precedence.
+            const std::string packaged_model = GetExeDir() + "/silero_vad.onnx";
+            if (std::filesystem::is_regular_file(packaged_model)) {
+                vad_model_path = packaged_model;
+            }
+        }
         vad_provider = std::make_unique<SileroVadProvider>(
-            data_dir + "/models/silero_vad.onnx", static_cast<float>(config.VadThreshold()));
+            vad_model_path, static_cast<float>(config.VadThreshold()));
     } catch (const std::exception& e) {
         lwf::Log::Warning(std::string("vad model failed to load; running without silence "
                                      "gating: ") +
