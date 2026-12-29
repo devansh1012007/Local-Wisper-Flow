@@ -106,12 +106,16 @@ TEST_CASE("conflicts name every other binding the chord shadows, never itself (#
     CHECK(one[0].label == "Ctrl+F13");
     CHECK(JoinChordConflicts(one) == "cancel hotkey (Ctrl+F13)");
 
-    // A superset of an existing chord is a conflict the other way round.
+    // A superset of an existing chord is a conflict the other way round -
+    // and so is the cancel chord below it (Ctrl+F13 is complete before
+    // Ctrl+Shift+F13): both directions of the subset relation count.
     const std::vector<ChordConflict> superset =
         FindChordConflicts("hotkey_command", Chord("Ctrl+Shift+F13"), store);
-    REQUIRE(superset.size() == 1);
+    REQUIRE(superset.size() == 2);
     CHECK(superset[0].key == "hotkey_ptt");
-    CHECK(JoinChordConflicts(superset) == "push-to-talk hotkey (Ctrl+Shift+K)");
+    CHECK(superset[1].key == "hotkey_cancel");
+    CHECK(JoinChordConflicts(superset) ==
+          "push-to-talk hotkey (Ctrl+Shift+F13), cancel hotkey (Ctrl+F13)");
 
     // The binding's own current value is not a conflict with itself.
     CHECK(FindChordConflicts("hotkey_ptt", Chord("Ctrl+Shift+F13"), store).empty());
