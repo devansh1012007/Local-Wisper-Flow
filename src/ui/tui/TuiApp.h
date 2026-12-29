@@ -23,6 +23,7 @@
 
 #include "core/SttEngineStatus.h"
 
+#include <chrono>
 #include <memory>
 #include <optional>
 #include <string>
@@ -56,6 +57,15 @@ private:
     bool HandleOverlayKey(int key);
     bool SaveNow();
     void ShowOverlay(OverlayPage page);
+    // Issue #81: while a hotkey capture waits, re-read config.json and the
+    // daemon's learn.status at ~5 Hz and feed the model's poll
+    // (non-blocking; the loop's idle tick drives it). Waiting implies a
+    // clean model, so the reload cannot discard edits.
+    void PumpHotkeyCapture();
+    // Issue #81: give a (freshly built) model its capture seams - the
+    // learn-command sender and the learn-status reader. Called from the
+    // constructor and after the r-key model rebuild.
+    void WireHotkeyCapture();
 
     // --- #48 (mic picker) ---------------------------------------------------
     // Refresh the model's device list from the enumeration seam right before
@@ -78,6 +88,11 @@ private:
     std::optional<SttEngineStatus> last_engine_;
     std::string status_flash_;
     bool quit_ = false;
+    // Issue #81: last config re-read of a waiting capture (5 Hz throttle).
+    std::chrono::steady_clock::time_point last_capture_poll_{};
+    // Issue #81: <data dir>/learn.status - the daemon's line for the latest
+    // learn request, polled at the same time as the config re-read.
+    std::string learn_status_path_;
 
     // --- #48 (mic picker) ---------------------------------------------------
     // The meter's preview (full builds only - MicPreview is portable but the

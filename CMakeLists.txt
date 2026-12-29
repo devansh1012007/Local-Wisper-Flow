@@ -235,6 +235,9 @@ if(CMAKE_SYSTEM_NAME STREQUAL "Linux")
         src/os/LinuxDownloader.cpp
         src/os/LinuxKeysym.cpp
         src/os/LinuxHotkeyBindings.cpp
+        # Issue #81: the daemon -> TUI learn-outcome file (Xlib-free; the
+        # daemon writes it, the TUI reads it).
+        src/os/LinuxLearnStatus.cpp
         src/os/LinuxProcess.cpp
         src/os/LinuxNotifier.cpp
         src/os/LinuxPlatform.cpp
@@ -550,6 +553,9 @@ if(CMAKE_SYSTEM_NAME STREQUAL "Linux")
         src/os/LinuxHotkeyEvdev.cpp
         src/os/LinuxTextInjector.cpp
         src/os/SingleInstance.cpp
+        # Issue #81: the learn-outcome file's format, session deadline and
+        # 0600 atomic writer (Xlib-free, so it is tested here).
+        src/os/LinuxLearnStatus.cpp
         # Issue #141: the reload-scope formatter (pure, Xlib-free).
         src/os/LinuxReloadScope.cpp
         # D-11/D-1 (review 2026-12-21): downloader helpers compiled into the
@@ -578,6 +584,7 @@ if(CMAKE_SYSTEM_NAME STREQUAL "Linux")
         tests/test_linux_injector.cpp
         tests/test_linux_notifier.cpp
         tests/test_linux_downloader.cpp
+        tests/test_linux_learn_status.cpp
         tests/test_datadir_permissions.cpp
         tests/test_singleinstance.cpp
         # Issue #141: the daemon's reload-scope line follows the schema's
