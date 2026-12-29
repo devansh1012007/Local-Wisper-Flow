@@ -942,6 +942,7 @@ int main() {
 #include "audio/TonePlayer.h"
 #endif
 #include "core/CommandModeController.h"
+#include "core/AppContextResolver.h"
 #include "core/AppVersion.h"
 #include "core/CloudKeyterms.h"
 #include "core/ConsentGate.h"
@@ -984,6 +985,8 @@ int main() {
 #include "vad/SileroVadProvider.h"
 #endif
 #include "os/CrashHandler.h"
+#include "os/ActiveWindow.h"
+#include "os/LinuxAppProfiles.h"
 #include "os/DataDir.h"
 #include "os/LinuxDaemonUpgrade.h"
 #include "os/LinuxNotifier.h"
@@ -1033,6 +1036,7 @@ int main() {
 #include <memory>
 #include <mutex>
 #include <optional>
+#include <set>
 #include <stdexcept>
 #include <string>
 #include <sys/stat.h>
@@ -1724,6 +1728,56 @@ int RunDaemon() {
     injector->SetInjectDelayMs(config.Store().GetInt("inject_delay_ms"));
     injector->SetClipboardRestoreDelayMs(
         config.Store().GetInt("clipboard_restore_delay_ms"));
+
+    // Issue #87: per-application profiles - the Linux twin of the Windows
+    // composition root (app_profiles.json, else the built-in profiles; the
+    // active window resolved against them per dictation). Both sources run
+    // on the engine thread only. The resolver is immutable after this load,
+    // so the engine thread's reads never race a writer: app_profiles.json is
+    // read at startup and an edit applies at the next daemon restart, as in
+    // the Windows app.
+    // DECISION: the built-in profiles are the Windows defaults, so their
+    // paste chords are not applied here - the injector's own terminal-aware
+    // chord is the better Linux default; a profile from the user's file is
+    // honored in full. Cleanup instructions apply from either source.
+    AppContextResolver app_context;
+    const bool profiles_from_file = app_context.Load(data_dir + "/app_profiles.json");
+    if (profiles_from_file) {
+        lwf::Log::Info("app profiles: " + std::to_string(app_context.ProfileNames().size()) +
+                       " profiles loaded from app_profiles.json");
+    } else {
+        app_context.UseBuiltInProfiles();
+        lwf::Log::Info("app profiles: no app_profiles.json; using the built-in profiles "
+                       "for cleanup only (paste chords stay terminal-aware)");
+    }
+    for (const std::string& warning : app_context.Warnings()) {
+        lwf::Log::Warning("app profiles: " + warning);
+    }
+    if (lwf::linuxplatform::DetectSession() != lwf::linuxplatform::Session::X11) {
+        lwf::Log::Info("app profiles: the active window is unknown on this session "
+                       "(wayland or headless); per-app profiles are not applied");
+    }
+    IActiveWindow* active_window = CreateActiveWindow();
+    // An unknown chord is reported once per profile (not on every
+    // dictation); the set is touched on the injecting thread only, like the
+    // resolver and the active window.
+    std::set<std::string> warned_chord_profiles;
+    injector->SetInjectionOptionsProvider([&app_context, active_window, profiles_from_file,
+                                           &warned_chord_profiles] {
+        const AppProfile& profile =
+            lwf::linuxprofiles::ResolveActiveProfile(app_context, *active_window);
+        const auto options = lwf::linuxprofiles::InjectionOptionsFor(profile, profiles_from_file);
+        const std::string warning =
+            lwf::linuxprofiles::UnknownChordWarning(profile, options, warned_chord_profiles);
+        if (!warning.empty()) {
+            lwf::Log::Warning("app profiles: " + warning);
+        }
+        return options;
+    });
+    cleanup.SetContextSource([&app_context, active_window] {
+        return lwf::linuxprofiles::CleanupContextFor(
+            lwf::linuxprofiles::ResolveActiveProfile(app_context, *active_window));
+    });
 
     // Linux command mode captures the active PRIMARY selection without
     // mutating CLIPBOARD. These dependencies outlive the engine worker.
