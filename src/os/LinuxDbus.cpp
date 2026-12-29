@@ -668,6 +668,10 @@ DbusArgReader::DbusArgReader(DBusMessage* message)
     if (message != nullptr) {
         dbus_message_iter_init(message, iter_);
         valid_ = true;
+        const char* path = dbus_message_get_path(message);
+        if (path != nullptr) {
+            path_ = path;
+        }
     }
 }
 
@@ -693,6 +697,10 @@ std::string DbusArgReader::Signature() const {
     std::string copy(signature);
     dbus_free(signature);
     return copy;
+}
+
+std::string DbusArgReader::Path() const {
+    return path_;
 }
 
 bool DbusArgReader::ReadString(std::string& value) {
@@ -881,6 +889,7 @@ bool DbusArgReader::ReadContainer(int container_type, const std::function<void(D
     DBusMessageIter sub;
     dbus_message_iter_recurse(iter_, &sub);
     DbusArgReader child(state_, &sub);
+    child.path_ = path_;  // a container's children belong to the same message
     read(child);
     if (state_.failed) {
         return false;

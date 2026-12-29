@@ -204,6 +204,19 @@ const std::vector<SettingsStore::SchemaEntry>& BuildSchema() {
         // on the live capture stream, so the VAD and the null-VAD energy
         // heuristic hear the amplified audio too.
         {"agc_enabled", SettingsStore::Type::Bool, 0, "", 0, 0, false},
+        // Issue #82: how the Linux daemon delivers the paste chord on a
+        // Wayland session once the dictation is on the clipboard. "manual"
+        // (default) is the previous behaviour - a toast asks the user to
+        // press Ctrl+V - so existing installs change nothing on upgrade.
+        // "portal" sends the chord through the XDG Desktop Portal
+        // RemoteDesktop API (needs libdbus-1 at build time and the user's
+        // approval of one portal dialog); "ydotool" runs `ydotool key`
+        // (needs ydotool 1.0 or newer and its daemon). An unknown value
+        // reads as manual with a logged warning (os/LinuxWaylandPaste.h).
+        // hot_apply true: the daemon's SIGHUP reload pushes the value into
+        // the running injector (SetWaylandPasteBackend). Inert on X11 and
+        // Windows.
+        {"wayland_paste_backend", SettingsStore::Type::String, 0, "manual", 0, 0, true},
     };
     return schema;
 }

@@ -1,0 +1,9 @@
+issue #82 - automatic paste on Wayland: opt-in portal and ydotool backends
+date: 2026-12-29T00:00:00Z
+fix:
+- wayland_paste_backend (manual default, hot_apply, TUI row, doctor row); manual is the previous behaviour unchanged
+- portal backend over the XDG Desktop Portal RemoteDesktop API (src/os/LinuxPortalPaste); spec read from the xdg-desktop-portal interface XML on 2026-12-29
+- ydotool backend: ydotool key 29:1 47:1 47:0 29:0 via the shell-free runner, dialect probe for ydotool 1.0 vs 0.1.8
+- DbusArgReader::Path() (additive) so the pre-call Response subscription can match request paths
+gates: see docs/PROGRESS.md row IB-82 and the final report (gate logs in the sandbox: /tmp/build-82.build.log, /tmp/gate-82-*.log)
+not verified: real Wayland compositor, GNOME 46 portal dialog behaviour, ydotool on a real uinput device

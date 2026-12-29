@@ -47,7 +47,7 @@ const struct {
      {"history_enabled", "keep_raw_in_history", "history_max_entries", "history_max_age_days",
       "debug_log_transcripts"}},
     {"Linux daemon",
-     {"daemon_toasts", "tray_enabled"}},
+     {"daemon_toasts", "tray_enabled", "wayland_paste_backend"}},
 };
 
 // R17-3 (plan D-3, 2026-12-21): use_remote/remote_endpoint are reserved,

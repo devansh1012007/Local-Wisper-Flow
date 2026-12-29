@@ -91,6 +91,17 @@ struct DoctorInputs {
     // not determinable. Lets the doctor rows report drift: a unit that is
     // present but disabled, or enabled while the daemon is dead.
     std::string autostart_state;
+    // Issue #82: the `wayland paste` row (Wayland sessions only). The
+    // configured backend as the config spells it ("" = not gathered), and
+    // what each automatic backend needs: for portal, whether the session
+    // bus's portal offers org.freedesktop.portal.RemoteDesktop (false in a
+    // build without libdbus-1); for ydotool, whether the binary is on PATH
+    // and whether a ydotoold socket exists. Collected by the CLI mains; the
+    // pure layer only compares.
+    std::string wayland_paste_backend;
+    bool portal_remote_desktop = false;
+    bool ydotool_binary_on_path = false;
+    bool ydotool_socket_present = false;
 };
 
 // The diagnosis (pure). Order is the printed order.

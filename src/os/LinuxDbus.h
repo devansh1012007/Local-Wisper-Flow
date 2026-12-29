@@ -218,6 +218,12 @@ public:
     bool AtEnd() const;            // no argument at the current position
     int ArgType() const;           // DBUS_TYPE_* code, DBUS_TYPE_INVALID at the end
     std::string Signature() const; // signature of the current argument ("as", "i"), "" at the end
+    // The object path the message was sent to (issue #82). A subscription
+    // is matched by interface and member, not by path, so a handler that
+    // must tie a signal to one object - the portal's Response signal, whose
+    // request path is known only after the call that triggers it returns,
+    // hence subscribed to beforehand - compares this. Empty without a path.
+    std::string Path() const;
 
     bool ReadString(std::string& value);
     // A string of at most `max_bytes` bytes: a longer one fails (sticky)
@@ -265,6 +271,7 @@ private:
     // The C inspection calls take a non-const iterator.
     DBusMessageIter* iter_;
     bool valid_ = false;  // a reader without a message sees an empty body
+    std::string path_;   // the message's object path ("" without one); copied into sub-readers
 };
 
 // Writes the body of an outgoing message (signals, method calls).

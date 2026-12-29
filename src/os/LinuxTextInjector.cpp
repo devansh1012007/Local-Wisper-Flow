@@ -17,6 +17,12 @@
 #include "os/X11SelectionOwner.h"
 #endif
 
+// Issue #82: the portal backend exists only in builds with libdbus-1; the
+// config value then degrades to the manual paste with one warning.
+#ifdef LWF_HAVE_DBUS
+#include "os/LinuxPortalPaste.h"
+#endif
+
 #ifdef LWF_HAVE_XTST
 #include <X11/XKBlib.h>
 #include <X11/Xlib.h>
@@ -248,6 +254,13 @@ struct LinuxTextInjector::Impl {
             XTestFakeKeyEvent(display, shift, False, CurrentTime);
         }
     }
+#endif
+
+#ifdef LWF_HAVE_DBUS
+    // Issue #82: created on first use on the engine thread, which is also
+    // the thread every paste runs on (PortalPaste's contract); the
+    // destructor closes the portal connection.
+    std::unique_ptr<lwf::waylandpaste::PortalPaste> portal;
 #endif
 };
 
@@ -673,6 +686,24 @@ void LinuxTextInjector::InjectViaClipboard(const std::string& text) {
 #else
     (void)0;
 #endif
+    // Issue #82: on Wayland an opt-in backend sends the paste chord itself
+    // once the text is on the clipboard. The restore policy is unchanged
+    // (Wayland keeps the dictation on the clipboard and says so), so only
+    // the outcome and the toast differ. Any failure lands in the manual
+    // outcome below, the dictation still on the clipboard.
+    const lwf::waylandpaste::Backend backend = wayland_backend_.load();
+    if (session == Session::Wayland && backend != lwf::waylandpaste::Backend::Manual) {
+        const bool pasted = backend == lwf::waylandpaste::Backend::Portal
+                                ? PasteViaPortal()
+                                : PasteViaYdotool();
+        if (pasted) {
+            last_outcome_.store(InjectionOutcome::Delivered);
+            if (had_previous) {
+                ScheduleRestore(owner, previous, text);
+            }
+            return;
+        }
+    }
     // Wayland (or X11 without a usable XTest chord): the user still
     // needs to paste manually; this is not a delivered dictation.
     last_outcome_.store(InjectionOutcome::ClipboardOnly);
@@ -685,6 +716,93 @@ void LinuxTextInjector::InjectViaClipboard(const std::string& text) {
     if (had_previous) {
         ScheduleRestore(owner, previous, text);
     }
+}
+
+bool LinuxTextInjector::PasteViaPortal() {
+#ifdef LWF_HAVE_DBUS
+    if (impl_->portal == nullptr) {
+        impl_->portal = std::make_unique<lwf::waylandpaste::PortalPaste>(
+            lwf::waylandpaste::MakeSessionBusTransport());
+    }
+    if (impl_->portal->PasteChord()) {
+        return true;
+    }
+    lwf::Log::Warning(std::string("wayland paste: portal backend did not paste (") +
+                      lwf::waylandpaste::ToString(impl_->portal->LastFailure()) +
+                      "); press Ctrl+V to paste");
+    return false;
+#else
+    // Without libdbus-1 the portal cannot be reached; said once per run so
+    // the log is not flooded on every dictation.
+    static bool logged = false;
+    if (!logged) {
+        logged = true;
+        lwf::Log::Warning("wayland paste: portal backend needs libdbus-1; this build "
+                          "pastes manually (press Ctrl+V)");
+    }
+    return false;
+#endif
+}
+
+int LinuxTextInjector::ProbeYdotoolDialect() {
+    int dialect = ydotool_dialect_.load();
+    if (dialect != 0) {
+        return dialect;
+    }
+    lwf::process::Command help;
+    help.executable = lwf::waylandpaste::kYdotoolBinary;
+    help.args = lwf::waylandpaste::YdotoolKeyHelpArgs();
+    const lwf::process::RunResult probed = runner_(help, "", lwf::waylandpaste::kYdotoolTimeoutMs);
+    // ydotool 1.0 answers the help with its usage and exits 0; the 0.1
+    // release prints a different usage (key names, not keycodes).
+    dialect = probed.launched && probed.exit_code == 0 &&
+                      lwf::waylandpaste::HelpNamesKeycodeSyntax(probed.output)
+                  ? 1
+                  : -1;
+    ydotool_dialect_.store(dialect);
+    return dialect;
+}
+
+bool LinuxTextInjector::PasteViaYdotool() {
+    const char* socket_env = std::getenv("YDOTOOL_SOCKET");
+    const char* runtime_dir = std::getenv("XDG_RUNTIME_DIR");
+    const lwf::waylandpaste::YdotoolAvailability availability = lwf::waylandpaste::ProbeYdotool(
+        socket_env != nullptr ? socket_env : "", runtime_dir != nullptr ? runtime_dir : "");
+    if (!availability.binary_on_path || !availability.socket_present) {
+        // Said once per run: a missing tool is a setup state, not a
+        // per-dictation event.
+        if (!ydotool_unavailable_logged_) {
+            ydotool_unavailable_logged_ = true;
+            lwf::Log::Warning(
+                std::string("wayland paste: ydotool backend unavailable (") +
+                (availability.binary_on_path ? "binary on PATH" : "no ydotool on PATH") + ", " +
+                (availability.socket_present
+                     ? "daemon socket present"
+                     : "no ydotoold socket found (start ydotoold, or set YDOTOOL_SOCKET)") +
+                "); pastes fall back to manual (press Ctrl+V)");
+        }
+        return false;
+    }
+    if (ProbeYdotoolDialect() < 0) {
+        lwf::Log::Warning("wayland paste: the installed ydotool does not document the "
+                          "keycode:state syntax of `ydotool key`; ydotool 1.0 or newer is "
+                          "required - press Ctrl+V to paste");
+        return false;
+    }
+    lwf::process::Command chord;
+    chord.executable = lwf::waylandpaste::kYdotoolBinary;
+    chord.args = lwf::waylandpaste::YdotoolKeyArgs();
+    const lwf::process::RunResult sent = runner_(chord, "", lwf::waylandpaste::kYdotoolTimeoutMs);
+    if (!sent.launched || sent.timed_out || sent.exit_code != 0) {
+        lwf::Log::Warning(std::string("wayland paste: ydotool did not send the chord (") +
+                          (sent.launched ? (sent.timed_out ? "timed out"
+                                                           : "exit " + std::to_string(sent.exit_code))
+                                         : sent.error) +
+                          "); press Ctrl+V to paste");
+        return false;
+    }
+    lwf::Log::Debug("wayland paste: pasted via ydotool");
+    return true;
 }
 
 bool LinuxTextInjector::PasteViaXTest() {

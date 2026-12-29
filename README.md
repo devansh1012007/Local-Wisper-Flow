@@ -149,6 +149,45 @@ path is the `--trigger` toggle (bind a desktop shortcut to it) - hold-to-talk
 needs the opt-in evdev backend (input group); single-language dictation
 English-first (see docs/UBUNTU_PROD_SPEC.md section 9).
 
+**Wayland: automatic paste (issue #82).** On Wayland the daemon puts the
+dictation on the clipboard; by default a toast then asks you to press Ctrl+V
+(`wayland_paste_backend = manual`). Two opt-in backends send that keystroke
+themselves, and either one falls back to the manual toast on any failure
+(the dictation stays on the clipboard):
+
+- `wayland_paste_backend = portal` - the Ctrl+V chord goes through the XDG
+  Desktop Portal `RemoteDesktop` interface on the session bus. GNOME 46 on
+  Ubuntu 24.04 ships `xdg-desktop-portal` 1.18.4 and
+  `xdg-desktop-portal-gnome` 46.0, whose introspection lists the interface.
+  The portal shows one permission dialog, which you approve once per daemon
+  run: the started session is reused for later dictations until the portal
+  closes it. Build requirement: `libdbus-1-dev` (the same optional
+  dependency as the tray indicator; without it the value reads as manual
+  with a logged warning). Unverified here (no Wayland compositor in the
+  build sandbox): that GNOME 46 accepts a daemon with no window as the
+  dialog's parent (the portal documents the empty parent-window string for
+  callers without a window handle) and that a terminal receives Ctrl+V as
+  paste (GNOME Terminal needs Ctrl+Shift+V; the daemon cannot tell a
+  terminal apart on Wayland, so paste there manually).
+- `wayland_paste_backend = ydotool` - runs `ydotool key 29:1 47:1 47:0 29:0`
+  (the kernel keycodes for Ctrl and V) through the shell-free subprocess
+  runner. It needs ydotool 1.0 or newer and its daemon `ydotoold` listening
+  on a socket (`$YDOTOOL_SOCKET`, `$XDG_RUNTIME_DIR/.ydotool_socket`,
+  `/run/ydotoold/socket` or `/tmp/.ydotool_socket`). Note that `apt install
+  ydotool` on Ubuntu 24.04 gives ydotool 0.1.8, whose `key` command takes key
+  names instead of keycodes: the daemon probes `ydotool key --help` once and
+  refuses to send the chord to it (a warning names the requirement) rather
+  than press the wrong keys. `ydotoold` needs write access to `/dev/uinput`,
+  which normally means root or a udev rule for the `input` group.
+
+Both values apply live on daemon reload (`[applies now]` in the settings
+TUI, Linux daemon group); an unknown value reads as `manual` with a logged
+warning. `local-wisper-flow doctor` shows a `wayland paste` row on Wayland
+sessions with the configured backend and whether the portal interface or
+the ydotool binary and socket are present. The clipboard restore policy on
+Wayland is unchanged: the previous clipboard is not put back after an
+automatic paste (the dictation stays on the clipboard) and the daemon says so.
+
 **Install and upgrade.** `sudo apt install ./local-wisper-flow_<version>_amd64.deb`
 installs the daemon, the CLI/TUI and a per-user systemd unit (enable it with
 `local-wisper-flow autostart enable`). Upgrading the package restarts a daemon

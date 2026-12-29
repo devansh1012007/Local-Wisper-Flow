@@ -27,6 +27,10 @@
 #include "os/LinuxKeysym.h"
 #include "os/LinuxPlatform.h"
 #include "os/LinuxTextInjector.h"
+#include "os/LinuxWaylandPaste.h"
+#ifdef LWF_HAVE_DBUS
+#include "os/LinuxPortalPaste.h"
+#endif
 #include "ui/tui/SettingsMenuModel.h"
 
 #include <algorithm>
@@ -227,6 +231,8 @@ DoctorInputs GatherDoctorInputs(const std::string& data_dir,
         const char* key_env = ApiKeyEnvFor(in.stt_provider);
         const char* key_value = key_env != nullptr ? std::getenv(key_env) : nullptr;
         in.stt_api_key_present = key_value != nullptr && *key_value != '\0';
+        // Issue #82: the configured Wayland paste backend, as spelled.
+        in.wayland_paste_backend = config.Store().GetString(lwf::waylandpaste::kConfigKey);
     }
     // U3: stat AFTER the load - a corrupt config.json is quarantined to
     // config.json.bad by that very load, so exists/mode describe what is on
@@ -280,6 +286,23 @@ int DoctorMain() {
         std::filesystem::is_regular_file(GetExeDir() + "/silero_vad.onnx");
     in.clipboard_tool = LinuxTextInjector::ChooseClipboardTool(
         LinuxTextInjector::DetectSession());
+    // Issue #82: what the wayland paste row needs, probed only on a Wayland
+    // session (X11 never reads the backend). The portal introspection is
+    // a bounded session-bus round trip, made only when portal is configured.
+    if (in.session == lwf::linuxplatform::Session::Wayland) {
+        const char* socket_env = std::getenv("YDOTOOL_SOCKET");
+        const char* runtime_dir = std::getenv("XDG_RUNTIME_DIR");
+        const lwf::waylandpaste::YdotoolAvailability ydotool = lwf::waylandpaste::ProbeYdotool(
+            socket_env != nullptr ? socket_env : "", runtime_dir != nullptr ? runtime_dir : "");
+        in.ydotool_binary_on_path = ydotool.binary_on_path;
+        in.ydotool_socket_present = ydotool.socket_present;
+#ifdef LWF_HAVE_DBUS
+        if (lwf::waylandpaste::ParseBackend(in.wayland_paste_backend).backend ==
+            lwf::waylandpaste::Backend::Portal) {
+            in.portal_remote_desktop = lwf::waylandpaste::RemoteDesktopPortalAvailable();
+        }
+#endif
+    }
     in.toasts_available = in.caps.toasts;
     in.systemd_user = autostart::SystemdUserReachable();
     in.daemon_pid = lwf::linuxplatform::ReadDaemonPid();

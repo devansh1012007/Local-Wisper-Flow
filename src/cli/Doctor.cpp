@@ -2,9 +2,15 @@
 
 #include "core/ConsentGate.h"
 #include "core/MessageCatalog.h"
+#include "os/LinuxWaylandPaste.h"
+
+#ifdef LWF_HAVE_DBUS
+#include "os/LinuxPortalPaste.h"
+#endif
 
 #include <algorithm>
 #include <cstdio>
+#include <cstdlib>
 
 namespace lwf::cli {
 namespace {
@@ -305,6 +311,62 @@ std::vector<CheckResult> Diagnose(const DoctorInputs& in) {
             row.detail = "none found (X11 can still type directly via XTest)";
             row.fix = "sudo apt install xclip";
             row.catalog_id = "E-09";
+        }
+        add(row);
+    }
+
+    // Wayland paste (issue #82) - advisory, Wayland sessions only (X11
+    // types through XTest and never reads the key). Reports the configured
+    // backend and whether what it needs is there; a backend that cannot
+    // work still dictates through the manual paste, so the row warns
+    // instead of failing. Fixed vocabulary: the config spellings, the one
+    // portal interface name and the one socket path constant.
+    if (in.session == lwf::linuxplatform::Session::Wayland) {
+        CheckResult row;
+        row.name = "wayland paste";
+        row.required = false;
+        const lwf::waylandpaste::ParsedBackend configured =
+            lwf::waylandpaste::ParseBackend(in.wayland_paste_backend);
+        switch (configured.backend) {
+            case lwf::waylandpaste::Backend::Manual:
+                if (configured.known) {
+                    row.ok = true;
+                    row.detail = "manual (the dictation is copied; you press Ctrl+V)";
+                } else {
+                    row.detail = "'" + in.wayland_paste_backend +
+                                 "' is not a backend; pastes are manual (you press Ctrl+V)";
+                    row.fix = "set wayland_paste_backend to manual, portal or ydotool";
+                }
+                break;
+            case lwf::waylandpaste::Backend::Portal:
+                row.ok = in.portal_remote_desktop;
+                if (row.ok) {
+                    row.detail = "portal (org.freedesktop.portal.RemoteDesktop is offered)";
+                } else {
+                    row.detail = "portal (org.freedesktop.portal.RemoteDesktop is not "
+                                 "offered; pastes fall back to manual)";
+                    row.fix = "install xdg-desktop-portal and xdg-desktop-portal-gnome, or "
+                              "set wayland_paste_backend to manual";
+                }
+                break;
+            case lwf::waylandpaste::Backend::Ydotool:
+                row.ok = in.ydotool_binary_on_path && in.ydotool_socket_present;
+                if (row.ok) {
+                    row.detail = "ydotool (binary on PATH, daemon socket present)";
+                } else {
+                    row.detail = std::string("ydotool (") +
+                                 (in.ydotool_binary_on_path ? "binary on PATH"
+                                                            : "no binary on PATH") +
+                                 ", " +
+                                 (in.ydotool_socket_present
+                                      ? "daemon socket present"
+                                      : "no daemon socket (ydotoold listens at "
+                                        "/run/ydotoold/socket or $XDG_RUNTIME_DIR/.ydotool_socket)") +
+                                 "); pastes fall back to manual";
+                    row.fix = "install ydotool 1.0 or newer and start ydotoold, or set "
+                              "wayland_paste_backend to manual";
+                }
+                break;
         }
         add(row);
     }

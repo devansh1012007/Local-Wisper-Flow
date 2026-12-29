@@ -8,7 +8,13 @@
 //             newlines always use clipboard paste so they are text, not Return.
 //   Wayland - no injection API exists for unfocused apps: the text is placed
 //             on the clipboard (wl-copy, xclip, xsel — first available) and
-//             a notify-send toast asks the user to paste.
+//             a notify-send toast asks the user to paste. Issue #82 adds two
+//             opt-in backends that send the paste chord themselves once the
+//             text is on the clipboard (config key wayland_paste_backend,
+//             os/LinuxWaylandPaste.h): `portal` through the XDG Desktop
+//             Portal (os/LinuxPortalPaste.h, needs libdbus-1) and `ydotool`
+//             through the ydotool 1.0 command line. Either one that fails
+//             leaves the manual outcome: the toast, the text on the clipboard.
 //
 // On X11 the clipboard path uses Ctrl+Shift+V for recognized terminal WM_CLASS
 // values and Ctrl+V elsewhere. On X11 the dictation is first placed by owning
@@ -32,6 +38,7 @@
 #include "core/ITextInjector.h"
 #include "os/ActiveWindow.h"
 #include "os/LinuxProcess.h"
+#include "os/LinuxWaylandPaste.h"
 
 #include <atomic>
 #include <chrono>
@@ -111,6 +118,16 @@ public:
     int ClipboardRestoreDelayMs() const { return restore_delay_ms_.load(); }
     void SetNotifier(LinuxNotifier* notifier) { notifier_ = notifier; }
 
+    // Issue #82: how the Wayland path delivers the paste chord once the
+    // dictation is on the clipboard. Manual (the default) changes nothing;
+    // Portal and Ydotool send Ctrl+V themselves and fall back to the manual
+    // outcome on any failure. Atomic: the SIGHUP reload sets it from the
+    // main thread while the engine thread reads it at injection time.
+    void SetWaylandPasteBackend(lwf::waylandpaste::Backend backend) {
+        wayland_backend_.store(backend);
+    }
+    lwf::waylandpaste::Backend WaylandPasteBackend() const { return wayland_backend_.load(); }
+
     // Subprocess indirection for tests; defaults to the real runner.
     void SetRunner(lwf::process::Runner runner);
 
@@ -183,6 +200,15 @@ private:
     bool InjectViaTyping(const std::string& text);
     void InjectViaClipboard(const std::string& text);
     bool PasteViaXTest();
+    // Issue #82: the automatic paste chords of the Wayland path. Each one
+    // returns true only when the backend reported the chord sent; the
+    // caller then records Delivered, and anything else is the manual
+    // outcome.
+    bool PasteViaPortal();
+    bool PasteViaYdotool();
+    // The one-time probe that tells ydotool 1.0's `key` syntax from the
+    // 0.1 one (see LinuxWaylandPaste.h); -1 refused, 0 not probed, 1 ok.
+    int ProbeYdotoolDialect();
     // Finishes a restore thread left over from an earlier dictation.
     void JoinPendingRestore();
     // Restore dispatcher: the in-process owner gets the paste-observed
@@ -214,6 +240,11 @@ private:
     std::atomic<int> inject_delay_ms_{0};
     std::atomic<int> restore_delay_ms_{1500};
     std::atomic<InjectionOutcome> last_outcome_{InjectionOutcome::Delivered};
+    // Issue #82: the Wayland paste backend (hot_apply on SIGHUP).
+    std::atomic<lwf::waylandpaste::Backend> wayland_backend_{
+        lwf::waylandpaste::Backend::Manual};
+    std::atomic<int> ydotool_dialect_{0};
+    bool ydotool_unavailable_logged_ = false;
     bool restore_async_ = true;
     bool focus_unknown_logged_ = false;
     bool last_paste_target_terminal_ = false;

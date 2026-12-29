@@ -251,6 +251,10 @@ if(CMAKE_SYSTEM_NAME STREQUAL "Linux")
         src/os/LinuxReloadScope.cpp
         src/os/LinuxHotkeyEvdev.cpp
         src/os/LinuxTextInjector.cpp
+        # Issue #82: the Wayland paste backend vocabulary, the ydotool command
+        # line and socket lookup (Xlib-free, D-Bus-free). The portal half
+        # (LinuxPortalPaste.cpp) rides on the optional libdbus-1 detection.
+        src/os/LinuxWaylandPaste.cpp
         src/os/SingleInstance.cpp
         # Issue #78: the Xlib-free "binary replaced on disk" probe behind the
         # daemon's upgrade restart hint (packaging/debian/postinst is the
@@ -350,7 +354,10 @@ if(CMAKE_SYSTEM_NAME STREQUAL "Linux")
         target_link_libraries(local-wisper-flow PRIVATE ${CURSES_LIBRARIES})
     endif()
     if(LWF_DBUS_FOUND)
-        target_sources(local-wisper-flow PRIVATE src/os/LinuxDbus.cpp src/os/LinuxTray.cpp)
+        # Issue #84: the D-Bus wrapper and the tray item. Issue #82: the
+        # portal Wayland paste backend on the same wrapper.
+        target_sources(local-wisper-flow PRIVATE src/os/LinuxDbus.cpp src/os/LinuxTray.cpp
+            src/os/LinuxPortalPaste.cpp)
         target_compile_definitions(local-wisper-flow PRIVATE LWF_HAVE_DBUS)
         target_include_directories(local-wisper-flow PRIVATE ${DBUS_INCLUDE_DIR} ${DBUS_ARCH_INCLUDE_DIR})
         target_link_libraries(local-wisper-flow PRIVATE ${DBUS_LIBRARY})
@@ -617,6 +624,11 @@ if(CMAKE_SYSTEM_NAME STREQUAL "Linux")
         tests/test_linux_hotkey_x11.cpp
         tests/test_linux_injector.cpp
         tests/test_linux_notifier.cpp
+        # Issue #82: the Wayland paste backend vocabulary, the ydotool command
+        # line and socket lookup, the injector's backend selection, the doctor
+        # row and the config/TUI/reload pins (no session bus needed).
+        src/os/LinuxWaylandPaste.cpp
+        tests/test_linux_wayland_paste.cpp
         # Issue #84: the tray model, reducer, tracker and settings-command
         # resolution (no session bus needed - the sink is a test double).
         tests/test_linux_tray_model.cpp
@@ -642,8 +654,12 @@ if(CMAKE_SYSTEM_NAME STREQUAL "Linux")
     # optional libdbus-1 detection as the app (LWF_HAVE_DBUS). Its live bus
     # case skips unless DBUS_SESSION_BUS_ADDRESS is set.
     if(LWF_DBUS_FOUND)
+        # Issue #82: the portal backend's state machine against a fake
+        # transport and against a stand-in portal on a live private bus.
         target_sources(lwf_tests PRIVATE src/os/LinuxDbus.cpp src/os/LinuxTray.cpp
-            tests/test_linux_dbus.cpp tests/test_linux_tray_sni.cpp)
+            src/os/LinuxPortalPaste.cpp
+            tests/test_linux_dbus.cpp tests/test_linux_tray_sni.cpp
+            tests/test_linux_portal_paste.cpp)
         target_compile_definitions(lwf_tests PRIVATE LWF_HAVE_DBUS)
         target_include_directories(lwf_tests PRIVATE ${DBUS_INCLUDE_DIR} ${DBUS_ARCH_INCLUDE_DIR})
         target_link_libraries(lwf_tests PRIVATE ${DBUS_LIBRARY})

@@ -1003,6 +1003,7 @@ int main() {
 #include "os/LinuxReloadScope.h"
 #include "os/LinuxTextInjector.h"
 #include "os/LinuxTrayStateSource.h"
+#include "os/LinuxWaylandPaste.h"
 #ifdef LWF_HAVE_DBUS
 #include "os/LinuxTray.h"
 #endif
@@ -1241,6 +1242,23 @@ void ApplyHotkeyBindings(IHotkeyListener& hotkey, ConfigManager& config) {
     hotkey.UpdateBindings(reloaded);
     lwf::Log::Info("hotkey bindings reloaded (" +
                    std::to_string(reloaded.size()) + " active)");
+}
+
+// Issue #82: push the configured Wayland paste backend into the running
+// injector - at startup and on every SIGHUP reload (schema hot_apply=true).
+// A value outside the manual/portal/ydotool vocabulary reads as manual and
+// is warned about once per distinct value, so a typo never silently turns
+// off an automatic backend the user believes is on.
+void ApplyWaylandPasteBackend(LinuxTextInjector& injector, const SettingsStore& store,
+                              std::string& last_unknown_value) {
+    const std::string configured = store.GetString(lwf::waylandpaste::kConfigKey);
+    const lwf::waylandpaste::ParsedBackend parsed = lwf::waylandpaste::ParseBackend(configured);
+    if (!parsed.known && configured != last_unknown_value) {
+        last_unknown_value = configured;
+        lwf::Log::Warning("wayland_paste_backend '" + configured +
+                          "' is not one of manual, portal, ydotool; using manual");
+    }
+    injector.SetWaylandPasteBackend(parsed.backend);
 }
 
 // Issue #81: publish how a learn request ended to the TUI
@@ -1709,6 +1727,10 @@ int RunDaemon() {
     injector->SetInjectDelayMs(config.Store().GetInt("inject_delay_ms"));
     injector->SetClipboardRestoreDelayMs(
         config.Store().GetInt("clipboard_restore_delay_ms"));
+    // Issue #82: the Wayland paste backend, from config at startup and
+    // from every SIGHUP reload below (hot_apply).
+    std::string unknown_paste_backend;
+    ApplyWaylandPasteBackend(*injector, config.Store(), unknown_paste_backend);
 
     // Linux command mode captures the active PRIMARY selection without
     // mutating CLIPBOARD. These dependencies outlive the engine worker.
@@ -2123,6 +2145,8 @@ int RunDaemon() {
             injector->SetInjectDelayMs(config.Store().GetInt("inject_delay_ms"));
             injector->SetClipboardRestoreDelayMs(
                 config.Store().GetInt("clipboard_restore_delay_ms"));
+            // Issue #82: wayland_paste_backend applies live (hot_apply).
+            ApplyWaylandPasteBackend(*injector, config.Store(), unknown_paste_backend);
             spoken.SetAggressive(config.Store().GetBool("spoken_commands_aggressive"));
             cleanup.SetEnabled(cleanup_llm_available &&
                                config.Store().GetBool("cleanup_enabled"));
