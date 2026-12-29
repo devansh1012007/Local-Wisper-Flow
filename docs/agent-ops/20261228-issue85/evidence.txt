@@ -1,0 +1,13 @@
+issue #85 - press-to-capture hotkey in setup and TUI: capture the next chord, show it, test it and warn on conflicts
+date: 2026-12-29T01:21:21
+fix:
+- Capture Hotkey + Test Chord action rows under every chord setting (SettingsMenuModel, TuiApp); learn-hotkey <key> over the trigger socket; daemon saves under the key (LearnSession::target_key).
+- Shadowing rule (os/LinuxHotkeyRules.h ChordsShadow / FindChordConflicts): the daemon publishes `conflict` and saves nothing; the TUI offers Enter (keep via the store, F2 + SIGHUP) or Esc.
+- test-hotkey <key>: synchronous Server::SetResolver reply from the listener's planned vs installed grabs (CoverageOfGrabs) and the one-shot ChordTestSession fed on the daemon's event path (the chord's action is consumed during a test).
+- Countdown of the learn budget in the waiting line; setup step 2 press-to-capture option (CaptureDictationKey).
+- No new config key; src/core unchanged.
+gates:
+- lwf-local-gates.sh /tmp/wt/feat_issue-85-press-to-capture-setup /tmp/build-85 all: see the PROGRESS row (G1/G2/G4/no-network).
+- tests added: tests/test_linux_hotkey_rules.cpp (6 cases), test_trigger_socket.cpp (+3), test_linux_learn_status.cpp (+2), test_tui_model.cpp (+7).
+- NOT verified: a real X11 grab + synthesized chord through the daemon on Xvfb (no X11 test target exists in this tree; lwf_tests is built without LWF_HAVE_X11). Highest reviewer risk: LinuxHotkeyListener::GrabsFor / PublishGrabState and the daemon's AnswerHotkeyTest glue, which are Xlib code and only compile-checked here.
+Z

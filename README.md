@@ -144,6 +144,56 @@ own outcome:
   writes no status file; a capture that watches only `hotkey_ptt` ends with
   `Hotkey capture failed: no chord captured (pressing the current hotkey
   again changes nothing)`.
+**Press-to-capture for every chord, test it, and the conflict warning (issue
+#85).** The *Capture Hotkey* row exists under every chord setting the *Hotkeys*
+group exposes - `hotkey_ptt`, `hotkey_handsfree`, `hotkey_cancel`,
+`hotkey_command`, `hotkey_paste_last` - with the same Idle / Waiting /
+Learned / Failed states and the same Esc-cancels rule as above; the status
+line counts the daemon's learn budget down ("Press the new hotkey (7 s left);
+Esc cancels; a modifier held 600 ms binds"). The command the TUI sends names
+the chord key (`learn-hotkey hotkey_cancel`), and the daemon saves a captured
+chord under exactly that key (so a captured cancel chord replaces `Escape`).
+Two limits follow from learn mode itself: Escape always cancels a capture, so
+the cancel chord cannot be captured as Escape (type it instead), and a chord
+whose key name the binding parser does not accept cannot be captured either -
+the parser takes named keys, F1-F24 and `0x..` codes, so letters are captured
+as their code (for example `Ctrl+0x4b` for Ctrl+K).
+
+*Shadowing warning.* Before the daemon saves a captured chord it checks it
+against every other binding with one rule: the same main key(s) and a subset
+or superset of the modifiers (Ctrl+F13 shadows Ctrl+Shift+F13, and
+Ctrl+Shift+F13 shadows Ctrl+F13; `Ctrl` shadows `Ctrl+Shift`). A shadowing
+chord is NOT saved; the status line reads `<chord> shadows <other binding>
+(<its chord>) - Enter keeps it, Esc cancels`. Enter writes the chord into the
+settings like a typed edit (F2 then saves it and SIGHUPs the daemon, which
+applies hot keys live); Esc keeps the previous chord.
+
+*Test chord.* The *Test Chord* row under each chord asks the daemon
+(`test-hotkey <key>`, answered synchronously over the trigger socket with a
+fixed vocabulary) whether every planned X11 grab of the chord is installed,
+then watches for the chord to fire on the daemon's own event path for 5 s:
+- `grabbed and ready` - every grab variant is installed;
+- `conflicts with another app on <key>` - another client owns a grab of
+  `<key>` (the same fact the daemon log reports as "skipped conflicting grab
+  variants"), so the chord fires only partially or not at all;
+- `not grabbed (another app may own it, or the layout lacks the key)`.
+Press the chord while the status line shows the countdown: the chord's action
+does not run during a test (the daemon consumes the event), and the result is
+`The chord fired` or `The chord was not seen - press it within seconds of
+Enter, or try again`. Esc ends the TUI's wait. The cancel chord is grabbed
+only while dictating (the engine arms it), so its grab state reads `not
+grabbed` while idle - the daemon still arms it for the test's window, so
+pressing it fires.
+
+*Setup.* `local-wisper-flow setup` offers the same capture as option 3 (or 4
+when a key is already set) of step 2: "Press a key combination to capture
+it". It asks the running daemon, shows the captured chord, prints the same
+shadowing warning (keep or cancel), saves a kept chord through the normal
+config path and reloads the daemon, then runs the chord test and prints
+`the chord fired` or `the chord was not seen`. A daemon that predates this
+command answers `err: unknown command`, reported as "daemon too old for chord
+capture / testing - restart it after upgrading".
+
 Known limits: Ubuntu 24.04 on amd64 and arm64 only; on Wayland the default
 path is the `--trigger` toggle (bind a desktop shortcut to it) - hold-to-talk
 needs the opt-in evdev backend (input group); single-language dictation
