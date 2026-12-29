@@ -314,8 +314,13 @@ jobs:
             build-full/llama-install
           key: release-ubuntu-deps-${{ runner.os }}-${{ hashFiles('CMakeLists.txt', 'patches/whisper-v1.9.3-ggml-alias.patch') }}
 
+      - name: Install pinned ONNX Runtime and Silero VAD model
+        env:
+          LWF_HOME: ${{ github.workspace }}
+        run: sh scripts/install_ubuntu_deps.sh
+
       - name: Configure full build (whisper/llama/miniaudio/grpc fetch)
-        run: cmake -S . -B build-full -DCMAKE_BUILD_TYPE=Release -DLWF_BUILD_FULL=ON
+        run: cmake -S . -B build-full -DCMAKE_BUILD_TYPE=Release -DLWF_BUILD_FULL=ON -DLWF_REQUIRE_VAD=ON
 
       # UP-B4: the full build is two-phase by design (phase 1 builds llama
       # via ExternalProject and the app link fails on the ggml version
@@ -340,7 +345,7 @@ jobs:
       - name: Build full phase 2 (closure re-configure + build)
         shell: bash
         run: |
-          cmake -S . -B build-full -DCMAKE_BUILD_TYPE=Release -DLWF_BUILD_FULL=ON
+          cmake -S . -B build-full -DCMAKE_BUILD_TYPE=Release -DLWF_BUILD_FULL=ON -DLWF_REQUIRE_VAD=ON
           cmake --build build-full -j4 2>&1 | tee build-full.log
 
       # W10-7: same G1 gate as ci.yml's full leg - the production package
@@ -386,8 +391,33 @@ jobs:
           if [ "v$deb_version" != "$GITHUB_REF_NAME" ]; then
             echo "::warning::deb version ($deb_version) != tag ($GITHUB_REF_NAME) - the .deb is named after the CMake project VERSION"
           fi
+          # Verify the installed layout, not just the build tree. The
+          # daemon must carry both the ONNX runtime and its model, resolve
+          # the runtime through $ORIGIN, and have no unresolved ELF deps.
+          package_root=$(mktemp -d)
+          trap 'rm -rf "$package_root"' EXIT
+          dpkg-deb -x "${debs[0]}" "$package_root"
+          app_dir="$package_root/usr/lib/local-wisper-flow"
+          test -f "$app_dir/silero_vad.onnx"
+          test -f "$app_dir/libonnxruntime.so"
+          find "$app_dir" -maxdepth 1 -name 'libonnxruntime.so.*' -print -quit | grep -q .
+          test -f "$package_root/usr/share/doc/local-wisper-flow/NOTICE.md"
+          readelf -d "$app_dir/local-wisper-flow" | grep -E 'RUNPATH|RPATH' | grep -F '$ORIGIN'
+          if ldd "$app_dir/local-wisper-flow" | grep -q 'not found'; then
+            echo "::error::packaged daemon has unresolved shared-library dependencies"
+            ldd "$app_dir/local-wisper-flow"
+            exit 1
+          fi
+          package_depends=$(dpkg-deb -f "${debs[0]}" Depends)
+          for dependency in libx11-6 libxtst6 libstdc++6 libc6; do
+            case "$package_depends" in
+              *"$dependency"*) ;;
+              *) echo "::error::deb Depends does not include $dependency: $package_depends"; exit 1 ;;
+            esac
+          done
           sha256sum "${debs[0]}" > SHA256SUMS.txt
           echo "packaged: ${debs[0]}"
+          echo "Depends: $package_depends"
           cat SHA256SUMS.txt
 
       # Issue #90: block release publication if the production .deb cannot
