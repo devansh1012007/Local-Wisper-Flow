@@ -997,6 +997,7 @@ int main() {
 #include "cli/Autostart.h"
 #include "cli/CalibrateCommand.h"
 #include "cli/Doctor.h"
+#include "cli/E2eDictation.h"
 #include "cli/LibraryCommand.h"
 #include "cli/ModelCommand.h"
 #include "cli/SetupFlow.h"
@@ -1499,12 +1500,23 @@ int RunDaemon() {
     injector->SetInjectDelayMs(config.Store().GetInt("inject_delay_ms"));
     injector->SetClipboardRestoreDelayMs(
         config.Store().GetInt("clipboard_restore_delay_ms"));
+    // Issue #88 (part 2b): the one-shot test dictation behind `doctor
+    // --e2e`. The controller is declared here - before the FSM it observes
+    // and the engine whose thread calls into it - so it outlives both; the
+    // clock is the engine's. Everything the test must NOT do (type, paste,
+    // write history) is kept out of the engine's reach by the daemon's own
+    // gate in front of the injector: while the test's session runs, the
+    // gate drops the text. Command mode gets the same gate, so a dry run
+    // can never leak through the controller's own injection either.
+    RealClock clock;
+    lwf::cli::e2e::OneShot e2e(clock);
+    lwf::cli::e2e::DryRunInjector dry_injector(*injector, e2e);
 
     // Linux command mode captures the active PRIMARY selection without
     // mutating CLIPBOARD. These dependencies outlive the engine worker.
     LinuxSelectionCapture selection_capture(lwf::linuxplatform::DetectSession());
     CommandModeController command_controller(
-        selection_capture, cleanup_llm_available ? llm : nullptr, *injector);
+        selection_capture, cleanup_llm_available ? llm : nullptr, dry_injector);
 
     // --- engine -------------------------------------------------------------
     HistoryStore history(data_dir + "/history.jsonl",
@@ -1516,6 +1528,11 @@ int RunDaemon() {
     // never transcripts - the file stays stats.json under the 0700 data dir).
     StatsStore stats(data_dir + "/stats.json");
     DaemonBridge bridge(notifier, history, stats);
+    // Issue #88 (part 2b): the daemon's sink behind the dry-run decorator -
+    // a test dictation's result is counted for the controller and never
+    // reaches history, the counters or the delivery toasts. Every engine
+    // callback below is routed through the decorator.
+    lwf::cli::e2e::DryRunSink dry_bridge(bridge, e2e);
     // Issue #54: the router's routing decisions persist into stats.json's
     // reserved last_engine record and log as engine status lines - the
     // surfaces (`status`, the TUI overlay, the report) read the record
@@ -1523,8 +1540,8 @@ int RunDaemon() {
     // engine worker thread; DaemonBridge::OnStatus is Log-only
     // (mutex-guarded), and StatsStore is mutex-guarded - both
     // cross-thread-safe.
-    stt_router.SetStatusSink([&bridge, &stats](const SttEngineStatus& status) {
-        bridge.OnStatus(FormatEngineStatus(status));
+    stt_router.SetStatusSink([&dry_bridge, &stats](const SttEngineStatus& status) {
+        dry_bridge.OnStatus(FormatEngineStatus(status));
         stats.RecordEngine(0, status);
     });
 
@@ -1609,10 +1626,12 @@ int RunDaemon() {
 #endif
 
     DictationFSM fsm;
-    fsm.SetTransitionListener([](State, Trigger, State current) {
+    // Issue #88 (part 2b): every transition also feeds the one-shot test
+    // dictation's controller, on this (the engine) thread.
+    fsm.SetTransitionListener([&e2e](State previous, Trigger trigger, State current) {
         g_fsm_diag.store(static_cast<int>(current), std::memory_order_relaxed);
+        e2e.ObserveTransition(previous, trigger, current);
     });
-    RealClock clock;
 #ifdef LWF_HAVE_VAD
     std::unique_ptr<SileroVadProvider> vad_provider;
     try {
@@ -1623,12 +1642,12 @@ int RunDaemon() {
                                      "gating: ") +
                           e.what());
     }
-    DictationEngine engine(audio_ref, vad_provider.get(), stt_router, pipeline, *injector, fsm,
-                           clock, bridge, settings);
+    DictationEngine engine(audio_ref, vad_provider.get(), stt_router, pipeline, dry_injector, fsm,
+                           clock, dry_bridge, settings);
     engine.SetCommandController(&command_controller);
 #else
-    DictationEngine engine(audio_ref, /*vad=*/nullptr, stt_router, pipeline, *injector, fsm,
-                           clock, bridge, settings);
+    DictationEngine engine(audio_ref, /*vad=*/nullptr, stt_router, pipeline, dry_injector, fsm,
+                           clock, dry_bridge, settings);
     engine.SetCommandController(&command_controller);
 #endif
 #ifdef LWF_BUILD_FULL
@@ -1802,6 +1821,38 @@ int RunDaemon() {
             {engine_token, vad_token, capture_token, hotkey_token, injection_token, state_token,
              settings.dictation_enabled ? kDictationEnabled : kDictationPaused});
     });
+
+    // Issue #88 (part 2b): the one-shot test dictation (`doctor --e2e`),
+    // answered inline on this thread like `status` (cli/E2eDictation.h).
+    // The arm refuses, up front, everything the engine could only report
+    // as a misleading "no speech" - a paused daemon, a daemon that cannot
+    // transcribe, a daemon whose microphone did not open, a dictation in
+    // flight - and otherwise arms the controller and posts the SAME event
+    // the `--trigger toggle` fallback posts: the engine runs its ordinary
+    // hands-free path (the states the TUI and `status` report), and the
+    // dry-run gate and sink decorator above keep the result from being
+    // typed, pasted or written to history. Nothing here blocks: arming is
+    // a flag plus one event post. The poll answers the verdict.
+    trigger_server.SetE2eProviders(
+        [&](int seconds) -> std::string {
+            using lwf::cli::e2e::Reason;
+            lwf::cli::e2e::Preconditions pre;
+            pre.dictation_enabled = settings.dictation_enabled;
+            pre.engine_ready = speech_readiness == SpeechRuntimeReadiness::Ready;
+            pre.capture_available = capture_available;
+            pre.fsm_state = fsm.CurrentState();
+            const Reason reason = e2e.Arm(pre, seconds);
+            if (reason == Reason::None) {
+                engine.PostEvent(EngineEventType::Toggle);
+                lwf::Log::Info("e2e: test dictation armed (" + std::to_string(seconds) +
+                               " s window; a dry run - nothing is typed, pasted or saved)");
+                return std::string(lwf::cli::e2e::kOkArmed);
+            }
+            lwf::Log::Info("e2e: test dictation refused: " +
+                           std::string(lwf::cli::e2e::ReasonToken(reason)));
+            return lwf::cli::e2e::FormatError(reason);
+        },
+        [&]() -> std::string { return e2e.Reply(); });
 
     State previous_state = State::IDLE;
     while (!g_quit_requested) {
@@ -2062,6 +2113,26 @@ int RunDaemon() {
             }
         }
 
+        // Issue #88 (part 2b): the one-shot test dictation's deadlines. The
+        // controller decides (no speech in the window -> cancel; a capture
+        // still running at the window -> stop and transcribe; no result in
+        // the result grace -> cancel) and this loop posts the event, from
+        // the same thread and into the same event stream as every other
+        // engine action. Escape and the cancel chord cancel the test like
+        // any dictation - the hotkey loop above already posted them.
+        switch (e2e.Tick(fsm.CurrentState())) {
+            case lwf::cli::e2e::Action::None:
+                break;
+            case lwf::cli::e2e::Action::Cancel:
+                lwf::Log::Info("e2e: test dictation ended by its deadline (cancel)");
+                engine.PostEvent(EngineEventType::Cancel);
+                break;
+            case lwf::cli::e2e::Action::Stop:
+                lwf::Log::Info("e2e: window closed while capturing (stop and transcribe)");
+                engine.PostEvent(EngineEventType::Toggle);
+                break;
+        }
+
         const State state = fsm.GetCurrentState();
         if (hotkey != nullptr) {
             // Issue #105: same fix on the live-daemon path - ARMED is
@@ -2171,7 +2242,17 @@ int main(int argc, char** argv) {
         if (argc >= 2) {
             const std::string first = argv[1];
             if (first == "doctor") {
-                return lwf::cli::DoctorMain();
+                // Issue #88 (part 2b): `doctor --e2e` opts into one guided
+                // dictation through the live daemon (it records audio - a
+                // dry run, nothing typed, pasted or saved). Anything else
+                // on the line is a usage error, never a silent extra.
+                const std::vector<std::string> args(argv + 2, argv + argc);
+                const lwf::cli::DoctorArgs parsed = lwf::cli::ParseDoctorArgs(args);
+                if (!parsed.error.empty()) {
+                    std::cerr << parsed.error << std::endl;
+                    return 2;
+                }
+                return lwf::cli::DoctorMain(parsed.e2e);
             }
             if (first == "status") {
                 return lwf::cli::StatusMain();
@@ -2349,7 +2430,9 @@ int main(int argc, char** argv) {
                     << "  setup        guided first run (session, key, model, mic, autostart)\n"
                     << "  calibrate    one-click VAD + noise-floor calibration (writes\n"
                     << "               vad_threshold, applies live via SIGHUP)\n"
-                    << "  doctor       check the setup and print exact fix commands\n"
+                    << "  doctor [--e2e]\n"
+                    << "               check the setup and print exact fix commands; --e2e runs one\n"
+                    << "               guided dictation through the live daemon as a dry run (#88)\n"
                     << "  status       one-screen summary: daemon, backend, today's counters\n"
                     << "  stt test     check the configured cloud provider (consent + key +\n"
                     << "               connectivity; 0.1 s of silence, no real audio)\n"

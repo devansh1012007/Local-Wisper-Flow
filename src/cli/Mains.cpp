@@ -8,6 +8,7 @@
 #include "cli/Autostart.h"
 #include "cli/CalibrateCommand.h"
 #include "cli/Doctor.h"
+#include "cli/E2eDictation.h"
 #include "cli/ModelCommand.h"
 #include "cli/ModelLoad.h"
 #include "cli/SetupFlow.h"
@@ -286,7 +287,89 @@ DoctorInputs GatherDoctorInputs(const std::string& data_dir,
 
 }  // namespace
 
-int DoctorMain() {
+namespace {
+
+// Issue #88 (part 2b): one guided dictation through the LIVE daemon - the
+// glue around cli/e2e. Doctor prints what will happen, arms the test over
+// the trigger socket, polls until the daemon's verdict or its own backstop
+// deadline, and cancels on the way out if the daemon never answered (the
+// daemon's own expiry ends the test anyway; the cancel is belt and braces).
+// Every verdict is the daemon's: doctor never loads an engine for this and
+// never receives the transcript - the reply is a word count and two clock
+// readings. The backstop waits longer than the daemon's own result grace,
+// so a stuck test is reported in the daemon's words, not doctor's.
+constexpr int kE2ePollIntervalMs = 100;
+constexpr int kE2eBackstopSlackMs = 10000;
+
+lwf::cli::e2e::Probe RunGuidedDictation() {
+    namespace e2e = lwf::cli::e2e;
+    namespace trigger = lwf::cli::trigger;
+    using e2e::Outcome;
+    using e2e::Reply;
+    using e2e::Request;
+    e2e::Probe probe;
+    const int seconds = e2e::kDefaultSeconds;
+    std::cout << "\n"
+                 "dictation test: the daemon will listen for up to "
+              << seconds
+              << " s and transcribe what you say as a DRY RUN -\n"
+                 "nothing is typed, pasted or saved to history; doctor reads back only a\n"
+                 "word count. Speak when the listening line appears.\n"
+              << std::endl;
+    const trigger::ClientResult arm =
+        trigger::SendLine(e2e::FormatRequest({Request::Kind::Arm, seconds}), 1500);
+    if (!arm.connected) {
+        probe.outcome = Outcome::Unreachable;
+        return probe;
+    }
+    const Reply armed = e2e::ParseReply(arm.response);
+    if (armed.kind == Reply::Kind::Armed) {
+        std::cout << "listening - speak now (up to " << seconds << " s) ..." << std::endl;
+    } else if (const std::optional<Outcome> refused = e2e::FinalOutcome(armed)) {
+        // An "err: <reason>" refusal: paused, busy, no engine, no microphone.
+        probe.outcome = *refused;
+        return probe;
+    } else {
+        probe.outcome = arm.response == trigger::kErrUnknownCommand ? Outcome::TooOld
+                                                                     : Outcome::Malformed;
+        probe.error = arm.response;
+        return probe;
+    }
+    const auto deadline = std::chrono::steady_clock::now() +
+                          std::chrono::milliseconds(static_cast<std::int64_t>(seconds) * 1000 +
+                                                    e2e::kResultGraceMs + kE2eBackstopSlackMs);
+    while (std::chrono::steady_clock::now() < deadline) {
+        std::this_thread::sleep_for(std::chrono::milliseconds(kE2ePollIntervalMs));
+        const trigger::ClientResult poll = trigger::SendLine(e2e::FormatRequest({Request::Kind::Poll, 0}),
+                                                             1500);
+        if (!poll.connected) {
+            probe.outcome = Outcome::Unreachable;
+            return probe;
+        }
+        const Reply reply = e2e::ParseReply(poll.response);
+        if (const std::optional<Outcome> outcome = e2e::FinalOutcome(reply)) {
+            probe.outcome = *outcome;
+            probe.words = reply.words;
+            probe.ms = reply.ms;
+            if (*outcome == Outcome::Malformed) {
+                probe.error = poll.response;
+            }
+            return probe;
+        }
+        if (poll.response == trigger::kErrUnknownCommand) {
+            probe.outcome = Outcome::TooOld;
+            return probe;
+        }
+        // Pending, or a stalled daemon's "no reply": ask again.
+    }
+    trigger::Send(trigger::Command::Cancel, 1500);
+    probe.outcome = Outcome::TimedOut;
+    return probe;
+}
+
+}  // namespace
+
+int DoctorMain(bool e2e) {
     const std::string data_dir = GetDataDir();
     const std::string config_path = ConfigPathWithSeeding(data_dir);
 
@@ -386,6 +469,11 @@ int DoctorMain() {
     }
 #endif
 #endif
+    // Issue #88 (part 2b): the opt-in guided dictation, after the loads
+    // above so its progress lines cannot interleave with a model load.
+    if (e2e) {
+        in.e2e = RunGuidedDictation();
+    }
     in.sound_cards_present = SoundCardsPresent();
     // U10 (2026-12-21 review, cheap rows): the TERM the settings TUI would
     // inherit, and the autostart enabled-state drift probe.
