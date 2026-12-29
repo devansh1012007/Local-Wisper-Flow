@@ -17,6 +17,7 @@
 #include "core/HotkeyBinding.h"
 #include "core/SettingsStore.h"
 #include "os/LinuxHotkeyListener.h"  // X11KeyGrab (plain struct, no Xlib)
+#include "os/LinuxPlatform.h"        // LoadBindingsLinux (the effective bindings; no Xlib)
 
 #include <algorithm>
 #include <cstdint>
@@ -164,29 +165,44 @@ inline bool ChordsShadow(const Binding& a, const Binding& b) {
 
 struct ChordConflict {
     std::string key;    // the OTHER binding's config key
-    std::string label;  // its chord, as the user sees it
+    std::string label;  // its chord, as stored (HotkeyBinding::Serialize); render with DisplayChord
 };
+
+// The config key a binding role is saved under (RoleForChordKey's inverse).
+inline std::optional<std::string> ChordKeyForRole(BindingRole role) {
+    for (const char* chord_key : kChordKeys) {
+        if (RoleForChordKey(chord_key) == role) {
+            return std::string(chord_key);
+        }
+    }
+    return std::nullopt;
+}
 
 // Every OTHER configured binding that `chord` (about to be saved under
 // `key`) shadows or is shadowed by. The binding under `key` itself is not
-// compared with the chord. Pure.
+// compared with the chord.
+// INVARIANT: the comparison is against the EFFECTIVE bindings - what
+// LoadBindingsLinux hands the listener, so an empty hotkey_ptt still counts
+// through its fallback (the legacy hotkey_keysym / hotkey_code single key,
+// else the code default Ctrl+Win). Reading the raw strings skipped the empty
+// one, and on a fresh install that hid the most likely conflict: capturing
+// the dictation key for another role (review round 1, major 2). Pure.
 inline std::vector<ChordConflict> FindChordConflicts(const std::string& key, const Binding& chord,
                                                      const SettingsStore& store) {
+    const std::optional<BindingRole> own_role = RoleForChordKey(key);
     std::vector<ChordConflict> conflicts;
-    for (const char* other_key : kChordKeys) {
-        if (key == other_key) {
+    for (const Binding& other : lwf::linuxplatform::LoadBindingsLinux(store)) {
+        if (own_role.has_value() && other.role == *own_role) {
             continue;
         }
-        const std::string text = store.GetString(other_key);
-        if (text.empty()) {
+        if (!ChordsShadow(chord, other)) {
             continue;
         }
-        const std::optional<Binding> other =
-            HotkeyBinding::Parse(text, *RoleForChordKey(other_key));
-        if (!other.has_value() || !ChordsShadow(chord, *other)) {
+        const std::optional<std::string> other_key = ChordKeyForRole(other.role);
+        if (!other_key.has_value()) {
             continue;
         }
-        conflicts.push_back(ChordConflict{other_key, HotkeyBinding::Serialize(*other)});
+        conflicts.push_back(ChordConflict{*other_key, HotkeyBinding::Serialize(other)});
     }
     return conflicts;
 }

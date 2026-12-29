@@ -169,6 +169,69 @@ TEST_CASE("conflicts name every other binding the chord shadows, never itself (#
     std::remove(TempConfig("junk").c_str());
 }
 
+// Review round 1, major 2: on a fresh install hotkey_ptt is empty and the
+// effective push-to-talk chord comes from the legacy single key
+// (LoadBindingsLinux: hotkey_keysym, else hotkey_code) - exactly what the
+// listener grabbed. The conflict finder used to read the raw string and
+// skip the empty one, so the most likely conflict (capturing the dictation
+// key for another role) was never reported.
+TEST_CASE("conflicts are checked against the effective bindings, not the raw strings (#85)") {
+    using lwf::linuxplatform::hotkey::FindChordConflicts;
+    const std::string path = TempConfig("effective");
+    std::remove(path.c_str());
+
+    SUBCASE("the legacy keysym is the push-to-talk chord while hotkey_ptt is empty") {
+        SettingsStore store(path.c_str());
+        store.SetString("hotkey_ptt", "");
+        store.SetInt("hotkey_keysym", 0xffea);  // Right Alt (the packaged default)
+        const std::vector<ChordConflict> conflicts =
+            FindChordConflicts("hotkey_handsfree", Chord("RightAlt"), store);
+        REQUIRE(conflicts.size() == 1);
+        CHECK(conflicts[0].key == "hotkey_ptt");
+        // The stored form (HotkeyBinding::Serialize); the display label is
+        // pinned with DisplayChord below.
+        CHECK(conflicts[0].label == "Rightalt");
+        // An unrelated chord does not conflict with it, and the push-to-talk
+        // row itself is never compared with its own binding.
+        CHECK(FindChordConflicts("hotkey_handsfree", Chord("Ctrl+F13"), store).empty());
+        CHECK(FindChordConflicts("hotkey_ptt", Chord("RightAlt"), store).empty());
+    }
+    SUBCASE("the Windows VK fallback (hotkey_code) is the chord when no keysym is set") {
+        SettingsStore store(path.c_str());
+        store.SetString("hotkey_ptt", "");
+        store.SetInt("hotkey_keysym", 0);
+        store.SetInt("hotkey_code", 165);  // VK_RMENU: Right Alt
+        const std::vector<ChordConflict> conflicts =
+            FindChordConflicts("hotkey_cancel", Chord("RightAlt"), store);
+        REQUIRE(conflicts.size() == 1);
+        CHECK(conflicts[0].key == "hotkey_ptt");
+    }
+    SUBCASE("with neither key set the code default (Ctrl+Win) is the chord") {
+        SettingsStore store(path.c_str());
+        store.SetString("hotkey_ptt", "");
+        store.SetInt("hotkey_keysym", 0);
+        store.SetInt("hotkey_code", 0);  // neither legacy key: the code default
+        const std::vector<ChordConflict> conflicts =
+            FindChordConflicts("hotkey_command", Chord("Ctrl+Win"), store);
+        REQUIRE(conflicts.size() == 1);
+        CHECK(conflicts[0].key == "hotkey_ptt");
+        CHECK(conflicts[0].label == "Ctrl+Win");
+    }
+    SUBCASE("an explicit hotkey_ptt chord wins over the legacy keys (#57)") {
+        SettingsStore store(path.c_str());
+        store.SetString("hotkey_ptt", "Ctrl+F13");
+        store.SetInt("hotkey_keysym", 0xffea);  // ignored beside an explicit chord
+        // The legacy Right Alt is no longer bound: it conflicts with nothing.
+        CHECK(FindChordConflicts("hotkey_handsfree", Chord("RightAlt"), store).empty());
+        const std::vector<ChordConflict> conflicts =
+            FindChordConflicts("hotkey_handsfree", Chord("Ctrl+Shift+F13"), store);
+        REQUIRE(conflicts.size() == 1);
+        CHECK(conflicts[0].key == "hotkey_ptt");
+        CHECK(conflicts[0].label == "Ctrl+F13");
+    }
+    std::remove(path.c_str());
+}
+
 TEST_CASE("grab coverage: complete, conflicting keys, or nothing planned (#85)") {
     using lwf::linuxplatform::hotkey::CoverageOfGrabs;
     using lwf::linuxplatform::hotkey::JoinMissingKeys;
