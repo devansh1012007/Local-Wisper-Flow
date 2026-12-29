@@ -1,0 +1,93 @@
+issue #84 - Round 1 part A: D-Bus handler fixes (review findings correctness.md + security-tests.md)
+date: 2026-12-29T02:15:14Z
+branch: fix/issue-84-round1-dbus (stacked on feat/issue-84-tray-indicator 70e6e04)
+
+fix: Properties.GetAll replied bare variants inside the a{sv} array, so the writer refused every call (BLOCKER)
+  - src/os/LinuxTray.cpp WriteAllSniProperties: every value now sits in a dict entry under its name;
+    the property names live in one table (kSniPropertyNames, the specification's order)
+  - live: "tray live: Properties.GetAll answers an a{sv} dictionary holding every item property"
+
+fix: GetGroupProperties did unbounded work for caller-chosen id and name lists (MAJOR)
+  - caps in src/os/LinuxTray.h: kMaxGroupIds = 64 ids per GetGroupProperties / AboutToShowGroup,
+    kMaxPropertyNames = 16 names per GetLayout / GetGroupProperties, kMaxNameBytes = 255 per string
+  - ReadBoundedInt32Array / ReadBoundedStringArray stop at the cap without storing the surplus
+  - DbusArgReader::ReadString(value, max_bytes) (src/os/LinuxDbus.{h,cpp}) refuses a longer string
+    before a copy is made for it; every caller string of the tray is read through it
+  - a value after the fixed argument list of any of the thirteen exported methods is InvalidArgs
+  - AboutToShow answers InvalidArgs for an unknown id; AboutToShowGroup lists unknown ids in
+    idErrors and errors when none is known (the specification's rule); GetGroupProperties with an
+    empty id list answers every item (the specification's rule)
+  - Set: the value must be a variant (InvalidArgs otherwise), UnknownInterface / UnknownProperty /
+    PropertyReadOnly are told apart
+  - live: "tray live: GetGroupProperties answers the asked rows and refuses oversized lists at once"
+    (100,000 x 20,000 is InvalidArgs at once; against the unfixed handler the same call was NoReply
+    after the 2 s timeout), "tray live: AboutToShow and AboutToShowGroup name the ids they do not
+    know", "tray live: a trailing argument on any exported method is InvalidArgs and runs nothing";
+    unit: "dbus argument reader refuses a string past a byte bound before copying it"
+
+fix: UnexportObject waited for a running handler without a deadline, so Stop() hung on SIGTERM (MAJOR)
+  - src/os/LinuxDbus.{h,cpp}: the wait ends at kHandlerDrainTimeoutMs (2000 ms); a handler still
+    running is logged and left to finish, UnexportObject returns false; Shutdown still joins the
+    dispatch thread before anything is freed (a stop is bounded by the deadline plus the handler's
+    own remaining run time, and every tray handler is bounded by the caps)
+  - live: "dbus live: unexporting an object waits for a running handler only up to the drain deadline"
+    (against the unbounded wait the call returned only when the test's 10 s backstop released
+    the handler)
+
+fix: Get/GetAll/GetLayout could answer from the default-constructed view before the worker's first
+     publish (empty Status and Title), and every snapshot emitted PropertiesChanged/LayoutUpdated
+  - FinishAttach seeds published_ from the tracker's current snapshot on the starting thread
+    (revision 1) before the sink is attached and before Start registers the item
+  - Publish returns before any signal when the view differs in nothing a host can see
+  - live: "tray live: the item answers from a complete snapshot the moment it is attached",
+    "tray live: a snapshot that changes nothing visible emits no signal and keeps the revision"
+
+fix: spec completeness - WindowId (int32 0), AttentionMovieName (""), and the DBusMenu type property
+     ("standard") on every node including the root
+  - src/os/LinuxTrayModel.{h,cpp}, src/os/LinuxTray.cpp; GetAll now returns fifteen properties
+  - IconThemePath (listed by newer SNI introspections) is NOT added - not in the review or the task
+  - live: "tray live: WindowId, AttentionMovieName and the menu node type read back with their
+    spec types"; pure: the property-table and layout cases gain the new values
+
+fix: the pause row read inverted (a ticked "Resume dictation" while paused)
+  - the label names the state the tick shows: "Paused" (kPauseItemLabel), ticked while paused
+  - README.md, docs/UBUNTU_TEST_MATRIX.md T15 updated
+  - live: "tray live: the rendered pause row reads Paused, ticked exactly while dictation is paused"
+
+ci: the live D-Bus cases now run on CI - "Test (G2 on a private session bus: live D-Bus cases)"
+    after G2 in linux-ubuntu-24 and the TSan twin on build-tsan after "Test (G2 under TSan)";
+    the names are quoted because the proposed name contains "bus: live" (an unquoted ": " is a
+    YAML mapping indicator); PyYAML parse OK, step names unique per job
+
+test: wrong types in 26 call shapes, unknown ids / properties / interfaces, Set on all fifteen
+      properties, Scroll and ContextMenuEvent, strings one byte past the bound and 1 MiB long
+
+gates (scripts/lwf-local-gates.sh /tmp/wt/fix_issue-84-round1-dbus /tmp/build-84d all):
+  libdbus-1 found: D-Bus features (tray indicator) enabled
+  build exit 0, 0 "warning:" lines
+  lwf-tests Passed (100% tests passed out of 1)
+  hygiene: OK
+  no-network: OK
+live bus (dbus-run-session -- ctest --test-dir /tmp/build-84d -R lwf-tests):
+  100% tests passed out of 1; the 14 "tray live:" cases make 434 assertions on a bus and 0 without
+  (each prints "skipped" with no bus); the 2 "dbus live:" cases make 196 assertions
+  tray + dbus files under a bus: 67 cases, 1410 assertions, all passed
+no libdbus-1 (/tmp/sysroot-nodbus, -DCMAKE_PREFIX_PATH into /tmp/build-84d-nodbus, from scratch):
+  "libdbus-1 not found: tray indicator disabled"; 226 objects, build exit 0, 0 warnings; no
+  LinuxDbus.cpp / LinuxTray.cpp / test_linux_dbus.cpp / test_linux_tray_sni.cpp objects, no
+  LWF_HAVE_DBUS in any flags.make, no libdbus NEEDED entry; lwf_tests 1020 cases, 1020 passed
+ThreadSanitizer (build-tsan, -fsanitize=thread, libdbus-1 found, 0 warnings):
+  suite on a private session bus: 100% tests passed (60.7 s); suite without a bus: passed
+  daemon start / SIGHUP / SIGTERM with a stand-in watcher: exit 0
+  ThreadSanitizer reports: 0 (suite on bus, suite off bus, daemon)
+  NOTE: scripts/le-tsan.sh as written configures without the sandbox prefix and reported
+  "libdbus-1 not found" - its green result did not cover the tray; the run above added
+  -DCMAKE_PREFIX_PATH=/tmp/sysroot/usr to the same configure flags
+reviewer probe replay (/tmp/probe84-r1/probe.sh, the reviewer's amp.c + watcher_stub.c against
+/tmp/build-84d/local-wisper-flow on Xvfb :99):
+  gdbus GetAll: parses as a dict with the fifteen keys (Status NeedsAttention: degraded on Xvfb)
+  amp 4,000,000 ids x 200,000 names: InvalidArgs in 0.12 s (reviewer: still busy 158 s later)
+  amp 4,000,000 x 1,000 and 4,000,000 x 6: InvalidArgs in 0.08 s / 0.05 s; daemon rss 13 -> 32 MB
+  AboutToShow(0) answers in 0.03 s afterwards; SIGTERM right after an oversized call: exit 0
+not verified: a real desktop tray host (UBUNTU_TEST_MATRIX T15 stays pending manual); the CI
+  steps themselves (no runner here - the command was run locally in the same shape)

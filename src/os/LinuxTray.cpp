@@ -140,10 +140,21 @@ bool WriteSniProperty(DbusArgWriter& writer, const std::string& name, const SniP
 
 // Every property the specification defines on the item, in its order.
 constexpr const char* kSniPropertyNames[] = {
-    "Category",  "Id",          "Title",          "Status",       "WindowId",
-    "IconName",  "IconPixmap",  "AttentionIconName", "AttentionIconPixmap",
-    "AttentionMovieName", "OverlayIconName", "OverlayIconPixmap", "ToolTip",
-    "ItemIsMenu", "Menu",
+    "Category",
+    "Id",
+    "Title",
+    "Status",
+    "WindowId",
+    "IconName",
+    "IconPixmap",
+    "AttentionIconName",
+    "AttentionIconPixmap",
+    "AttentionMovieName",
+    "OverlayIconName",
+    "OverlayIconPixmap",
+    "ToolTip",
+    "ItemIsMenu",
+    "Menu",
 };
 
 bool IsSniProperty(const std::string& name) {
