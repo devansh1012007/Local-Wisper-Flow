@@ -1,7 +1,6 @@
 #include "core/ConfigManager.h"
 
 #include <iostream>
-#include <set>
 #include <string>
 
 #ifdef _WIN32
@@ -1036,6 +1035,7 @@ int main() {
 #include <memory>
 #include <mutex>
 #include <optional>
+#include <set>
 #include <stdexcept>
 #include <string>
 #include <sys/stat.h>
