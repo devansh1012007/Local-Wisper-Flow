@@ -245,7 +245,7 @@ TEST_CASE("a learn session publishes the chord first and otherwise ends after th
     CHECK_FALSE(orphan.pending());
 
     LearnSession live;
-    live.NoteRequested(1'000);
+    live.NoteRequested(1'000, "hotkey_ptt");
     CHECK(live.pending());
     CHECK(live.requested_at_ms() == 1'000);
 
@@ -269,7 +269,7 @@ TEST_CASE("a learn session publishes the chord first and otherwise ends after th
     // A session nobody captures ends exactly at the budget + settle and is
     // published once, stamped by its request.
     LearnSession abandoned;
-    abandoned.NoteRequested(2'000);
+    abandoned.NoteRequested(2'000, "hotkey_ptt");
     CHECK_FALSE(abandoned.Poll(1'999 + budget_ms + kLearnSettleMs, false, true).has_value());
     const auto ended = abandoned.Poll(2'000 + budget_ms + kLearnSettleMs, false, true);
     REQUIRE(ended.has_value());
@@ -281,8 +281,8 @@ TEST_CASE("a learn session publishes the chord first and otherwise ends after th
 
     // A second request supersedes a pending one: the deadline restarts.
     LearnSession renewed;
-    renewed.NoteRequested(3'000);
-    renewed.NoteRequested(4'000);
+    renewed.NoteRequested(3'000, "hotkey_ptt");
+    renewed.NoteRequested(4'000, "hotkey_ptt");
     CHECK(renewed.requested_at_ms() == 4'000);
     CHECK_FALSE(renewed.Poll(3'000 + budget_ms + kLearnSettleMs, false, true).has_value());
     CHECK(renewed.pending());
@@ -359,7 +359,7 @@ TEST_CASE("a learn request is refused for a missing listener or a dead worker (#
 TEST_CASE("a learn session ends on the first pass after the listener is no longer busy (#81)") {
     using lwf::linuxplatform::kLearnSettleMs;
     LearnSession escaped;
-    escaped.NoteRequested(1'000);
+    escaped.NoteRequested(1'000, "hotkey_ptt");
     CHECK_FALSE(escaped.Poll(1'050, false, true).has_value());  // the session is active
     CHECK_FALSE(escaped.Poll(5'000, false, true).has_value());
     // Escape handled by the listener at ~1.2 s: ended on this pass, stamped
@@ -372,7 +372,7 @@ TEST_CASE("a learn session ends on the first pass after the listener is no longe
     CHECK_FALSE(escaped.Poll(1'300, false, false).has_value());
     // Fallback: a listener that never reports ends at the deadline.
     LearnSession hung;
-    hung.NoteRequested(1'000);
+    hung.NoteRequested(1'000, "hotkey_ptt");
     const std::int64_t deadline = 1'000 + kLearnModeTimeoutMs + kLearnSettleMs;
     CHECK_FALSE(hung.Poll(deadline - 1, false, true).has_value());
     const auto at_deadline = hung.Poll(deadline, false, true);
@@ -383,8 +383,45 @@ TEST_CASE("a learn session ends on the first pass after the listener is no longe
     CHECK_FALSE(hung.Poll(deadline, false, true).has_value());
     // The chord wins whatever the listener says.
     LearnSession captured;
-    captured.NoteRequested(1'000);
+    captured.NoteRequested(1'000, "hotkey_ptt");
     const auto chord = captured.Poll(1'100, true, false);
     REQUIRE(chord.has_value());
     CHECK(chord->outcome == LearnOutcome::Captured);
+}
+
+// Issue #85: a captured chord that shadows another binding is published as
+// `conflict` - not saved, not applied - with the chord's label, in the same
+// line shape as `captured`; and a learn session remembers which chord key
+// it captures for.
+TEST_CASE("a conflicting chord is published as conflict with its label (#85)") {
+    const LearnStatus status{7'000, LearnOutcome::Conflict, "Ctrl+K"};
+    const std::optional<std::string> line = lwf::linuxplatform::FormatLearnStatus(status);
+    REQUIRE(line.has_value());
+    CHECK(*line == "7000 conflict Ctrl+K");
+    const std::optional<LearnStatus> parsed = lwf::linuxplatform::ParseLearnStatus(*line);
+    REQUIRE(parsed.has_value());
+    CHECK(parsed->outcome == LearnOutcome::Conflict);
+    CHECK(parsed->detail == "Ctrl+K");
+    CHECK(parsed->requested_at_ms == 7'000);
+    // Like captured, conflict needs a detail and refuses padding.
+    CHECK_FALSE(lwf::linuxplatform::FormatLearnStatus({7'000, LearnOutcome::Conflict, ""})
+                    .has_value());
+    CHECK_FALSE(lwf::linuxplatform::ParseLearnStatus("7000 conflict").has_value());
+    CHECK_FALSE(lwf::linuxplatform::ParseLearnStatus("7000 conflict Ctrl+K ").has_value());
+    CHECK(lwf::linuxplatform::ParseLearnOutcome("conflict") == LearnOutcome::Conflict);
+}
+
+TEST_CASE("a learn session records the chord key it captures for and retargets on a new request (#85)") {
+    LearnSession session;
+    CHECK(session.target_key().empty());
+    session.NoteRequested(1'000, "hotkey_cancel");
+    CHECK(session.pending());
+    CHECK(session.target_key() == "hotkey_cancel");
+    session.NoteRequested(2'000, "hotkey_handsfree");
+    CHECK(session.target_key() == "hotkey_handsfree");
+    CHECK(session.requested_at_ms() == 2'000);
+    const std::optional<LearnStatus> ended = session.Poll(2'050, false, false);
+    REQUIRE(ended.has_value());
+    CHECK(ended->outcome == LearnOutcome::Ended);
+    CHECK_FALSE(session.pending());
 }

@@ -1154,7 +1154,8 @@ class CaptureHarness {
 public:
     explicit CaptureHarness(SettingsStore& store, std::string config_path = std::string())
         : store_(store), config_path_(std::move(config_path)), model(store) {
-        model.SetLearnCommandSender([this] {
+        model.SetLearnCommandSender([this](const std::string& key) {
+            sent_key = key;
             ++send_calls;
             if (send_takes_ms != 0) {
                 // A blocking send (a slow ack) runs on the clock too.
@@ -1227,6 +1228,7 @@ public:
 
     SettingsMenuModel model;
     int send_calls = 0;
+    std::string sent_key;  // the chord key the last learn command named
     std::string refusal;
     // How long the (blocking) send takes on the fake clock; 0 = instant.
     std::int64_t send_takes_ms = 0;
@@ -1279,7 +1281,8 @@ TEST_CASE("the hotkey group offers a capture action row that is not a config key
     CHECK(items[1].label == "Capture Hotkey");
     CHECK(items[1].value == "press Enter, then the new chord");
 
-    // Exactly one action row in the whole menu.
+    // Issue #85: two action rows (Capture Hotkey, Test Chord) under each of
+    // the five chord settings, and none anywhere else in the whole menu.
     int action_rows = 0;
     for (int group = 0; group < static_cast<int>(model.group_names().size()); ++group) {
         SettingsMenuModel walker(store);
@@ -1291,14 +1294,14 @@ TEST_CASE("the hotkey group offers a capture action row that is not a config key
             action_rows += row.is_action ? 1 : 0;
         }
     }
-    CHECK(action_rows == 1);
+    CHECK(action_rows == 10);
     std::remove(path.c_str());
 }
 
 TEST_CASE("an action row draws no apply-mode marker and fits the width (#81)") {
     SettingsMenuModel::ItemRow row;
     row.label = "Capture Hotkey";
-    row.value = "set to Ctrl+K";
+    row.value = "set to Ctrl+F13";
     row.is_action = true;
     for (const int width : {80, 120}) {
         const std::string line = SettingsMenuModel::ComposeItemRow(row, true, width);
@@ -1306,13 +1309,13 @@ TEST_CASE("an action row draws no apply-mode marker and fits the width (#81)") {
         CHECK(line.find("[applies now]") == std::string::npos);
         CHECK(line.find("[restart]") == std::string::npos);
         CHECK(line.find("Capture Hotkey") != std::string::npos);
-        CHECK(line.find("set to Ctrl+K") != std::string::npos);
+        CHECK(line.find("set to Ctrl+F13") != std::string::npos);
     }
     // A config row on the same width still carries its marker.
     SettingsMenuModel::ItemRow config_row;
     config_row.key = "hotkey_ptt";
     config_row.label = "Hotkey Ptt";
-    config_row.value = "Ctrl+K";
+    config_row.value = "Ctrl+F13";
     config_row.linux_applies_now = true;
     CHECK(SettingsMenuModel::ComposeItemRow(config_row, true, 80).find("[applies now]") !=
           std::string::npos);
@@ -1679,7 +1682,7 @@ TEST_CASE("the daemon's captured line is learned even when the chord on disk is 
     // Pressing the CURRENT chord again captures it: the daemon saves the
     // same label, hotkey_ptt never changes, and only the status line can
     // tell the TUI that this was a capture.
-    const std::string path = SeedChord("capturessame", "Ctrl+K");
+    const std::string path = SeedChord("capturessame", "Ctrl+F13");
     SettingsStore store(path);
     store.Load();
     CaptureHarness h(store, path);
@@ -1693,12 +1696,12 @@ TEST_CASE("the daemon's captured line is learned even when the chord on disk is 
     h.model.PollHotkeyCapture();
     CHECK(h.model.learn_state() == LS::Waiting);
 
-    h.DaemonWrites(h.now_ms, LearnOutcome::Captured, "Ctrl+K");
+    h.DaemonWrites(h.now_ms, LearnOutcome::Captured, "Ctrl+F13");
     h.model.PollHotkeyCapture();
     CHECK(h.model.learn_state() == LS::Learned);
-    CHECK(h.model.learn_detail() == "Ctrl+K");
-    CHECK(h.model.LearnStatusLine() == "Hotkey set to Ctrl+K");
-    CHECK(h.model.item_rows()[1].value == "set to Ctrl+K");
+    CHECK(h.model.learn_detail() == "Ctrl+F13");
+    CHECK(h.model.LearnStatusLine() == "Hotkey set to Ctrl+F13");
+    CHECK(h.model.item_rows()[1].value == "set to Ctrl+F13");
     std::remove(path.c_str());
 }
 
@@ -1786,16 +1789,19 @@ TEST_CASE("the waiting hint renders the listener's hold and budget from their co
     const auto rendered = [](std::int64_t ms) {
         return ms % 1000 == 0 ? std::to_string(ms / 1000) + " s" : std::to_string(ms) + " ms";
     };
+    // Issue #85: the budget is a live countdown from the listener's
+    // constant instead of a fixed "10 s timeout" suffix.
     const std::string hint = h.model.LearnStatusLine();
     CHECK(hint ==
-          "Press the new hotkey (or a modifier held " + rendered(kModifierOnlyHoldMs) +
-              "); Esc cancels; " + rendered(kLearnModeTimeoutMs) + " timeout");
+          "Press the new hotkey (" + rendered(kLearnModeTimeoutMs) +
+              " left); Esc cancels; a modifier held " + rendered(kModifierOnlyHoldMs) + " binds");
     // The hint fits an 80-column terminal uncut: the status line is drawn
     // into width - 1 columns and the old 110-column text lost its end.
     CHECK(hint.size() <= 79);  // the width - 1 budget of an 80-column terminal
     CHECK(SettingsMenuModel::FitEllipsis(hint, 79) == hint);
     CHECK(hint.find("Esc cancels") != std::string::npos);
-    CHECK(hint.find("timeout") != std::string::npos);
+    CHECK(hint.find("Esc cancels") != std::string::npos);
+    CHECK(hint.find("left") != std::string::npos);
     // The daemon's budget and the hold are the listener's, not the TUI's.
     CHECK(kModifierOnlyHoldMs > 0);
     CHECK(kModifierOnlyHoldMs < kLearnModeTimeoutMs);
@@ -1865,5 +1871,351 @@ TEST_CASE("the captured line reloads the chord the daemon saved (#81)") {
     CHECK(store.GetString("hotkey_ptt") == "F9");
     CHECK(h.model.item_rows()[0].value == "F9");
     CHECK_FALSE(h.model.dirty());
+    std::remove(path.c_str());
+}
+
+// --- Issue #85: press-to-capture for every chord, the countdown, the test ---
+
+namespace {
+
+// Walks to the Hotkeys group and returns its rows.
+std::vector<SettingsMenuModel::ItemRow> HotkeyRows(SettingsStore& store) {
+    SettingsMenuModel walker(store);
+    walker.Apply(SettingsMenuModel::Action::Enter);
+    return walker.item_rows();
+}
+
+}  // namespace
+
+TEST_CASE("every chord setting offers a capture row and a test row right under it (#85)") {
+    const std::string path = TempConfigPath("chordrows");
+    std::remove(path.c_str());
+    SettingsStore store(path);
+    const auto rows = HotkeyRows(store);
+    using RowAction = SettingsMenuModel::ItemRow::RowAction;
+    for (const char* key : lwf::linuxplatform::hotkey::kChordKeys) {
+        CAPTURE(key);
+        std::size_t index = rows.size();
+        for (std::size_t i = 0; i < rows.size(); ++i) {
+            if (rows[i].key == key) {
+                index = i;
+            }
+        }
+        REQUIRE(index < rows.size());
+        REQUIRE(index + 2 < rows.size());
+        CHECK(rows[index + 1].is_action);
+        CHECK(rows[index + 1].key.empty());
+        CHECK(rows[index + 1].label == "Capture Hotkey");
+        CHECK(rows[index + 1].action == RowAction::Capture);
+        CHECK(rows[index + 1].action_key == key);
+        CHECK(rows[index + 1].value == "press Enter, then the new chord");
+        CHECK(rows[index + 2].is_action);
+        CHECK(rows[index + 2].key.empty());
+        CHECK(rows[index + 2].label == "Test Chord");
+        CHECK(rows[index + 2].action == RowAction::Test);
+        CHECK(rows[index + 2].action_key == key);
+        CHECK(rows[index + 2].value == "press Enter, then the chord");
+    }
+    // The single-key ints get no action rows.
+    for (const auto& row : rows) {
+        if (row.is_action) {
+            CHECK(lwf::linuxplatform::hotkey::IsChordKey(row.action_key));
+        }
+    }
+    std::remove(path.c_str());
+}
+
+TEST_CASE("a capture names its chord key to the daemon and reports the chord saved under it (#85)") {
+    const std::string path = TempConfigPath("capturecancel");
+    std::remove(path.c_str());
+    SettingsStore store(path);
+    CaptureHarness h(store, path);
+
+    h.model.BeginHotkeyCapture("hotkey_cancel");
+    REQUIRE(h.model.learn_state() == SettingsMenuModel::LearnState::Waiting);
+    CHECK(h.sent_key == "hotkey_cancel");
+    CHECK(h.model.learn_key() == "hotkey_cancel");
+    // The daemon saved the chord under the captured key, not hotkey_ptt.
+    {
+        SettingsStore outside(path);
+        outside.Load();
+        outside.SetString("hotkey_cancel", "Ctrl+F13");
+        REQUIRE(outside.Save());
+    }
+    h.DaemonWrites(h.now_ms, lwf::linuxplatform::LearnOutcome::Captured, "Ctrl+F13");
+    store.Load();
+    h.model.PollHotkeyCapture();
+    CHECK(h.model.learn_state() == SettingsMenuModel::LearnState::Learned);
+    CHECK(h.model.learn_detail() == "Ctrl+F13");
+    CHECK(store.GetString("hotkey_cancel") == "Ctrl+F13");
+    CHECK(store.GetString("hotkey_ptt").empty());
+    CHECK(h.model.LearnStatusLine() == "Hotkey set to Ctrl+F13");
+
+    // The same through the row: Enter on the cancel key's Capture row sends
+    // that key.
+    h.FocusKey("hotkey_cancel");
+    for (int move = 0; move < 4; ++move) {  // onto its Capture Hotkey row
+        const auto& row = h.model.item_rows()[static_cast<std::size_t>(h.model.item_cursor())];
+        if (row.action == SettingsMenuModel::ItemRow::RowAction::Capture &&
+            row.action_key == "hotkey_cancel") {
+            break;
+        }
+        h.model.Apply(SettingsMenuModel::Action::Down);
+    }
+    REQUIRE(h.model.item_rows()[static_cast<std::size_t>(h.model.item_cursor())].action_key ==
+            "hotkey_cancel");
+    h.model.Apply(SettingsMenuModel::Action::Enter);
+    CHECK(h.model.learn_state() == SettingsMenuModel::LearnState::Waiting);
+    CHECK(h.sent_key == "hotkey_cancel");
+    std::remove(path.c_str());
+}
+
+TEST_CASE("a captured chord that shadows another binding waits for keep or cancel (#85)") {
+    const std::string path = TempConfigPath("captureconflict");
+    std::remove(path.c_str());
+    SettingsStore store(path);
+    store.SetString("hotkey_cancel", "Ctrl+F13");
+    store.SetString("hotkey_ptt", "F13");
+    REQUIRE(store.Save());
+    store.Load();
+    CaptureHarness h(store, path);
+
+    SUBCASE("Enter keeps the chord through the store, like a typed edit") {
+        h.model.BeginHotkeyCapture("hotkey_ptt");
+        REQUIRE(h.model.learn_state() == SettingsMenuModel::LearnState::Waiting);
+        // The daemon captured Ctrl+K, found it shadows the cancel chord and
+        // saved nothing.
+        h.DaemonWrites(h.now_ms, lwf::linuxplatform::LearnOutcome::Conflict, "Ctrl+F13");
+        store.Load();
+        h.model.PollHotkeyCapture();
+        REQUIRE(h.model.learn_state() == SettingsMenuModel::LearnState::Conflict);
+        CHECK(h.model.learn_detail() == "Ctrl+F13");
+        REQUIRE(h.model.learn_conflicts().size() == 1);
+        CHECK(h.model.learn_conflicts()[0].key == "hotkey_cancel");
+        CHECK(h.model.LearnStatusLine() ==
+              "Ctrl+F13 shadows cancel hotkey (Ctrl+F13) - Enter keeps it, Esc cancels");
+        CHECK_FALSE(h.model.dirty());
+        CHECK(store.GetString("hotkey_ptt") == "F13");  // nothing saved yet
+
+        h.model.Apply(SettingsMenuModel::Action::Enter);
+        CHECK(h.model.learn_state() == SettingsMenuModel::LearnState::Learned);
+        CHECK(h.model.dirty());
+        CHECK(store.GetString("hotkey_ptt") == "Ctrl+F13");
+        // The keep is a hot-apply edit: the normal save reports it live.
+        CHECK(h.model.ChangedRestartOnlyKeys().empty());
+        CHECK(h.model.status() == "push-to-talk hotkey set to Ctrl+F13 - F2 saves and applies it");
+    }
+    SUBCASE("Esc cancels and the previous chord stays") {
+        h.model.BeginHotkeyCapture("hotkey_ptt");
+        h.DaemonWrites(h.now_ms, lwf::linuxplatform::LearnOutcome::Conflict, "Ctrl+F13");
+        store.Load();
+        h.model.PollHotkeyCapture();
+        REQUIRE(h.model.learn_state() == SettingsMenuModel::LearnState::Conflict);
+        h.model.Apply(SettingsMenuModel::Action::Back);
+        CHECK(h.model.learn_state() == SettingsMenuModel::LearnState::Failed);
+        CHECK(h.model.learn_detail() == "cancelled - the previous chord stays");
+        CHECK_FALSE(h.model.dirty());
+        CHECK(store.GetString("hotkey_ptt") == "F13");
+    }
+    SUBCASE("any other action lets the chord go") {
+        h.model.BeginHotkeyCapture("hotkey_ptt");
+        h.DaemonWrites(h.now_ms, lwf::linuxplatform::LearnOutcome::Conflict, "Ctrl+F13");
+        store.Load();
+        h.model.PollHotkeyCapture();
+        REQUIRE(h.model.learn_state() == SettingsMenuModel::LearnState::Conflict);
+        h.model.Apply(SettingsMenuModel::Action::Down);
+        CHECK(h.model.learn_state() == SettingsMenuModel::LearnState::Failed);
+        CHECK_FALSE(h.model.dirty());
+    }
+    std::remove(path.c_str());
+}
+
+TEST_CASE("the waiting line counts down the daemon's learn budget from the send (#85)") {
+    const std::string path = TempConfigPath("capturecountdown");
+    std::remove(path.c_str());
+    SettingsStore store(path);
+    CaptureHarness h(store, path);
+    h.EnterOnCaptureRow();
+    REQUIRE(h.model.learn_state() == SettingsMenuModel::LearnState::Waiting);
+    const std::string tail = " s left); Esc cancels; a modifier held 600 ms binds";
+    CHECK(h.model.LearnStatusLine() == "Press the new hotkey (10" + tail);
+    h.now_ms += 3'500;
+    CHECK(h.model.LearnStatusLine() == "Press the new hotkey (7" + tail);
+    h.now_ms += 6'400;  // 9.9 s since the send
+    CHECK(h.model.LearnStatusLine() == "Press the new hotkey (1" + tail);
+    h.now_ms += 200;
+    CHECK(h.model.LearnStatusLine() == "Press the new hotkey (0" + tail);
+    CHECK(h.model.LearnStatusLine().size() <= 79);
+    // The capture row itself shows the wait.
+    CHECK(h.model.item_rows()[1].value == "press the new hotkey now...");
+    std::remove(path.c_str());
+}
+
+// Issue #85: the Test Chord row against a scripted daemon reply.
+namespace {
+
+class TestHarness {
+public:
+    explicit TestHarness(SettingsStore& store) : model(store) {
+        model.SetTestCommandSender([this](const std::string& key) {
+            ++send_calls;
+            sent_key = key;
+            return reply;
+        });
+        model.SetClock([this] { return now_ms; });
+    }
+    SettingsMenuModel model;
+    int send_calls = 0;
+    std::string sent_key;
+    std::string reply;
+    std::int64_t now_ms = 5'000;
+};
+
+}  // namespace
+
+TEST_CASE("test chord: the grab state first, then fired or not seen (#85)") {
+    using TestState = SettingsMenuModel::TestState;
+    const std::string path = TempConfigPath("testchord");
+    std::remove(path.c_str());
+    SettingsStore store(path);
+    TestHarness h(store);
+
+    SUBCASE("grabbed and ready, then the chord fires") {
+        h.reply = "ok: testing grabbed";
+        h.model.BeginChordTest("hotkey_ptt");
+        CHECK(h.sent_key == "hotkey_ptt");
+        CHECK(h.send_calls == 1);
+        CHECK(h.model.test_state() == TestState::Testing);
+        CHECK(h.model.test_detail() == "grabbed and ready");
+        CHECK(h.model.TestStatusLine() ==
+              "Press the push-to-talk hotkey now - grabbed and ready (5 s left; Esc cancels)");
+        h.now_ms += 2'000;
+        CHECK(h.model.TestStatusLine().find("(3 s left") != std::string::npos);
+        h.reply = "ok: waiting 3";
+        h.model.PollChordTest();
+        CHECK(h.model.test_state() == TestState::Testing);
+        CHECK(h.model.test_detail() == "grabbed and ready");  // the grab state stays
+        h.reply = "ok: fired";
+        h.model.PollChordTest();
+        CHECK(h.model.test_state() == TestState::Fired);
+        CHECK(h.model.TestStatusLine() == "The chord fired");
+        // The result stays until the next action, which clears it.
+        h.model.Apply(SettingsMenuModel::Action::Down);
+        CHECK(h.model.test_state() == TestState::Idle);
+        CHECK(h.model.TestStatusLine().empty());
+    }
+    SUBCASE("a conflict with another app is named by key") {
+        h.reply = "ok: testing conflict Super_L+Super_R";
+        h.model.BeginChordTest("hotkey_handsfree");
+        CHECK(h.model.test_state() == TestState::Testing);
+        CHECK(h.model.test_detail() == "conflicts with another app on Super_L+Super_R");
+        h.reply = "ok: notseen";
+        h.model.PollChordTest();
+        CHECK(h.model.test_state() == TestState::NotSeen);
+        CHECK(h.model.TestStatusLine() == "The chord was not seen - press it within seconds of "
+                                          "Enter, or try again");
+    }
+    SUBCASE("not grabbed is reported, and the test still listens") {
+        h.reply = "ok: testing notgrabbed";
+        h.model.BeginChordTest("hotkey_cancel");
+        CHECK(h.model.test_detail() == "not grabbed (another app may own it, or the layout lacks "
+                                       "the key)");
+        h.model.CancelChordTest();
+        CHECK(h.model.test_state() == TestState::Idle);
+    }
+    SUBCASE("a daemon that stops answering fails the test at the window") {
+        h.reply = "ok: testing grabbed";
+        h.model.BeginChordTest("hotkey_ptt");
+        h.now_ms += 6'500;
+        h.reply = "";
+        h.model.PollChordTest();
+        CHECK(h.model.test_state() == TestState::Failed);
+        CHECK(h.model.test_detail() == "the daemon stopped answering during the test");
+        CHECK(h.model.TestStatusLine() == "Chord test failed: the daemon stopped answering during "
+                                          "the test");
+    }
+    std::remove(path.c_str());
+}
+
+TEST_CASE("test chord: a reply outside the vocabulary fails at once with the reason (#85)") {
+    using TestState = SettingsMenuModel::TestState;
+    const std::string path = TempConfigPath("testchordrefused");
+    std::remove(path.c_str());
+    SettingsStore store(path);
+    TestHarness h(store);
+    struct Case {
+        const char* reply;
+        const char* reason;
+    };
+    const Case cases[] = {
+        {"ok: test-hotkey queued", "ok: test-hotkey queued"},  // unknown reply: shown verbatim
+        {"err: unknown command", "the running daemon is too old for chord testing (test-hotkey) - "
+                                 "restart it after upgrading"},
+        {"err: unknown key", "that setting is not a chord"},
+        {"err: no hotkey backend", "the daemon has no X11 hotkey backend (evdev session or Wayland)"},
+        {"err: no binding", "that setting has no chord to test (an empty value uses the default key)"},
+        {"daemon not reachable (/run/x.sock): ENOENT - is the daemon running?",
+         "daemon not reachable (/run/x.sock): ENOENT - is the daemon running?"},
+        {"", "no reply from the daemon"},
+    };
+    for (const Case& item : cases) {
+        INFO(item.reply);
+        h.reply = item.reply;
+        const int calls_before = h.send_calls;
+        h.model.BeginChordTest("hotkey_command");
+        CHECK(h.model.test_state() == TestState::Failed);
+        CHECK(h.model.test_detail() == item.reason);
+        CHECK(h.model.TestStatusLine() == std::string("Chord test failed: ") + item.reason);
+        CHECK(h.send_calls == calls_before + 1);  // no polling of a refused test
+        h.model.Apply(SettingsMenuModel::Action::Down);
+        CHECK(h.model.test_state() == TestState::Idle);
+    }
+    // Without a sender the test is refused too.
+    SettingsMenuModel unwired(store);
+    unwired.BeginChordTest("hotkey_ptt");
+    CHECK(unwired.test_state() == TestState::Failed);
+    CHECK(unwired.test_detail() == "chord test is not wired in this build");
+    std::remove(path.c_str());
+}
+
+TEST_CASE("test chord: Enter on the row tests the chord under it, Esc ends the wait, other keys "
+          "are swallowed (#85)") {
+    using TestState = SettingsMenuModel::TestState;
+    const std::string path = TempConfigPath("testchordrow");
+    std::remove(path.c_str());
+    SettingsStore store(path);
+    TestHarness h(store);
+    h.reply = "ok: testing grabbed";
+    // Walk onto the paste-last key's Test Chord row.
+    h.model.Apply(SettingsMenuModel::Action::Enter);  // Hotkeys
+    for (std::size_t i = 0; i < h.model.item_rows().size(); ++i) {
+        if (h.model.item_rows()[i].label == "Test Chord" &&
+            h.model.item_rows()[i].action_key == "hotkey_paste_last") {
+            for (std::size_t move = 0; move < i; ++move) {
+                h.model.Apply(SettingsMenuModel::Action::Down);
+            }
+            break;
+        }
+    }
+    REQUIRE(h.model.item_rows()[static_cast<std::size_t>(h.model.item_cursor())].action_key ==
+            "hotkey_paste_last");
+    h.model.Apply(SettingsMenuModel::Action::Enter);
+    CHECK(h.sent_key == "hotkey_paste_last");
+    REQUIRE(h.model.test_state() == TestState::Testing);
+    CHECK(h.model.TestStatusLine() ==
+          "Press the paste-last hotkey now - grabbed and ready (5 s left; Esc cancels)");
+    // Swallowed while testing: the cursor does not move, no edit opens, and
+    // the row shows the wait.
+    const int cursor = h.model.item_cursor();
+    h.model.Apply(SettingsMenuModel::Action::Down);
+    h.model.Apply(SettingsMenuModel::Action::Enter);
+    CHECK(h.model.item_cursor() == cursor);
+    CHECK(h.model.page() == SettingsMenuModel::Page::Items);
+    CHECK(h.model.test_state() == TestState::Testing);
+    CHECK(h.model.item_rows()[static_cast<std::size_t>(cursor)].value ==
+          "press the chord (grabbed and ready)");
+    h.model.Apply(SettingsMenuModel::Action::Back);
+    CHECK(h.model.test_state() == TestState::Idle);
+    CHECK(h.model.item_cursor() == cursor);  // Esc ended the wait, it did not leave the group
     std::remove(path.c_str());
 }

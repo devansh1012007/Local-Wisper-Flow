@@ -585,6 +585,10 @@ if(CMAKE_SYSTEM_NAME STREQUAL "Linux")
         tests/test_linux_notifier.cpp
         tests/test_linux_downloader.cpp
         tests/test_linux_learn_status.cpp
+        # Issue #85: the press-to-capture rules - chord keys, the shadowing
+        # warning, grab coverage, the test reply vocabulary and the one-shot
+        # test session (Xlib-free).
+        tests/test_linux_hotkey_rules.cpp
         tests/test_datadir_permissions.cpp
         tests/test_singleinstance.cpp
         # Issue #141: the daemon's reload-scope line follows the schema's

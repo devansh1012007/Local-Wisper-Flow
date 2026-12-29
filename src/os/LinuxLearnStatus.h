@@ -15,9 +15,15 @@
 //   <requested_at_ms> timeout
 //   <requested_at_ms> ended
 //   <requested_at_ms> ignored <reason>
+//   <requested_at_ms> conflict <label>      (issue #85)
 //
 // `captured` carries the chord's label - HotkeyBinding::Serialize output,
 // the same text the daemon logs - and nothing else about the chord.
+// `conflict` (issue #85) carries the same label and means the chord was
+// captured but NOT saved and NOT applied: it shadows another configured
+// binding (os/LinuxHotkeyRules.h). The TUI names the other binding and lets
+// the user keep the chord (saving it through the normal settings path) or
+// cancel.
 // `ignored` carries a fixed reason - built without X11, no X11 backend, the
 // worker is gone (the request never started a session), or a chord that was
 // captured but could not be saved to config.json - and means the TUI must
@@ -64,6 +70,7 @@ enum class LearnOutcome {
     TimedOut,  // the listener's budget exit (reserved: see above)
     Ended,     // the session finished without a chord (Escape or budget)
     Ignored,   // no chord to report as set: no session started, or the save failed; detail is the reason
+    Conflict,  // issue #85: captured but not saved - it shadows another binding; detail is its label
 };
 
 struct LearnStatus {
@@ -85,7 +92,7 @@ inline constexpr std::int64_t kLearnSettleMs = 500;
 // CLOCK_MONOTONIC milliseconds; the clock both stamps come from.
 std::int64_t SteadyNowMs();
 
-// "captured" / "cancelled" / "timeout" / "ended" / "ignored".
+// "captured" / "cancelled" / "timeout" / "ended" / "ignored" / "conflict".
 const char* LearnOutcomeName(LearnOutcome outcome);
 // The token back, or nullopt for anything else.
 std::optional<LearnOutcome> ParseLearnOutcome(const std::string& token);
@@ -140,10 +147,14 @@ std::optional<std::string> LearnRequestRefusal(bool x11_listener, bool worker_al
 // Pure (the clock is passed in) so the deadline logic is unit-testable.
 class LearnSession {
 public:
-    // The listener accepted a learn request processed at `now_ms`.
-    void NoteRequested(std::int64_t now_ms);
+    // The listener accepted a learn request for chord key `target_key`
+    // (os/LinuxHotkeyRules.h kChordKeys; the daemon saves a captured chord
+    // under that key). Issue #85: a second request restarts the session and
+    // retargets it.
+    void NoteRequested(std::int64_t now_ms, const std::string& target_key);
     bool pending() const { return pending_; }
     std::int64_t requested_at_ms() const { return requested_at_ms_; }
+    const std::string& target_key() const { return target_key_; }
 
     // One daemon-loop pass. `took_binding` says TryTakeLearnedBinding
     // returned a chord on this pass - that is the capture, whatever the
@@ -164,6 +175,7 @@ public:
 private:
     bool pending_ = false;
     std::int64_t requested_at_ms_ = 0;
+    std::string target_key_;  // the chord key a capture saves into
 };
 
 }  // namespace lwf::linuxplatform

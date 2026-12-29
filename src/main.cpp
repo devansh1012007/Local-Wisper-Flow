@@ -1000,6 +1000,9 @@ int main() {
 // Issue #81: the learn-outcome file the TUI polls (Xlib-free; written in
 // every build shape).
 #include "os/LinuxLearnStatus.h"
+// Issue #85: the press-to-capture rules - chord keys, the shadowing warning,
+// grab coverage and the one-shot test session (Xlib-free).
+#include "os/LinuxHotkeyRules.h"
 #include "os/LinuxReloadScope.h"
 #include "os/LinuxTextInjector.h"
 #include "os/SingleInstance.h"
@@ -1249,10 +1252,11 @@ void PublishLearnStatus(const std::string& status_path,
 // learn. The listener's own worker logs the session ("press the new
 // hotkey ...") and owns its Escape / 10 s exits; the outcome reaches the
 // TUI through the status file - here at once when no session can start,
-// otherwise from TakeLearnedHotkey on a later loop pass.
+// otherwise from TakeLearnedHotkey on a later loop pass. Issue #85: the
+// session records the chord key the captured chord is saved under.
 void RequestHotkeyLearn(IHotkeyListener* hotkey, const std::string& status_path,
-                        lwf::linuxplatform::LearnSession& session) {
-    lwf::Log::Info("hotkey learn mode requested");
+                        lwf::linuxplatform::LearnSession& session, const std::string& target_key) {
+    lwf::Log::Info("hotkey learn mode requested for " + target_key);
     const std::int64_t now = lwf::linuxplatform::SteadyNowMs();
     LinuxHotkeyListener* x11 = X11Listener(hotkey);
     // Issue #81 (round 3): the gate is worker LIVENESS (WorkerAlive), not
@@ -1274,7 +1278,82 @@ void RequestHotkeyLearn(IHotkeyListener* hotkey, const std::string& status_path,
         return;
     }
     x11->BeginLearnMode();
-    session.NoteRequested(now);
+    session.NoteRequested(now, target_key);
+}
+
+// Issue #85: the resolver behind `test-hotkey <chord key>` (the TUI's "Test
+// Chord" row): answered on the daemon thread inside PollCommand, never
+// queued. The first call arms the one-shot session for the key's role and
+// replies with the chord's grab state - every planned variant installed
+// ("testing grabbed"), or the keys whose variants another client owns
+// ("testing conflict <keys>") - or "testing notgrabbed" when nothing is
+// installed; later calls report the running test ("waiting <s>", "fired",
+// "notseen") and end it. The cancel chord is grabbed only while dictating
+// (D-6); the loop keeps it armed for the test's window, so its grab state
+// read here (idle) is reported as not grabbed - press it anyway.
+std::string AnswerHotkeyTest(IHotkeyListener* hotkey, ConfigManager& config,
+                             lwf::linuxplatform::hotkey::ChordTestSession& test,
+                             const std::string& key) {
+    namespace rules = lwf::linuxplatform::hotkey;
+    if (!rules::IsChordKey(key)) {
+        return "err: unknown key";
+    }
+    LinuxHotkeyListener* x11 = X11Listener(hotkey);
+    if (x11 == nullptr || !x11->WorkerAlive()) {
+        return "err: no hotkey backend";
+    }
+    const std::int64_t now = lwf::linuxplatform::SteadyNowMs();
+    using Status = rules::ChordTestSession::Status;
+    switch (test.Poll(now)) {
+        case Status::Idle:
+            break;
+        case Status::Fired:
+            test.Disarm();
+            lwf::Log::Info("hotkey test: the chord fired (" + key + ")");
+            return "ok: fired";
+        case Status::NotSeen:
+            test.Disarm();
+            lwf::Log::Info("hotkey test: the chord was not seen within the window (" + key + ")");
+            return "ok: notseen";
+        case Status::Waiting:
+            return rules::FormatWaitingReply(test.SecondsLeft(now));
+    }
+    // The EFFECTIVE binding: an empty hotkey_ptt falls back to the legacy
+    // single key (LoadBindingsLinux), which is what the listener grabbed.
+    const std::optional<BindingRole> role = rules::RoleForChordKey(key);
+    const std::vector<Binding> bindings =
+        lwf::linuxplatform::LoadBindingsLinux(config.Store());
+    const Binding* binding = nullptr;
+    for (const Binding& candidate : bindings) {
+        if (candidate.role == *role) {
+            binding = &candidate;
+        }
+    }
+    if (binding == nullptr) {
+        return "err: no binding";
+    }
+    if (!test.Arm(*role, now)) {
+        return rules::FormatWaitingReply(test.SecondsLeft(now));
+    }
+    std::vector<X11KeyGrab> planned;
+    std::vector<X11KeyGrab> installed;
+    rules::TestGrab grab = rules::TestGrab::NotGrabbed;
+    std::string keys;
+    if (x11->GrabsFor(rules::BindingGrabName(*binding), planned, installed)) {
+        const rules::GrabCoverage coverage = rules::CoverageOfGrabs(planned, installed);
+        if (coverage.complete) {
+            grab = rules::TestGrab::Grabbed;
+        } else if (!coverage.missing_keysyms.empty()) {
+            grab = rules::TestGrab::Conflict;
+            keys = rules::JoinMissingKeys(coverage.missing_keysyms);
+        }
+    }
+    lwf::Log::Info("hotkey test: armed for " + key + " (" +
+                   std::string(grab == rules::TestGrab::Grabbed ? "grabbed"
+                                   : grab == rules::TestGrab::Conflict ? "conflict"
+                                                                       : "not grabbed") +
+                   (keys.empty() ? std::string() : " " + keys) + ")");
+    return rules::FormatTestingReply(grab, keys);
 }
 
 // Issue #81: a chord captured in learn mode is persisted as hotkey_ptt and
@@ -1347,7 +1426,23 @@ void TakeLearnedHotkey(IHotkeyListener& hotkey, ConfigManager& config,
         lwf::Log::Error("hotkey learned: config.json was corrupt; moved aside and "
                         "the reloaded defaults (or backup) plus the chord were saved");
     }
-    config.Store().SetString("hotkey_ptt", label);
+    // Issue #85: a chord that shadows another binding is NOT saved or applied
+    // by the daemon. The TUI names the other binding and lets the user keep
+    // the chord (saving it through the normal settings path, which the
+    // SIGHUP reload then applies) or cancel.
+    const std::vector<lwf::linuxplatform::hotkey::ChordConflict> conflicts =
+        lwf::linuxplatform::hotkey::FindChordConflicts(session.target_key(), *binding,
+                                                       config.Store());
+    if (!conflicts.empty()) {
+        lwf::Log::Warning("hotkey learned: " + label + " shadows " +
+                          lwf::linuxplatform::hotkey::JoinChordConflicts(conflicts) +
+                          "; not saved - keep or cancel it in the TUI");
+        outcome->outcome = lwf::linuxplatform::LearnOutcome::Conflict;
+        outcome->detail = label;
+        PublishLearnStatus(status_path, *outcome);
+        return;
+    }
+    config.Store().SetString(session.target_key(), label);
     const bool saved = config.Save();
     if (!saved) {
         // The chord is applied below regardless: it works until the next
@@ -1380,12 +1475,19 @@ void TakeLearnedHotkey(IHotkeyListener& hotkey, ConfigManager& config,
 // a minimal box still produces a working daemon") - failed to compile
 // main.cpp.
 void RequestHotkeyLearn(IHotkeyListener*, const std::string& status_path,
-                        lwf::linuxplatform::LearnSession&) {
+                        lwf::linuxplatform::LearnSession&, const std::string&) {
     lwf::Log::Info("hotkey learn mode requested");
     lwf::Log::Warning("built without X11: hotkey capture ignored");
     PublishLearnStatus(status_path, {lwf::linuxplatform::SteadyNowMs(),
                                      lwf::linuxplatform::LearnOutcome::Ignored,
                                      "built without X11"});
+}
+
+// Issue #85: no X11 listener exists in this build, so no chord can be tested.
+std::string AnswerHotkeyTest(IHotkeyListener*, ConfigManager&,
+                             lwf::linuxplatform::hotkey::ChordTestSession&, const std::string& key) {
+    return lwf::linuxplatform::hotkey::IsChordKey(key) ? "err: no hotkey backend"
+                                                       : "err: unknown key";
 }
 
 void TakeLearnedHotkey(IHotkeyListener&, ConfigManager&, lwf::linuxplatform::LearnSession&,
@@ -1860,6 +1962,20 @@ int RunDaemon() {
     // (a second learn-hotkey request restarts it).
     const std::string learn_status_path = lwf::linuxplatform::LearnStatusPath(data_dir);
     lwf::linuxplatform::LearnSession learn_session;
+    // Issue #85: the one-shot "did the chord fire" session behind the
+    // trigger socket's synchronous test-hotkey reply (AnswerHotkeyTest).
+    lwf::linuxplatform::hotkey::ChordTestSession chord_test;
+    trigger_server.SetResolver([&hotkey, &config, &chord_test](
+                                   lwf::cli::trigger::Command command,
+                                   const std::string& argument) -> std::optional<std::string> {
+        if (command != lwf::cli::trigger::Command::TestHotkey) {
+            return std::nullopt;
+        }
+        return AnswerHotkeyTest(hotkey.get(), config, chord_test,
+                                argument.empty()
+                                    ? std::string(lwf::linuxplatform::hotkey::kDefaultChordKey)
+                                    : argument);
+    });
     // Issue #81 (round 3): the status file holds CLOCK_MONOTONIC stamps,
     // which restart at boot - a line kept across a reboot could pass the
     // TUI's stamp test ("Hotkey set to <old chord>" on the first capture
@@ -2125,6 +2241,13 @@ int RunDaemon() {
         EngineEvent event;
         if (hotkey != nullptr) {
             while (hotkey->PollEvent(event)) {
+                // Issue #85: an armed chord test consumes its role's firing
+                // event (and the release of a consumed press) before the
+                // engine sees it - testing a chord must not start a
+                // dictation. Everything else reaches the engine as before.
+                if (chord_test.ConsumeEvent(event.type, lwf::linuxplatform::SteadyNowMs())) {
+                    continue;
+                }
                 // Issue #19: every hotkey event reaches the engine - its own
                 // dictation_enabled gate drops the session-starting events
                 // while paused, while release and cancel always pass through
@@ -2138,7 +2261,8 @@ int RunDaemon() {
         // hotkey feeds - posted from THIS thread, so the engine sees them
         // in order and nothing new needs to be thread-safe.
         lwf::cli::trigger::Command trigger_command;
-        if (trigger_server.PollCommand(trigger_command)) {
+        std::string trigger_argument;
+        if (trigger_server.PollCommand(trigger_command, trigger_argument)) {
             const State state = fsm.GetCurrentState();
             switch (trigger_command) {
                 case lwf::cli::trigger::Command::Toggle:
@@ -2194,7 +2318,11 @@ int RunDaemon() {
                     // worker; the loop takes the result below and the TUI
                     // reads it from the status file.
                     if (hotkey != nullptr) {
-                        RequestHotkeyLearn(hotkey.get(), learn_status_path, learn_session);
+                        RequestHotkeyLearn(
+                            hotkey.get(), learn_status_path, learn_session,
+                            trigger_argument.empty()
+                                ? std::string(lwf::linuxplatform::hotkey::kDefaultChordKey)
+                                : trigger_argument);
                     } else {
                         lwf::Log::Warning(
                             "hotkey learn mode requested with no hotkey backend; ignored");
@@ -2203,6 +2331,11 @@ int RunDaemon() {
                                             lwf::linuxplatform::LearnOutcome::Ignored,
                                             "the daemon has no hotkey backend"});
                     }
+                    break;
+                case lwf::cli::trigger::Command::TestHotkey:
+                    // Issue #85: answered synchronously by the resolver at
+                    // ack time (AnswerHotkeyTest) and never queued; a queued
+                    // copy can only reach a server installed without one.
                     break;
             }
         }
@@ -2217,9 +2350,13 @@ int RunDaemon() {
         const State state = fsm.GetCurrentState();
         if (hotkey != nullptr) {
             // Issue #105: same fix on the live-daemon path - ARMED is
-            // armed (see the FSM note above).
+            // armed (see the FSM note above). Issue #85: a running test of
+            // the cancel chord keeps its grab armed for the test's window
+            // (D-6 grabs the cancel key only while it can act).
+            const bool test_armed_cancel =
+                chord_test.armed() && chord_test.role() == BindingRole::Cancel;
             hotkey->SetCancelArmed(state == State::ARMED || state == State::CAPTURING ||
-                                   state == State::TRANSCRIBING);
+                                   state == State::TRANSCRIBING || test_armed_cancel);
         }
         if (state == State::CAPTURING && previous_state != State::CAPTURING) {
             // Start cue: at most one per 2 s (P1-13, spec 3.6).

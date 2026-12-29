@@ -180,15 +180,26 @@ void SettingsMenuModel::RefreshItemRows() {
                 row.linux_applies_now = LinuxKeyAppliesOnReload(entry.key);
                 row.value = FormatValue(store_, entry);
                 item_rows_.push_back(std::move(row));
-                // Issue #81: the capture action rides right under the chord
-                // it sets. It is not a schema key (empty key, is_action), so
-                // the group-coverage contract over config keys is untouched.
-                if (key == "hotkey_ptt") {
-                    ItemRow action;
-                    action.label = "Capture Hotkey";
-                    action.value = LearnRowValue();
-                    action.is_action = true;
-                    item_rows_.push_back(std::move(action));
+                // Issue #81 / #85: the capture and test action rows ride
+                // right under the chord they act on - under every chord
+                // setting the menu exposes (os/LinuxHotkeyRules.h). They are
+                // not schema keys (empty key, is_action), so the
+                // group-coverage contract over config keys is untouched.
+                if (lwf::linuxplatform::hotkey::IsChordKey(key)) {
+                    ItemRow capture;
+                    capture.label = "Capture Hotkey";
+                    capture.value = CaptureRowValue(key);
+                    capture.is_action = true;
+                    capture.action = ItemRow::RowAction::Capture;
+                    capture.action_key = key;
+                    item_rows_.push_back(std::move(capture));
+                    ItemRow test;
+                    test.label = "Test Chord";
+                    test.value = TestRowValue(key);
+                    test.is_action = true;
+                    test.action = ItemRow::RowAction::Test;
+                    test.action_key = key;
+                    item_rows_.push_back(std::move(test));
                 }
                 break;
             }
@@ -313,8 +324,9 @@ void SettingsMenuModel::BeginEdit() {
     }
     const ItemRow& row = item_rows_[item_cursor_];
     if (row.is_action) {
-        // Issue #81: Enter runs the action - there is nothing to edit.
-        BeginHotkeyCapture();
+        // Issue #81 / #85: Enter runs the action (capture or test) - there
+        // is nothing to edit.
+        RunRowAction(row);
         return;
     }
     if (row.type == SettingsStore::Type::Bool) {
@@ -463,10 +475,46 @@ std::string SettingsMenuModel::Apply(Action action) {
         }
         return LearnStatusLine();
     }
-    // A capture result (Learned/Failed) stays on the status line until the
-    // next action, whatever it is; the action may start a new capture.
+    // Issue #85: an armed chord test waits for the chord the user is about
+    // to press - a key that reaches the TUI was pressed outside the grab;
+    // Esc ends the TUI's wait and everything else is swallowed.
+    if (test_state_ == TestState::Testing) {
+        if (action == Action::Back) {
+            CancelChordTest();
+        }
+        return TestStatusLine();
+    }
+    // Issue #85: a conflicting chord waits for the user's decision - Enter
+    // keeps it (through the store, like a typed edit), Esc cancels. Any
+    // other action lets it go (the previous chord stays).
+    bool result_just_set = false;
+    if (learn_state_ == LearnState::Conflict) {
+        if (action == Action::Enter) {
+            KeepConflictingChord();
+            return status_;
+        }
+        // The cancellation IS this action's result: it stays on the status
+        // line like any other result instead of being cleared below.
+        CancelConflictingChord();
+        result_just_set = true;
+        if (action == Action::Back) {
+            return LearnStatusLine();
+        }
+    }
+    if (result_just_set) {
+        quit_armed_ = false;
+        reload_armed_ = false;
+        return status_;
+    }
+    // A capture or test result (Learned/Failed, Fired/NotSeen) stays on the
+    // status line until the next action, whatever it is; the action may
+    // start a new capture or test.
     if (learn_state_ == LearnState::Learned || learn_state_ == LearnState::Failed) {
         SetLearnState(LearnState::Idle, std::string());
+    }
+    if (test_state_ == TestState::Fired || test_state_ == TestState::NotSeen ||
+        test_state_ == TestState::Failed) {
+        SetTestState(TestState::Idle, std::string());
     }
     switch (action) {
         case Action::Up:
@@ -734,7 +782,7 @@ std::string SettingsMenuModel::KeysymHint() const {
     }() + " = " + lwf::linuxkeys::KeysymDisplayName(static_cast<std::uint32_t>(value));
 }
 
-// --- Issue #81: hotkey capture (daemon learn mode) ---------------------------
+// --- Issue #81 / #85: hotkey capture and test (daemon learn mode) ------------
 
 namespace {
 
@@ -746,6 +794,51 @@ std::string FormatLearnDuration(std::int64_t ms) {
         return std::to_string(ms / 1000) + " s";
     }
     return std::to_string(ms) + " ms";
+}
+
+// Issue #85: whole seconds left in a window that ends at `deadline_ms`
+// (0 once it has passed).
+int SecondsLeft(std::int64_t now_ms, std::int64_t deadline_ms) {
+    const std::int64_t left = deadline_ms - now_ms;
+    return left <= 0 ? 0 : static_cast<int>((left + 999) / 1000);
+}
+
+// Issue #85: the grab state of an armed test, for the row and the status line.
+std::string TestingText(const lwf::linuxplatform::hotkey::TestReply& reply) {
+    using lwf::linuxplatform::hotkey::TestGrab;
+    switch (reply.grab) {
+        case TestGrab::Grabbed:
+            return "grabbed and ready";
+        case TestGrab::Conflict:
+            return "conflicts with another app on " + reply.conflict_keys;
+        case TestGrab::NotGrabbed:
+            return "not grabbed (another app may own it, or the layout lacks the key)";
+    }
+    return std::string();
+}
+
+// Issue #85: the user-facing reason of a reply outside the test vocabulary.
+std::string TestRefusalReason(const std::string& reply) {
+    if (reply.empty()) {
+        return "no reply from the daemon";
+    }
+    // The server's exact refusal for a token ParseCommandLine does not know:
+    // a reachable same-uid daemon says this to `test-hotkey` only when it
+    // was built before the command existed.
+    if (reply == "err: unknown command") {
+        return "the running daemon is too old for chord testing (test-hotkey) - restart it "
+               "after upgrading";
+    }
+    if (reply == "err: unknown key") {
+        return "that setting is not a chord";
+    }
+    if (reply == "err: no hotkey backend") {
+        return "the daemon has no X11 hotkey backend (evdev session or Wayland)";
+    }
+    if (reply == "err: no binding") {
+        return "that setting has no chord to test (an empty value uses the default key)";
+    }
+    return reply;
 }
 
 }  // namespace
@@ -762,11 +855,18 @@ void SettingsMenuModel::SetClock(Clock clock) {
     clock_ = std::move(clock);
 }
 
+void SettingsMenuModel::SetTestCommandSender(TestCommandSender sender) {
+    test_sender_ = std::move(sender);
+}
+
 std::int64_t SettingsMenuModel::ClockNow() const {
     return clock_ ? clock_() : lwf::linuxplatform::SteadyNowMs();
 }
 
-std::string SettingsMenuModel::LearnRowValue() const {
+std::string SettingsMenuModel::CaptureRowValue(const std::string& key) const {
+    if (key != learn_key_) {
+        return "press Enter, then the new chord";
+    }
     switch (learn_state_) {
         case LearnState::Idle:
             return "press Enter, then the new chord";
@@ -776,6 +876,27 @@ std::string SettingsMenuModel::LearnRowValue() const {
             return "set to " + learn_detail_;
         case LearnState::Failed:
             return "failed: " + learn_detail_;
+        case LearnState::Conflict:
+            return "shadows a hotkey - Enter keeps, Esc cancels";
+    }
+    return std::string();
+}
+
+std::string SettingsMenuModel::TestRowValue(const std::string& key) const {
+    if (key != test_key_ || test_state_ == TestState::Idle) {
+        return "press Enter, then the chord";
+    }
+    switch (test_state_) {
+        case TestState::Idle:
+            return "press Enter, then the chord";
+        case TestState::Testing:
+            return "press the chord (" + test_detail_ + ")";
+        case TestState::Fired:
+            return "the chord fired";
+        case TestState::NotSeen:
+            return "not seen - try again";
+        case TestState::Failed:
+            return "failed: " + test_detail_;
     }
     return std::string();
 }
@@ -785,19 +906,41 @@ std::string SettingsMenuModel::LearnStatusLine() const {
         case LearnState::Idle:
             return std::string();
         case LearnState::Waiting:
-            // The hold window and the budget are the listener's own
-            // constants, so the hint cannot drift from what the daemon does
-            // (its session-start log line is rendered from the same values).
-            // 75 columns at the current constants: the status line gets
-            // width - 1 columns, and at 80 the old 110-column hint lost
-            // its end ("auto-cancels after 10 s") to FitEllipsis.
-            return "Press the new hotkey (or a modifier held " +
-                   FormatLearnDuration(kModifierOnlyHoldMs) +
-                   "); Esc cancels; " + FormatLearnDuration(kLearnModeTimeoutMs) + " timeout";
+            // The countdown is the daemon's own learn budget from the send
+            // (the listener's constant, so the hint cannot drift from what
+            // the daemon does); the hold window is rendered the same way.
+            return "Press the new hotkey (" +
+                   std::to_string(SecondsLeft(ClockNow(), learn_sent_at_ms_ + kLearnModeTimeoutMs)) +
+                   " s left); Esc cancels; a modifier held " +
+                   FormatLearnDuration(kModifierOnlyHoldMs) + " binds";
         case LearnState::Learned:
             return "Hotkey set to " + learn_detail_;
         case LearnState::Failed:
             return "Hotkey capture failed: " + learn_detail_;
+        case LearnState::Conflict:
+            return learn_detail_ + " shadows " +
+                   lwf::linuxplatform::hotkey::JoinChordConflicts(learn_conflicts_) +
+                   " - Enter keeps it, Esc cancels";
+    }
+    return std::string();
+}
+
+std::string SettingsMenuModel::TestStatusLine() const {
+    switch (test_state_) {
+        case TestState::Idle:
+            return std::string();
+        case TestState::Testing:
+            return std::string("Press the ") + lwf::linuxplatform::hotkey::ChordKeyLabel(test_key_) +
+                   " now - " + test_detail_ + " (" +
+                   std::to_string(SecondsLeft(
+                       ClockNow(), test_armed_at_ms_ + lwf::linuxplatform::hotkey::kChordTestWindowMs)) +
+                   " s left; Esc cancels)";
+        case TestState::Fired:
+            return "The chord fired";
+        case TestState::NotSeen:
+            return "The chord was not seen - press it within seconds of Enter, or try again";
+        case TestState::Failed:
+            return "Chord test failed: " + test_detail_;
     }
     return std::string();
 }
@@ -805,11 +948,25 @@ std::string SettingsMenuModel::LearnStatusLine() const {
 void SettingsMenuModel::SetLearnState(LearnState state, std::string detail) {
     learn_state_ = state;
     learn_detail_ = std::move(detail);
+    if (state != LearnState::Conflict) {
+        learn_conflicts_.clear();
+    }
+    RefreshItemRows();
+}
+
+void SettingsMenuModel::SetTestState(TestState state, std::string detail) {
+    test_state_ = state;
+    test_detail_ = std::move(detail);
     RefreshItemRows();
 }
 
 void SettingsMenuModel::BeginHotkeyCapture() {
+    BeginHotkeyCapture(std::string(lwf::linuxplatform::hotkey::kDefaultChordKey));
+}
+
+void SettingsMenuModel::BeginHotkeyCapture(const std::string& key) {
     if (!learn_sender_) {
+        learn_key_ = key;
         SetLearnState(LearnState::Failed, "hotkey capture is not wired in this build");
         return;
     }
@@ -818,6 +975,7 @@ void SettingsMenuModel::BeginHotkeyCapture() {
     // edits (and the dirty flags would then lie about them), and nothing
     // can dirty the model while Waiting - Apply swallows every action.
     if (dirty_) {
+        learn_key_ = key;
         SetLearnState(LearnState::Failed,
                       "save or reload unsaved settings first (F2 / r)");
         return;
@@ -829,15 +987,16 @@ void SettingsMenuModel::BeginHotkeyCapture() {
     // The model is clean here, so re-reading discards nothing.
     store_.Load();
     SetLearnState(LearnState::Idle, std::string());
-    hotkey_at_begin_ = store_.GetString("hotkey_ptt");
+    learn_key_ = key;
+    hotkey_at_begin_ = store_.GetString(key);
     // Stamped before the send: the daemon stamps the outcome when it
     // processes the request, which is after this on the same clock, and a
     // line stamped before it belongs to an earlier capture.
     learn_sent_at_ms_ = ClockNow();
     // The ack only says the command entered the daemon's queue; the outcome
     // arrives through the status file (or, from an older daemon, through
-    // hotkey_ptt changing on disk).
-    const std::string refusal = learn_sender_();
+    // the chord changing on disk).
+    const std::string refusal = learn_sender_(key);
     if (!refusal.empty()) {
         SetLearnState(LearnState::Failed, refusal);
         return;
@@ -871,16 +1030,16 @@ void SettingsMenuModel::PollHotkeyCapture() {
     // before the deadline: a write the daemon made at the last moment is
     // still a capture. An empty value is never a chord - a corrupt or
     // reverted config must not read as "learned".
-    const std::string current = store_.GetString("hotkey_ptt");
+    const std::string current = store_.GetString(learn_key_);
     if (!current.empty() && current != hotkey_at_begin_) {
         SetLearnState(LearnState::Learned, current);
         return;
     }
     if (ClockNow() >= learn_deadline_ms_) {
-        // The daemon writes the chord it captured, so an unchanged
-        // hotkey_ptt means none was - except that pressing the CURRENT
-        // hotkey again captures it unchanged; say so instead of blaming
-        // the user for not pressing anything.
+        // The daemon writes the chord it captured, so an unchanged value
+        // means none was - except that pressing the CURRENT hotkey again
+        // captures it unchanged; say so instead of blaming the user for
+        // not pressing anything.
         SetLearnState(LearnState::Failed,
                       "no chord captured (pressing the current hotkey again changes "
                       "nothing)");
@@ -901,6 +1060,28 @@ void SettingsMenuModel::ApplyLearnStatus(const lwf::linuxplatform::LearnStatus& 
             store_.Load();
             SetLearnState(LearnState::Learned, status.detail);
             return;
+        case LearnOutcome::Conflict: {
+            // Issue #85: the daemon saved nothing; the chord is shown with
+            // the bindings it shadows, computed here against the same file
+            // the daemon consulted, and Enter keeps it through the store.
+            store_.Load();
+            const std::optional<Binding> chord =
+                HotkeyBinding::Parse(status.detail, BindingRole::PushToTalk);
+            if (!chord.has_value()) {
+                SetLearnState(LearnState::Failed, "the captured chord could not be read");
+                return;
+            }
+            learn_conflicts_ = lwf::linuxplatform::hotkey::FindChordConflicts(
+                learn_key_, *chord, store_);
+            if (learn_conflicts_.empty()) {
+                // The other binding changed under the capture (saved from
+                // elsewhere): nothing to warn about any more.
+                SetLearnState(LearnState::Conflict, status.detail);
+                return;
+            }
+            SetLearnState(LearnState::Conflict, status.detail);
+            return;
+        }
         case LearnOutcome::Cancelled:
             // The listener's own Escape exit; the same word the TUI uses
             // when Esc reaches it directly.
@@ -924,6 +1105,112 @@ void SettingsMenuModel::CancelHotkeyCapture() {
         return;
     }
     SetLearnState(LearnState::Failed, "cancelled");
+}
+
+void SettingsMenuModel::KeepConflictingChord() {
+    if (learn_state_ != LearnState::Conflict) {
+        return;
+    }
+    // The same write a chord typed into the row performs (CommitEditor), so
+    // the keep is saved and applied exactly like a typed edit: F2 persists
+    // and SIGHUPs the daemon, whose reload applies the hot keys live.
+    store_.SetString(learn_key_, learn_detail_);
+    dirty_ = true;
+    MarkKeyDirty(learn_key_);
+    SetLearnState(LearnState::Learned, learn_detail_);
+    status_ = lwf::linuxplatform::hotkey::ChordKeyLabel(learn_key_) + std::string(" set to ") +
+              learn_detail_ + " - F2 saves and applies it";
+}
+
+void SettingsMenuModel::CancelConflictingChord() {
+    if (learn_state_ != LearnState::Conflict) {
+        return;
+    }
+    SetLearnState(LearnState::Failed, "cancelled - the previous chord stays");
+}
+
+bool SettingsMenuModel::RunRowAction(const ItemRow& row) {
+    if (!row.is_action) {
+        return false;
+    }
+    if (row.action == ItemRow::RowAction::Capture) {
+        BeginHotkeyCapture(row.action_key);
+    } else if (row.action == ItemRow::RowAction::Test) {
+        BeginChordTest(row.action_key);
+    }
+    return true;
+}
+
+void SettingsMenuModel::BeginChordTest(const std::string& key) {
+    test_key_ = key;
+    if (!test_sender_) {
+        SetTestState(TestState::Failed, "chord test is not wired in this build");
+        return;
+    }
+    const std::string reply = test_sender_(key);
+    const std::optional<lwf::linuxplatform::hotkey::TestReply> parsed =
+        lwf::linuxplatform::hotkey::ParseTestReply(reply);
+    if (!parsed.has_value()) {
+        SetTestState(TestState::Failed, TestRefusalReason(reply));
+        return;
+    }
+    ApplyTestReply(*parsed);
+}
+
+void SettingsMenuModel::ApplyTestReply(const lwf::linuxplatform::hotkey::TestReply& reply) {
+    using lwf::linuxplatform::hotkey::TestReplyKind;
+    switch (reply.kind) {
+        case TestReplyKind::Testing:
+            test_detail_ = TestingText(reply);
+            // The daemon's window from now; the margin covers the frontend's
+            // poll interval and the daemon's own pass.
+            test_armed_at_ms_ = ClockNow();
+            test_deadline_ms_ = test_armed_at_ms_ + lwf::linuxplatform::hotkey::kChordTestWindowMs + 1000;
+            SetTestState(TestState::Testing, test_detail_);
+            return;
+        case TestReplyKind::Waiting:
+            // A test the daemon still holds (Esc here ends the TUI's wait,
+            // not the daemon's): keep following it.
+            test_armed_at_ms_ = ClockNow() - (lwf::linuxplatform::hotkey::kChordTestWindowMs -
+                                              static_cast<std::int64_t>(reply.seconds_left) * 1000);
+            test_deadline_ms_ = ClockNow() +
+                                static_cast<std::int64_t>(reply.seconds_left) * 1000 + 1000;
+            if (test_state_ != TestState::Testing || test_detail_.empty()) {
+                SetTestState(TestState::Testing, "press the chord");
+            }
+            return;
+        case TestReplyKind::Fired:
+            SetTestState(TestState::Fired, std::string());
+            return;
+        case TestReplyKind::NotSeen:
+            SetTestState(TestState::NotSeen, std::string());
+            return;
+    }
+}
+
+void SettingsMenuModel::PollChordTest() {
+    if (test_state_ != TestState::Testing) {
+        return;
+    }
+    if (ClockNow() >= test_deadline_ms_) {
+        SetTestState(TestState::Failed, "the daemon stopped answering during the test");
+        return;
+    }
+    const std::string reply = test_sender_(test_key_);
+    const std::optional<lwf::linuxplatform::hotkey::TestReply> parsed =
+        lwf::linuxplatform::hotkey::ParseTestReply(reply);
+    if (!parsed.has_value()) {
+        SetTestState(TestState::Failed, TestRefusalReason(reply));
+        return;
+    }
+    ApplyTestReply(*parsed);
+}
+
+void SettingsMenuModel::CancelChordTest() {
+    if (test_state_ != TestState::Testing) {
+        return;
+    }
+    SetTestState(TestState::Idle, std::string());
 }
 
 std::vector<std::string> SettingsMenuModel::TailFile(const std::string& path,

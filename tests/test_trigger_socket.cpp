@@ -7,10 +7,12 @@
 // idle connections can be driven deliberately.
 
 #include "cli/TriggerSocket.h"
+#include "os/LinuxHotkeyRules.h"
 #include "test_env.h"
 
 #include <doctest/doctest.h>
 
+#include <atomic>
 #include <cerrno>
 #include <chrono>
 #include <cstdlib>
@@ -710,4 +712,167 @@ TEST_CASE("concurrent clients are capped and idle ones reaped (R29-3)") {
     server.PollCommand(command);
     CHECK(clients[0]->ReadAll(100).empty());
     CHECK(clients[0]->Closed());
+}
+
+// Issue #85: `learn-hotkey <chord key>` names the setting the captured chord
+// is saved under; the argument travels with the queued command.
+TEST_CASE("a learn-hotkey command carries its chord key through the socket (#85)") {
+    using lwf::cli::trigger::Command;
+    ScopedRuntime runtime;
+    lwf::cli::trigger::Server server;
+    REQUIRE(server.Start());
+
+    Command received = Command::PasteLast;
+    std::string argument = "stale";
+    std::thread daemon_loop([&server, &received, &argument]() {
+        for (int i = 0; i < 300; ++i) {
+            if (server.PollCommand(received, argument)) {
+                return;
+            }
+            std::this_thread::sleep_for(std::chrono::milliseconds(10));
+        }
+    });
+    const lwf::cli::trigger::ClientResult result =
+        lwf::cli::trigger::Send(Command::LearnHotkey, "hotkey_cancel", 3000);
+    daemon_loop.join();
+
+    CHECK(result.ok);
+    CHECK(result.response.find("ok: learn-hotkey queued") != std::string::npos);
+    CHECK(received == Command::LearnHotkey);
+    CHECK(argument == "hotkey_cancel");
+
+    // The bare command keeps #81's wire shape: no argument on the line.
+    RawClient client(lwf::cli::trigger::SocketPath());
+    REQUIRE(client.Send("learn-hotkey\n"));
+    Command bare = Command::PasteLast;
+    std::string bare_argument = "stale";
+    bool got = false;
+    for (int i = 0; i < 100 && !got; ++i) {
+        got = server.PollCommand(bare, bare_argument);
+    }
+    REQUIRE(got);
+    CHECK(bare == Command::LearnHotkey);
+    CHECK(bare_argument.empty());
+    CHECK(client.ReadAll(200).find("ok: learn-hotkey queued") != std::string::npos);
+    server.Stop();
+}
+
+TEST_CASE("a command line is one verb plus an optional chord key for two verbs only (#85)") {
+    using lwf::cli::trigger::Command;
+    using lwf::cli::trigger::ParseCommandLine;
+    using lwf::cli::trigger::Request;
+    const auto ok = [](const std::optional<Request>& parsed, Command command, const char* arg) {
+        REQUIRE(parsed.has_value());
+        CHECK(parsed->command == command);
+        CHECK(parsed->argument == arg);
+    };
+    ok(ParseCommandLine("learn-hotkey"), Command::LearnHotkey, "");
+    ok(ParseCommandLine("  learn-hotkey\r\n"), Command::LearnHotkey, "");
+    ok(ParseCommandLine("learn-hotkey hotkey_cancel\n"), Command::LearnHotkey, "hotkey_cancel");
+    ok(ParseCommandLine("learn-hotkey\thotkey_command"), Command::LearnHotkey, "hotkey_command");
+    ok(ParseCommandLine("test-hotkey"), Command::TestHotkey, "");
+    ok(ParseCommandLine("test-hotkey hotkey_paste_last"), Command::TestHotkey,
+       "hotkey_paste_last");
+    // Argument-less verbs: with an argument they are unknown commands - the
+    // same refusal an old daemon gives `learn-hotkey <key>`.
+    CHECK(ParseCommandLine("toggle").has_value());
+    CHECK_FALSE(ParseCommandLine("toggle hotkey_ptt").has_value());
+    CHECK_FALSE(ParseCommandLine("cancel x").has_value());
+    CHECK_FALSE(ParseCommandLine("retry x").has_value());
+    CHECK_FALSE(ParseCommandLine("paste-last x").has_value());
+    // A third token, no verb, an unknown verb, or an empty argument token.
+    CHECK_FALSE(ParseCommandLine("learn-hotkey a b").has_value());
+    CHECK_FALSE(ParseCommandLine("").has_value());
+    CHECK_FALSE(ParseCommandLine("   \n").has_value());
+    CHECK_FALSE(ParseCommandLine("learn x").has_value());
+    CHECK_FALSE(ParseCommandLine("test-hotkey-").has_value());
+    // The single-token parser is unchanged: it refuses an argumented line.
+    CHECK_FALSE(lwf::cli::trigger::ParseCommand("learn-hotkey hotkey_cancel").has_value());
+    CHECK(lwf::cli::trigger::ParseCommand("test-hotkey").has_value());
+    CHECK(std::string(lwf::cli::trigger::CommandName(Command::TestHotkey)) == "test-hotkey");
+}
+
+// Issue #85: a resolver answers a command synchronously - the client's reply
+// IS the answer, nothing is queued, and other commands are unaffected. This
+// is the path of `test-hotkey`; the resolver here is driven by the real
+// one-shot session (os/LinuxHotkeyRules.h) fed with fake events, which is
+// exactly how the daemon's loop feeds it from the listener's event queue.
+TEST_CASE("the resolver answers test-hotkey synchronously from the one-shot session (#85)") {
+    using lwf::cli::trigger::Command;
+    using lwf::linuxplatform::hotkey::ChordTestSession;
+    using lwf::linuxplatform::hotkey::FormatTestingReply;
+    using lwf::linuxplatform::hotkey::ParseTestReply;
+    using lwf::linuxplatform::hotkey::TestGrab;
+    ScopedRuntime runtime;
+    lwf::cli::trigger::Server server;
+    REQUIRE(server.Start());
+    ChordTestSession test;
+    std::int64_t now = 1'000;
+    server.SetResolver([&test, &now](Command command, const std::string& key)
+                           -> std::optional<std::string> {
+        if (command != Command::TestHotkey) {
+            return std::nullopt;
+        }
+        if (key != "hotkey_ptt") {
+            return std::string("err: unknown key");
+        }
+        if (test.Poll(now) == ChordTestSession::Status::Idle) {
+            test.Arm(BindingRole::PushToTalk, now);
+            return FormatTestingReply(TestGrab::Grabbed, "");
+        }
+        return std::string("ok: waiting ") + std::to_string(test.SecondsLeft(now));
+    });
+
+    // The resolver runs inside PollCommand (the daemon thread), so a daemon
+    // loop must be polling while the client waits for its reply.
+    std::atomic<bool> stop_loop{false};
+    std::thread daemon_poll([&server, &stop_loop]() {
+        Command drained = Command::Toggle;
+        std::string drained_argument;
+        while (!stop_loop.load()) {
+            server.PollCommand(drained, drained_argument);
+            std::this_thread::sleep_for(std::chrono::milliseconds(5));
+        }
+    });
+    // Arm: the reply is the grab state, not "queued".
+    lwf::cli::trigger::ClientResult armed = lwf::cli::trigger::Send(
+        Command::TestHotkey, "hotkey_ptt", 3000);
+    CHECK(armed.ok);
+    CHECK(ParseTestReply(armed.response)->grab == TestGrab::Grabbed);
+    // An unknown key is an honest error, still not queued.
+    const lwf::cli::trigger::ClientResult bad = lwf::cli::trigger::Send(
+        Command::TestHotkey, "hotkey_bogus", 3000);
+    CHECK_FALSE(bad.ok);
+    CHECK(bad.response == "err: unknown key");
+    // A later poll reports the running test.
+    now += 1'500;
+    const lwf::cli::trigger::ClientResult waiting = lwf::cli::trigger::Send(
+        Command::TestHotkey, "hotkey_ptt", 3000);
+    CHECK(waiting.ok);
+    CHECK(ParseTestReply(waiting.response)->kind ==
+          lwf::linuxplatform::hotkey::TestReplyKind::Waiting);
+    stop_loop.store(true);
+    daemon_poll.join();
+    // Nothing the resolver answered ever entered the queue.
+    Command queued = Command::Toggle;
+    std::string queued_argument;
+    CHECK_FALSE(server.PollCommand(queued, queued_argument));
+
+    // Other commands still queue with their argument.
+    std::thread daemon_loop([&server, &queued, &queued_argument]() {
+        for (int i = 0; i < 300; ++i) {
+            if (server.PollCommand(queued, queued_argument)) {
+                return;
+            }
+            std::this_thread::sleep_for(std::chrono::milliseconds(10));
+        }
+    });
+    const lwf::cli::trigger::ClientResult learn = lwf::cli::trigger::Send(
+        Command::LearnHotkey, "hotkey_command", 3000);
+    daemon_loop.join();
+    CHECK(learn.ok);
+    CHECK(learn.response.find("ok: learn-hotkey queued") != std::string::npos);
+    CHECK(queued == Command::LearnHotkey);
+    CHECK(queued_argument == "hotkey_command");
+    server.Stop();
 }

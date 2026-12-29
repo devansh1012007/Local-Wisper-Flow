@@ -76,7 +76,56 @@ std::optional<Command> ParseCommand(const std::string& text) {
     if (trimmed == "learn-hotkey") {
         return Command::LearnHotkey;
     }
+    // Issue #85: the one-shot chord test - answered by the Server's
+    // Resolver (synchronously, never queued) on a daemon that has one.
+    if (trimmed == "test-hotkey") {
+        return Command::TestHotkey;
+    }
     return std::nullopt;
+}
+
+namespace {
+
+// Issue #85: whether a command accepts the optional chord-key argument.
+bool CommandTakesArgument(Command command) {
+    return command == Command::LearnHotkey || command == Command::TestHotkey;
+}
+
+}  // namespace
+
+std::optional<Request> ParseCommandLine(const std::string& text) {
+    std::vector<std::string> tokens;
+    std::size_t position = 0;
+    while (position < text.size()) {
+        while (position < text.size() && (text[position] == ' ' || text[position] == '\t' ||
+                                          text[position] == '\n' || text[position] == '\r')) {
+            ++position;
+        }
+        const std::size_t start = position;
+        while (position < text.size() && text[position] != ' ' && text[position] != '\t' &&
+               text[position] != '\n' && text[position] != '\r') {
+            ++position;
+        }
+        if (position > start) {
+            tokens.push_back(text.substr(start, position - start));
+        }
+    }
+    if (tokens.empty() || tokens.size() > 2) {
+        return std::nullopt;
+    }
+    const std::optional<Command> command = ParseCommand(tokens[0]);
+    if (!command.has_value()) {
+        return std::nullopt;
+    }
+    Request request;
+    request.command = *command;
+    if (tokens.size() == 2) {
+        if (!CommandTakesArgument(*command)) {
+            return std::nullopt;
+        }
+        request.argument = tokens[1];
+    }
+    return request;
 }
 
 const char* CommandName(Command command) {
@@ -91,6 +140,8 @@ const char* CommandName(Command command) {
             return "retry";
         case Command::LearnHotkey:
             return "learn-hotkey";
+        case Command::TestHotkey:
+            return "test-hotkey";
     }
     return "unknown";
 }
@@ -216,23 +267,43 @@ void Server::Stop() {
     }
 }
 
+void Server::SetResolver(Resolver resolver) {
+    resolver_ = std::move(resolver);
+}
+
 bool Server::PollCommand(Command& out) {
+    std::string argument;
+    return PollCommand(out, argument);
+}
+
+bool Server::PollCommand(Command& out, std::string& argument) {
     if (listen_fd_ < 0) {
         return false;
     }
     const auto now = std::chrono::steady_clock::now();
 
     // Ack a parsed line for the client on fd: the command is queued and
-    // acknowledged only when it actually entered the queue (R15-1).
-    const auto ack = [this](int fd, const std::optional<Command>& parsed) {
+    // acknowledged only when it actually entered the queue (R15-1). Issue
+    // #85: a line the Resolver answers is sent that reply and never queued.
+    const auto ack = [this](int fd, const std::optional<Request>& parsed) {
         std::string reply;
         if (!parsed.has_value()) {
             reply = "err: unknown command\n";
-        } else if (queue_.size() >= kMaxQueued) {
-            reply = "err: busy\n";
-        } else {
-            queue_.push_back(*parsed);
-            reply = "ok: " + std::string(CommandName(*parsed)) + " queued\n";
+        } else if (resolver_) {
+            const std::optional<std::string> resolved = resolver_(parsed->command, parsed->argument);
+            if (resolved.has_value()) {
+                reply = *resolved + "\n";
+            }
+        }
+        if (reply.empty()) {
+            if (!parsed.has_value()) {
+                reply = "err: unknown command\n";
+            } else if (queue_.size() >= kMaxQueued) {
+                reply = "err: busy\n";
+            } else {
+                queue_.push_back(Queued{parsed->command, parsed->argument});
+                reply = "ok: " + std::string(CommandName(parsed->command)) + " queued\n";
+            }
         }
         const ssize_t ignored = ::send(fd, reply.c_str(), reply.size(), MSG_NOSIGNAL);
         (void)ignored;
@@ -316,7 +387,7 @@ bool Server::PollCommand(Command& out) {
                 }
                 const std::string line = client.pending.substr(0, newline);
                 client.pending.erase(0, newline + 1);
-                ack(client.fd, ParseCommand(line));
+                ack(client.fd, ParseCommandLine(line));
             }
             if (client.pending.size() > 256) {
                 // Abuse guard: no newline within 256 bytes.
@@ -333,7 +404,7 @@ bool Server::PollCommand(Command& out) {
         if (n == 0) {
             // EOF: serve any final unterminated line, then close.
             if (client.pending.find_first_not_of(" \t\r\n") != std::string::npos) {
-                ack(client.fd, ParseCommand(client.pending));
+                ack(client.fd, ParseCommandLine(client.pending));
             }
             drop();
             continue;
@@ -359,12 +430,17 @@ bool Server::PollCommand(Command& out) {
     if (queue_.empty()) {
         return false;
     }
-    out = queue_.front();
+    out = queue_.front().command;
+    argument = queue_.front().argument;
     queue_.pop_front();
     return true;
 }
 
 ClientResult Send(Command command, int timeout_ms) {
+    return Send(command, std::string(), timeout_ms);
+}
+
+ClientResult Send(Command command, const std::string& argument, int timeout_ms) {
     ClientResult result;
     const std::string path = SocketPath();
     const int fd = ::socket(AF_UNIX, SOCK_STREAM | SOCK_CLOEXEC, 0);
@@ -406,7 +482,11 @@ ClientResult Send(Command command, int timeout_ms) {
             return result;
         }
     }
-    const std::string request = std::string(CommandName(command)) + "\n";
+    std::string request = std::string(CommandName(command));
+    if (!argument.empty()) {
+        request += " " + argument;
+    }
+    request += "\n";
     std::size_t sent = 0;
     const auto deadline = std::chrono::steady_clock::now() + std::chrono::milliseconds(timeout_ms);
     while (sent < request.size()) {

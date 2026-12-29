@@ -13,6 +13,7 @@
 // rename) and sends the daemon a SIGHUP so it reloads without a restart.
 
 #include "core/SettingsStore.h"
+#include "os/LinuxHotkeyRules.h"
 #include "os/LinuxLearnStatus.h"
 
 #include <cstdint>
@@ -50,6 +51,13 @@ public:
         // key (the "Capture Hotkey" row under hotkey_ptt). Never a schema
         // key, so the group-coverage walk skips it and no marker is drawn.
         bool is_action = false;
+        // Issue #85: what Enter does on an action row, and the chord key it
+        // acts on (empty for None). Capture rides under every chord setting
+        // the menu exposes (os/LinuxHotkeyRules.h kChordKeys), Test right
+        // after it.
+        enum class RowAction { None, Capture, Test };
+        RowAction action = RowAction::None;
+        std::string action_key;
     };
 
     // #48 (mic picker): one selectable row of the microphone picker -
@@ -118,11 +126,14 @@ public:
         Waiting,  // the daemon accepted the command; the chord is pending
         Learned,  // a chord was captured: learn_detail() is its label
         Failed,   // learn_detail() is the user-facing reason
+        Conflict, // issue #85: captured but NOT saved - it shadows another binding
+                  // (learn_conflicts()); Enter keeps it, Esc cancels
     };
 
-    // Returns "" when the daemon accepted the learn-hotkey command, else the
-    // user-facing reason it did not (trigger::LearnHotkeyRefusalReason).
-    using LearnCommandSender = std::function<std::string()>;
+    // Returns "" when the daemon accepted the learn-hotkey command for chord
+    // key `key`, else the user-facing reason it did not
+    // (trigger::LearnHotkeyRefusalReason).
+    using LearnCommandSender = std::function<std::string(const std::string& key)>;
     // Reads <data dir>/learn.status (os/LinuxLearnStatus.h): the daemon's
     // line for the latest learn request, or nullopt when there is none.
     // The model applies it only when its stamp lies within
@@ -153,31 +164,83 @@ public:
     void SetLearnStatusReader(LearnStatusReader reader);
     void SetClock(Clock clock);
 
-    // Start a capture (Enter on the action row). Requires a sender and a
-    // CLEAN settings state: the capture re-reads config.json, which would
-    // discard unsaved edits - a dirty model answers Failed with that reason
-    // and never sends the command. The clean store is re-read from disk
-    // first so the capture's baseline is the file the daemon will rewrite,
-    // not whatever the TUI last loaded. A refusal from the daemon (not
-    // reachable, too old, no X11 backend) is Failed at once. The capture
-    // window starts when the send returns, so a slow ack costs no part of
-    // it.
+    // Start a capture (Enter on the action row) of the push-to-talk chord.
+    // Requires a sender and a CLEAN settings state: the capture re-reads
+    // config.json, which would discard unsaved edits - a dirty model answers
+    // Failed with that reason and never sends the command. The clean store
+    // is re-read from disk first so the capture's baseline is the file the
+    // daemon will rewrite, not whatever the TUI last loaded. A refusal from
+    // the daemon (not reachable, too old, no X11 backend) is Failed at once.
+    // The capture window starts when the send returns, so a slow ack costs
+    // no part of it.
     void BeginHotkeyCapture();
+    // Issue #85: the same capture for any chord key
+    // (os/LinuxHotkeyRules.h kChordKeys); the daemon saves a captured chord
+    // under that key.
+    void BeginHotkeyCapture(const std::string& key);
+    // The chord key of the capture in flight / last capture ("" = none yet).
+    const std::string& learn_key() const { return learn_key_; }
     // Call at ~5 Hz while Waiting, AFTER the store was re-read from disk.
     // The daemon's status line for this capture decides: captured is
-    // Learned with its label; cancelled / timeout / ended / ignored are
-    // Failed with the reason. Without one (older daemon), a changed,
-    // non-empty hotkey_ptt is Learned (even at the deadline) and the
-    // deadline without a change is Failed.
+    // Learned with its label; conflict (issue #85) is Conflict with the
+    // bindings it shadows; cancelled / timeout / ended / ignored are Failed
+    // with the reason. Without one (older daemon), a changed, non-empty
+    // chord value is Learned (even at the deadline) and the deadline
+    // without a change is Failed.
     void PollHotkeyCapture();
     // Esc while Waiting: Failed("cancelled"). No-op otherwise.
     void CancelHotkeyCapture();
+    // Issue #85, while Conflict: Enter keeps the chord - it is written into
+    // the store like a typed edit (dirty; F2 saves it through the normal
+    // settings path, which the daemon's reload applies live). Esc cancels:
+    // Failed("cancelled"), the previous chord stays. Both are no-ops
+    // outside Conflict.
+    void KeepConflictingChord();
+    void CancelConflictingChord();
+    // The other bindings a Conflict chord shadows (ChordConflict).
+    const std::vector<lwf::linuxplatform::hotkey::ChordConflict>& learn_conflicts() const {
+        return learn_conflicts_;
+    }
 
     LearnState learn_state() const { return learn_state_; }
-    // The learned chord (Learned) or the reason (Failed); "" otherwise.
+    // The learned chord (Learned, Conflict) or the reason (Failed); "" otherwise.
     const std::string& learn_detail() const { return learn_detail_; }
-    // The status-line text for the active capture state ("" when Idle).
+    // The status-line text for the active capture state ("" when Idle). The
+    // Waiting line carries the seconds left in the daemon's learn budget.
     std::string LearnStatusLine() const;
+
+    // --- Issue #85: test chord --------------------------------------------------
+    // "Test Chord" asks the daemon (trigger socket, test-hotkey) whether the
+    // chord's grabs are installed and then waits for the user to press it:
+    // the daemon's one-shot session reports fired / not seen. The frontend
+    // supplies the sender (the daemon's raw one-line reply) and the clock.
+    enum class TestState {
+        Idle,    // no test in flight
+        Testing, // armed: test_detail() is the grab state text
+        Fired,   // the chord fired
+        NotSeen, // the window passed without the chord
+        Failed,  // test_detail() is the reason (daemon too old, unreachable, ...)
+    };
+    // Sends `test-hotkey <key>` and returns the daemon's reply line.
+    using TestCommandSender = std::function<std::string(const std::string& key)>;
+    void SetTestCommandSender(TestCommandSender sender);
+    // Enter on a "Test Chord" row: arms the daemon's one-shot test for the
+    // key's chord. A reply outside the fixed vocabulary (an older daemon's
+    // "ok: test-hotkey queued", an error line) is Failed at once.
+    void BeginChordTest(const std::string& key);
+    // Call at ~5 Hz while Testing: reports the daemon's answer - still
+    // waiting (the countdown runs), fired, or not seen once the window
+    // passed.
+    void PollChordTest();
+    // Esc while Testing: back to Idle (the daemon's test ends by its own
+    // window). No-op otherwise.
+    void CancelChordTest();
+
+    TestState test_state() const { return test_state_; }
+    const std::string& test_detail() const { return test_detail_; }
+    const std::string& test_key() const { return test_key_; }
+    // The status-line text for the test state ("" when Idle).
+    std::string TestStatusLine() const;
 
     // --- W06-2/W06-4/W06-8 (post-fix wave 2026-12-21): display-fit helpers --
     // Pure text helpers so every ncurses pane truncates identically and the
@@ -281,26 +344,45 @@ private:
     std::vector<PickerRow> picker_rows_;
     int picker_cursor_ = 0;
 
-    // --- Issue #81 (hotkey capture) -------------------------------------------
-    // The action row's value text for the current state.
-    std::string LearnRowValue() const;
-    // Set the state and detail, then rebuild the rows (the action row shows
-    // the state and Learned refreshes hotkey_ptt's row from the store).
+    // --- Issue #81 / #85 (hotkey capture and test) ----------------------------
+    // The action rows' value text for the current state.
+    std::string CaptureRowValue(const std::string& key) const;
+    std::string TestRowValue(const std::string& key) const;
+    // Set the state and detail, then rebuild the rows (the action rows show
+    // the state and Learned refreshes the chord's row from the store).
     void SetLearnState(LearnState state, std::string detail);
+    void SetTestState(TestState state, std::string detail);
     std::int64_t ClockNow() const;
     // The daemon's status line for this capture (already stamp-checked):
-    // Learned for a captured chord, Failed with the outcome's reason
-    // otherwise.
+    // Learned for a captured chord, Conflict when it shadows a binding,
+    // Failed with the outcome's reason otherwise.
     void ApplyLearnStatus(const lwf::linuxplatform::LearnStatus& status);
+    // Issue #85: apply a parsed test-hotkey reply to the test state.
+    void ApplyTestReply(const lwf::linuxplatform::hotkey::TestReply& reply);
+    // Runs the action row under the cursor (Capture / Test); false when the
+    // row is no action row.
+    bool RunRowAction(const ItemRow& row);
 
     LearnCommandSender learn_sender_;
     LearnStatusReader learn_status_reader_;
     Clock clock_;
     LearnState learn_state_ = LearnState::Idle;
     std::string learn_detail_;
-    std::string hotkey_at_begin_;  // hotkey_ptt when the capture started
+    std::string learn_key_;  // the chord key being captured
+    std::vector<lwf::linuxplatform::hotkey::ChordConflict> learn_conflicts_;
+    std::string hotkey_at_begin_;  // the captured key's value when the capture started
     // Steady-clock stamp taken just before the learn command was sent; a
     // status line counts only when its stamp is at least this.
     std::int64_t learn_sent_at_ms_ = 0;
     std::int64_t learn_deadline_ms_ = 0;
+
+    TestCommandSender test_sender_;
+    TestState test_state_ = TestState::Idle;
+    std::string test_detail_;
+    std::string test_key_;
+    // When the daemon armed the test (its window runs from here) and the
+    // TUI's own deadline for a daemon that stops answering (the window plus
+    // the poll margin).
+    std::int64_t test_armed_at_ms_ = 0;
+    std::int64_t test_deadline_ms_ = 0;
 };

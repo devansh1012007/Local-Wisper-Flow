@@ -269,6 +269,10 @@ struct X11KeyGrab {
     // Human-readable binding retained through grab planning so a
     // BadAccess/BadValue can identify the shortcut that was skipped.
     std::string binding;
+    // Issue #85: the keysym this variant grabs (a modifier keysym for a
+    // modifier-only chord), so a conflict can be named as a key rather than
+    // as a keycode, which is a per-layout number.
+    std::uint32_t keysym = 0;
 };
 
 // R28-1: Stop()'s join policy, pinned as a pure seam. RunLoop exits on its
@@ -315,22 +319,28 @@ inline std::vector<X11KeyGrab> PlanX11Grabs(const std::vector<Binding>& bindings
         const std::string binding_name =
             std::string(ToString(binding.role)) + " (" + HotkeyBinding::Serialize(binding) + ")";
         unsigned int modmask = 0;
+        struct ResolvedKey {
+            std::uint32_t keycode = 0;
+            std::uint32_t keysym = 0;
+        };
         struct ModifierParticipant {
             std::uint32_t vk = 0;
-            std::vector<std::uint32_t> keycodes;
+            std::vector<ResolvedKey> keys;
         };
-        std::vector<std::uint32_t> main_keys;
+        std::vector<ResolvedKey> main_keys;
         std::vector<ModifierParticipant> modifier_keys;
         const auto keycodes_for = [&](std::initializer_list<std::uint32_t> keysyms) {
-            std::vector<std::uint32_t> keycodes;
+            std::vector<ResolvedKey> keys;
             for (const std::uint32_t keysym : keysyms) {
                 const std::uint32_t keycode = keycode_of(keysym);
-                if (keycode != 0 &&
-                    std::find(keycodes.begin(), keycodes.end(), keycode) == keycodes.end()) {
-                    keycodes.push_back(keycode);
+                if (keycode != 0 && std::none_of(keys.begin(), keys.end(),
+                                                 [keycode](const ResolvedKey& key) {
+                                                     return key.keycode == keycode;
+                                                 })) {
+                    keys.push_back(ResolvedKey{keycode, keysym});
                 }
             }
-            return keycodes;
+            return keys;
         };
         for (const std::uint32_t vk : binding.keys) {
             const std::uint32_t keysym = lwf::linuxkeys::CoreVkToKeysym(vk);
@@ -371,23 +381,23 @@ inline std::vector<X11KeyGrab> PlanX11Grabs(const std::vector<Binding>& bindings
                                            lwf::linuxkeys::XK_Super_R})});
                     break;
                 default:
-                    main_keys.push_back(keycode);
+                    main_keys.push_back(ResolvedKey{keycode, keysym});
                     break;
             }
         }
         const unsigned int lock_masks[] = {0, kX11LockMask, kX11Mod2Mask,
                                            kX11LockMask | kX11Mod2Mask};
-        const auto add_grab = [&](std::uint32_t keycode, unsigned int mask) {
+        const auto add_grab = [&](std::uint32_t keycode, unsigned int mask, std::uint32_t keysym) {
             if (keycode == 0) {
                 return;
             }
             for (const unsigned int lock : lock_masks) {
-                grabs.push_back(X11KeyGrab{keycode, mask | lock, binding_name});
+                grabs.push_back(X11KeyGrab{keycode, mask | lock, binding_name, keysym});
             }
         };
         if (!main_keys.empty()) {
-            for (const std::uint32_t keycode : main_keys) {
-                add_grab(keycode, modmask);
+            for (const ResolvedKey& key : main_keys) {
+                add_grab(key.keycode, modmask, key.keysym);
             }
         } else {
             // Modifiers-only chord (e.g. RightAlt alone): grab each modifier
@@ -412,8 +422,8 @@ inline std::vector<X11KeyGrab> PlanX11Grabs(const std::vector<Binding>& bindings
                     default:
                         break;
                 }
-                for (const std::uint32_t keycode : modifier.keycodes) {
-                    add_grab(keycode, others);
+                for (const ResolvedKey& key : modifier.keys) {
+                    add_grab(key.keycode, others, key.keysym);
                 }
             }
         }
@@ -777,6 +787,16 @@ public:
     // the two flags it replaced were both false while the worker sat in
     // the XGrabKeyboard round-trip.
     bool LearnBusy() const;
+
+    // Issue #85: the grab state of one binding, for the "Test Chord" row.
+    // Fills `planned` with every variant PlanX11Grabs wanted for the binding
+    // named `binding_name` ("Role (label)") and `installed` with the grabs
+    // the worker currently holds (the last install or re-grab), under the
+    // worker's lock; the pure CoverageOfGrabs (os/LinuxHotkeyRules.h) turns
+    // them into "grabbed / conflicts on <key> / not grabbed". False when the
+    // worker holds no grab state (never started, or the X connection died).
+    bool GrabsFor(const std::string& binding_name, std::vector<X11KeyGrab>& planned,
+                  std::vector<X11KeyGrab>& installed) const;
 
     // True when an X server is reachable (DISPLAY set and connects).
     static bool DisplayAvailable();

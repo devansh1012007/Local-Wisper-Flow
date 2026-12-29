@@ -11,16 +11,26 @@
 // mode. Issue #53 added `retry`: re-run transcription of the last failed
 // dictation's held audio through the current provider and inject it.
 // Issue #81 added `learn-hotkey`: ask the daemon to start X11 learn mode.
+// Issue #85 added an OPTIONAL argument to two commands - `learn-hotkey
+// <chord key>` names the setting the captured chord is saved under
+// (os/LinuxHotkeyRules.h kChordKeys; no argument means hotkey_ptt, #81's
+// contract) and `test-hotkey <chord key>` runs the one-shot chord test.
+// The argument is a second whitespace-separated token; a command that takes
+// no argument, or a third token, is "err: unknown command" exactly like an
+// unknown verb (a daemon built before #85 refuses `learn-hotkey <key>` that
+// way, which the client reports as "daemon too old").
+// `test-hotkey` is answered SYNCHRONOUSLY (Resolver below) instead of being
+// queued: its reply is the fixed vocabulary in os/LinuxHotkeyRules.h.
 // The TUI is a separate process and cannot capture a chord itself - only
 // the daemon owns the keyboard grab - so this is how the settings TUI's
 // "Capture Hotkey" row reaches the listener (the learned chord comes back
-// through config.json's hotkey_ptt, which the daemon writes and saves).
+// through the learn.status file and config.json, which the daemon writes).
 //
 // Wire format and compatibility: a command is ONE CASE-SENSITIVE TEXT LINE
-// (CommandName + "\n"), never a numeric enum, so a new command is purely
-// additive. A daemon that does not know a token answers "err: unknown
-// command" and queues nothing - which is exactly how a pre-#81 daemon
-// answers "learn-hotkey" (LearnHotkeyRefusalReason turns that into the
+// (CommandName [+ " " + argument] + "\n"), never a numeric enum, so a new
+// command is purely additive. A daemon that does not know a token answers
+// "err: unknown command" and queues nothing - which is exactly how a pre-#81
+// daemon answers "learn-hotkey" (LearnHotkeyRefusalReason turns that into the
 // "daemon too old" reason the TUI shows), and how this daemon answers a
 // command from a future client. Neither side crashes or blocks.
 //
@@ -36,6 +46,7 @@
 
 #include <chrono>
 #include <deque>
+#include <functional>
 #include <optional>
 #include <string>
 #include <sys/stat.h>
@@ -46,12 +57,24 @@ namespace lwf::cli::trigger {
 
 // New commands are APPENDED: the text wire format makes the order an
 // implementation detail, but a stable order keeps the enum diffable.
-enum class Command { Toggle, Cancel, PasteLast, Retry, LearnHotkey };
+enum class Command { Toggle, Cancel, PasteLast, Retry, LearnHotkey, TestHotkey };
 
-// "toggle" / "cancel" / "paste-last" / "retry" / "learn-hotkey"
-// (case-sensitive like every other CLI token); whitespace tolerated. Pure -
-// pinned by tests.
+// A parsed command line: the verb and, for the two commands that take one
+// (LearnHotkey, TestHotkey), the chord key. `argument` is empty otherwise.
+struct Request {
+    Command command = Command::Toggle;
+    std::string argument;
+};
+
+// "toggle" / "cancel" / "paste-last" / "retry" / "learn-hotkey" /
+// "test-hotkey" (case-sensitive like every other CLI token); whitespace
+// tolerated. Pure - pinned by tests.
 std::optional<Command> ParseCommand(const std::string& text);
+// The full line: ParseCommand of the first token, plus the optional second
+// token as the argument (only LearnHotkey / TestHotkey accept one; the
+// argument itself is not validated here - the daemon answers an unknown key
+// with "err: unknown key"). Nullopt for anything else. Pure - pinned by tests.
+std::optional<Request> ParseCommandLine(const std::string& text);
 const char* CommandName(Command command);
 
 // $XDG_RUNTIME_DIR/localwisperflow.sock, else <data dir>/localwisperflow.sock
@@ -85,6 +108,15 @@ public:
     // Stops listening and unlinks the socket file.
     void Stop();
 
+    // Issue #85: a synchronous reply hook. When set, every parsed line is
+    // offered to it FIRST (on the daemon main thread, inside PollCommand):
+    // a reply means the line is answered with exactly that text and NOT
+    // queued; nullopt means the normal "ok: <command> queued" path. The
+    // daemon installs it for `test-hotkey`, whose reply (grab state / test
+    // progress) must be the answer to the very request, not a later file.
+    using Resolver = std::function<std::optional<std::string>(Command, const std::string&)>;
+    void SetResolver(Resolver resolver);
+
     // True when a queued command is ready; `out` receives it (one command
     // per call - a burst drains over successive calls, in order). Must run
     // on the daemon main thread (it drives the engine). Clients are answered
@@ -93,6 +125,8 @@ public:
     // unparseable lines. The engine action happens in this call's caller,
     // on this thread.
     bool PollCommand(Command& out);
+    // The same drain with the command's argument ("" for none).
+    bool PollCommand(Command& out, std::string& argument);
 
 private:
     // One connected `--trigger` client: its fd plus the partial line read so
@@ -103,9 +137,16 @@ private:
         std::chrono::steady_clock::time_point last_active;
     };
 
+    // One acked command waiting for its engine tick (R15-1).
+    struct Queued {
+        Command command = Command::Toggle;
+        std::string argument;
+    };
+
     int listen_fd_ = -1;
     std::vector<Client> clients_;
-    std::deque<Command> queue_;  // acked commands awaiting their engine tick
+    std::deque<Queued> queue_;  // acked commands awaiting their engine tick
+    Resolver resolver_;
 };
 
 struct ClientResult {
@@ -124,5 +165,8 @@ std::string LearnHotkeyRefusalReason(const ClientResult& result);
 // The `--trigger` client: connects to SocketPath() with a deadline, sends
 // the command, reads the one-line reply. ok=false carries the reason.
 ClientResult Send(Command command, int timeout_ms);
+// Issue #85: the same with the command's argument ("learn-hotkey hotkey_cancel");
+// an empty argument sends the bare command line.
+ClientResult Send(Command command, const std::string& argument, int timeout_ms);
 
 }  // namespace lwf::cli::trigger

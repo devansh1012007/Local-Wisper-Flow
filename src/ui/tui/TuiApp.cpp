@@ -90,13 +90,23 @@ void InstallTuiSignalHandlers() {
 // says the command was queued. An X11 hotkey backend is a precondition the
 // TUI can see itself (its session has none on Wayland-native/headless), so
 // that hopeless case fails at once instead of after the capture window.
-std::string SendLearnHotkeyCommand() {
+std::string SendLearnHotkeyCommand(const std::string& key) {
     if (!lwf::linuxplatform::ProbeCapabilities().x11_hotkey) {
         return "hotkey capture needs the X11 hotkey backend (none in this session)";
     }
     const lwf::cli::trigger::ClientResult result =
-        lwf::cli::trigger::Send(lwf::cli::trigger::Command::LearnHotkey, 5000);
+        lwf::cli::trigger::Send(lwf::cli::trigger::Command::LearnHotkey, key, 5000);
     return lwf::cli::trigger::LearnHotkeyRefusalReason(result);
+}
+
+// Issue #85: the model's test-command sender. Returns the daemon's raw reply
+// line; the model parses the fixed vocabulary and names a refusal. An X11
+// hotkey backend in the TUI's own session is not required here - the daemon
+// answers for its own.
+std::string SendTestHotkeyCommand(const std::string& key) {
+    const lwf::cli::trigger::ClientResult result =
+        lwf::cli::trigger::Send(lwf::cli::trigger::Command::TestHotkey, key, 5000);
+    return result.response;
 }
 
 }  // namespace
@@ -302,6 +312,13 @@ bool TuiApp::HandleKey(int key) {
         }
         return true;
     }
+    // Issue #85: the same while a chord test waits for the chord.
+    if (model_.test_state() == SettingsMenuModel::TestState::Testing) {
+        if (key == 27) {
+            model_.CancelChordTest();
+        }
+        return true;
+    }
     SettingsMenuModel::Action action;
     switch (key) {
         case KEY_UP:
@@ -504,16 +521,19 @@ bool TuiApp::HandleOverlayKey(int key) {
 }
 
 void TuiApp::WireHotkeyCapture() {
-    model_.SetLearnCommandSender([] { return SendLearnHotkeyCommand(); });
+    model_.SetLearnCommandSender([](const std::string& key) { return SendLearnHotkeyCommand(key); });
     // The daemon's line for the latest learn request; the model decides
     // whether its stamp makes it this capture's.
     model_.SetLearnStatusReader([this] {
         return lwf::linuxplatform::ReadLearnStatus(learn_status_path_);
     });
+    model_.SetTestCommandSender([](const std::string& key) { return SendTestHotkeyCommand(key); });
 }
 
 void TuiApp::PumpHotkeyCapture() {
-    if (model_.learn_state() != SettingsMenuModel::LearnState::Waiting) {
+    const bool capture_waiting = model_.learn_state() == SettingsMenuModel::LearnState::Waiting;
+    const bool test_running = model_.test_state() == SettingsMenuModel::TestState::Testing;
+    if (!capture_waiting && !test_running) {
         return;
     }
     const auto now = std::chrono::steady_clock::now();
@@ -521,13 +541,20 @@ void TuiApp::PumpHotkeyCapture() {
         return;
     }
     last_capture_poll_ = now;
-    // The daemon publishes a learned chord by saving hotkey_ptt (the
-    // fallback signal) and its outcome in learn.status; this is the
-    // ConfigManager::Reload the `r` key drives, minus the model rebuild
-    // (the capture state must survive it). PollHotkeyCapture reads the
-    // status line itself.
-    config_.Reload();
-    model_.PollHotkeyCapture();
+    if (capture_waiting) {
+        // The daemon publishes a learned chord by saving it (the fallback
+        // signal) and its outcome in learn.status; this is the
+        // ConfigManager::Reload the `r` key drives, minus the model rebuild
+        // (the capture state must survive it). PollHotkeyCapture reads the
+        // status line itself.
+        config_.Reload();
+        model_.PollHotkeyCapture();
+    }
+    // Issue #85: the test polls the daemon over the trigger socket; nothing
+    // is re-read from disk (the test runs on the daemon's saved chord).
+    if (model_.test_state() == SettingsMenuModel::TestState::Testing) {
+        model_.PollChordTest();
+    }
 }
 
 void TuiApp::DrawFrame() {
@@ -837,6 +864,7 @@ void TuiApp::DrawOverlay() {
         mvprintw(row++, 2, "Enter           open group / edit value / toggle");
         mvprintw(row++, 2, "                mic row: pick from a device list + live meter");
         mvprintw(row++, 2, "                Capture Hotkey row: press the new chord (X11)");
+        mvprintw(row++, 2, "                Test Chord row: checks the grab, then waits for the chord");
         mvprintw(row++, 2, "h/l or Esc      back / open");
         mvprintw(row++, 2, "F2 or s         save + reload daemon (SIGHUP)");
         mvprintw(row++, 2, "r               reload from disk (asks when unsaved)");
@@ -854,11 +882,15 @@ void TuiApp::DrawKeyBar() {
     getmaxyx(stdscr, height, width);
     const int status_row = height - kKeyBarHeight - kStatusHeight;
     const std::string& model_status = model_.status();
-    // Issue #81: a capture's state outranks the flash and the model status.
+    // Issue #81 / #85: a capture's or a test's state outranks the flash and
+    // the model status.
     const std::string learn_status = model_.LearnStatusLine();
+    const std::string test_status = model_.TestStatusLine();
     std::string status = !learn_status.empty()
                              ? learn_status
-                             : (!status_flash_.empty() ? status_flash_ : model_status);
+                             : (!test_status.empty()
+                                    ? test_status
+                                    : (!status_flash_.empty() ? status_flash_ : model_status));
     if (status.empty()) {
         status = model_.page() == SettingsMenuModel::Page::Groups ? "Pick a group" : "Pick a value";
     }

@@ -251,6 +251,19 @@ struct LinuxHotkeyListener::Impl {
     bool has_learned = false;
 
     std::vector<HotkeyGrab> grabs;  // worker-side, owned by the worker thread
+    // Issue #85: the variants the last install / re-grab planned, beside the
+    // ones it holds, copied under queue_mutex for GrabsFor (the worker owns
+    // `grabs` and never reads it under that lock).
+    std::vector<HotkeyGrab> planned_grabs;
+    std::vector<HotkeyGrab> published_grabs;
+    std::atomic<bool> grabs_published{false};
+    void PublishGrabState(const std::vector<HotkeyGrab>& candidates,
+                          const std::vector<HotkeyGrab>& installed) {
+        std::lock_guard<std::mutex> lock(queue_mutex);
+        planned_grabs = candidates;
+        published_grabs = installed;
+        grabs_published.store(true);
+    }
 
     std::atomic<bool> stop{false};
     std::atomic<bool> hook_installed{false};
@@ -475,6 +488,27 @@ bool LinuxHotkeyListener::LearnBusy() const {
     return impl_ != nullptr && impl_->learn_phase.Busy();
 }
 
+bool LinuxHotkeyListener::GrabsFor(const std::string& binding_name,
+                                   std::vector<X11KeyGrab>& planned,
+                                   std::vector<X11KeyGrab>& installed) const {
+    planned.clear();
+    installed.clear();
+    if (impl_ == nullptr) {
+        return false;
+    }
+    std::lock_guard<std::mutex> lock(impl_->queue_mutex);
+    if (!impl_->grabs_published.load()) {
+        return false;
+    }
+    for (const HotkeyGrab& grab : impl_->planned_grabs) {
+        if (grab.binding == binding_name) {
+            planned.push_back(grab);
+        }
+    }
+    installed = impl_->published_grabs;
+    return true;
+}
+
 void LinuxHotkeyListener::RunLoop() {
     impl_->worker_running.store(true);
     // P1-1: fresh connection, fresh synthesis state (a restart after Stop()
@@ -580,6 +614,7 @@ void LinuxHotkeyListener::RunLoop() {
     }
     impl_->hook_installed.store(!install.installed.empty());
     impl_->grabs = install.installed;
+    impl_->PublishGrabState(candidate_grabs, install.installed);
     lwf::Log::Info("x11 hotkey: " + std::to_string(impl_->grabs.size()) +
                    " grab variants installed");
     {
@@ -611,6 +646,7 @@ void LinuxHotkeyListener::RunLoop() {
             }
             const GrabInstallResult regrab = InstallGrabs(display, impl_->root, fresh_grabs);
             impl_->grabs = regrab.installed;
+            impl_->PublishGrabState(fresh_grabs, regrab.installed);
             impl_->hook_installed.store(!impl_->grabs.empty());
             if (regrab.foreign_error) {
                 lwf::Log::Warning("x11 hotkey: an error arrived on another X connection during "

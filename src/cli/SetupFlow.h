@@ -58,6 +58,15 @@ std::string MicTestUnavailableNote();
 std::vector<std::string> MicDeviceMissingLines(const std::string& mic_device,
                                                const std::vector<std::string>& devices);
 
+#include "core/ConfigManager.h"
+
+// Issue #85: setup step 2's press-to-capture option - asks the daemon to
+// capture the next chord (trigger socket, learn-hotkey), shows it, warns
+// when it shadows another binding (keep or cancel) and runs the chord test.
+// App glue (it talks to the daemon), so it lives in Mains.cpp. Returns 1
+// when a kept chord could not be saved (setup must fail), 0 otherwise.
+int CaptureDictationKey(ConfigManager& config);
+
 // The interactive flow. Returns the process exit code.
 int SetupMain();
 

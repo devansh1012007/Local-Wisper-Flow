@@ -76,6 +76,8 @@ const char* LearnOutcomeName(LearnOutcome outcome) {
             return "ended";
         case LearnOutcome::Ignored:
             return "ignored";
+        case LearnOutcome::Conflict:
+            return "conflict";
     }
     return nullptr;
 }
@@ -83,7 +85,7 @@ const char* LearnOutcomeName(LearnOutcome outcome) {
 std::optional<LearnOutcome> ParseLearnOutcome(const std::string& token) {
     for (const LearnOutcome outcome : {LearnOutcome::Captured, LearnOutcome::Cancelled,
                                        LearnOutcome::TimedOut, LearnOutcome::Ended,
-                                       LearnOutcome::Ignored}) {
+                                       LearnOutcome::Ignored, LearnOutcome::Conflict}) {
         if (token == LearnOutcomeName(outcome)) {
             return outcome;
         }
@@ -91,13 +93,22 @@ std::optional<LearnOutcome> ParseLearnOutcome(const std::string& token) {
     return std::nullopt;
 }
 
+namespace {
+
+// Issue #85: `conflict` carries the chord's label like `captured` does.
+bool OutcomeHasDetail(LearnOutcome outcome) {
+    return outcome == LearnOutcome::Captured || outcome == LearnOutcome::Ignored ||
+           outcome == LearnOutcome::Conflict;
+}
+
+}  // namespace
+
 std::optional<std::string> FormatLearnStatus(const LearnStatus& status) {
     const char* name = LearnOutcomeName(status.outcome);
     if (name == nullptr || status.requested_at_ms < 0) {
         return std::nullopt;
     }
-    const bool has_detail =
-        status.outcome == LearnOutcome::Captured || status.outcome == LearnOutcome::Ignored;
+    const bool has_detail = OutcomeHasDetail(status.outcome);
     if (has_detail ? !DetailIsRepresentable(status.detail) : !status.detail.empty()) {
         return std::nullopt;
     }
@@ -127,8 +138,7 @@ std::optional<LearnStatus> ParseLearnStatus(const std::string& line) {
         return std::nullopt;
     }
     status.outcome = *outcome;
-    const bool has_detail =
-        status.outcome == LearnOutcome::Captured || status.outcome == LearnOutcome::Ignored;
+    const bool has_detail = OutcomeHasDetail(status.outcome);
     // A no-detail outcome ends the line: "1 ended " is not "1 ended".
     if (token_end != std::string::npos) {
         if (!has_detail) {
@@ -229,9 +239,10 @@ std::optional<std::string> LearnRequestRefusal(bool x11_listener, bool worker_al
     return std::nullopt;
 }
 
-void LearnSession::NoteRequested(std::int64_t now_ms) {
+void LearnSession::NoteRequested(std::int64_t now_ms, const std::string& target_key) {
     pending_ = true;
     requested_at_ms_ = now_ms;
+    target_key_ = target_key;
 }
 
 std::optional<LearnStatus> LearnSession::Poll(std::int64_t now_ms, bool took_binding,
