@@ -262,17 +262,22 @@ std::vector<CheckResult> Diagnose(const DoctorInputs& in) {
                 break;
             case lwf::linuxplatform::Session::Wayland:
                 row.required = false;
-                if (in.caps.evdev_hotkey) {
-                    row.ok = true;
-                    row.detail = "evdev (opt-in)";
+                row.ok = in.evdev_enabled && in.caps.evdev_hotkey;
+                if (row.ok) {
+                    row.detail = "evdev enabled and /dev/input is readable";
+                } else if (!in.evdev_enabled && in.caps.evdev_hotkey) {
+                    row.detail = "evdev is available but disabled (opt-in is off)";
+                    row.fix = "enable hotkey_evdev_enabled in the Hotkeys settings";
+                    row.catalog_id = "E-05";
+                } else if (in.evdev_enabled) {
+                    row.detail = "evdev is enabled but /dev/input is not readable";
+                    row.fix = "join the input group: sudo usermod -aG input $USER, then sign in again";
+                    row.catalog_id = "E-06";
                 } else {
-                    row.ok = false;
-                    row.detail = "Wayland without evdev: use the --trigger "
+                    row.detail = "Wayland without an active hotkey backend: use the --trigger "
                                  "toggle fallback or a desktop shortcut";
-                    row.fix = "local-wisper-flow autostart + a desktop "
-                              "shortcut, or enable hotkey_evdev_enabled "
-                              "(needs the input group: sudo usermod -aG "
-                              "input $USER)";
+                    row.fix = "enable hotkey_evdev_enabled (needs the input group: "
+                              "sudo usermod -aG input $USER)";
                     row.catalog_id = "E-05";
                 }
                 break;
@@ -384,16 +389,21 @@ std::vector<CheckResult> Diagnose(const DoctorInputs& in) {
         }
     }
 
-    // VAD model (ONNX) - advisory: dictation works without it (silence
-    // gating degrades, documented).
+    // VAD is available only when BOTH the binary contains the provider and
+    // a model file can be found. Checking the file alone falsely reported
+    // healthy VAD on builds that skipped ONNX Runtime at configure time.
     {
         CheckResult row;
         row.name = "silence gating (VAD)";
         row.required = false;
-        if (!in.vad_model_present) {
+        if (!in.build_has_vad) {
             row.ok = false;
-            row.detail = "silero_vad.onnx missing - no silence gating";
-            row.fix = "scripts/install_ubuntu_deps.sh  # fetches silero_vad.onnx";
+            row.detail = "this binary was built without ONNX VAD support";
+            row.fix = "install ONNX Runtime, then rebuild with LWF_REQUIRE_VAD=ON";
+        } else if (!in.vad_model_present) {
+            row.ok = false;
+            row.detail = "Silero VAD provider built, but silero_vad.onnx is missing";
+            row.fix = "scripts/install_ubuntu_deps.sh  # fetches the pinned model";
         } else if (in.vad_load_probe == ProbeStatus::Failed) {
             row.ok = false;
             row.detail = "silero_vad.onnx load probe failed (" +
@@ -414,7 +424,7 @@ std::vector<CheckResult> Diagnose(const DoctorInputs& in) {
                          ")";
         } else {
             row.ok = true;
-            row.detail = "silero_vad.onnx present";
+            row.detail = "Silero VAD provider and model available";
         }
         add(row);
     }

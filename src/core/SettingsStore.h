@@ -67,4 +67,7 @@ private:
     std::vector<std::string> clamped_;
     bool corrupt_ = false;
     bool loaded_existing_ = false;
+    // A valid .bak was selected after the primary config proved corrupt.
+    // Load() persists it after releasing mutex_ so the next startup sees it.
+    bool restored_from_backup_ = false;
 };

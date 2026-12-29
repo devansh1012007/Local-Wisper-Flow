@@ -142,6 +142,15 @@ TEST_CASE("validators reject out of range and unsupported values") {
     CHECK_FALSE(SettingsUiModel::ValidateLanguage("xx").empty());
 }
 
+TEST_CASE("MatchMicDeviceIndex maps configured mic name to picker index (#107)") {
+    const std::vector<std::string> devices = {"USB Desk Mic", "Built-in Array", "USB Desk Mic"};
+    CHECK(SettingsUiModel::MatchMicDeviceIndex(devices, "") == 0);
+    CHECK(SettingsUiModel::MatchMicDeviceIndex(devices, "Unknown Mic") == 0);
+    CHECK(SettingsUiModel::MatchMicDeviceIndex({}, "USB Desk Mic") == 0);
+    CHECK(SettingsUiModel::MatchMicDeviceIndex(devices, "USB Desk Mic") == 1);
+    CHECK(SettingsUiModel::MatchMicDeviceIndex(devices, "Built-in Array") == 2);
+}
+
 TEST_CASE("dictionary editor adds removes and dedupes") {
     SettingsUiModel::DictionaryEditorModel editor;
     editor.AddWord("Kubernetes");

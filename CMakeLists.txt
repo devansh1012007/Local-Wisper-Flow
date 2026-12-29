@@ -215,6 +215,9 @@ if(CMAKE_SYSTEM_NAME STREQUAL "Linux")
         src/cli/Autostart.cpp
         src/cli/CalibrateCommand.cpp
         src/cli/Doctor.cpp
+        # Issue #86: dictionary/snippet/history CLI (the library command
+        # layer) - also registered into lwf_tests below.
+        src/cli/LibraryCommand.cpp
         src/cli/Mains.cpp
         src/cli/ModelCommand.cpp
         src/cli/SetupFlow.cpp
@@ -232,12 +235,23 @@ if(CMAKE_SYSTEM_NAME STREQUAL "Linux")
         src/os/LinuxDownloader.cpp
         src/os/LinuxKeysym.cpp
         src/os/LinuxHotkeyBindings.cpp
+        # Issue #81: the daemon -> TUI learn-outcome file (Xlib-free; the
+        # daemon writes it, the TUI reads it).
+        src/os/LinuxLearnStatus.cpp
         src/os/LinuxProcess.cpp
         src/os/LinuxNotifier.cpp
         src/os/LinuxPlatform.cpp
+        src/os/LinuxSelectionCapture.cpp
+        # Issue #141: the SIGHUP reload-scope log line, derived from the
+        # schema's hot_apply flags (Xlib-free; tested in the Linux test block).
+        src/os/LinuxReloadScope.cpp
         src/os/LinuxHotkeyEvdev.cpp
         src/os/LinuxTextInjector.cpp
         src/os/SingleInstance.cpp
+        # Issue #78: the Xlib-free "binary replaced on disk" probe behind the
+        # daemon's upgrade restart hint (packaging/debian/postinst is the
+        # other half).
+        src/os/LinuxDaemonUpgrade.cpp
         src/ui/tui/SettingsMenuModel.cpp
     )
 
@@ -255,6 +269,11 @@ if(CMAKE_SYSTEM_NAME STREQUAL "Linux")
     find_package(X11 QUIET)
     if(X11_FOUND)
         list(APPEND LWF_LINUX_SOURCES src/os/LinuxHotkeyListener.cpp)
+        # Issue #63: the in-process X11 CLIPBOARD owner (Xlib glue around the
+        # portable decisions in src/os/X11SelectionPolicy.h). App only: the
+        # tests pin the policy header and drive the injector through the
+        # LinuxSelectionOwner seam instead.
+        list(APPEND LWF_LINUX_SOURCES src/os/X11SelectionOwner.cpp)
     else()
         message(STATUS "X11 not found: global hotkey (X11) and XTest injection are disabled")
     endif()
@@ -378,6 +397,7 @@ add_executable(lwf_tests
     tests/test_openrouter.cpp
     tests/test_crash.cpp
     tests/test_engine.cpp
+    tests/test_speech_runtime_readiness.cpp
     # Issue #53: engine-level pins for the last-recording holder and the
     # Retry event (holder lifecycle, bounded clip, current-provider re-route
     # through a real SttRouter with fakes).
@@ -466,6 +486,10 @@ add_executable(lwf_tests
     # (the IInferenceProvider default silently dropped the streaming
     # prompt). Compiles the header directly against tests/Fakes.h.
     tests/local_provider_stack_test.cpp
+    # Issue #63: the Xlib-free decisions of the in-process X11 CLIPBOARD
+    # owner (target negotiation, text encoding, restore-after-paste policy).
+    # Portable by design so lwf_tests pins them without an X server.
+    tests/test_x11_selection_policy.cpp
 )
 target_include_directories(lwf_tests PRIVATE "${CMAKE_CURRENT_SOURCE_DIR}/src" "${CMAKE_CURRENT_SOURCE_DIR}")
 target_compile_definitions(lwf_tests PRIVATE LWF_SOURCE_DIR="${CMAKE_CURRENT_SOURCE_DIR}")
@@ -489,6 +513,9 @@ if(CMAKE_SYSTEM_NAME STREQUAL "Linux")
         src/cli/Autostart.cpp
         src/cli/CalibrateCommand.cpp
         src/cli/Doctor.cpp
+        # Issue #86: the library command layer links from the test binary
+        # (DictionaryStore/HistoryStore/SnippetStore are lwf_core subjects).
+        src/cli/LibraryCommand.cpp
         src/cli/ModelCommand.cpp
         src/cli/SetupFlow.cpp
         src/cli/StatusCommand.cpp
@@ -517,6 +544,7 @@ if(CMAKE_SYSTEM_NAME STREQUAL "Linux")
         tests/test_calibrate.cpp
         tests/test_model_command.cpp
         tests/test_setup_flow.cpp
+        tests/test_library_command.cpp
         tests/test_trigger_socket.cpp
         src/os/LinuxKeysym.cpp
         src/os/LinuxHotkeyBindings.cpp
@@ -525,6 +553,11 @@ if(CMAKE_SYSTEM_NAME STREQUAL "Linux")
         src/os/LinuxHotkeyEvdev.cpp
         src/os/LinuxTextInjector.cpp
         src/os/SingleInstance.cpp
+        # Issue #81: the learn-outcome file's format, session deadline and
+        # 0600 atomic writer (Xlib-free, so it is tested here).
+        src/os/LinuxLearnStatus.cpp
+        # Issue #141: the reload-scope formatter (pure, Xlib-free).
+        src/os/LinuxReloadScope.cpp
         # D-11/D-1 (review 2026-12-21): downloader helpers compiled into the
         # tests WITHOUT LWF_HAVE_CURL - see the block comment above.
         src/os/LinuxDownloader.cpp
@@ -534,18 +567,40 @@ if(CMAKE_SYSTEM_NAME STREQUAL "Linux")
         src/audio/CaptureDevices.cpp
         tests/test_micpicker.cpp
         src/ui/tui/SettingsMenuModel.cpp
+        tests/test_linux_platform.cpp
         tests/test_linux_keysym.cpp
+        src/os/LinuxSelectionCapture.cpp
+        tests/test_linux_selection_capture.cpp
         tests/test_linux_hotkey_bindings.cpp
         tests/test_linux_process.cpp
+        # Issue #78: the Xlib-free "binary replaced on disk" probe behind the
+        # daemon's upgrade restart hint plus its predicate pins, and the
+        # postinst harness (fake /run/user tree + recording fake systemctl).
+        src/os/LinuxDaemonUpgrade.cpp
+        tests/test_linux_daemon_upgrade.cpp
+        tests/test_postinst.cpp
         tests/test_linux_evdev.cpp
         tests/test_linux_hotkey_x11.cpp
         tests/test_linux_injector.cpp
         tests/test_linux_notifier.cpp
         tests/test_linux_downloader.cpp
+        tests/test_linux_learn_status.cpp
         tests/test_datadir_permissions.cpp
         tests/test_singleinstance.cpp
+        # Issue #141: the daemon's reload-scope line follows the schema's
+        # hot_apply flags (privacy switches reported live).
+        tests/test_linux_reload_scope.cpp
         tests/test_tui_model.cpp
+        # Issue #89: the architecture selection of the ONNX Runtime installer
+        # (dry-run flags + a fake uname on PATH) and the Debian package
+        # architecture mapping (cmake/DebianPackageArch.cmake run through
+        # `cmake -P`) - both Linux packaging concerns.
+        tests/test_install_deps_arch.cpp
+        tests/test_deb_package_arch.cpp
     )
+    # The cmake that configured this build, for tests/test_deb_package_arch.cpp
+    # (resolved at build time, not through the test-time PATH).
+    target_compile_definitions(lwf_tests PRIVATE LWF_CMAKE_COMMAND="${CMAKE_COMMAND}")
 endif()
 
 add_executable(lwf-bench bench/lwf_bench.cpp)
@@ -749,6 +804,7 @@ if(LWF_BUILD_FULL)
                 # their only app-side consumers, so they ride the LWF_GUI
                 # registration here (InsightsPage -> InsightsModel,
                 # TransformsPage -> TransformStore + TextDiff).
+                src/audio/CaptureDevices.cpp
                 src/core/InsightsModel.cpp
                 src/core/TextDiff.cpp
                 src/core/TransformStore.cpp
@@ -856,6 +912,27 @@ if(LWF_BUILD_FULL)
 
     set(ONNXRUNTIME_DIR "${CMAKE_CURRENT_SOURCE_DIR}/third_party/onnxruntime" CACHE PATH
         "Path to an extracted ONNX Runtime C++ distribution (must contain include/ and lib/)")
+    option(LWF_REQUIRE_VAD
+        "Fail configuration unless ONNX Runtime and the pinned Silero VAD model are available"
+        OFF)
+    set(LWF_SILERO_MODEL "${CMAKE_CURRENT_SOURCE_DIR}/models/silero_vad.onnx")
+
+    if(LWF_REQUIRE_VAD)
+        if(NOT EXISTS "${ONNXRUNTIME_DIR}/include/onnxruntime_cxx_api.h")
+            message(FATAL_ERROR
+                "LWF_REQUIRE_VAD=ON but ONNX Runtime is missing under '${ONNXRUNTIME_DIR}'. "
+                "Run scripts/install_ubuntu_deps.sh first.")
+        endif()
+        if(NOT EXISTS "${ONNXRUNTIME_DIR}/lib/libonnxruntime.so")
+            message(FATAL_ERROR
+                "LWF_REQUIRE_VAD=ON but libonnxruntime.so is missing under '${ONNXRUNTIME_DIR}/lib'.")
+        endif()
+        if(NOT EXISTS "${LWF_SILERO_MODEL}")
+            message(FATAL_ERROR
+                "LWF_REQUIRE_VAD=ON but models/silero_vad.onnx is missing. "
+                "Run scripts/install_ubuntu_deps.sh with LWF_HOME set to the repository root.")
+        endif()
+    endif()
 
     if(EXISTS "${ONNXRUNTIME_DIR}/include/onnxruntime_cxx_api.h")
         add_library(onnxruntime SHARED IMPORTED)
@@ -877,6 +954,22 @@ if(LWF_BUILD_FULL)
             target_sources(local-wisper-flow PRIVATE src/vad/SileroVadProvider.cpp)
             target_compile_definitions(local-wisper-flow PRIVATE LWF_HAVE_VAD)
             target_link_libraries(local-wisper-flow PRIVATE onnxruntime)
+            if(CMAKE_SYSTEM_NAME STREQUAL "Linux")
+                # The packaged ONNX runtime sits beside the executable in
+                # /usr/lib/local-wisper-flow; $ORIGIN keeps it relocatable.
+                set_target_properties(local-wisper-flow PROPERTIES
+                    BUILD_RPATH "${ONNXRUNTIME_DIR}/lib"
+                    INSTALL_RPATH "$ORIGIN")
+            endif()
+        endif()
+
+        if(CMAKE_SYSTEM_NAME STREQUAL "Linux")
+            # Keep both the linker-name symlink and its versioned SONAME target.
+            file(GLOB _LWF_ONNXRUNTIME_LIBS
+                CONFIGURE_DEPENDS "${ONNXRUNTIME_DIR}/lib/libonnxruntime.so*")
+            if(LWF_REQUIRE_VAD AND NOT _LWF_ONNXRUNTIME_LIBS)
+                message(FATAL_ERROR "ONNX Runtime shared library files were not found.")
+            endif()
         endif()
 
         add_executable(vad-selftest
@@ -917,11 +1010,14 @@ endif()
 # Layout decision: the binary lives in a private lib dir (/usr/lib/
 # local-wisper-flow) next to the packaged defaults (config.json, models.json,
 # transforms.json) so GetExeDir() - the app's only asset-lookup rule - finds
-# them; /usr/bin/local-wisper-flow is a tiny exec wrapper. No maintainer
-# scripts run anything as root beyond placing files: CPack DEB generates no
-# postinst, the user unit is merely INSTALLED (activation is `local-wisper-flow
-# autostart enable`, a user-level systemctl call), and the desktop entry is a
-# plain file (FR-01). Build the package from a FULL tree: cmake -DLWF_BUILD_
+# them; /usr/bin/local-wisper-flow is a tiny exec wrapper. The only
+# maintainer script is packaging/debian/postinst (issue #78): a best-effort,
+# never-failing restart of a user daemon that is already running after an
+# upgrade - it runs systemctl as root towards user managers that already
+# run and nothing else. The user unit is merely INSTALLED (activation is
+# `local-wisper-flow autostart enable`, a user-level systemctl call), and
+# the desktop entry is a plain file (FR-01, amended by issue #78). Build
+# the package from a FULL tree: cmake -DLWF_BUILD_
 # FULL=ON ... && cpack -G DEB (D-1: the package ships the speech engine).
 if(CMAKE_SYSTEM_NAME STREQUAL "Linux")
     # All our install rules carry COMPONENT lwf and the CPack config below
@@ -957,17 +1053,47 @@ if(CMAKE_SYSTEM_NAME STREQUAL "Linux")
     install(FILES packaging/local-wisper-flow.png
             DESTINATION share/icons/hicolor/48x48/apps
             COMPONENT lwf)
-    install(FILES README.md PRIVACY.md SECURITY.md LICENSE docs/UBUNTU_DEPS.md
-                  docs/UBUNTU_TEST_MATRIX.md
+    # The pinned VAD model is shipped next to the daemon executable. At
+    # runtime the daemon prefers a per-user copy and falls back to this
+    # read-only packaged copy.
+    if(EXISTS "${LWF_SILERO_MODEL}")
+        install(FILES "${LWF_SILERO_MODEL}"
+                DESTINATION lib/local-wisper-flow
+                COMPONENT lwf)
+    elseif(LWF_REQUIRE_VAD)
+        message(FATAL_ERROR "Cannot package VAD: models/silero_vad.onnx is missing.")
+    endif()
+    if(_LWF_ONNXRUNTIME_LIBS)
+        install(FILES ${_LWF_ONNXRUNTIME_LIBS}
+                DESTINATION lib/local-wisper-flow
+                COMPONENT lwf)
+    elseif(LWF_REQUIRE_VAD)
+        message(FATAL_ERROR "Cannot package VAD: libonnxruntime.so files are missing.")
+    endif()
+    # Issue #77 (2026-12-28): NOTICE.md carries the third-party
+    # attribution table (whisper.cpp, llama.cpp, miniaudio, imgui, glfw,
+    # nlohmann/json, ONNX Runtime - version, license, source for each)
+    # and the binary statically includes that code, so the package must
+    # ship it alongside LICENSE; the license texts themselves are
+    # referenced from NOTICE.md (MIT/Apache-2.0/BSD-3-Clause/zlib, all
+    # standard, no local copies needed).
+    install(FILES README.md PRIVACY.md SECURITY.md LICENSE NOTICE.md
+                  docs/UBUNTU_DEPS.md docs/UBUNTU_TEST_MATRIX.md
             DESTINATION share/doc/local-wisper-flow
             COMPONENT lwf)
 
     set(CPACK_PACKAGE_NAME "local-wisper-flow")
     set(CPACK_PACKAGE_VERSION "${PROJECT_VERSION}")
-    # Canonical Debian filename: local-wisper-flow_0.1.0_amd64.deb (CPack
-    # would otherwise append -Linux).
-    set(CPACK_SYSTEM_NAME amd64)
-    set(CPACK_PACKAGE_FILE_NAME "${CPACK_PACKAGE_NAME}_${PROJECT_VERSION}_amd64")
+    # Canonical Debian filename: local-wisper-flow_0.1.0_amd64.deb on x86_64,
+    # local-wisper-flow_0.1.0_arm64.deb on aarch64 (CPack would otherwise
+    # append -Linux). Issue #89: the architecture follows the BUILD target
+    # (CMAKE_SYSTEM_PROCESSOR) through cmake/DebianPackageArch.cmake, which
+    # fails the configure on any other architecture instead of packaging a
+    # mislabelled .deb.
+    include("${CMAKE_CURRENT_SOURCE_DIR}/cmake/DebianPackageArch.cmake")
+    lwf_debian_package_arch(LWF_DEBIAN_ARCH "${CMAKE_SYSTEM_PROCESSOR}")
+    set(CPACK_SYSTEM_NAME "${LWF_DEBIAN_ARCH}")
+    set(CPACK_PACKAGE_FILE_NAME "${CPACK_PACKAGE_NAME}_${PROJECT_VERSION}_${LWF_DEBIAN_ARCH}")
     set(CPACK_PACKAGE_DESCRIPTION_SUMMARY
         "Local-first voice dictation for Ubuntu 24.04 - hold a key, speak, release")
     set(CPACK_PACKAGE_DESCRIPTION
@@ -977,20 +1103,38 @@ if(CMAKE_SYSTEM_NAME STREQUAL "Linux")
     set(CPACK_DEBIAN_PACKAGE_MAINTAINER "Local WisperFlow project")
     set(CPACK_DEBIAN_PACKAGE_SECTION "sound")
     set(CPACK_DEBIAN_PACKAGE_PRIORITY "optional")
-    set(CPACK_DEBIAN_PACKAGE_ARCHITECTURE "amd64")
-    # Runtime deps for the packaged binary: libcurl4 (model downloader),
-    # a notifier, the clipboard helpers, and ncurses (the settings TUI -
-    # find_package(Curses) links libncurses + libtinfo when present; the
-    # deb declares libncurses6, which pulls libtinfo6 transitively. On a
-    # build without ncurses the dep is harmless: the library is part of
-    # the base Ubuntu desktop install anyway.)
+    set(CPACK_DEBIAN_PACKAGE_ARCHITECTURE "${LWF_DEBIAN_ARCH}")
+    # Runtime deps, issue #76 (2026-12-28): the shipped binary links
+    # libcurl, libncurses/libtinfo, libX11 and libXtst - those entries are
+    # now AUTO-DERIVED by dpkg-shlibdeps from the actual binary (exact
+    # versions, and libstdc++6/libc6 floors come along automatically; the
+    # old manual list omitted libx11, libxtst, libstdc++ and a libc
+    # version entirely). CPackDeb APPENDS the auto-derived list to this
+    # manual list (Modules/Internal/CPack/CPackDeb.cmake: AUTO_DEPENDS is
+    # list(APPEND)ed), so this list keeps ONLY what shlibdeps cannot see:
+    # runtime TOOLS, not shared libraries. If dpkg-shlibdeps is absent at
+    # package time CPackDeb degrades gracefully to this list alone
+    # (a message, not an error).
     set(CPACK_DEBIAN_PACKAGE_DEPENDS
-        "libcurl4 (>= 7.0), libncurses6, libnotify-bin | notification-daemon, xclip, wl-clipboard")
-    set(CPACK_DEBIAN_PACKAGE_SHLIBDEPS OFF)
+        "libnotify-bin | notification-daemon, xclip, wl-clipboard")
+    set(CPACK_DEBIAN_PACKAGE_SHLIBDEPS ON)
+    # Issues #58/#59: the bundled ONNX Runtime is a private library that
+    # ships beside the daemon behind a $ORIGIN RUNPATH. Point
+    # dpkg-shlibdeps at its build-tree directory (CPackDeb passes it as
+    # -l<dir>) so the daemon's libonnxruntime.so reference resolves to the
+    # packaged copy rather than to an unknown system package.
+    if(ONNXRUNTIME_DIR)
+        set(CPACK_DEBIAN_PACKAGE_SHLIBDEPS_PRIVATE_DIRS "${ONNXRUNTIME_DIR}/lib")
+    endif()
     set(CPACK_GENERATOR "DEB")
     set(CPACK_PACKAGING_INSTALL_PREFIX "/usr")
     # Install ONLY our lwf component (see the COMPONENT note above): keeps
     # the FetchContent subprojects' install rules out of the package.
     set(CPACK_INSTALL_CMAKE_PROJECTS "${CMAKE_BINARY_DIR};${CMAKE_PROJECT_NAME};lwf;/")
+    # Issue #78: ship packaging/debian/postinst (best-effort restart of a
+    # running user daemon on upgrade; never fails the install). Must precede
+    # include(CPack), which snapshots the CPACK_* variables.
+    set(CPACK_DEBIAN_PACKAGE_CONTROL_EXTRA
+        "${CMAKE_CURRENT_SOURCE_DIR}/packaging/debian/postinst")
     include(CPack)
 endif()

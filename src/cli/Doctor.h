@@ -47,6 +47,7 @@ bool ValidateOnnxSanity(const std::string& path, std::string& detail);
 struct DoctorInputs {
     lwf::linuxplatform::Session session = lwf::linuxplatform::Session::Headless;
     lwf::linuxplatform::Capabilities caps;
+    bool evdev_enabled = false;       // user explicitly opted into the evdev backend
     bool build_has_engine = false;      // LWF_BUILD_FULL in this binary
     bool build_has_capture = false;    // full build has real audio capture
     std::string model_path;            // resolved whisper model path
@@ -58,7 +59,8 @@ struct DoctorInputs {
     // fast report generation and existing callers).
     ProbeStatus model_load_probe = ProbeStatus::NotProbed;
     std::string model_load_detail;
-    bool vad_model_present = false;    // data dir models/silero_vad.onnx
+    bool build_has_vad = false;          // compiled with ONNX Runtime + Silero provider
+    bool vad_model_present = false;      // data-dir copy or packaged model beside executable
     ProbeStatus vad_load_probe = ProbeStatus::NotProbed;
     std::string vad_load_detail;
     std::string data_dir;

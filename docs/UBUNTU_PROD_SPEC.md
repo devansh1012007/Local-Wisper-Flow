@@ -160,7 +160,7 @@ The repository's decision D1 says "no GUI windows" (`docs/UBUNTU_DECISIONS.md`).
 
 Each requirement has acceptance criteria. "Verified" means an automated test or a logged pilot run; "observed" means a human recorded it with date and environment.
 
-**FR-01 Installable package.** A `.deb` for Ubuntu 24.04 (amd64) installs the binary, the libraries it needs, a desktop entry, and a user systemd unit. It does not run any command as root after install beyond placing files.
+**FR-01 Installable package.** A `.deb` for Ubuntu 24.04 (amd64) installs the binary, the libraries it needs, a desktop entry, and a user systemd unit. It does not run any command as root after install beyond placing files, with one exception added by issue #78 (2026-12-28): when a previously configured version is configured again (an upgrade or a reinstall), the postinst runs `systemctl` as root towards the user managers that are already running and asks each of them to try-restart the unit for every user whose runtime dir (`/run/user/<uid>`) holds the daemon lock and the sockets of a live session. The request is best-effort - it never fails the install - and a fresh install runs nothing.
 - AC: `sudo apt install ./local-wisper-flow_<ver>_amd64.deb` succeeds on a clean 24.04 VM; `local-wisper-flow --version` prints the version; `apt remove` leaves user data in place and removes system files.
 
 **FR-02 Guided first-run setup.** `local-wisper-flow setup` walks the user through: session detection, hotkey selection, speech model choice and download, microphone test, and autostart. Every step is skippable and resumable.
@@ -408,7 +408,7 @@ Phases are ordered by user impact. A phase is complete only when its acceptance 
 | P2-5 | Autostart unit (FR-04) | `systemd --user`; check for systemd presence and fall back with a message | Re-login test on VM |
 | P2-6 | Portal hotkey backend (FR-05 option 2) | Verify portal availability on 24.04 first (Q-2) | Test on a real 24.04 GNOME Wayland session |
 | P2-7 | Wayland toggle fallback (FR-05 option 3) | `--trigger` over a Unix socket in `$XDG_RUNTIME_DIR`, permissions `0600` | Shortcut triggers a toggle; socket rejects other users |
-| P2-8 | `.deb` package (FR-01) | CPack DEB generator; no root actions in maintainer scripts beyond files | Install, upgrade, remove test (FR-19) |
+| P2-8 | `.deb` package (FR-01) | CPack DEB generator; no root actions in maintainer scripts beyond files, except the issue #78 best-effort user-daemon restart on upgrade | Install, upgrade, remove test (FR-19) |
 | P2-9 | TUI fixes (FR-17, Section 3.5) | Includes audit L1 and L2 | Model unit tests; manual 80x24 check |
 | P2-10 | Honest status and message catalog (FR-12, Section 3.4) | Single catalog file, IDs used in `doctor` and `report` | Catalog review; each ID has a test or a manual check |
 | P2-11 | X server recovery (FR-18) | Built on P0-7 | Harness test |
