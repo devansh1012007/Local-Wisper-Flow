@@ -9,6 +9,8 @@
 #include <sys/un.h>
 #include <unistd.h>
 
+#include <atomic>
+#include <mutex>
 #include <algorithm>
 #include <chrono>
 #include <cstdlib>
@@ -841,6 +843,99 @@ TEST_CASE("dbus connect gives up on a bus that accepts and never answers") {
         bus.Shutdown();  // idempotent on a connection that never registered
     }
     std::filesystem::remove_all(base, ec);
+}
+
+TEST_CASE("dbus match rule is built from validated names only") {
+    using lwf::dbus::BuildMatchRule;
+    CHECK(BuildMatchRule("org.freedesktop.DBus", "NameOwnerChanged", "org.kde.StatusNotifierWatcher") ==
+          "type='signal',interface='org.freedesktop.DBus',member='NameOwnerChanged',"
+          "arg0='org.kde.StatusNotifierWatcher'");
+    CHECK(BuildMatchRule("org.kde.StatusNotifierWatcher", "StatusNotifierHostRegistered") ==
+          "type='signal',interface='org.kde.StatusNotifierWatcher',"
+          "member='StatusNotifierHostRegistered'");
+    // A name the specification does not allow yields no rule at all: the
+    // rule string is sent to the bus verbatim, so nothing unvalidated may
+    // reach it (a quote in a value would end the quoted term early).
+    CHECK(BuildMatchRule("org.freedesktop.DBus", "NameOwnerChanged", "org.kde.Status'").empty());
+    CHECK(BuildMatchRule("org.freedesktop.DBus", "NameOwnerChanged", "no-dots").empty());
+    CHECK(BuildMatchRule("org.freedesktop.DBus", "bad member", "").empty());
+    CHECK(BuildMatchRule("", "Member", "").empty());
+    CHECK(BuildMatchRule("org.example", "7member", "").empty());
+}
+
+TEST_CASE("dbus live: a subscribed signal reaches its handler, filtered by arg0") {
+    const char* address = std::getenv("DBUS_SESSION_BUS_ADDRESS");
+    if (address == nullptr || *address == '\0') {
+        MESSAGE("skipped: DBUS_SESSION_BUS_ADDRESS is not set (run under dbus-run-session)");
+        return;
+    }
+    const std::string interface = "org.localwisperflow.Test";
+    const std::string emitter_name = "org.localwisperflow.Emitter" + lwf_test::PidToken();
+
+    SessionBus subscriber;
+    REQUIRE(subscriber.Connect());
+    std::atomic<int> pings{0};
+    std::atomic<int> named{0};
+    std::string seen;
+    std::mutex seen_mutex;
+    // Plain signal: no body.
+    REQUIRE(subscriber.AddMatch(interface, "Ping",
+                                [&pings](DbusArgReader&) { ++pings; }));
+    // Signal with a first string argument, filtered on it.
+    REQUIRE(subscriber.AddMatch(interface, "Named",
+                                [&named, &seen, &seen_mutex](DbusArgReader& args) {
+                                    ++named;
+                                    std::string value;
+                                    if (args.ReadString(value)) {
+                                        std::lock_guard<std::mutex> lock(seen_mutex);
+                                        seen = value;
+                                    }
+                                },
+                                "org.example.Wanted"));
+    CHECK_FALSE(subscriber.AddMatch("bad interface", "Ping", [](DbusArgReader&) {}));
+    CHECK_FALSE(subscriber.AddMatch(interface, "Ping", [](DbusArgReader&) {}, "not a name"));
+    CHECK_FALSE(subscriber.AddMatch(interface, "Ping", nullptr));
+    // A second, empty handler for the same rule: every subscriber runs.
+    std::atomic<int> second{0};
+    REQUIRE(subscriber.AddMatch(interface, "Ping", [&second](DbusArgReader&) { ++second; }));
+
+    SessionBus emitter;
+    REQUIRE(emitter.Connect());
+    auto wait_for = [](const std::atomic<int>& counter, int expected) {
+        const auto deadline = std::chrono::steady_clock::now() + std::chrono::seconds(3);
+        while (counter.load() < expected && std::chrono::steady_clock::now() < deadline) {
+            std::this_thread::sleep_for(std::chrono::milliseconds(10));
+        }
+        return counter.load() >= expected;
+    };
+    REQUIRE(emitter.EmitSignal("/lwf/Test", interface, "Ping"));
+    CHECK(wait_for(pings, 1));
+    CHECK(wait_for(second, 1));
+    const auto signal_named = [&](const std::string& value) {
+        return emitter.EmitSignal("/lwf/Test", interface, "Named",
+                                  [&value](DbusArgWriter& body) { body.WriteString(value); });
+    };
+    REQUIRE(signal_named("org.example.Wanted"));
+    CHECK(wait_for(named, 1));
+    {
+        std::lock_guard<std::mutex> lock(seen_mutex);
+        CHECK(seen == "org.example.Wanted");
+    }
+    // A different first argument never reaches the handler (the bus drops it
+    // before the connection sees it); a method call is not a signal either.
+    REQUIRE(signal_named("org.example.Other"));
+    std::this_thread::sleep_for(std::chrono::milliseconds(300));
+    CHECK(named.load() == 1);
+    // Signals from another interface or member are not delivered.
+    REQUIRE(emitter.EmitSignal("/lwf/Test", "org.localwisperflow.Other", "Ping"));
+    std::this_thread::sleep_for(std::chrono::milliseconds(300));
+    CHECK(pings.load() == 1);
+    // Shutdown ends the subscriptions; a late signal is not delivered.
+    subscriber.Shutdown();
+    REQUIRE(emitter.EmitSignal("/lwf/Test", interface, "Ping"));
+    std::this_thread::sleep_for(std::chrono::milliseconds(300));
+    CHECK(pings.load() == 1);
+    emitter.Shutdown();
 }
 
 TEST_CASE("dbus live: a peer's error message with newlines stays on one log line") {

@@ -94,6 +94,23 @@ constexpr std::size_t kMaxBusTextLength = 256;
 std::string SanitizeBusText(const std::string& text,
                             std::size_t max_length = kMaxBusTextLength);
 
+// ---- Broadcast signals ------------------------------------------------------
+class DbusArgReader;
+// Handler for a subscribed broadcast signal (AddMatch): runs on the dispatch
+// thread with a reader over the signal's body. The same rule as for a method
+// handler applies - return at once; the blocking members refuse on that
+// thread anyway.
+using DbusSignalHandler = std::function<void(DbusArgReader& args)>;
+
+// The match rule AddMatch registers on the bus for a signal: a broadcast of
+// `member` on `interface`, restricted - when `arg0` is not empty - to signals
+// whose first body argument is that bus name (org.freedesktop.DBus
+// NameOwnerChanged carries the changed name there). Pure. Empty when
+// interface, member or arg0 is not a valid name: the rule is sent to the bus
+// as one quoted string, so nothing unvalidated may go into it.
+std::string BuildMatchRule(const std::string& interface, const std::string& member,
+                           const std::string& arg0 = std::string());
+
 // ---- Argument writer -----------------------------------------------------
 // Appends a message body through a DBusMessageIter. Failures are sticky:
 // once Failed() is true every further call returns false and Error() names
@@ -314,6 +331,14 @@ public:
     bool EmitSignal(const std::string& path, const std::string& interface,
                     const std::string& member, const DbusArgAppender& append = nullptr);
 
+    // Subscribes to the broadcast signals of BuildMatchRule(interface, member,
+    // arg0); `handler` runs on the dispatch thread once per delivered signal.
+    // False (with a Warning) when a name is invalid, `handler` is empty,
+    // nothing is connected or the bus refused the rule. Subscriptions end
+    // with Shutdown(); several may share one rule.
+    bool AddMatch(const std::string& interface, const std::string& member,
+                  const DbusSignalHandler& handler, const std::string& arg0 = std::string());
+
     // Blocking method call bounded by timeout_ms, from a non-dispatch thread.
     // An error reply is logged here at Warning unless log_reply_error is
     // false, for a caller that reports the failure itself with a line of its
@@ -335,8 +360,10 @@ private:
     };
 
     static DBusHandlerResult OnMessage(DBusConnection* connection, DBusMessage* message, void* user_data);
+    static DBusHandlerResult OnAnyMessage(DBusConnection* connection, DBusMessage* message, void* user_data);
     static const DBusObjectPathVTable& VTable();
     DBusHandlerResult Dispatch(DBusMessage* message);
+    DBusHandlerResult RouteSignal(DBusMessage* message);  // the filter: signals to their subscribers
     void AnswerPeer(DBusMessage* call, const char* member);
     void ReplyWithError(DBusMessage* call, const std::string& name, const std::string& message);
     void SendOrLog(DBusMessage* call, DBusMessage* reply);
@@ -362,6 +389,18 @@ private:
     std::condition_variable idle_cv_;
     std::map<std::string, ExportedObject> objects_;
     int in_flight_ = 0;  // guarded by objects_mutex_
+
+    // One AddMatch subscription: what it was registered for and its handler.
+    struct Subscription {
+        std::string interface;
+        std::string member;
+        std::string arg0;  // "" = any first argument
+        DbusSignalHandler handler;
+    };
+    // INVARIANT: the filter copies the handlers it will run under this lock
+    // and runs them with it released, so AddMatch may run concurrently.
+    std::mutex match_mutex_;
+    std::vector<Subscription> subscriptions_;
 };
 
 }  // namespace lwf::dbus
