@@ -7,10 +7,12 @@
 #include "os/LinuxTrayModel.h"
 #include "os/LinuxTrayStateSource.h"
 
+#include <algorithm>
 #include <chrono>
 #include <cstdlib>
 #include <filesystem>
 #include <fstream>
+#include <functional>
 #include <future>
 #include <memory>
 #include <string>
@@ -50,7 +52,9 @@ bool Contains(const std::string& haystack, const std::string& needle) {
 
 // A PATH pointing at a pid-scoped temp dir where a test plants fake
 // executables (the same pattern as tests/test_linux_notifier.cpp), plus a
-// save/restore of $TERMINAL. Both are restored on destruction.
+// save/restore of $TERMINAL - unset while the fixture lives, so a terminal
+// configured on the test machine cannot change what a case observes. Both
+// are restored on destruction.
 class FakeTerminalEnv {
 public:
     FakeTerminalEnv()
@@ -60,6 +64,7 @@ public:
         old_path_ = std::getenv("PATH") != nullptr ? std::getenv("PATH") : "";
         lwf_test::SetEnv("PATH", dir_.c_str());
         SaveTerminal();
+        lwf_test::UnsetEnv("TERMINAL");
     }
     ~FakeTerminalEnv() {
         std::error_code ec;
@@ -538,17 +543,26 @@ TEST_CASE("null tray sink discards every emission") {
 
 // ---- settings command ---------------------------------------------------
 
-TEST_CASE("settings command prefers xdg-terminal-exec from PATH") {
+TEST_CASE("settings command prefers a configured TERMINAL over the well-known emulators") {
+    // Issue #84 review, round 1: $TERMINAL is the user's explicit choice and
+    // is tried first; without it the well-known emulators follow in order.
     FakeTerminalEnv env;
     env.Plant("xdg-terminal-exec");
+    env.Plant("xterm");
     env.SetTerminal("xterm");
-    const std::vector<std::string> argv = lwf::tray::SettingsCommand();
+    std::vector<std::string> argv = lwf::tray::SettingsCommand();
+    REQUIRE(argv.size() == 3);
+    CHECK(argv[0] == "xterm");
+    CHECK(argv[1] == "-e");
+    CHECK(argv[2] == "local-wisper-flow");
+    env.UnsetTerminal();
+    argv = lwf::tray::SettingsCommand();
     REQUIRE(argv.size() == 2);
     CHECK(argv[0] == "xdg-terminal-exec");
     CHECK(argv[1] == "local-wisper-flow");
 }
 
-TEST_CASE("settings command falls back to TERMINAL -e without xdg-terminal-exec") {
+TEST_CASE("settings command runs TERMINAL -e when nothing else is installed") {
     FakeTerminalEnv env;
     env.Plant("xterm");
     env.SetTerminal("xterm");
@@ -583,8 +597,18 @@ TEST_CASE("settings command is empty when no terminal is known") {
 }
 
 TEST_CASE("settings command refuses a TERMINAL that looks like a command line") {
+    // Such a value is never used, let alone parsed: the next candidate runs
+    // instead (xterm here). The command line is always the plain app.
     FakeTerminalEnv env;
     env.Plant("xterm");
+    const auto refused = [&env](const std::string& value) {
+        const std::vector<std::string> argv = lwf::tray::SettingsCommand();
+        CHECK_MESSAGE((argv.empty() || argv[0] != value), "accepted TERMINAL='" << value << "'");
+        for (const std::string& arg : argv) {
+            CHECK_FALSE(HasShellSyntax(arg));
+        }
+        return argv;
+    };
     const char* rejected[] = {
         "xterm -hold",           // options: we never split on whitespace
         "xterm; rm -rf /",       // shell syntax
@@ -597,15 +621,23 @@ TEST_CASE("settings command refuses a TERMINAL that looks like a command line") 
     };
     for (const char* value : rejected) {
         env.SetTerminal(value);
-        CHECK_MESSAGE(lwf::tray::SettingsCommand().empty(), "accepted TERMINAL='" << value << "'");
+        const std::vector<std::string> argv = refused(value);
+        REQUIRE(argv.size() == 3);
+        CHECK(argv[0] == "xterm");
+        CHECK(argv[1] == "-e");
+        CHECK(argv[2] == "local-wisper-flow");
     }
     // A file whose NAME carries shell syntax or whitespace really exists on
     // PATH, so only the token check - not the PATH probe - refuses it.
     env.Plant("xterm;id");
     env.Plant("my terminal");
     env.SetTerminal("xterm;id");
-    CHECK(lwf::tray::SettingsCommand().empty());
+    CHECK(refused("xterm;id")[0] == "xterm");
     env.SetTerminal("my terminal");
+    CHECK(refused("my terminal")[0] == "xterm");
+    // Nothing else installed: the refusal leaves no way at all.
+    std::filesystem::remove(env.dir() / "xterm");
+    env.SetTerminal("xterm;id");
     CHECK(lwf::tray::SettingsCommand().empty());
     // Control: the probe itself would have accepted a plain planted name.
     env.Plant("xterm");
@@ -616,20 +648,36 @@ TEST_CASE("settings command refuses a TERMINAL that looks like a command line") 
 TEST_CASE("settings command returns argv, never a shell string") {
     FakeTerminalEnv env;
     env.Plant("xdg-terminal-exec");
+    env.Plant("xterm");
     env.SetTerminal("xterm");
-    for (const std::string& arg : lwf::tray::SettingsCommand()) {
+    std::vector<std::string> argv = lwf::tray::SettingsCommand();
+    REQUIRE(argv[0] == "xterm");
+    for (const std::string& arg : argv) {
         CHECK_FALSE(HasShellSyntax(arg));
         CHECK(arg != "sh");
         CHECK(arg != "-c");
         CHECK(arg != "bash");
     }
-    env.SetTerminal("xterm");
-    std::filesystem::remove(env.dir() / "xdg-terminal-exec");
-    for (const std::string& arg : lwf::tray::SettingsCommand()) {
-        CHECK_FALSE(HasShellSyntax(arg));
-        CHECK(arg != "sh");
-        CHECK(arg != "-c");
+    // Every well-known emulator yields the same shell-free shape, and the
+    // real PATH probe walks the documented order as each winner is removed.
+    const char* const order[] = {"xdg-terminal-exec", "x-terminal-emulator", "gnome-terminal",
+                                 "konsole", "xfce4-terminal", "xterm"};
+    for (const char* name : order) {
+        env.Plant(name);
     }
+    env.UnsetTerminal();
+    for (const char* name : order) {
+        argv = lwf::tray::SettingsCommand();
+        REQUIRE(argv[0] == name);
+        for (const std::string& arg : argv) {
+            CHECK_FALSE(HasShellSyntax(arg));
+            CHECK(arg != "sh");
+            CHECK(arg != "-c");
+            CHECK(arg != "bash");
+        }
+        std::filesystem::remove(env.dir() / name);
+    }
+    CHECK(lwf::tray::SettingsCommand().empty());
 }
 
 TEST_CASE("settings command launches the given app") {
@@ -639,6 +687,84 @@ TEST_CASE("settings command launches the given app") {
     REQUIRE(argv.size() == 2);
     CHECK(argv[0] == "xdg-terminal-exec");
     CHECK(argv[1] == "/proc/self/exe");
+}
+
+// ---- terminal selection (issue #84 review, round 1) -------------------------
+
+TEST_CASE("settings command tries TERMINAL, then the well-known emulators in a fixed order") {
+    using lwf::tray::BuildSettingsCommand;
+    using Vec = std::vector<std::string>;
+    // The "installed" set is the test's: no PATH, no environment.
+    const auto exists = [](const Vec& installed) {
+        return [&installed](const std::string& name) {
+            return std::find(installed.begin(), installed.end(), name) != installed.end();
+        };
+    };
+    const auto only = [](const char* name) { return Vec{name}; };
+    const auto same = [](const Vec& a, const Vec& b) { return a == b; };
+    const Vec all = {"xdg-terminal-exec", "x-terminal-emulator", "gnome-terminal", "konsole",
+                     "xfce4-terminal", "xterm"};
+    const Vec none;
+    REQUIRE(std::size(lwf::tray::kTerminalCandidates) == 6);
+
+    // Nothing installed and no TERMINAL: no way to open the settings.
+    CHECK(BuildSettingsCommand("", exists(none), "app").empty());
+    // A TERMINAL that is set but unusable is skipped like an unset one.
+    CHECK(BuildSettingsCommand("ghost-terminal", exists(none), "app").empty());
+
+    // Each emulator alone, with the option its own documentation defines for
+    // the command to run (none for xdg-terminal-exec: the command follows).
+    struct Row {
+        const char* terminal;
+        Vec argv;
+    };
+    const Row rows[] = {
+        {"xdg-terminal-exec", {"xdg-terminal-exec", "app"}},
+        {"x-terminal-emulator", {"x-terminal-emulator", "-e", "app"}},
+        {"gnome-terminal", {"gnome-terminal", "--", "app"}},
+        {"konsole", {"konsole", "-e", "app"}},
+        {"xfce4-terminal", {"xfce4-terminal", "-x", "app"}},
+        {"xterm", {"xterm", "-e", "app"}},
+    };
+    for (const Row& row : rows) {
+        const Vec argv = BuildSettingsCommand("", exists(only(row.terminal)), "app");
+        CHECK_MESSAGE(same(argv, row.argv),
+                      "terminal " << row.terminal << " gave " << argv.size() << " arguments");
+    }
+
+    // The order: with every emulator installed the first wins, and for every
+    // pair the one listed earlier wins.
+    CHECK(same(BuildSettingsCommand("", exists(all), "app"), Vec{"xdg-terminal-exec", "app"}));
+    for (std::size_t i = 0; i < all.size(); ++i) {
+        for (std::size_t j = i + 1; j < all.size(); ++j) {
+            const Vec installed = {all[j], all[i]};
+            const Vec argv = BuildSettingsCommand("", exists(installed), "app");
+            CHECK_MESSAGE((argv[0] == all[i]), all[i] << " should precede " << all[j]);
+        }
+    }
+
+    // A configured TERMINAL that can be found wins over all of them, with the
+    // -e form the project has always used for it.
+    Vec installed = {"xdg-terminal-exec", "my-terminal"};
+    CHECK(same(BuildSettingsCommand("my-terminal", exists(installed), "app"),
+               Vec{"my-terminal", "-e", "app"}));
+    installed = {"/opt/bin/my-terminal"};
+    CHECK(same(BuildSettingsCommand("/opt/bin/my-terminal", exists(installed), "app"),
+               Vec{"/opt/bin/my-terminal", "-e", "app"}));
+
+    // A configured TERMINAL that must not be used - a command line, shell
+    // syntax, empty, or a name nothing provides - is skipped, never parsed;
+    // the next candidate runs the plain app instead.
+    for (const char* bad : {"xterm -hold", "xterm; rm -rf /", "xterm$(id)", "", "ghost-terminal"}) {
+        const Vec argv = BuildSettingsCommand(bad, exists(only("xterm")), "app");
+        CHECK_MESSAGE(same(argv, Vec{"xterm", "-e", "app"}), "TERMINAL='" << bad << "' was not skipped");
+    }
+    // With nothing to fall back to, the skipped TERMINAL leaves no way.
+    CHECK(BuildSettingsCommand("ghost-terminal", exists(none), "app").empty());
+
+    // The app is one argv element whatever it contains: never split.
+    const Vec spaced = BuildSettingsCommand("", exists(only("xterm")), "/opt/my app/local-wisper-flow");
+    CHECK(same(spaced, Vec{"xterm", "-e", "/opt/my app/local-wisper-flow"}));
 }
 
 // ---- settings app resolution (issue #84 review, round 1) -------------------

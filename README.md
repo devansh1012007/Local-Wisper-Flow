@@ -106,8 +106,13 @@ NeedsAttention for an error, which stays until the next attempt starts or a
 dictation produces a transcript. The menu holds a disabled `Status: <state>`
 row, a checkable `Pause dictation` / `Resume dictation` row (pausing cancels a
 session in flight and persists `dictation_enabled`) and `Settings`, which opens
-the settings TUI in a new terminal through `xdg-terminal-exec`, or `$TERMINAL
--e`, when either is available. Clicking the item opens Settings and its
+the settings TUI in a new terminal. The TUI is launched by its absolute path
+next to the daemon executable (through `PATH` only when that file is missing,
+and in a scrubbed environment that carries none of the daemon's API keys); the
+terminal is the first of `$TERMINAL -e`, `xdg-terminal-exec`,
+`x-terminal-emulator -e`, `gnome-terminal --`, `konsole -e`,
+`xfce4-terminal -x` and `xterm -e` that is installed. Clicking the item opens
+Settings and its
 secondary activation toggles the pause. The icon is always the themed
 `audio-input-microphone`; the tooltip, the status row and every signal carry the
 state word only - never transcripts, file paths or error details. The tray needs
