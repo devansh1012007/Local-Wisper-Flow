@@ -670,150 +670,47 @@ int model::RemoveMain(const std::string& name) {
     return 0;
 }
 
-namespace {
-
-// Issue #85: setup step 2's press-to-capture. The daemon captures the chord
-// (only it owns the X11 keyboard grab); this asks it over the trigger
-// socket, polls the learn status file like the TUI does, shows the chord,
-// warns when it shadows another binding (keep or cancel - a kept chord is
-// saved through the normal config path and reloaded into the daemon), and
-// then runs the one-shot chord test. Returns 1 when a kept chord could not
-// be saved (setup must fail: R14-5), 0 otherwise.
-int CaptureDictationKeyImpl(ConfigManager& config) {
-    namespace rules = lwf::linuxplatform::hotkey;
-    using lwf::cli::trigger::ClientResult;
-    using lwf::cli::trigger::Command;
-    using lwf::linuxplatform::LearnOutcome;
-    const std::string key = rules::kDefaultChordKey;
-    constexpr std::int64_t kWindowMs = 11'000;  // the TUI's kHotkeyCaptureWindowMs
-    const std::int64_t sent_at = lwf::linuxplatform::SteadyNowMs();
-    const ClientResult sent = lwf::cli::trigger::Send(Command::LearnHotkey, key, 5000);
-    const std::string refusal = lwf::cli::trigger::LearnHotkeyRefusalReason(sent);
-    if (!refusal.empty()) {
-        std::cout << "  hotkey capture failed: " << refusal << "\n";
-        return 0;
-    }
-    std::cout << "  press the new chord now (Esc cancels; auto-cancels after 10 s)...\n";
-    std::cout.flush();
-    const std::string status_path = lwf::linuxplatform::LearnStatusPath(GetDataDir());
-    std::optional<lwf::linuxplatform::LearnStatus> status;
-    while (lwf::linuxplatform::SteadyNowMs() < sent_at + kWindowMs) {
-        status = lwf::linuxplatform::ReadLearnStatus(status_path);
-        if (status.has_value() &&
-            lwf::linuxplatform::IsLearnStatusForCapture(*status, sent_at, kWindowMs)) {
-            break;
-        }
-        std::this_thread::sleep_for(std::chrono::milliseconds(100));
-    }
-    if (!status.has_value() ||
-        !lwf::linuxplatform::IsLearnStatusForCapture(*status, sent_at, kWindowMs)) {
-        std::cout << "  hotkey capture failed: no chord captured\n";
-        return 0;
-    }
-    std::string chord;
-    switch (status->outcome) {
-        case LearnOutcome::Captured:
-            chord = status->detail;
-            break;
-        case LearnOutcome::Conflict: {
-            const std::optional<Binding> parsed =
-                HotkeyBinding::Parse(status->detail, BindingRole::PushToTalk);
-            const std::vector<rules::ChordConflict> conflicts =
-                parsed.has_value()
-                    ? rules::FindChordConflicts(key, *parsed, config.Store())
-                    : std::vector<rules::ChordConflict>{};
-            std::cout << "  WARNING: " << status->detail << " shadows "
-                      << rules::JoinChordConflicts(conflicts)
-                      << " - pressing one fires the other first\n"
-                      << "  keep it anyway? [y/N]: ";
-            std::cout.flush();
-            const std::optional<std::string> answer = ReadLine();
-            if (!answer.has_value() || NormalizeAnswer(*answer) != "y") {
-                std::cout << "  cancelled - the previous chord stays\n";
-                return 0;
-            }
-            config.Reload();
-            config.Store().SetString(key, status->detail);
-            if (!config.Save()) {
-                std::cerr << "error: could not save the config - the chord was not changed\n";
-                return 1;
-            }
-            const int pid = lwf::linuxplatform::ReadDaemonPid();
-            if (pid > 0 && lwf::linuxplatform::SendReloadToDaemon(pid)) {
-                std::cout << "  saved; daemon reloaded (the chord applies now)\n";
-            } else {
-                std::cout << "  saved (no daemon running; the chord applies at its next start)\n";
-            }
-            chord = status->detail;
-            break;
-        }
-        case LearnOutcome::Ignored:
-            std::cout << "  hotkey capture failed: " << status->detail << "\n";
-            return 0;
-        case LearnOutcome::Ended:
-        case LearnOutcome::Cancelled:
-        case LearnOutcome::TimedOut:
-            std::cout << "  hotkey capture failed: capture ended without a chord\n";
-            return 0;
-    }
-    config.Reload();
-    std::cout << "  captured: " << chord << " (saved as " << key << ")\n";
-
-    // The test: the daemon reports the chord's grab state, then watches for
-    // the chord to fire within its window.
-    const ClientResult armed = lwf::cli::trigger::Send(Command::TestHotkey, key, 5000);
-    std::optional<rules::TestReply> reply = rules::ParseTestReply(armed.response);
-    if (!reply.has_value()) {
-        std::cout << "  chord test failed: "
-                  << (armed.response.empty() ? "no reply from the daemon" : armed.response) << "\n";
-        return 0;
-    }
-    const auto grab_line = [](const rules::TestReply& test) {
-        switch (test.grab) {
-            case rules::TestGrab::Grabbed:
-                return std::string("grabbed and ready");
-            case rules::TestGrab::Conflict:
-                return "conflicts with another app on " + test.conflict_keys;
-            case rules::TestGrab::NotGrabbed:
-                return std::string("not grabbed (another app may own it, or the layout lacks the "
-                                   "key)");
-        }
-        return std::string();
-    };
-    std::cout << "  test: " << grab_line(*reply) << " - press the chord now (5 s)...\n";
-    std::cout.flush();
-    const std::int64_t test_deadline = lwf::linuxplatform::SteadyNowMs() + 7'000;
-    while (reply->kind == rules::TestReplyKind::Testing ||
-           reply->kind == rules::TestReplyKind::Waiting) {
-        if (lwf::linuxplatform::SteadyNowMs() >= test_deadline) {
-            std::cout << "  test: the daemon stopped answering\n";
-            return 0;
-        }
-        std::this_thread::sleep_for(std::chrono::milliseconds(200));
-        const ClientResult polled = lwf::cli::trigger::Send(Command::TestHotkey, key, 5000);
-        const std::optional<rules::TestReply> next = rules::ParseTestReply(polled.response);
-        if (!next.has_value()) {
-            std::cout << "  test: " << (polled.response.empty() ? "no reply from the daemon"
-                                                                : polled.response)
-                      << "\n";
-            return 0;
-        }
-        reply = next;
-    }
-    if (reply->kind == rules::TestReplyKind::Fired) {
-        std::cout << "  test: the chord fired\n";
-    } else {
-        std::cout << "  test: the chord was not seen - it is saved; press it within seconds of "
-                     "starting the test, or try again\n";
-    }
-    return 0;
-}
-
-}  // namespace
-
+// Issue #85: setup step 2's press-to-capture. The flow itself is
+// setup::RunDictationKeyCapture (cli/SetupFlow.cpp, tested headless); this
+// wires the real trigger socket, learn.status, stdin/stdout and the daemon
+// reload into its seams. Returns 1 when a kept chord could not be saved
+// (setup must fail: R14-5), 0 otherwise.
 int setup::CaptureDictationKey(ConfigManager& config) {
-    return CaptureDictationKeyImpl(config);
+    namespace setup_ns = lwf::cli::setup;
+    const std::string status_path = lwf::linuxplatform::LearnStatusPath(GetDataDir());
+    setup_ns::CaptureSeams seams;
+    seams.send = [](lwf::cli::trigger::Command command, const std::string& argument, int timeout_ms) {
+        return lwf::cli::trigger::Send(command, argument, timeout_ms);
+    };
+    seams.now = [] { return lwf::linuxplatform::SteadyNowMs(); };
+    seams.read_status = [status_path] { return lwf::linuxplatform::ReadLearnStatus(status_path); };
+    seams.read_line = [] { return ReadLine(); };
+    seams.print = [](const std::string& line) {
+        std::cout << line << "\n";
+        std::cout.flush();
+    };
+    seams.wait = [] { std::this_thread::sleep_for(std::chrono::milliseconds(100)); };
+    // Saves the kept chord through the normal config path and reloads the
+    // daemon; false when the save failed (the chord was not changed).
+    seams.save_and_reload = [](ConfigManager& config, const std::string& key,
+                               const std::string& stored_label) {
+        config.Reload();
+        config.Store().SetString(key, stored_label);
+        if (!config.Save()) {
+            std::cerr << "error: could not save the config - the chord was not changed\n";
+            return false;
+        }
+        const int pid = lwf::linuxplatform::ReadDaemonPid();
+        if (pid > 0 && lwf::linuxplatform::SendReloadToDaemon(pid)) {
+            std::cout << "  saved; daemon reloaded (the chord applies now)\n";
+        } else {
+            std::cout << "  saved (no daemon running; the chord applies at its next start)\n";
+        }
+        return true;
+    };
+    return setup_ns::RunDictationKeyCapture(seams, config);
 }
+
 
 int setup::SetupMain() {
     const std::string data_dir = GetDataDir();
@@ -852,29 +749,43 @@ int setup::SetupMain() {
     // --- Step 2: dictation key ---------------------------------------------
     std::cout << "\n(2 of 5) Choose a dictation key. Hold it to speak, release to type.\n";
     {
-        const int current = config.Store().GetInt("hotkey_keysym");
-        if (current > 0) {
-            std::cout << "  current: "
-                      << lwf::linuxkeys::KeysymDisplayName(static_cast<std::uint32_t>(current))
-                      << "\n";
-        }
-        // Issue #85: press-to-capture - any chord, captured by the daemon
-        // (only it owns the X11 keyboard grab), shown, tested and checked
-        // against the other bindings before it is kept.
+        // Issue #85: the current key is the chord push-to-talk is bound to
+        // RIGHT NOW - the explicit hotkey_ptt chord when set, else the legacy
+        // keysym (CurrentDictationKeyName) - re-read from the file each time
+        // the menu is offered, because a capture (below) is saved by the
+        // daemon and rewrites config.json; reading hotkey_keysym alone showed
+        // the old key after a capture (review round 1, minor).
+        std::string current_name;
+        int capture_option = 0;
+        int max_choice = 0;
         const bool capture_offered = caps.x11_hotkey;
-        std::cout << "  1) Right Alt (recommended on most keyboards)\n"
-                  << "  2) Caps Lock\n";
-        // R14-6: "Keep the current key" is only an option when there IS a
-        // current key - offering it with none would write keysym 0.
-        if (current > 0) {
-            std::cout << "  3) Keep the current key\n";
-        }
-        const int capture_option = current > 0 ? 4 : 3;
-        if (capture_offered) {
-            std::cout << "  " << capture_option
-                      << ") Press a key combination to capture it (any chord, e.g. Ctrl+Alt+D)\n";
-        }
-        const int max_choice = capture_offered ? capture_option : (current > 0 ? 3 : 2);
+        const auto offer_menu = [&] {
+            config.Reload();
+            current_name = setup::CurrentDictationKeyName(config.Store());
+            const bool has_current = !current_name.empty();
+            if (has_current) {
+                std::cout << "  current: " << current_name << "\n";
+            }
+            // Issue #85: press-to-capture - any chord, captured by the
+            // daemon (only it owns the X11 keyboard grab), shown, tested and
+            // checked against the other bindings before it is kept.
+            std::cout << "  1) Right Alt (recommended on most keyboards)\n"
+                      << "  2) Caps Lock\n";
+            // R14-6: "Keep the current key" is only an option when there IS
+            // a current key - offering it with none would write keysym 0.
+            if (has_current) {
+                std::cout << "  3) Keep the current key\n";
+            }
+            capture_option = has_current ? 4 : 3;
+            if (capture_offered) {
+                std::cout << "  " << capture_option
+                          << ") Press a key combination to capture it (any chord, e.g. "
+                             "Ctrl+Alt+D)\n";
+            }
+            max_choice = capture_offered ? capture_option : (has_current ? 3 : 2);
+            std::cout << "Choice [1]: ";
+        };
+        offer_menu();
         std::cout << "Choice [1]: ";
         for (;;) {
             const std::optional<std::string> answer = ReadLine();
@@ -896,16 +807,20 @@ int setup::SetupMain() {
                 if (rc == 1) {
                     return 1;  // the capture was kept but could not be saved
                 }
-                continue;  // captured (kept or cancelled) or failed: offer the menu again
+                // Captured (kept or cancelled) or failed: the menu is offered
+                // again, now naming the chord push-to-talk is bound to.
+                offer_menu();
+                continue;
             }
-            const int selection = setup::EffectiveHotkeyChoice(*choice, current);
+            // "Keep the current key" (3) is only offered when there is one;
+            // EffectiveHotkeyChoice still maps a stale 3 to the default.
+            const int selection = setup::EffectiveHotkeyChoice(
+                *choice, current_name.empty() ? 0 : 1);
             if (selection == 3) {
-                std::cout << "  keeping the current key ("
-                          << lwf::linuxkeys::KeysymDisplayName(static_cast<std::uint32_t>(current))
-                          << ")\n";
+                std::cout << "  keeping the current key (" << current_name << ")\n";
                 break;
             }
-            if (*choice == 3 && current <= 0) {
+            if (*choice == 3 && current_name.empty()) {
                 std::cout << "  no current key set - using the default\n";
             }
             const std::uint32_t keysym = setup::HotkeyKeysymFor(selection);
