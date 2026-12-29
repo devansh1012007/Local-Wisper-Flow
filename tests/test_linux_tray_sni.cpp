@@ -1,8 +1,8 @@
 // Issue #84 (part 3): the StatusNotifierItem's pure tables - the property
 // values per state, the DBusMenu layout builder, the change diff and the
-// event routing - plus ONE live case that exports the item on a real session
-// bus and talks to it from a second connection. The live case skips unless
-// DBUS_SESSION_BUS_ADDRESS is set (run under dbus-run-session).
+// event routing - plus the live cases that export the item on a real session
+// bus and talk to it from a second connection. The live cases skip unless a
+// session bus can be resolved (run under dbus-run-session).
 
 #include <doctest/doctest.h>
 
@@ -16,6 +16,8 @@
 #include <chrono>
 #include <cstdlib>
 #include <dbus/dbus.h>
+#include <map>
+#include <set>
 #include <string>
 #include <thread>
 #include <vector>
@@ -31,6 +33,10 @@ using lwf::tray::TrayAction;
 using lwf::tray::TrayState;
 using lwf::tray::TrayStateTracker;
 using lwf::tray::TrayView;
+
+using lwf::dbus::DbusArgReader;
+using lwf::dbus::DbusArgWriter;
+using lwf::dbus::DbusCallResult;
 
 namespace {
 
@@ -469,4 +475,140 @@ TEST_CASE("tray live: a second connection reads the item, fires the pause action
     tracker.OnFsmState(State::IDLE);
     CHECK(tracker.Current().state == TrayState::Idle);
     client.Shutdown();
+}
+
+// ---- live session bus: the exported item under a second connection ---------
+
+namespace {
+
+const char kItemInterface[] = "org.kde.StatusNotifierItem";
+const char kItemPath[] = "/StatusNotifierItem";
+const char kMenuInterface[] = "com.canonical.dbusmenu";
+const char kMenuPath[] = "/MenuBar";
+const char kPropertiesInterface[] = "org.freedesktop.DBus.Properties";
+
+// True when no session bus can be resolved at all (neither
+// $DBUS_SESSION_BUS_ADDRESS nor the runtime-dir socket): the live cases skip.
+bool NoSessionBus() {
+    return lwf::dbus::ResolveSessionBusAddress().empty();
+}
+
+// An item attached to a fresh tracker (no watcher is needed: Attach skips
+// the host check) and a second connection that talks to it. The tracker may
+// be driven before Attach so the item starts from a non-idle state.
+class LiveItem {
+public:
+    explicit LiveItem(bool dictation_enabled = true) : tracker(nullptr, dictation_enabled) {
+        actions.toggle_pause = [this] { toggled.store(true); };
+        actions.open_settings = [this] { settings.store(true); };
+    }
+    ~LiveItem() {
+        tray.Stop();
+        client.Shutdown();
+    }
+    LiveItem(const LiveItem&) = delete;
+    LiveItem& operator=(const LiveItem&) = delete;
+
+    bool Attach() { return tray.Attach(tracker, std::move(actions)) && client.Connect(); }
+
+    // One method call on the exported item; `path` selects the object.
+    DbusCallResult Call(const std::string& path, const std::string& interface,
+                        const std::string& member, const lwf::dbus::DbusArgAppender& append = nullptr,
+                        const lwf::dbus::DbusReplyReader& read_reply = nullptr,
+                        int timeout_ms = 2000) {
+        return client.CallMethod(destination, path, interface, member, timeout_ms, append, read_reply);
+    }
+
+    DbusCallResult Get(const std::string& name, std::string& value) {
+        return Call(kItemPath, kPropertiesInterface, "Get",
+                    [&name](DbusArgWriter& args) {
+                        args.WriteString(kItemInterface);
+                        args.WriteString(name);
+                    },
+                    [&value](DbusArgReader& reply) {
+                        reply.ReadVariant([&value](DbusArgReader& v) { v.ReadString(value); });
+                    });
+    }
+
+    lwf::tray::TrayStateTracker tracker;
+    lwf::tray::LinuxTray tray;
+    lwf::dbus::SessionBus client;
+    std::atomic<bool> toggled{false};
+    std::atomic<bool> settings{false};
+    const std::string destination = lwf::tray::LinuxTray::ItemBusName();
+
+private:
+    lwf::tray::TrayActions actions;
+};
+
+// Collects an a{sv} reply body: every key, and the string (or object path)
+// value of the entries whose variant holds one.
+struct StringDictionary {
+    std::set<std::string> keys;
+    std::map<std::string, std::string> strings;
+
+    void Read(DbusArgReader& reply) {
+        reply.ReadArray([&](DbusArgReader& entries) {
+            // A failed read stops advancing, so the loop must stop with it.
+            while (!entries.AtEnd() && !entries.Failed()) {
+                entries.ReadDictEntry([&](DbusArgReader& entry) {
+                    std::string key;
+                    entry.ReadString(key);
+                    keys.insert(key);
+                    entry.ReadVariant([&](DbusArgReader& value) {
+                        if (value.ArgType() == DBUS_TYPE_STRING) {
+                            value.ReadString(strings[key]);
+                        } else if (value.ArgType() == DBUS_TYPE_OBJECT_PATH) {
+                            value.ReadObjectPath(strings[key]);
+                        } else {
+                            value.Skip();
+                        }
+                    });
+                });
+            }
+        });
+    }
+};
+
+}  // namespace
+
+TEST_CASE("tray live: Properties.GetAll answers an a{sv} dictionary holding every item property") {
+    if (NoSessionBus()) {
+        MESSAGE("skipped: no session bus (run under dbus-run-session)");
+        return;
+    }
+    LiveItem item;
+    REQUIRE(item.Attach());
+
+    StringDictionary all;
+    std::string signature;
+    const DbusCallResult result =
+        item.Call(kItemPath, kPropertiesInterface, "GetAll",
+                  [](DbusArgWriter& args) { args.WriteString(kItemInterface); },
+                  [&all, &signature](DbusArgReader& reply) {
+                      signature = reply.Signature();  // pinned before the read consumes it
+                      all.Read(reply);
+                  });
+    INFO(Describe(result));
+    REQUIRE(result.ok);
+    CHECK(signature == "a{sv}");
+    // The specification's property set, each as one {key: variant} entry.
+    CHECK(all.keys == std::set<std::string>({"Category", "Id", "Title", "Status", "IconName",
+                                             "AttentionIconName", "OverlayIconName", "IconPixmap",
+                                             "AttentionIconPixmap", "OverlayIconPixmap", "ToolTip",
+                                             "ItemIsMenu", "Menu"}));
+    CHECK(all.strings.at("Category") == "ApplicationStatus");
+    CHECK(all.strings.at("Id") == "local-wisper-flow");
+    CHECK(all.strings.at("Title") == "Local WisperFlow");
+    CHECK(all.strings.at("Status") == "Passive");
+    CHECK(all.strings.at("IconName") == "audio-input-microphone");
+    CHECK(all.strings.at("OverlayIconName") == "");
+    CHECK(all.strings.at("Menu") == "/MenuBar");
+
+    // An interface the object does not implement is UnknownInterface.
+    const DbusCallResult other =
+        item.Call(kItemPath, kPropertiesInterface, "GetAll",
+                  [](DbusArgWriter& args) { args.WriteString("org.example.Other"); });
+    CHECK_FALSE(other.ok);
+    CHECK(other.error_name == "org.freedesktop.DBus.Error.UnknownInterface");
 }

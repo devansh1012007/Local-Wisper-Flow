@@ -128,11 +128,17 @@ bool WriteSniProperty(DbusArgWriter& writer, const std::string& name, const SniP
     return false;
 }
 
+// The whole property set as Properties.GetAll returns it: a{sv}, so every
+// value sits in a dict entry under its name (WriteSniProperty alone is the
+// bare variant Properties.Get answers with).
 void WriteAllSniProperties(DbusArgWriter& dict, const SniProperties& props) {
     for (const char* name : {"Category", "Id", "Title", "Status", "IconName", "AttentionIconName",
                              "OverlayIconName", "IconPixmap", "AttentionIconPixmap",
                              "OverlayIconPixmap", "ToolTip", "ItemIsMenu", "Menu"}) {
-        WriteSniProperty(dict, name, props);
+        dict.WriteDictEntry([&](DbusArgWriter& entry) {
+            entry.WriteString(name);
+            WriteSniProperty(entry, name, props);
+        });
     }
 }
 
