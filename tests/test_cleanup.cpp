@@ -172,3 +172,72 @@ TEST_CASE("llm exception falls back to raw") {
     const std::string raw = "this sentence has enough words to be cleaned";
     CHECK(cleanup.Process(raw) == raw);
 }
+
+// Issue #87: the per-utterance context source lets the platform layer adapt
+// one dictation's cleanup to the application it is dictated into (an
+// AppProfile) without touching the startup-only SetPromptAddendum knob,
+// which the engine thread must not write while a worker task reads it.
+TEST_CASE("per-utterance context adds its addendum before the dictated text") {
+    ScriptedLlm llm;
+    llm.reply = "one two three four five";
+    DictationCleanup cleanup(&llm);
+    int consultations = 0;
+    cleanup.SetContextSource([&consultations] {
+        ++consultations;
+        CleanupContext context;
+        context.prompt_addendum = "Keep the tone casual.";
+        return context;
+    });
+    CHECK(cleanup.Process("one two three four five") == "one two three four five");
+    CHECK(consultations == 1);
+    // The addendum rides after the base instructions, separated by one
+    // newline, and the dictated text still follows as the payload.
+    CHECK(llm.last_prompt.find("corrected text.\nKeep the tone casual.\n\nText: one two three four five") !=
+          std::string::npos);
+}
+
+TEST_CASE("per-utterance context can skip the model for that utterance") {
+    ScriptedLlm llm;
+    llm.reply = "rewritten by the model";
+    DictationCleanup cleanup(&llm);
+    cleanup.SetContextSource([] {
+        CleanupContext context;
+        context.use_llm = false;
+        return context;
+    });
+    const std::string raw = "this sentence has enough words to be cleaned";
+    CHECK(cleanup.Process(raw) == raw);
+    CHECK(llm.call_count == 0);
+}
+
+TEST_CASE("per-utterance context sits after the startup addendum and is consulted once per utterance") {
+    ScriptedLlm llm;
+    llm.reply = "one two three four five";
+    DictationCleanup cleanup(&llm);
+    cleanup.SetPromptAddendum("startup addendum");
+    int consultations = 0;
+    cleanup.SetContextSource([&consultations] {
+        ++consultations;
+        CleanupContext context;
+        context.prompt_addendum = "utterance addendum";
+        return context;
+    });
+    (void)cleanup.Process("one two three four five");
+    (void)cleanup.Process("one two three four five");
+    CHECK(consultations == 2);
+    CHECK(llm.last_prompt.find("corrected text.\nstartup addendum\nutterance addendum\n\nText: ") !=
+          std::string::npos);
+}
+
+TEST_CASE("short text never consults the per-utterance context") {
+    ScriptedLlm llm;
+    DictationCleanup cleanup(&llm);
+    int consultations = 0;
+    cleanup.SetContextSource([&consultations] {
+        ++consultations;
+        return CleanupContext{};
+    });
+    CHECK(cleanup.Process("too short") == "too short");
+    CHECK(consultations == 0);
+    CHECK(llm.call_count == 0);
+}

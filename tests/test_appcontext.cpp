@@ -21,6 +21,39 @@ void WriteFile(const std::string& path, const std::string& content) {
 
 }
 
+TEST_CASE("newline policy loads keep and join and warns on an unknown value (issue #87)") {
+    const std::string path = lwf_test::TempPath("lwf_app_profiles_newline.json");
+    WriteFile(path, R"json({
+        "rules": [
+            {"match": {"process": "kitty"}, "profile": "terminal"},
+            {"match": {"process": "slack"}, "profile": "chat"}
+        ],
+        "profiles": {
+            "terminal": {"newline_policy": "join", "use_llm": false},
+            "chat": {"newline_policy": "drop"},
+            "notes": {"prompt_addendum": "notes"}
+        }
+    })json");
+    AppContextResolver resolver;
+    REQUIRE(resolver.Load(path));
+    REQUIRE(resolver.Warnings().size() == 1);
+    CHECK(resolver.Warnings()[0].find("newline_policy") != std::string::npos);
+    CHECK(resolver.Warnings()[0].find("'drop'") != std::string::npos);
+
+    CHECK(resolver.Resolve("kitty Kitty", "").newline_policy == "join");
+    CHECK(resolver.Resolve("kitty Kitty", "").use_llm == false);
+    // An unknown value falls back to keep; an absent field defaults to keep.
+    CHECK(resolver.Resolve("slack Slack", "").newline_policy == "keep");
+    CHECK(resolver.ProfileByName("notes").newline_policy == "keep");
+    CHECK(resolver.ProfileByName("default").newline_policy == "keep");
+
+    // The built-in profiles deliver line breaks as text everywhere.
+    AppContextResolver built_in;
+    built_in.UseBuiltInProfiles();
+    CHECK(built_in.Resolve("Slack", "").newline_policy == "keep");
+    CHECK(built_in.Resolve("Code", "").newline_policy == "keep");
+}
+
 TEST_CASE("built-in profiles resolve by precedence") {
     AppContextResolver resolver;
     resolver.UseBuiltInProfiles();

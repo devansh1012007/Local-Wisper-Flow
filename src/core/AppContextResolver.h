@@ -6,6 +6,13 @@
 #include <unordered_map>
 #include <vector>
 
+// Issue #87: AppProfile::newline_policy values. "keep" (the default)
+// delivers line breaks as text; "join" replaces them with spaces so the
+// dictation arrives as a single line (for terminals that would run each
+// pasted line, or apps that treat a pasted line break as Enter).
+inline constexpr const char* kNewlinePolicyKeep = "keep";
+inline constexpr const char* kNewlinePolicyJoin = "join";
+
 struct AppProfile {
     std::string name;
     std::string prompt_addendum;
@@ -13,6 +20,7 @@ struct AppProfile {
     bool trailing_period = true;
     bool use_llm = true;
     std::string paste_chord = "ctrl+v";
+    std::string newline_policy = kNewlinePolicyKeep;
 };
 
 class AppContextResolver {
