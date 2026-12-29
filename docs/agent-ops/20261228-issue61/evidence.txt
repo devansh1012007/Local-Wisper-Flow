@@ -1,0 +1,32 @@
+issue #61 - use safe clipboard paste for multiline Linux dictation (PR #162; also fixes #62 and #99, partially addresses #63)
+date: 2026-12-28T19:46:00Z
+
+fix:
+  - a transcript containing CR/LF bypasses XTest Return-key typing and is pasted as text through the clipboard (Ctrl+Shift+V in a recognised terminal, Ctrl+V elsewhere), so a newline can no longer submit a chat message or run a terminal command
+  - the focused X11 window's WM_CLASS, walked up to the top-level window, selects the paste chord; the clipboard-fallback toast names the same chord
+  - additive schema key clipboard_restore_delay_ms (Int, default 1500, clamped 250-10000, hot_apply=true; SettingsStore::BuildSchema) is pushed into the running injector by the Linux SIGHUP reload (src/main.cpp -> SetClipboardRestoreDelayMs)
+  - before every copy the injector enumerates the offered formats (wl-paste --list-types / xclip -o -t TARGETS) and refuses with ClipboardBusy when a non-text target (image, URI list, HTML, vendor format) is present, so the user's clipboard is not destroyed; xsel-only systems fail closed because xsel cannot list TARGETS reliably
+  - the known "empty clipboard" diagnostics of wl-paste and xclip are recognised, so an empty clipboard stays usable
+
+CI repair (65359a2 on the stacked issue-63 branch, cherry-picked as 55631a5):
+  - CI failed on the three Ubuntu legs with 'test cases: 961 | 959 passed | 2 failed' while all 48690 assertions passed
+  - cause: tests/test_linux_injector.cpp 'inject throws on headless and falls back to clipboard on wayland' and 'focus guard refuses other-user windows but cannot identify same-user sudo prompts (P1-3)' planted only a fake wl-copy on PATH; the format inspection this PR added runs wl-paste --list-types before every copy and throws ClipboardBusy when wl-paste is missing, so both cases aborted before their post-injection assertions
+  - repair: both cases also plant wl-paste and expect the inspection call (wl-paste, empty stdin) ahead of the copy; the payload assertions are unchanged (stdin, never argv) and the other-user refusal still runs zero subprocesses
+  - reproduced locally before the repair with the identical doctest summary and exception text; mutation check: routing the payload through argv instead of stdin fails exactly the two payload assertions
+
+gates (worktree merged with origin/main 749730a; scripts/lwf-local-gates.sh all, Release, sandbox sysroot):
+  G1 build: 0 warnings
+  G2 ctest: 970/970 test cases, 49751 assertions passed (G5 'v0 config loads unchanged (backward compat gate)' included)
+  G4 scripts/check_hygiene.sh: OK
+  scripts/check_no_network.sh: OK
+  le-tsan: build OK; ctest under TSan 970 cases passed; daemon headless smoke (start, SIGHUP, SIGTERM) OK; 0 race reports. The TSan build emits two pre-existing -Wtsan notes from the system header inlined at src/core/UiBus.cpp:35/57 (file not touched by this PR; G1 build is warning-free)
+  G3 n/a (no Windows-only file touched)
+  not verified here: no real Wayland/X11 clipboard in this sandbox - the wl-paste/xclip contract, the paste chord and the terminal detection remain a desktop check
+
+merge resolution 2026-12-28T22:39:56Z (origin/main 92f059e into fix/linux-multiline-paste, PR #162):
+- fix: src/os/LinuxTextInjector.h kept both members appended after inject_delay_ms_ - restore_delay_ms_ (this PR) and last_outcome_ (main, IB-64/104); PR #158's kTypingUnsafeModifierMask / kModifierReleaseTimeoutMs / HasUnsafeModifiersDown auto-merged.
+- fix: docs/PROGRESS.md resolved by union - the IB-61/62/63 row plus main's IB-103, IB-80, IB-86, IB-KINK10-M, IB-KINK10-P, IB-66/67, IB-64/104, IB-57b, IB-71 and IB-113 rows.
+- fix: the multiline bypass (RequiresClipboardPaste) sat at the top of InjectViaTyping, above PR #158's XKB modifier poll, so multiline dictation reached the synthetic Ctrl+V / Ctrl+Shift+V chord with no modifier check; the bypass now runs after the guard (the position of the group/untypable-key fallbacks), so a held modifier fails closed before the clipboard is touched. The terminal Ctrl+Shift+V chord is unchanged.
+- fix: test "wayland keeps the dictation on the clipboard instead of restoring (P1-6)" asserted on the restore thread's notice after a fixed 1500 ms wait equal to the settling delay; WaitUntilIdleFor returns on an instantaneously idle notifier and missed the not-yet-queued notice. The test waits for the notice itself (bounded 3 s) before settling; body_hits == 1 is unchanged.
+- gates: scripts/lwf-local-gates.sh /tmp/wt/fix_linux-multiline-paste /tmp/build-162m all -> G1 0 warnings; G2 993 | 993 passed; 50526 | 50526 passed (ctest 100%); G4 hygiene OK; no-network OK.
+- not verified: no real X11/Wayland desktop in this sandbox - the guard-before-paste ordering is a source trace plus a compile of the LWF_HAVE_XTST path (lwf_tests is built without XTest).

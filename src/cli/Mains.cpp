@@ -272,7 +272,12 @@ int DoctorMain() {
             }
         }
     }
-    in.vad_model_present = std::filesystem::is_regular_file(data_dir + "/models/silero_vad.onnx");
+#ifdef LWF_HAVE_VAD
+    in.build_has_vad = true;
+#endif
+    in.vad_model_present =
+        std::filesystem::is_regular_file(data_dir + "/models/silero_vad.onnx") ||
+        std::filesystem::is_regular_file(GetExeDir() + "/silero_vad.onnx");
     in.clipboard_tool = LinuxTextInjector::ChooseClipboardTool(
         LinuxTextInjector::DetectSession());
     in.toasts_available = in.caps.toasts;
@@ -922,6 +927,24 @@ int setup::SetupMain() {
                               "autostart enable)\n";
             }
         }
+    }
+
+    // --- Done: notify a running daemon ---------------------------------------
+    // Setup writes the Linux-only hotkey keysym into config.json. A running
+    // daemon must reload it now; otherwise the wizard says the new key is set
+    // while the old key remains active until a manual restart.
+    const int running_daemon_pid = lwf::linuxplatform::ReadDaemonPid();
+    if (running_daemon_pid > 0) {
+        if (lwf::linuxplatform::SendReloadToDaemon(running_daemon_pid)) {
+            std::cout << "\n  running daemon notified; hotkey settings reloaded\n";
+        } else {
+            std::cout << "\n  warning: could not notify the running daemon; "
+                         "restart it with systemctl --user restart "
+                         "local-wisper-flow.service\n";
+        }
+    } else {
+        std::cout << "\n  no daemon is currently running; the saved settings will "
+                     "apply at the next start\n";
     }
 
     // --- Done: verify with doctor ----------------------------------------------
