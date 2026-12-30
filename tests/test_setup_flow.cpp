@@ -173,3 +173,32 @@ TEST_CASE("#85: format capture summary reports clean check or conflict warnings"
     CHECK(warned[0] == "captured chord: RightAlt");
     CHECK(warned[1].find("WARNING: uses RightAlt (AltGr)") == 0);
 }
+
+TEST_CASE("setup stt provider menu lists local, cloud providers, and keep-current option") {
+    const auto lines = lwf::cli::setup::SttProviderMenuLines("gnani");
+    REQUIRE(lines.size() == 5);
+    CHECK(lines[0].find("1) local") == 0);
+    CHECK(lines[1].find("2) gnani") == 0);
+    CHECK(lines[2].find("3) elevenlabs") == 0);
+    CHECK(lines[3].find("4) muse") == 0);
+    CHECK(lines[4].find("5) Keep current (gnani)") == 0);
+}
+
+TEST_CASE("setup stt provider choice parses valid options, default keep, and rejects bad input") {
+    CHECK(lwf::cli::setup::ParseSttProviderChoice("", "local").value() == "");
+    CHECK(lwf::cli::setup::ParseSttProviderChoice("1", "gnani").value() == "local");
+    CHECK(lwf::cli::setup::ParseSttProviderChoice("2", "local").value() == "gnani");
+    CHECK(lwf::cli::setup::ParseSttProviderChoice("3", "local").value() == "elevenlabs");
+    CHECK(lwf::cli::setup::ParseSttProviderChoice("4", "local").value() == "muse");
+    CHECK(lwf::cli::setup::ParseSttProviderChoice("5", "local").value() == "");
+    CHECK_FALSE(lwf::cli::setup::ParseSttProviderChoice("6", "local").has_value());
+    CHECK_FALSE(lwf::cli::setup::ParseSttProviderChoice("abc", "local").has_value());
+}
+
+TEST_CASE("setup cloud consent host resolves contract hosts and is empty for local") {
+    CHECK_FALSE(lwf::cli::setup::CloudConsentHostFor("gnani").empty());
+    CHECK_FALSE(lwf::cli::setup::CloudConsentHostFor("elevenlabs").empty());
+    CHECK_FALSE(lwf::cli::setup::CloudConsentHostFor("muse").empty());
+    CHECK(lwf::cli::setup::CloudConsentHostFor("local").empty());
+    CHECK(lwf::cli::setup::CloudConsentHostFor("unknown").empty());
+}

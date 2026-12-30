@@ -10,9 +10,11 @@
 #include "cli/Doctor.h"
 #include "cli/ModelCommand.h"
 #include "cli/SetupFlow.h"
+#include "cli/SttCommand.h"
 #include "cli/SttTest.h"
 #include "cli/StatusCommand.h"
 #include "cli/TriggerSocket.h"
+#include "stt/cloud/LinuxCloudFactory.h"
 #include "audio/CaptureDevices.h"
 #include "core/AppVersion.h"
 #include "core/ConfigManager.h"
@@ -41,6 +43,7 @@
 #include <optional>
 #include <sys/stat.h>
 #include <thread>
+#include <unistd.h>
 
 #ifdef LWF_BUILD_FULL
 #include "audio/MiniaudioCapture.h"
@@ -637,15 +640,23 @@ int SttTestMain() {
 
     SttTestResult result = EvaluateSttTestGate(provider, consent, key_present);
     if (result.gate == SttTestGate::CloudConfigured) {
-        // The gate is green (provider + consent + key), but this CLI has no
-        // cloud stack to invoke: the HTTP client is Windows-only and the
-        // Linux daemon routes local only. The honest degrade - never a
-        // fabricated result. (Where a real stack exists, the host glue
-        // constructs the provider over the real transport and calls
-        // RunProviderConnectivityTest here.)
+#ifdef LWF_HAVE_CURL
+        const std::string api_key = key_value != nullptr ? key_value : "";
+        lwf::cloud::LinuxCloudProviderBundle bundle =
+            lwf::cloud::BuildLinuxCloudProvider(
+                provider, consent, api_key, config.SttLanguage(),
+                config.SttTimeoutMs(), static_cast<std::size_t>(config.SttMaxClips()), {});
+        if (bundle.provider != nullptr) {
+            result = RunProviderConnectivityTest(provider, *bundle.provider);
+        } else {
+            result.detail = bundle.status_message;
+        }
+#else
         result.detail =
-            "the cloud STT stack is not available in this build (Linux routes local "
-            "only; run the check from the Windows app)";
+            "this build has no cloud transport (libcurl dev headers were absent at "
+            "configure time; install libcurl4-openssl-dev and rebuild, see "
+            "docs/UBUNTU_DEPS.md)";
+#endif
     }
 
     for (const std::string& line : FormatSttTestLines(result)) {
@@ -654,6 +665,69 @@ int SttTestMain() {
     // Exit code: 0 only for a green round-trip; refusals, the degrade and
     // failures are all "cloud not proven usable" for scripting.
     return result.attempted && result.ok ? 0 : 1;
+}
+
+int stt::SttListMain() {
+    const std::string data_dir = GetDataDir();
+    const std::string config_path = ConfigPathWithSeeding(data_dir);
+    ConfigManager config(config_path);
+
+    const auto env_lookup = [](const std::string& env_name) {
+        const char* value = std::getenv(env_name.c_str());
+        return value != nullptr && value[0] != '\0';
+    };
+    const stt::CommandResult result =
+        stt::ListProviders(config.SttProvider(), config.SttConsentAccepted(), env_lookup);
+    for (const std::string& line : result.lines) {
+        std::cout << line << "\n";
+    }
+    return result.exit_code;
+}
+
+int stt::SttSetMain(const std::vector<std::string>& args) {
+    const stt::SttSetArgs parsed = stt::ParseSttSetArgs(args);
+    if (!parsed.valid) {
+        std::cerr << parsed.error << "\n";
+        return 2;
+    }
+
+    const std::string data_dir = GetDataDir();
+    const std::string config_path = ConfigPathWithSeeding(data_dir);
+    ConfigManager config(config_path);
+
+    const auto env_lookup = [](const std::string& env_name) {
+        const char* value = std::getenv(env_name.c_str());
+        return value != nullptr && value[0] != '\0';
+    };
+
+    const bool interactive = ::isatty(STDIN_FILENO) != 0;
+    const stt::ConfirmConsentFn confirm =
+        interactive ? stt::ConfirmConsentFn([](const std::string& provider,
+                                               const std::string& host) {
+            std::cout << "Enable cloud STT provider '" << provider << "'";
+            if (!host.empty()) {
+                std::cout << " (audio uploaded to " << host << ")";
+            }
+            std::cout << "? [y/N]: ";
+            const std::optional<std::string> answer = ReadLine();
+            if (!answer.has_value()) {
+                return false;
+            }
+            const std::string normalized = NormalizeAnswer(*answer);
+            return normalized == "y" || normalized == "yes";
+        })
+                    : stt::ConfirmConsentFn{};
+
+    const stt::CommandResult result = stt::ApplySttSet(
+        config.Store(), parsed.provider, parsed.accept_consent, confirm, env_lookup);
+    if (result.exit_code == 0 && !config.Save()) {
+        std::cerr << "error: could not save config at " << config_path << "\n";
+        return 1;
+    }
+    for (const std::string& line : result.lines) {
+        std::cout << line << "\n";
+    }
+    return result.exit_code;
 }
 
 namespace {
@@ -1171,6 +1245,58 @@ int setup::SetupMain() {
             } else {
                 std::cout << "  autostart skipped (enable later: local-wisper-flow "
                               "autostart enable)\n";
+            }
+        }
+    }
+
+    // --- Optional: Cloud STT provider ----------------------------------------
+    std::cout << "\n(optional) Cloud STT provider\n";
+    {
+        const std::string current_provider = config.SttProvider();
+        for (const std::string& line : setup::SttProviderMenuLines(current_provider)) {
+            std::cout << "  " << line << "\n";
+        }
+        std::cout << "Choose [5]: ";
+        const std::optional<std::string> answer = ReadLine();
+        if (!answer.has_value()) {
+            std::cout << "  input closed - keeping current provider (" << current_provider
+                      << ")\n";
+        } else {
+            const std::optional<std::string> picked =
+                setup::ParseSttProviderChoice(*answer, current_provider);
+            if (!picked.has_value()) {
+                std::cout << "  invalid choice - keeping current provider ("
+                          << current_provider << ")\n";
+            } else if (!picked->empty()) {
+                const auto env_lookup = [](const std::string& env_name) {
+                    const char* value = std::getenv(env_name.c_str());
+                    return value != nullptr && value[0] != '\0';
+                };
+                const stt::ConfirmConsentFn confirm = [](const std::string& provider,
+                                                         const std::string& host) {
+                    std::cout << "  Upload dictated audio to " << provider;
+                    if (!host.empty()) {
+                        std::cout << " (" << host << ")";
+                    }
+                    std::cout << "? [y/N]: ";
+                    const std::optional<std::string> consent_ans = ReadLine();
+                    if (!consent_ans.has_value()) {
+                        return false;
+                    }
+                    const std::string normalized = NormalizeAnswer(*consent_ans);
+                    return normalized == "y" || normalized == "yes";
+                };
+                const stt::CommandResult stt_res =
+                    stt::ApplySttSet(config.Store(), *picked, false, confirm, env_lookup);
+                if (stt_res.exit_code == 0) {
+                    if (!config.Save()) {
+                        std::cerr << "  warning: could not save config at " << config_path
+                                  << "\n";
+                    }
+                }
+                for (const std::string& line : stt_res.lines) {
+                    std::cout << "  " << line << "\n";
+                }
             }
         }
     }
