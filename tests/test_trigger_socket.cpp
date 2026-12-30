@@ -760,3 +760,26 @@ TEST_CASE("ping probe returns live backend status immediately without queueing (
     CHECK(bare_client.ReadAll(200) == "ok: pong\n");
     bare_server.Stop();
 }
+
+TEST_CASE("restart command parses, maps name, and queues via trigger socket") {
+    using lwf::cli::trigger::Command;
+    CHECK(lwf::cli::trigger::ParseCommand("restart") == Command::Restart);
+    CHECK(lwf::cli::trigger::ParseCommand("  restart\r\n") == Command::Restart);
+    CHECK_FALSE(lwf::cli::trigger::ParseCommand("Restart").has_value());
+    CHECK(std::string(lwf::cli::trigger::CommandName(Command::Restart)) == "restart");
+
+    ScopedRuntime runtime;
+    lwf::cli::trigger::Server server;
+    REQUIRE(server.Start());
+
+    RawClient client(lwf::cli::trigger::SocketPath());
+    REQUIRE(client.Send("restart\n"));
+
+    Command received = Command::Toggle;
+    REQUIRE(server.PollCommand(received));
+    CHECK(received == Command::Restart);
+    CHECK(client.ReadAll(200) == "ok: restart queued\n");
+
+    server.Stop();
+}
+
