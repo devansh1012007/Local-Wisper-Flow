@@ -36,6 +36,7 @@ public:
         ClearBinding,   // clear/unbind the selected hotkey row
         ResetDefault,   // reset the selected hotkey row to its schema default
         RestartDaemon,  // restart daemon (prompts on unsaved edits)
+        OpenMicPicker,  // jump straight to mic_device picker/editor
         Quit,
     };
 
@@ -91,6 +92,11 @@ public:
     // call with fresh data whenever the device set may have changed (the
     // frontend refreshes right before opening the row).
     void SetCaptureDevices(const std::vector<std::string>& devices);
+    // Live refresh while the mic picker is open (hotplugged USB/Bluetooth mics).
+    // Rebuilds picker_rows_ keeping the previously highlighted device selected.
+    std::string RefreshDevicePicker(const std::vector<std::string>& devices);
+    // Switch from the MicDevice picker to the free-text editor for mic_device.
+    void SwitchMicPickerToTextEditor();
 
     // True when a picker list is available for mic_device (the frontend
     // uses this to decide which help copy to show).

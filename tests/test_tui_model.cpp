@@ -2226,3 +2226,44 @@ TEST_CASE("RestartDaemon with unsaved changes prompts ConfirmRestart (cancel/dis
     CHECK(calls == 2);
     std::remove(path.c_str());
 }
+
+TEST_CASE("TUI mic picker quick-open (m), live hotplug refresh (r), and text fallback (t)") {
+    const std::string path = TempConfigPath("micquick");
+    std::remove(path.c_str());
+    SettingsStore store(path);
+    SettingsMenuModel model(store);
+    model.SetCaptureDevices({"Built-in Audio Analog Stereo", "USB PnP Sound Device Mono"});
+
+    REQUIRE(model.page() == SettingsMenuModel::Page::Groups);
+    model.Apply(SettingsMenuModel::Action::OpenMicPicker);
+    REQUIRE(model.page() == SettingsMenuModel::Page::Picker);
+    CHECK(model.picker_kind() == SettingsMenuModel::PickerKind::MicDevice);
+    REQUIRE(model.picker_rows().size() == 3);
+
+    model.Apply(SettingsMenuModel::Action::Down);
+    model.Apply(SettingsMenuModel::Action::Down);
+    CHECK(model.PickerSelectedValue() == "USB PnP Sound Device Mono");
+
+    const std::string refresh_msg = model.RefreshDevicePicker(
+        {"Built-in Audio Analog Stereo", "Bluetooth Headset", "USB PnP Sound Device Mono"});
+    CHECK(refresh_msg.find("3 capture device(s)") != std::string::npos);
+    REQUIRE(model.picker_rows().size() == 4);
+    CHECK(model.PickerSelectedValue() == "USB PnP Sound Device Mono");
+
+    model.RefreshDevicePicker({"Built-in Audio Analog Stereo"});
+    CHECK(model.picker_cursor() == 0);
+    CHECK(model.PickerSelectedValue().empty());
+
+    model.SwitchMicPickerToTextEditor();
+    CHECK(model.page() == SettingsMenuModel::Page::Editor);
+    model.SetEditorText("Custom USB Mic");
+    CHECK_FALSE(model.CommitEditor().has_value());
+    CHECK(store.GetString("mic_device") == "Custom USB Mic");
+
+    model.SetCaptureDevices({});
+    model.Apply(SettingsMenuModel::Action::OpenMicPicker);
+    CHECK(model.page() == SettingsMenuModel::Page::Editor);
+    CHECK(model.editor_draft() == "Custom USB Mic");
+
+    std::remove(path.c_str());
+}
