@@ -200,3 +200,16 @@ TEST_CASE("linux cloud factory resolves contract hosts and rejects local or unkn
     CHECK(unknown_bundle.provider == nullptr);
     CHECK(unknown_bundle.status_message.find("unknown") != std::string::npos);
 }
+
+TEST_CASE("BuildLinuxCloudProvider enforces consent/key gates and handles extreme limits") {
+    const auto no_consent = lwf::cloud::BuildLinuxCloudProvider(
+        "elevenlabs", /*consent_accepted=*/false, "secret-key", "en", 15000, 40, {});
+    CHECK(no_consent.provider == nullptr);
+    CHECK_FALSE(no_consent.status_message.empty());
+    CHECK(no_consent.status_message.find("secret-key") == std::string::npos);
+
+    const auto no_key = lwf::cloud::BuildLinuxCloudProvider(
+        "elevenlabs", /*consent_accepted=*/true, "", "en", -500, 999999, {});
+    CHECK(no_key.provider == nullptr);
+    CHECK_FALSE(no_key.status_message.empty());
+}

@@ -133,3 +133,36 @@ TEST_CASE("apply stt set enforces consent for cloud providers and persists valid
 
     std::filesystem::remove_all(std::filesystem::path(cfg).parent_path());
 }
+
+TEST_CASE("ApplySttSet interactive accept, already-consented switch, and key-present silence") {
+    const std::string path = TempConfigPath("stt_interactive_accept");
+    SettingsStore store(path);
+
+    std::string seen_provider;
+    std::string seen_host;
+    const auto accepted = lwf::cli::stt::ApplySttSet(
+        store, "elevenlabs", /*accept_consent=*/false,
+        [&](const std::string& p, const std::string& h) {
+            seen_provider = p;
+            seen_host = h;
+            return true;
+        },
+        [](const std::string&) { return true; });
+    CHECK(accepted.exit_code == 0);
+    CHECK(seen_provider == "elevenlabs");
+    CHECK(seen_host == "api.elevenlabs.io");
+    CHECK(store.GetString("stt_provider") == "elevenlabs");
+    CHECK(store.GetBool("stt_consent_accepted"));
+    for (const std::string& line : accepted.lines) {
+        CHECK(line.find("warning:") == std::string::npos);
+    }
+
+    const auto switched = lwf::cli::stt::ApplySttSet(
+        store, "muse", /*accept_consent=*/false, nullptr,
+        [](const std::string&) { return true; });
+    CHECK(switched.exit_code == 0);
+    CHECK(store.GetString("stt_provider") == "muse");
+
+    std::error_code ec;
+    std::filesystem::remove_all(std::filesystem::path(path).parent_path(), ec);
+}

@@ -22,6 +22,9 @@ namespace lwf::cloud {
 struct LinuxCloudProviderBundle {
     std::unique_ptr<CurlHttpClient> http_client;
     std::unique_ptr<RetryingTransport> transport;
+    // Invariant: if callers move `provider` out (e.g. into SttRouter), they MUST
+    // keep this bundle (holding `transport` and `http_client`) alive until after
+    // `provider` is destroyed.
     std::unique_ptr<ISttProvider> provider;
     // Diagnostic / log message (never contains API keys or transcripts).
     std::string status_message;

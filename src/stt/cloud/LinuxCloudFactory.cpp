@@ -66,9 +66,13 @@ LinuxCloudProviderBundle BuildLinuxCloudProvider(
     }
 
     const int effective_timeout_ms =
-        timeout_ms > 0 ? timeout_ms : curlhttp::kDefaultTimeoutMs;
+        timeout_ms <= 0 ? curlhttp::kDefaultTimeoutMs
+                        : (timeout_ms < 1000 ? 1000 : (timeout_ms > 60000 ? 60000 : timeout_ms));
+    const std::size_t effective_max_clips =
+        max_clips == 0 ? 40 : (max_clips > 200 ? 200 : max_clips);
     const long long retry_total_ms =
-        static_cast<long long>(effective_timeout_ms) * (static_cast<long long>(max_clips) + 1);
+        static_cast<long long>(effective_timeout_ms) *
+        (static_cast<long long>(effective_max_clips) + 1);
 
     bundle.http_client = std::make_unique<CurlHttpClient>();
     bundle.transport = std::make_unique<RetryingTransport>(
@@ -81,7 +85,7 @@ LinuxCloudProviderBundle BuildLinuxCloudProvider(
         settings.api_key_id = api_key;
         settings.language = language;
         settings.timeout_ms = effective_timeout_ms;
-        settings.max_clips = max_clips;
+        settings.max_clips = effective_max_clips;
         settings.keyterms = keyterms;
         bundle.provider = std::make_unique<GnaniProvider>(*bundle.transport, settings);
         bundle.status_message = "cloud provider gnani enabled (language " + language + ")";
@@ -90,7 +94,7 @@ LinuxCloudProviderBundle BuildLinuxCloudProvider(
         settings.api_key = api_key;
         settings.language_code = sttlang::ElevenLabsLanguageCode(language);
         settings.timeout_ms = effective_timeout_ms;
-        settings.max_clips = max_clips;
+        settings.max_clips = effective_max_clips;
         settings.keyterms = keyterms;
         bundle.provider = std::make_unique<ElevenLabsProvider>(*bundle.transport, settings);
         bundle.status_message = "cloud provider elevenlabs enabled";
@@ -100,7 +104,7 @@ LinuxCloudProviderBundle BuildLinuxCloudProvider(
         settings.language_bias = sttlang::MuseLanguageBias(language);
         settings.keywords = keyterms;
         settings.timeout_ms = effective_timeout_ms;
-        settings.max_clips = max_clips;
+        settings.max_clips = effective_max_clips;
         bundle.provider = std::make_unique<MuseProvider>(*bundle.transport, settings);
         bundle.status_message = "cloud provider muse enabled";
     }

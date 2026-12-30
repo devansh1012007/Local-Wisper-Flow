@@ -2067,6 +2067,8 @@ TEST_CASE("hotkey quick switching: presets, clear, default, and capture-to-prese
     model->SetHotkeyCaptureAvailable(true);
     model->Apply(SettingsMenuModel::Action::Enter);
     REQUIRE(model->page() == SettingsMenuModel::Page::HotkeyCapture);
+    CHECK(model->status().find("c/Enter") == std::string::npos);
+    CHECK(model->status().find("c clear") != std::string::npos);
     model->Apply(SettingsMenuModel::Action::OpenPresets);
     REQUIRE(model->page() == SettingsMenuModel::Page::Picker);
     CHECK(model->picker_kind() == SettingsMenuModel::PickerKind::HotkeyPreset);
@@ -2115,7 +2117,7 @@ TEST_CASE("inline hotkey conflict indicator flags colliding roles and fits 80 co
             CHECK(row.has_conflict);
             CHECK(row.conflict_note.find("hotkey_handsfree") != std::string::npos);
             const std::string composed = SettingsMenuModel::ComposeItemRow(row, true, 80);
-            CHECK(composed.find("[CONFLICT]") != std::string::npos);
+            CHECK(composed.find("[!]") != std::string::npos);
             CHECK(DisplayCols(composed) <= 80u);
         } else if (row.key == "hotkey_handsfree") {
             found_hf = true;
@@ -2130,6 +2132,14 @@ TEST_CASE("inline hotkey conflict indicator flags colliding roles and fits 80 co
     CHECK(found_ptt);
     CHECK(found_hf);
     CHECK(found_cancel);
+        // Clearing one colliding role removes the conflict on both; empty bindings never collide.
+    model->Apply(SettingsMenuModel::Action::ClearBinding);
+    for (const auto& row : model->item_rows()) {
+        if (row.key == "hotkey_ptt" || row.key == "hotkey_handsfree" ||
+            row.key == "hotkey_command" || row.key == "hotkey_paste_last") {
+            CHECK_FALSE(row.has_conflict);
+        }
+    }
     std::remove(path.c_str());
 }
 
@@ -2194,6 +2204,7 @@ TEST_CASE("RestartDaemon with unsaved changes prompts ConfirmRestart (cancel/dis
     CHECK(model->Apply(SettingsMenuModel::Action::RestartDaemon) == "confirm-restart");
     const std::string fail_msg = model->ResolveConfirmRestart(false);
     CHECK(fail_msg.find("save failed") != std::string::npos);
+    CHECK(model->page() == SettingsMenuModel::Page::ConfirmRestart);
     CHECK(model->dirty());
     CHECK(calls == 0);
 

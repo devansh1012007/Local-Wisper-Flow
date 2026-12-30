@@ -116,3 +116,25 @@ TEST_CASE("RequestDaemonRestart gives start guidance when no daemon is reachable
     CHECK(res.detail.find("local-wisper-flow --daemon") != std::string::npos);
     CHECK(res.detail.find("autostart enable") != std::string::npos);
 }
+
+using namespace lwf::linuxplatform;
+
+TEST_CASE("ResolveRestartExecutable handles short, malformed, and exact deleted suffix inputs") {
+    CHECK(ResolveRestartExecutable(" (deleted)").empty());
+    CHECK(ResolveRestartExecutable("a") == "a");
+    CHECK(ResolveRestartExecutable("(deleted)") == "(deleted)");
+    CHECK(ResolveRestartExecutable("/tmp/foo(deleted)") == "/tmp/foo(deleted)");
+    CHECK(ResolveRestartExecutable("/tmp/foo (DELETED)") == "/tmp/foo (DELETED)");
+    CHECK(ResolveRestartExecutable("/tmp/foo (deleted) ") == "/tmp/foo (deleted) ");
+}
+
+TEST_CASE("RequestDaemonRestart handles null callbacks cleanly without throwing") {
+    const RestartResult r1 = RequestDaemonRestart(nullptr, nullptr, nullptr);
+    CHECK_FALSE(r1.ok);
+    CHECK_FALSE(r1.detail.empty());
+
+    const RestartResult r2 = RequestDaemonRestart([] { return true; }, nullptr, nullptr);
+    CHECK_FALSE(r2.ok);
+    CHECK(r2.via_systemd);
+    CHECK_FALSE(r2.detail.empty());
+}

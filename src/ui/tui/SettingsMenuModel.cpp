@@ -613,7 +613,7 @@ void SettingsMenuModel::OpenHotkeyCapture(const std::string& key) {
     capture_warnings_.clear();
     capture_has_result_ = false;
     page_ = Page::HotkeyCapture;
-    status_ = "press c/Enter capture, p presets, t/e type, c/d clear/default, Esc cancels";
+    status_ = "press Enter capture, p presets, t/e type, c clear, d default, Esc cancels";
 }
 
 void SettingsMenuModel::SetCapturedChord(const std::string& chord) {
@@ -1159,7 +1159,7 @@ std::string SettingsMenuModel::ComposeItemRow(const ItemRow& row, bool selected,
     constexpr int kCursorCols = 2;   // "> " or "  "
     constexpr int kLabelCols = 22;   // longest label is 26 chars
     constexpr int kMarkerCols = 13;  // "[applies now]"
-    const std::string conflict_tag = row.has_conflict ? " [CONFLICT]" : "";
+    const std::string conflict_tag = row.has_conflict ? " [!]" : "";
     const int value_cols = width - kItemPaneX - kCursorCols - kLabelCols - 1 - 1 - kMarkerCols -
                            static_cast<int>(conflict_tag.size());
     if (value_cols < 1) {

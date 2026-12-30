@@ -687,9 +687,7 @@ void TuiApp::DrawFrame() {
     } else if (model_.page() == SettingsMenuModel::Page::Picker) {
         // #48 (mic picker): keep the preview capture following the
         // highlighted row ONLY when picking a microphone.
-        if (model_.picker_kind() == SettingsMenuModel::PickerKind::MicDevice) {
-            EnsurePickerMeter();
-        }
+    EnsurePickerMeter();
         DrawPicker();
     } else if (model_.page() == SettingsMenuModel::Page::HotkeyCapture) {
         DrawHotkeyCapture();
