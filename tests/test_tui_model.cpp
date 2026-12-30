@@ -2051,10 +2051,17 @@ TEST_CASE("hotkey quick switching: presets, clear, default, and capture-to-prese
     CHECK(store.GetString("hotkey_ptt").empty());
     CHECK(model->status().find("cleared") != std::string::npos);
 
-    // Quick default ('d') restores the schema default.
+    // Quick default ('d') restores the schema default ("" for hotkey_ptt, "Escape" for hotkey_cancel).
     model->Apply(SettingsMenuModel::Action::ResetDefault);
-    CHECK_FALSE(store.GetString("hotkey_ptt").empty());
+    CHECK(store.GetString("hotkey_ptt").empty());
     CHECK(model->status().find("default") != std::string::npos);
+
+    auto cancel_model = FocusRow(store, "hotkey_cancel");
+    REQUIRE(cancel_model != nullptr);
+    cancel_model->Apply(SettingsMenuModel::Action::ClearBinding);
+    CHECK(store.GetString("hotkey_cancel").empty());
+    cancel_model->Apply(SettingsMenuModel::Action::ResetDefault);
+    CHECK(store.GetString("hotkey_cancel") == "Escape");
 
     // From HotkeyCapture -> OpenPresets -> Type custom chord... opens Editor.
     model->SetHotkeyCaptureAvailable(true);
@@ -2078,11 +2085,13 @@ TEST_CASE("hotkey quick switching: presets, clear, default, and capture-to-prese
     CHECK(model->page() == SettingsMenuModel::Page::Items);
     CHECK(store.GetString("hotkey_ptt").empty());
 
-    model->Apply(SettingsMenuModel::Action::Enter);
-    REQUIRE(model->page() == SettingsMenuModel::Page::HotkeyCapture);
-    model->Apply(SettingsMenuModel::Action::ResetDefault);
-    CHECK(model->page() == SettingsMenuModel::Page::Items);
-    CHECK_FALSE(store.GetString("hotkey_ptt").empty());
+    store.SetString("hotkey_cancel", "F12");
+    cancel_model->SetHotkeyCaptureAvailable(true);
+    cancel_model->Apply(SettingsMenuModel::Action::Enter);
+    REQUIRE(cancel_model->page() == SettingsMenuModel::Page::HotkeyCapture);
+    cancel_model->Apply(SettingsMenuModel::Action::ResetDefault);
+    CHECK(cancel_model->page() == SettingsMenuModel::Page::Items);
+    CHECK(store.GetString("hotkey_cancel") == "Escape");
     std::remove(path.c_str());
 }
 
