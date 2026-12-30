@@ -257,6 +257,7 @@ if(CMAKE_SYSTEM_NAME STREQUAL "Linux")
         # daemon's upgrade restart hint (packaging/debian/postinst is the
         # other half).
         src/os/LinuxDaemonUpgrade.cpp
+        src/os/LinuxAudioDevices.cpp
         src/os/LinuxRestart.cpp
         src/ui/tui/SettingsMenuModel.cpp
     )
@@ -630,7 +631,9 @@ if(CMAKE_SYSTEM_NAME STREQUAL "Linux")
         # postinst harness (fake /run/user tree + recording fake systemctl).
         src/os/LinuxDaemonUpgrade.cpp
         tests/test_linux_daemon_upgrade.cpp
+        src/os/LinuxAudioDevices.cpp
         src/os/LinuxRestart.cpp
+        tests/test_linux_audio_devices.cpp
         tests/test_linux_restart.cpp
         tests/test_postinst.cpp
         tests/test_linux_evdev.cpp

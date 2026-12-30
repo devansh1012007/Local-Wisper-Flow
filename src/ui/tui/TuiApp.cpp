@@ -1,6 +1,7 @@
 #include "ui/tui/TuiApp.h"
 
 #include "audio/CaptureDevices.h"
+#include "os/LinuxAudioDevices.h"
 #include "core/ConfigManager.h"
 #include "core/Log.h"
 #include "core/StatsStore.h"
@@ -378,7 +379,35 @@ bool TuiApp::HandleKey(int key) {
             }
             return true;
         }
+        case 'm': {
+            if (model_.page() == SettingsMenuModel::Page::Groups ||
+                model_.page() == SettingsMenuModel::Page::Items) {
+                RefreshCaptureDevices();
+                model_.Apply(SettingsMenuModel::Action::OpenMicPicker);
+                if (model_.page() == SettingsMenuModel::Page::Editor) {
+                    curs_set(1);
+                }
+            }
+            return true;
+        }
+        case 't': {
+            if (model_.page() == SettingsMenuModel::Page::Picker &&
+                model_.picker_kind() == SettingsMenuModel::PickerKind::MicDevice) {
+                model_.SwitchMicPickerToTextEditor();
+                curs_set(1);
+            }
+            return true;
+        }
         case 'r': {
+            if (model_.page() == SettingsMenuModel::Page::Picker &&
+                model_.picker_kind() == SettingsMenuModel::PickerKind::MicDevice) {
+                auto devices = lwf::audio::EnumerateCaptureDevices();
+                if (devices.empty()) {
+                    devices = lwf::linuxaudio::EnumerateLinuxCaptureDevices();
+                }
+                status_flash_ = model_.RefreshDevicePicker(devices);
+                return true;
+            }
             const std::string result = model_.Apply(SettingsMenuModel::Action::ReloadFromDisk);
             if (result == "confirm-reload") {
                 // W06-5: reloading would discard unsaved edits - ask first,
@@ -798,7 +827,11 @@ void TuiApp::RefreshCaptureDevices() {
     // builds list the capture devices, light builds return {} - and the
     // model then keeps mic_device on the free-text editor (the honest
     // degrade, no picker rows to select from).
-    model_.SetCaptureDevices(lwf::audio::EnumerateCaptureDevices());
+    auto devices = lwf::audio::EnumerateCaptureDevices();
+    if (devices.empty()) {
+        devices = lwf::linuxaudio::EnumerateLinuxCaptureDevices();
+    }
+    model_.SetCaptureDevices(devices);
 }
 
 void TuiApp::RefreshHotkeyCapture() {
@@ -928,7 +961,7 @@ void TuiApp::DrawPicker() {
         mvprintw(meter_row, 2, "Level (no live meter in this build)");
         mvprintw(hint_row, 2, "selection works without a meter");
 #endif
-        mvprintw(height - 4, 2, "Enter selects, Esc cancels - the pick applies on save");
+        mvprintw(height - 4, 2, "Enter: select  r: refresh devices  t: type name  Esc: cancel");
     } else if (kind == SettingsMenuModel::PickerKind::SttProvider) {
         mvprintw(height - 5, 2, "API keys come from environment variables only (never saved to config).");
         mvprintw(height - 4, 2, "Enter selects, Esc cancels - save & restart daemon (F5) to apply");
@@ -1057,6 +1090,7 @@ void TuiApp::DrawOverlay() {
         mvprintw(row++, 2, "                stt_provider: pick local / gnani / elevenlabs / muse");
         mvprintw(row++, 2, "                hotkey rows: capture (or 'p' presets, 'c' clear, 'd' default)");
         mvprintw(row++, 2, "                Capture Hotkey row: daemon learn mode (X11, hotkey_ptt)");
+        mvprintw(row++, 2, "m               open microphone device picker (r refreshes, t types name)");
         mvprintw(row++, 2, "p / c / d       hotkey presets / clear binding / reset to default");
         mvprintw(row++, 2, "h/l or Esc      back / open");
         mvprintw(row++, 2, "F2 or s         save + reload daemon (SIGHUP)");
@@ -1067,7 +1101,7 @@ void TuiApp::DrawOverlay() {
         mvprintw(row++, 2, "q / F10         quit (asks when unsaved)");
         mvprintw(row++, 2, "[applies now]   the daemon reloads this key live (SIGHUP)");
         mvprintw(row++, 2, "[restart]       this key applies after a daemon restart");
-        mvprintw(row++, 2, "[CONFLICT]      two hotkey roles share the same binding");
+        mvprintw(row++, 2, "[!]             two hotkey roles share the same binding");
     }
 }
 
@@ -1108,10 +1142,12 @@ void TuiApp::DrawKeyBar() {
             : (model_.page() == SettingsMenuModel::Page::ConfirmRestart)
                   ? " s: Save & Restart   d: Discard & Restart   Esc: Cancel"
                   : (model_.page() == SettingsMenuModel::Page::Picker)
-                        ? " Enter: select   Esc: cancel   F2: save   F5: restart   F10: quit"
+                        ? (model_.picker_kind() == SettingsMenuModel::PickerKind::MicDevice
+                               ? " Enter: select  r: refresh  t: type  Esc: cancel  F2: save"
+                               : " Enter: select   Esc: cancel   F2: save   F5: restart   F10: quit")
                         : (model_.page() == SettingsMenuModel::Page::HotkeyCapture)
                               ? " Enter: capture/apply  p:Presets  t:Type  c:Clear  d:Default  Esc:Cancel"
-                              : " Enter:Edit  p:Presets  c:Clear  d:Default  F2:Save  F5:Restart  ?:Help  q:Quit";
+                              : " Enter:Edit  m:Mic  p:Presets  c:Clear  d:Default  F2:Save  F5:Restart  ?:Help  q:Quit";
     mvprintw(height - 1, 0, "%s",
              SettingsMenuModel::FitEllipsis(bar, width).c_str());
     clrtoeol();

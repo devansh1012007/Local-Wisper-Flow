@@ -343,7 +343,46 @@ void SettingsMenuModel::OpenDevicePicker() {
         }
     }
     page_ = Page::Picker;
-    status_ = "pick the microphone - Enter selects, Esc cancels";
+    status_ = "pick the microphone - Enter selects, r refreshes, t types name, Esc cancels";
+}
+
+std::string SettingsMenuModel::RefreshDevicePicker(const std::vector<std::string>& devices) {
+    capture_devices_ = devices;
+    if (page_ == Page::Picker && picker_kind_ == PickerKind::MicDevice) {
+        const std::string previous = PickerSelectedValue();
+        picker_rows_.clear();
+        PickerRow default_row;
+        default_row.label = "System default";
+        default_row.value = "";
+        picker_rows_.push_back(std::move(default_row));
+        for (const std::string& device : capture_devices_) {
+            PickerRow row;
+            row.label = device;
+            row.value = device;
+            picker_rows_.push_back(std::move(row));
+        }
+        picker_cursor_ = 0;
+        for (std::size_t i = 0; i < picker_rows_.size(); ++i) {
+            if (picker_rows_[i].value == previous) {
+                picker_cursor_ = static_cast<int>(i);
+                break;
+            }
+        }
+    }
+    status_ = capture_devices_.empty()
+                  ? "refreshed: no capture devices found (press t to type a device name)"
+                  : "refreshed: " + std::to_string(capture_devices_.size()) + " capture device(s)";
+    return status_;
+}
+
+void SettingsMenuModel::SwitchMicPickerToTextEditor() {
+    if (page_ != Page::Picker || picker_kind_ != PickerKind::MicDevice) {
+        return;
+    }
+    editor_key_ = "mic_device";
+    editor_draft_ = store_.GetString("mic_device");
+    page_ = Page::Editor;
+    status_ = "type the exact microphone device name - Enter saves, Esc cancels";
 }
 
 void SettingsMenuModel::SetEnvChecker(EnvCheckFn fn) {
@@ -993,6 +1032,29 @@ std::string SettingsMenuModel::Apply(Action action) {
                 page_ = Page::Items;
             }
             break;
+        case Action::OpenMicPicker:
+            if (page_ != Page::Groups && page_ != Page::Items) {
+                return status_;
+            }
+            for (std::size_t gi = 0; gi < group_names_.size(); ++gi) {
+                group_cursor_ = static_cast<int>(gi);
+                RefreshItemRows();
+                for (std::size_t ii = 0; ii < item_rows_.size(); ++ii) {
+                    if (item_rows_[ii].key == "mic_device") {
+                        item_cursor_ = static_cast<int>(ii);
+                        if (!capture_devices_.empty()) {
+                            OpenDevicePicker();
+                        } else {
+                            editor_key_ = "mic_device";
+                            editor_draft_ = store_.GetString("mic_device");
+                            page_ = Page::Editor;
+                            status_ = "no capture devices detected - type the exact device name";
+                        }
+                        return status_;
+                    }
+                }
+            }
+            return status_;
         case Action::RestartDaemon:
             if (page_ != Page::ConfirmRestart) {
                 restart_return_page_ = page_;
