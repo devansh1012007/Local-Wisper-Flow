@@ -47,11 +47,11 @@ namespace lwf::cli::trigger {
 
 // New commands are APPENDED: the text wire format makes the order an
 // implementation detail, but a stable order keeps the enum diffable.
-enum class Command { Toggle, Cancel, PasteLast, Retry, LearnHotkey, Ping };
+enum class Command { Toggle, Cancel, PasteLast, Retry, LearnHotkey, Ping, Restart };
 
-// "toggle" / "cancel" / "paste-last" / "retry" / "learn-hotkey" / "ping"
-// (case-sensitive like every other CLI token); whitespace tolerated. Pure -
-// pinned by tests.
+// "toggle" / "cancel" / "paste-last" / "retry" / "learn-hotkey" / "ping" /
+// "restart" (case-sensitive like every other CLI token); whitespace tolerated.
+// Pure - pinned by tests.
 std::optional<Command> ParseCommand(const std::string& text);
 const char* CommandName(Command command);
 

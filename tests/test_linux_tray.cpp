@@ -70,7 +70,7 @@ TEST_CASE("BuildTraySnapshot sets distinct icons, status, and bounded tooltips")
 
 TEST_CASE("BuildTrayMenu reflects state and toggles Pause/Resume label") {
     const auto enabled_menu = BuildTrayMenu(LinuxTrayState::Idle, true);
-    REQUIRE(enabled_menu.size() == 5);
+    REQUIRE(enabled_menu.size() == 6);
     CHECK_FALSE(enabled_menu[0].enabled);
     CHECK(enabled_menu[0].label == "Status: Idle");
     CHECK(enabled_menu[1].id == lwf::linuxtray::kMenuIdTogglePause);
@@ -78,12 +78,16 @@ TEST_CASE("BuildTrayMenu reflects state and toggles Pause/Resume label") {
     CHECK(enabled_menu[2].id == lwf::linuxtray::kMenuIdOpenSettings);
     CHECK(enabled_menu[2].label == "Open Settings");
     CHECK(enabled_menu[3].separator);
-    CHECK(enabled_menu[4].id == lwf::linuxtray::kMenuIdQuit);
+    CHECK(enabled_menu[4].id == lwf::linuxtray::kMenuIdRestart);
+    CHECK(enabled_menu[4].label == "Restart Daemon");
+    CHECK(enabled_menu[5].id == lwf::linuxtray::kMenuIdQuit);
 
     const auto paused_menu = BuildTrayMenu(LinuxTrayState::Paused, false);
-    REQUIRE(paused_menu.size() == 5);
+    REQUIRE(paused_menu.size() == 6);
     CHECK(paused_menu[0].label == "Status: Paused");
     CHECK(paused_menu[1].label == "Resume Dictation");
+    CHECK(paused_menu[4].id == lwf::linuxtray::kMenuIdRestart);
+    CHECK(paused_menu[5].id == lwf::linuxtray::kMenuIdQuit);
 }
 
 TEST_CASE("ResolveTrayMenuAction maps known IDs and ignores unknown ones") {
@@ -91,6 +95,7 @@ TEST_CASE("ResolveTrayMenuAction maps known IDs and ignores unknown ones") {
           LinuxTrayAction::TogglePause);
     CHECK(ResolveTrayMenuAction(lwf::linuxtray::kMenuIdOpenSettings) ==
           LinuxTrayAction::OpenSettings);
+    CHECK(ResolveTrayMenuAction(lwf::linuxtray::kMenuIdRestart) == LinuxTrayAction::Restart);
     CHECK(ResolveTrayMenuAction(lwf::linuxtray::kMenuIdQuit) == LinuxTrayAction::Quit);
     CHECK(ResolveTrayMenuAction(lwf::linuxtray::kMenuIdStatus) == LinuxTrayAction::None);
     CHECK(ResolveTrayMenuAction(lwf::linuxtray::kMenuIdSeparator) == LinuxTrayAction::None);

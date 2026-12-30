@@ -79,6 +79,9 @@ std::optional<Command> ParseCommand(const std::string& text) {
     if (trimmed == "ping") {
         return Command::Ping;
     }
+    if (trimmed == "restart") {
+        return Command::Restart;
+    }
     return std::nullopt;
 }
 
@@ -96,6 +99,8 @@ const char* CommandName(Command command) {
             return "learn-hotkey";
         case Command::Ping:
             return "ping";
+        case Command::Restart:
+            return "restart";
     }
     return "unknown";
 }
