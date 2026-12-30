@@ -41,6 +41,7 @@ public:
     // stats_path feeds the status overlay's "STT engine" row (issue #54) -
     // the daemon's persisted last-engine record.
     TuiApp(ConfigManager& config, std::string log_path, std::string stats_path);
+    void SetRestartFn(SettingsMenuModel::RestartFn fn);
     int Run();
 
 private:
@@ -51,11 +52,13 @@ private:
     void DrawEditor();
     void DrawPicker();
     void DrawHotkeyCapture();
+    void DrawConfirmRestart();
     void DrawOverlay();
     void DrawKeyBar();
     bool HandleKey(int key);
     bool HandleEditorKey(int key);
     bool HandleHotkeyCaptureKey(int key);
+    bool HandleConfirmRestartKey(int key);
     bool HandleOverlayKey(int key);
     bool SaveNow();
     void ShowOverlay(OverlayPage page);
@@ -83,6 +86,7 @@ private:
 
     ConfigManager& config_;
     SettingsMenuModel model_;
+    SettingsMenuModel::RestartFn restart_fn_;
     std::string log_path_;
     std::string stats_path_;
     OverlayPage overlay_ = OverlayPage::None;

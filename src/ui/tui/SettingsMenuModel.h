@@ -32,10 +32,16 @@ public:
         Back,           // leave group / cancel editor / cancel a waiting capture
         Save,           // persist + reload daemon
         ReloadFromDisk, // discard unsaved edits, re-read config.json
+        OpenPresets,    // open role-appropriate hotkey presets picker
+        ClearBinding,   // clear/unbind the selected hotkey row
+        ResetDefault,   // reset the selected hotkey row to its schema default
+        RestartDaemon,  // restart daemon (prompts on unsaved edits)
         Quit,
     };
 
-    enum class Page { Groups, Items, Editor, Picker, HotkeyCapture, Log, Status, Help };
+    enum class Page { Groups, Items, Editor, Picker, HotkeyCapture, ConfirmRestart, Log, Status, Help };
+
+    enum class PickerKind { MicDevice, SttProvider, HotkeyPreset };
 
     struct ItemRow {
         std::string key;        // empty for an action row (it is not a config key)
@@ -51,19 +57,32 @@ public:
         // key (the "Capture Hotkey" row under hotkey_ptt). Never a schema
         // key, so the group-coverage walk skips it and no marker is drawn.
         bool is_action = false;
+        // Workstream B: inline conflict indicator when two hotkey roles share
+        // the same non-empty binding. Does not alter `value`.
+        bool has_conflict = false;
+        std::string conflict_note;
     };
 
-    // #48 (mic picker): one selectable row of the microphone picker -
-    // `value` is what mic_device becomes ("" for the system default, the
-    // exact device name otherwise); `label` is what the row shows.
+    // #48 (mic picker), A.4 (provider picker), B (hotkey presets): one
+    // selectable row of Page::Picker.
     struct PickerRow {
         std::string label;
         std::string value;
     };
 
+    // Sentinel picker values for hotkey presets.
+    static constexpr const char* kPresetCustom = "__custom__";
+    static constexpr const char* kPresetClear = "__clear__";
+    static constexpr const char* kPresetDefault = "__default__";
+
+    // Injectable env-var presence checker (never returns key values).
+    using EnvCheckFn = std::function<bool(const char* name)>;
+    // Injectable daemon restart callback: returns {ok, status_message}.
+    using RestartFn = std::function<std::pair<bool, std::string>()>;
+
     explicit SettingsMenuModel(SettingsStore& store);
 
-    // --- #48 (mic picker) ------------------------------------------------------
+    // --- #48 (mic picker) & shared Page::Picker state --------------------------
     // The frontend injects the enumerated capture device names (TuiApp:
     // lwf::audio::EnumerateCaptureDevices()). A NON-empty list turns the
     // mic_device row into a selection list (System default + the devices);
@@ -77,16 +96,43 @@ public:
     // uses this to decide which help copy to show).
     bool HasCaptureDevices() const { return !capture_devices_.empty(); }
 
-    // The picker's rows (empty unless page() == Picker). Entry 0 is always
-    // the system default (""), the rest mirror the injected list in order.
+    // --- A.4 (cloud STT provider picker) ---------------------------------------
+    // Overrides the env-var presence check used to label cloud providers in
+    // the stt_provider picker (defaults to std::getenv non-empty check).
+    void SetEnvChecker(EnvCheckFn fn);
+
+    // --- B (hotkey presets & quick switching) ----------------------------------
+    // Curated role-appropriate presets plus custom/clear/default sentinels.
+    static std::vector<PickerRow> HotkeyPresetsForKey(const std::string& key);
+
+    // --- C.5 (daemon restart & unsaved-changes guard) --------------------------
+    void SetRestartFn(RestartFn fn);
+    bool HasRestartFn() const { return static_cast<bool>(restart_fn_); }
+    // Invokes restart_fn_ directly and returns to the page active before
+    // ConfirmRestart (or degrades honestly when unset).
+    std::string ExecuteRestart();
+    // Called after SaveNow() when the user picked 's' (Save & Restart) on
+    // ConfirmRestart.
+    std::string ResolveConfirmRestart(bool save_succeeded);
+    // Discards dirty tracking and invokes ExecuteRestart() (frontend should
+    // reload config.json from disk as well).
+    std::string DiscardAndRestart();
+    // Leaves ConfirmRestart without restarting or discarding unsaved edits.
+    std::string CancelConfirmRestart();
+
+    // What the currently open Page::Picker is choosing.
+    PickerKind picker_kind() const { return picker_kind_; }
+    const std::string& picker_key() const { return picker_key_; }
+
+    // The picker's rows (empty unless page() == Picker).
     const std::vector<PickerRow>& picker_rows() const { return picker_rows_; }
 
     // Cursor into picker_rows() while page() == Picker.
     int picker_cursor() const { return picker_cursor_; }
 
-    // mic_device value the highlighted picker row would write ("" = system
-    // default). Valid while page() == Picker; the meter (TuiApp) opens its
-    // preview capture on exactly this name.
+    // Value the highlighted picker row would write ("" = system default /
+    // empty). Valid while page() == Picker; the mic meter (TuiApp) opens its
+    // preview capture on this name only when picker_kind() == MicDevice.
     std::string PickerSelectedValue() const;
 
     // --- #85 (press-to-capture hotkey) ----------------------------------------
@@ -102,6 +148,8 @@ public:
     void SetCaptureCancelled(const std::string& reason);
     // Switches from Page::HotkeyCapture to the free-text editor for the same key.
     void SwitchCaptureToTextEditor();
+    // Switches from Page::HotkeyCapture to the role-appropriate preset picker.
+    void SwitchCaptureToPresets();
 
     const std::string& capture_key() const { return capture_key_; }
     const std::string& capture_chord() const { return capture_chord_; }
@@ -271,12 +319,21 @@ private:
     void MoveCursor(int delta, int page_delta);
     void MarkKeyDirty(const std::string& key);
 
-    // --- #48 (mic picker) --------------------------------------------------
+    // --- #48 (mic picker) & shared picker ----------------------------------
     // Enter pressed on the mic_device row with a device list available:
     // build picker_rows_ (System default + devices), cursor onto the entry
     // matching the current mic_device (row 0 when unset/unmatched), open
     // Page::Picker.
     void OpenDevicePicker();
+    // A.4: Enter pressed on stt_provider.
+    void OpenProviderPicker();
+    // B: Open role-appropriate hotkey presets picker.
+    void OpenHotkeyPresetPicker(const std::string& key);
+    // B: Quick clear / reset-to-default helpers (work from Items or HotkeyCapture).
+    void ClearHotkeyKey(const std::string& key);
+    void ResetHotkeyKeyToDefault(const std::string& key);
+    void AnnotateHotkeyConflicts();
+    bool IsEnvSet(const char* name) const;
     // Picker navigation / selection commit (wired from Apply()).
     void MovePickerCursor(int delta, int page_delta);
     void CommitPickerSelection();
@@ -292,6 +349,7 @@ private:
     int group_cursor_ = 0;
     int item_cursor_ = 0;
     Page page_ = Page::Groups;
+    Page restart_return_page_ = Page::Groups;
     std::string editor_key_;
     std::string editor_draft_;
     bool dirty_ = false;
@@ -300,13 +358,14 @@ private:
     bool quit_armed_ = false;   // P2-9: unsaved-changes quit confirmation
     bool reload_armed_ = false;  // W06-5: unsaved-changes reload confirmation
 
-    // --- #48 (mic picker) ---------------------------------------------------
-    // The injected capture device names (SetCaptureDevices) and the picker
-    // state (built by OpenDevicePicker, consumed by the frontend's
-    // rendering and the meter's device targeting).
+    // --- #48 (mic picker), A.4 (provider picker), B (hotkey presets) --------
     std::vector<std::string> capture_devices_;
+    PickerKind picker_kind_ = PickerKind::MicDevice;
+    std::string picker_key_;
     std::vector<PickerRow> picker_rows_;
     int picker_cursor_ = 0;
+    EnvCheckFn env_checker_;
+    RestartFn restart_fn_;
 
     // --- #85 (press-to-capture hotkey) --------------------------------------
     bool hotkey_capture_available_ = false;
