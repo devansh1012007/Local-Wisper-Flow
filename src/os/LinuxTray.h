@@ -44,6 +44,7 @@ inline constexpr int kMenuIdTogglePause = 2;
 inline constexpr int kMenuIdOpenSettings = 3;
 inline constexpr int kMenuIdSeparator = 4;
 inline constexpr int kMenuIdQuit = 5;
+inline constexpr int kMenuIdRestart = 6;
 
 enum class LinuxTrayState {
     Idle,
@@ -57,6 +58,7 @@ enum class LinuxTrayAction {
     None,
     TogglePause,
     OpenSettings,
+    Restart,
     Quit,
 };
 

@@ -1954,3 +1954,275 @@ TEST_CASE("the captured line reloads the chord the daemon saved (#81)") {
     CHECK_FALSE(h.model.dirty());
     std::remove(path.c_str());
 }
+
+// --- Workstream A.4: cloud STT provider picker ------------------------------
+
+TEST_CASE("stt_provider picker lists all 4 providers with env-var hints and marks dirty") {
+    const std::string path = TempConfigPath("sttpicker");
+    std::remove(path.c_str());
+    SettingsStore store(path);
+    store.SetString("stt_provider", "local");
+    store.SetBool("stt_consent_accepted", false);
+
+    auto model = FocusRow(store, "stt_provider");
+    REQUIRE(model != nullptr);
+    model->SetEnvChecker([](const char* name) {
+        const std::string n(name);
+        return n == "GNANI_API_KEY" || n == "META_MODEL_API_KEY";
+    });
+
+    model->Apply(SettingsMenuModel::Action::Enter);
+    REQUIRE(model->page() == SettingsMenuModel::Page::Picker);
+    CHECK(model->picker_kind() == SettingsMenuModel::PickerKind::SttProvider);
+
+    const auto& rows = model->picker_rows();
+    REQUIRE(rows.size() == 4);
+    CHECK(rows[0].value == "local");
+    CHECK(rows[0].label == "local (on-device)");
+    CHECK(rows[1].value == "gnani");
+    CHECK(rows[1].label == "gnani (GNANI_API_KEY: set)");
+    CHECK(rows[2].value == "elevenlabs");
+    CHECK(rows[2].label == "elevenlabs (ELEVENLABS_API_KEY: not set)");
+    CHECK(rows[3].value == "muse");
+    CHECK(rows[3].label == "muse (META_MODEL_API_KEY: set)");
+
+    // Select elevenlabs (missing key & consent) -> writes store, marks dirty, reminds user.
+    model->Apply(SettingsMenuModel::Action::Down);
+    model->Apply(SettingsMenuModel::Action::Down);
+    CHECK(model->PickerSelectedValue() == "elevenlabs");
+    model->Apply(SettingsMenuModel::Action::Enter);
+
+    CHECK(model->page() == SettingsMenuModel::Page::Items);
+    CHECK(store.GetString("stt_provider") == "elevenlabs");
+    CHECK(model->dirty());
+    CHECK(model->status().find("stt_consent_accepted") != std::string::npos);
+    CHECK(model->status().find("ELEVENLABS_API_KEY") != std::string::npos);
+    CHECK(model->status().find("restart") != std::string::npos);
+
+    // Re-opening starts on the active provider; Esc cancels without changing it.
+    model->Apply(SettingsMenuModel::Action::Enter);
+    REQUIRE(model->page() == SettingsMenuModel::Page::Picker);
+    CHECK(model->picker_cursor() == 2);
+    model->Apply(SettingsMenuModel::Action::Up);
+    model->Apply(SettingsMenuModel::Action::Back);
+    CHECK(model->page() == SettingsMenuModel::Page::Items);
+    CHECK(store.GetString("stt_provider") == "elevenlabs");
+    CHECK(model->status().find("provider pick cancelled") != std::string::npos);
+    std::remove(path.c_str());
+}
+
+// --- Workstream B: hotkey presets, quick clear/default & conflict indicator --
+
+TEST_CASE("hotkey presets cover all 5 roles with custom/clear/default sentinels") {
+    const std::vector<std::string> keys = {
+        "hotkey_ptt", "hotkey_handsfree", "hotkey_cancel", "hotkey_command", "hotkey_paste_last",
+    };
+    for (const std::string& key : keys) {
+        const auto presets = SettingsMenuModel::HotkeyPresetsForKey(key);
+        REQUIRE(presets.size() >= 6);
+        CHECK(presets[presets.size() - 3].value == SettingsMenuModel::kPresetCustom);
+        CHECK(presets[presets.size() - 2].value == SettingsMenuModel::kPresetClear);
+        CHECK(presets[presets.size() - 1].value == SettingsMenuModel::kPresetDefault);
+    }
+}
+
+TEST_CASE("hotkey quick switching: presets, clear, default, and capture-to-presets") {
+    const std::string path = TempConfigPath("hotkeyswitch");
+    std::remove(path.c_str());
+    SettingsStore store(path);
+    store.SetString("hotkey_ptt", "Ctrl+Win");
+    store.SetString("hotkey_cancel", "Escape");
+
+    // Open presets directly from Items via 'p' (OpenPresets).
+    auto model = FocusRow(store, "hotkey_ptt");
+    REQUIRE(model != nullptr);
+    model->Apply(SettingsMenuModel::Action::OpenPresets);
+    REQUIRE(model->page() == SettingsMenuModel::Page::Picker);
+    CHECK(model->picker_kind() == SettingsMenuModel::PickerKind::HotkeyPreset);
+    CHECK(model->picker_key() == "hotkey_ptt");
+    // Pick row 0 ("RightAlt").
+    model->Apply(SettingsMenuModel::Action::Enter);
+    CHECK(model->page() == SettingsMenuModel::Page::Items);
+    CHECK(store.GetString("hotkey_ptt") == "RightAlt");
+    CHECK(model->dirty());
+
+    // Quick clear ('c') unbinds hotkey_ptt.
+    model->Apply(SettingsMenuModel::Action::ClearBinding);
+    CHECK(store.GetString("hotkey_ptt").empty());
+    CHECK(model->status().find("cleared") != std::string::npos);
+
+    // Quick default ('d') restores the schema default ("" for hotkey_ptt, "Escape" for hotkey_cancel).
+    model->Apply(SettingsMenuModel::Action::ResetDefault);
+    CHECK(store.GetString("hotkey_ptt").empty());
+    CHECK(model->status().find("default") != std::string::npos);
+
+    auto cancel_model = FocusRow(store, "hotkey_cancel");
+    REQUIRE(cancel_model != nullptr);
+    cancel_model->Apply(SettingsMenuModel::Action::ClearBinding);
+    CHECK(store.GetString("hotkey_cancel").empty());
+    cancel_model->Apply(SettingsMenuModel::Action::ResetDefault);
+    CHECK(store.GetString("hotkey_cancel") == "Escape");
+
+    // From HotkeyCapture -> OpenPresets -> Type custom chord... opens Editor.
+    model->SetHotkeyCaptureAvailable(true);
+    model->Apply(SettingsMenuModel::Action::Enter);
+    REQUIRE(model->page() == SettingsMenuModel::Page::HotkeyCapture);
+    CHECK(model->status().find("c/Enter") == std::string::npos);
+    CHECK(model->status().find("c clear") != std::string::npos);
+    model->Apply(SettingsMenuModel::Action::OpenPresets);
+    REQUIRE(model->page() == SettingsMenuModel::Page::Picker);
+    CHECK(model->picker_kind() == SettingsMenuModel::PickerKind::HotkeyPreset);
+    const int custom_idx = static_cast<int>(model->picker_rows().size()) - 3;
+    for (int i = 0; i < custom_idx; ++i) {
+        model->Apply(SettingsMenuModel::Action::Down);
+    }
+    model->Apply(SettingsMenuModel::Action::Enter);
+    CHECK(model->page() == SettingsMenuModel::Page::Editor);
+
+    // Clear and default also work from inside HotkeyCapture.
+    model->Apply(SettingsMenuModel::Action::Back);
+    model->Apply(SettingsMenuModel::Action::Enter);
+    REQUIRE(model->page() == SettingsMenuModel::Page::HotkeyCapture);
+    model->Apply(SettingsMenuModel::Action::ClearBinding);
+    CHECK(model->page() == SettingsMenuModel::Page::Items);
+    CHECK(store.GetString("hotkey_ptt").empty());
+
+    store.SetString("hotkey_cancel", "F12");
+    cancel_model->SetHotkeyCaptureAvailable(true);
+    cancel_model->Apply(SettingsMenuModel::Action::Enter);
+    REQUIRE(cancel_model->page() == SettingsMenuModel::Page::HotkeyCapture);
+    cancel_model->Apply(SettingsMenuModel::Action::ResetDefault);
+    CHECK(cancel_model->page() == SettingsMenuModel::Page::Items);
+    CHECK(store.GetString("hotkey_cancel") == "Escape");
+    std::remove(path.c_str());
+}
+
+TEST_CASE("inline hotkey conflict indicator flags colliding roles and fits 80 cols") {
+    const std::string path = TempConfigPath("hotkeyconflict");
+    std::remove(path.c_str());
+    SettingsStore store(path);
+    store.SetString("hotkey_ptt", "Ctrl+Shift+Space");
+    store.SetString("hotkey_handsfree", "ctrl+shift+space");
+    store.SetString("hotkey_cancel", "Escape");
+
+    auto model = FocusRow(store, "hotkey_ptt");
+    REQUIRE(model != nullptr);
+    bool found_ptt = false;
+    bool found_hf = false;
+    bool found_cancel = false;
+    for (const auto& row : model->item_rows()) {
+        if (row.key == "hotkey_ptt") {
+            found_ptt = true;
+            CHECK(row.value == "Ctrl+Shift+Space");  // value unchanged
+            CHECK(row.has_conflict);
+            CHECK(row.conflict_note.find("hotkey_handsfree") != std::string::npos);
+            const std::string composed = SettingsMenuModel::ComposeItemRow(row, true, 80);
+            CHECK(composed.find("[!]") != std::string::npos);
+            CHECK(DisplayCols(composed) <= 80u);
+        } else if (row.key == "hotkey_handsfree") {
+            found_hf = true;
+            CHECK(row.has_conflict);
+            CHECK(row.conflict_note.find("hotkey_ptt") != std::string::npos);
+        } else if (row.key == "hotkey_cancel") {
+            found_cancel = true;
+            CHECK_FALSE(row.has_conflict);
+            CHECK(row.conflict_note.empty());
+        }
+    }
+    CHECK(found_ptt);
+    CHECK(found_hf);
+    CHECK(found_cancel);
+        // Clearing one colliding role removes the conflict on both; empty bindings never collide.
+    model->Apply(SettingsMenuModel::Action::ClearBinding);
+    for (const auto& row : model->item_rows()) {
+        if (row.key == "hotkey_ptt" || row.key == "hotkey_handsfree" ||
+            row.key == "hotkey_command" || row.key == "hotkey_paste_last") {
+            CHECK_FALSE(row.has_conflict);
+        }
+    }
+    std::remove(path.c_str());
+}
+
+// --- Workstream C.5: RestartDaemon & unsaved-changes guard -------------------
+
+TEST_CASE("RestartDaemon invokes callback directly when clean and degrades when unset") {
+    const std::string path = TempConfigPath("restartclean");
+    std::remove(path.c_str());
+    SettingsStore store(path);
+    SettingsMenuModel model(store);
+
+    // Without callback: honest degrade.
+    CHECK_FALSE(model.HasRestartFn());
+    const std::string unavailable = model.Apply(SettingsMenuModel::Action::RestartDaemon);
+    CHECK(unavailable.find("not available") != std::string::npos);
+    CHECK(model.page() == SettingsMenuModel::Page::Groups);
+
+    // With callback while clean: invokes immediately.
+    int calls = 0;
+    model.SetRestartFn([&calls]() -> std::pair<bool, std::string> {
+        ++calls;
+        return {true, "daemon restarted via systemd"};
+    });
+    CHECK(model.HasRestartFn());
+    const std::string msg = model.Apply(SettingsMenuModel::Action::RestartDaemon);
+    CHECK(calls == 1);
+    CHECK(msg == "daemon restarted via systemd");
+    CHECK(model.status() == "daemon restarted via systemd");
+    CHECK(model.page() == SettingsMenuModel::Page::Groups);
+    std::remove(path.c_str());
+}
+
+TEST_CASE("RestartDaemon with unsaved changes prompts ConfirmRestart (cancel/discard/save)") {
+    const std::string path = TempConfigPath("restartdirty");
+    std::remove(path.c_str());
+    SettingsStore store(path);
+    auto model = FocusRow(store, "hotkey_ptt");
+    REQUIRE(model != nullptr);
+
+    int calls = 0;
+    model->SetRestartFn([&calls]() -> std::pair<bool, std::string> {
+        ++calls;
+        return {true, "restarted ok"};
+    });
+
+    // Dirty the model via ClearBinding.
+    model->Apply(SettingsMenuModel::Action::ClearBinding);
+    REQUIRE(model->dirty());
+
+    // First RestartDaemon enters ConfirmRestart without invoking callback.
+    CHECK(model->Apply(SettingsMenuModel::Action::RestartDaemon) == "confirm-restart");
+    CHECK(model->page() == SettingsMenuModel::Page::ConfirmRestart);
+    CHECK(calls == 0);
+
+    // Esc cancels, preserves dirty and returns to Items.
+    model->Apply(SettingsMenuModel::Action::Back);
+    CHECK(model->page() == SettingsMenuModel::Page::Items);
+    CHECK(model->dirty());
+    CHECK(calls == 0);
+
+    // Save failure keeps dirty and does not invoke callback.
+    CHECK(model->Apply(SettingsMenuModel::Action::RestartDaemon) == "confirm-restart");
+    const std::string fail_msg = model->ResolveConfirmRestart(false);
+    CHECK(fail_msg.find("save failed") != std::string::npos);
+    CHECK(model->page() == SettingsMenuModel::Page::ConfirmRestart);
+    CHECK(model->dirty());
+    CHECK(calls == 0);
+
+    // Save success invokes callback and leaves ConfirmRestart.
+    model->MarkSaved(true, false);
+    const std::string ok_msg = model->ResolveConfirmRestart(true);
+    CHECK(ok_msg == "restarted ok");
+    CHECK(model->page() == SettingsMenuModel::Page::Items);
+    CHECK(calls == 1);
+
+    // Discard & Restart clears dirty and invokes callback.
+    model->Apply(SettingsMenuModel::Action::ClearBinding);
+    REQUIRE(model->dirty());
+    CHECK(model->Apply(SettingsMenuModel::Action::RestartDaemon) == "confirm-restart");
+    const std::string discard_msg = model->DiscardAndRestart();
+    CHECK(discard_msg == "restarted ok");
+    CHECK_FALSE(model->dirty());
+    CHECK(model->page() == SettingsMenuModel::Page::Items);
+    CHECK(calls == 2);
+    std::remove(path.c_str());
+}

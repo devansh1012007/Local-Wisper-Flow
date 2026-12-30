@@ -224,8 +224,10 @@ if(CMAKE_SYSTEM_NAME STREQUAL "Linux")
         src/cli/StatusCommand.cpp
         # Issue #54: `stt test` - the provider test button's pure layers (the
         # app glue SttTestMain lives in Mains.cpp, app-only).
+        src/cli/SttCommand.cpp
         src/cli/SttTest.cpp
         src/cli/TriggerSocket.cpp
+        src/stt/cloud/LinuxCloudFactory.cpp
         # #48 (mic picker): the portable capture-device enumeration seam -
         # compiled into the app in BOTH build flavors so doctor, setup and
         # the TUI pickers share one function. FULL builds (the define below
@@ -255,6 +257,7 @@ if(CMAKE_SYSTEM_NAME STREQUAL "Linux")
         # daemon's upgrade restart hint (packaging/debian/postinst is the
         # other half).
         src/os/LinuxDaemonUpgrade.cpp
+        src/os/LinuxRestart.cpp
         src/ui/tui/SettingsMenuModel.cpp
     )
 
@@ -394,7 +397,9 @@ add_executable(lwf_tests
     # under MSVC too - the Linux-only block below used to be the sole
     # registration and the windows-2022 leg failed LNK2019 on the three
     # lwf::cli::SttTest* symbols.
+    src/cli/SttCommand.cpp
     src/cli/SttTest.cpp
+    src/stt/cloud/LinuxCloudFactory.cpp
     tests/main.cpp
     tests/test_cleanup.cpp
     # kink 6 (2026-12-19): command-mode coverage restored (D-9 REV-2 debt);
@@ -414,6 +419,7 @@ add_executable(lwf_tests
     tests/stt_router_test.cpp
     # Issue #54: the `stt test` pure layer (gate refusals, the scripted-
     # transport round-trip, the output lines).
+    tests/test_stt_command.cpp
     tests/test_stt_test.cpp
     tests/elevenlabs_provider_test.cpp
     tests/language_map_test.cpp
@@ -624,6 +630,8 @@ if(CMAKE_SYSTEM_NAME STREQUAL "Linux")
         # postinst harness (fake /run/user tree + recording fake systemctl).
         src/os/LinuxDaemonUpgrade.cpp
         tests/test_linux_daemon_upgrade.cpp
+        src/os/LinuxRestart.cpp
+        tests/test_linux_restart.cpp
         tests/test_postinst.cpp
         tests/test_linux_evdev.cpp
         tests/test_linux_hotkey_portal.cpp

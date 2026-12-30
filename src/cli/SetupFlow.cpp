@@ -1,6 +1,7 @@
 #include "cli/SetupFlow.h"
 
 #include "core/MessageCatalog.h"
+#include "stt/cloud/LinuxCloudFactory.h"
 
 namespace lwf::cli::setup {
 
@@ -136,6 +137,44 @@ std::vector<std::string> MicDeviceMissingLines(const std::string& mic_device,
                     "an available device, or clear it (config.json or the settings "
                     "TUI: local-wisper-flow)");
     return lines;
+}
+
+std::vector<std::string> SttProviderMenuLines(const std::string& current_provider) {
+    std::vector<std::string> lines;
+    const std::string current = current_provider.empty() ? "local" : current_provider;
+    lines.push_back("1) local (on-device whisper, private)");
+    lines.push_back("2) gnani (cloud, requires GNANI_API_KEY)");
+    lines.push_back("3) elevenlabs (cloud, requires ELEVENLABS_API_KEY)");
+    lines.push_back("4) muse (cloud, requires META_MODEL_API_KEY)");
+    lines.push_back("5) Keep current (" + current + ")");
+    return lines;
+}
+
+std::optional<std::string> ParseSttProviderChoice(const std::string& answer,
+                                                  const std::string& current_provider) {
+    (void)current_provider;
+    const auto choice = ParseChoice(answer, 5, 5);
+    if (!choice.has_value()) {
+        return std::nullopt;
+    }
+    switch (*choice) {
+        case 1:
+            return std::string("local");
+        case 2:
+            return std::string("gnani");
+        case 3:
+            return std::string("elevenlabs");
+        case 4:
+            return std::string("muse");
+        case 5:
+            return std::string("");  // keep current / skip
+        default:
+            return std::nullopt;
+    }
+}
+
+std::string CloudConsentHostFor(const std::string& provider) {
+    return lwf::cloud::CloudProviderHost(provider);
 }
 
 }  // namespace lwf::cli::setup

@@ -7,6 +7,7 @@
 #include "Fakes.h"
 #include "stt/cloud/GnaniProvider.h"
 #include "stt/cloud/GnaniContract.h"
+#include "stt/cloud/LinuxCloudFactory.h"
 
 #include <doctest/doctest.h>
 
@@ -180,4 +181,35 @@ TEST_CASE("a provider that throws reports a failed test, not a crash") {
     REQUIRE(lines.size() == 2);
     CHECK(lines[0].rfind("stt test: muse failed (category=unknown, latency ", 0) == 0);
     CHECK(lines[0].find("explosive secret detail") == std::string::npos);
+}
+
+TEST_CASE("linux cloud factory resolves contract hosts and rejects local or unknown providers") {
+    CHECK(lwf::cloud::CloudProviderHost("gnani") == GnaniContract::kHost);
+    CHECK_FALSE(lwf::cloud::CloudProviderHost("elevenlabs").empty());
+    CHECK_FALSE(lwf::cloud::CloudProviderHost("muse").empty());
+    CHECK(lwf::cloud::CloudProviderHost("local").empty());
+    CHECK(lwf::cloud::CloudProviderHost("bogus").empty());
+
+    const auto local_bundle =
+        lwf::cloud::BuildLinuxCloudProvider("local", false, "", "en", 5000, 2, {});
+    CHECK(local_bundle.provider == nullptr);
+    CHECK(local_bundle.status_message.find("local") != std::string::npos);
+
+    const auto unknown_bundle =
+        lwf::cloud::BuildLinuxCloudProvider("bogus", true, "k", "en", 5000, 2, {});
+    CHECK(unknown_bundle.provider == nullptr);
+    CHECK(unknown_bundle.status_message.find("unknown") != std::string::npos);
+}
+
+TEST_CASE("BuildLinuxCloudProvider enforces consent/key gates and handles extreme limits") {
+    const auto no_consent = lwf::cloud::BuildLinuxCloudProvider(
+        "elevenlabs", /*consent_accepted=*/false, "secret-key", "en", 15000, 40, {});
+    CHECK(no_consent.provider == nullptr);
+    CHECK_FALSE(no_consent.status_message.empty());
+    CHECK(no_consent.status_message.find("secret-key") == std::string::npos);
+
+    const auto no_key = lwf::cloud::BuildLinuxCloudProvider(
+        "elevenlabs", /*consent_accepted=*/true, "", "en", -500, 999999, {});
+    CHECK(no_key.provider == nullptr);
+    CHECK_FALSE(no_key.status_message.empty());
 }
