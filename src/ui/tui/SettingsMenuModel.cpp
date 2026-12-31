@@ -1,4 +1,5 @@
 #include "ui/tui/SettingsMenuModel.h"
+#include "os/LinuxSecrets.h"
 
 #include "core/ConsentGate.h"
 #include "core/HotkeyBinding.h"
@@ -389,6 +390,37 @@ void SettingsMenuModel::SetEnvChecker(EnvCheckFn fn) {
     env_checker_ = std::move(fn);
 }
 
+void SettingsMenuModel::SetSecretCallbacks(SecretReadFn reader, SecretSaveFn saver) {
+    secret_reader_ = std::move(reader);
+    secret_saver_ = std::move(saver);
+}
+
+void SettingsMenuModel::SetDaemonLearnAvailable(bool available) {
+    daemon_learn_available_ = available;
+    RefreshItemRows();
+}
+
+void SettingsMenuModel::OpenApiKeyPicker() {
+    picker_rows_.clear();
+    picker_kind_ = PickerKind::ApiKey;
+    picker_key_ = "api_keys";
+    for (const auto& spec : lwf::secrets::KnownApiKeys()) {
+        std::string val;
+        if (secret_reader_) {
+            val = secret_reader_(spec.env_name);
+        } else if (const char* env_val = std::getenv(spec.env_name.c_str())) {
+            val = env_val;
+        }
+        PickerRow pr;
+        pr.value = spec.env_name;
+        pr.label = spec.label + " (" + spec.env_name + ") [" + lwf::secrets::MaskSecret(val) + "]";
+        picker_rows_.push_back(std::move(pr));
+    }
+    picker_cursor_ = 0;
+    page_ = Page::Picker;
+    status_ = "Enter: set/update key in secrets.env (0600) | Esc: back (never touches config.json)";
+}
+
 bool SettingsMenuModel::IsEnvSet(const char* name) const {
     if (name == nullptr || name[0] == '\0') {
         return false;
@@ -423,7 +455,7 @@ void SettingsMenuModel::OpenProviderPicker() {
         }
     }
     page_ = Page::Picker;
-    status_ = "pick STT provider - Enter selects, Esc cancels";
+    status_ = "pick STT provider - Enter selects, K manages API keys, Esc cancels";
 }
 
 std::vector<SettingsMenuModel::PickerRow> SettingsMenuModel::HotkeyPresetsForKey(
@@ -570,6 +602,15 @@ void SettingsMenuModel::CommitPickerSelection() {
         return;
     }
     const std::string selected = picker_rows_[picker_cursor_].value;
+    if (picker_kind_ == PickerKind::ApiKey) {
+        editor_key_ = selected;
+        editor_draft_.clear();
+        editor_masked_ = true;
+        page_ = Page::Editor;
+        status_ = "paste/type " + selected +
+                  " (Enter saves to secrets.env 0600; empty Enter clears; Esc cancels)";
+        return;
+    }
     if (picker_kind_ == PickerKind::SttProvider) {
         store_.SetString("stt_provider", selected);
         dirty_ = true;
@@ -585,7 +626,7 @@ void SettingsMenuModel::CommitPickerSelection() {
                 note += "; enable stt_consent_accepted";
             }
             if (!key_set && env_name != nullptr && env_name[0] != '\0') {
-                note += "; export " + std::string(env_name);
+                note += "; set " + std::string(env_name) + " via API Keys (K)";
             }
             note += " (save + restart daemon to apply)";
             status_ = std::move(note);
@@ -599,6 +640,7 @@ void SettingsMenuModel::CommitPickerSelection() {
         if (selected == kPresetCustom) {
             editor_key_ = key;
             editor_draft_ = store_.GetString(key);
+            editor_masked_ = false;
             page_ = Page::Editor;
             status_ = "type the chord (e.g. Ctrl+Shift+F9) - Enter commits, Esc cancels";
             return;
@@ -754,7 +796,21 @@ void SettingsMenuModel::BeginEdit() {
     }
     const ItemRow& row = item_rows_[item_cursor_];
     if (row.is_action) {
-        // Issue #81: Enter runs the action - there is nothing to edit.
+        if (row.label == "API Keys") {
+            OpenApiKeyPicker();
+            return;
+        }
+        // Issue #81 + Wayland fallback: use daemon learn mode when X11 or
+        // evdev is active; otherwise fall back cleanly to TUI interactive
+        // capture or the curated preset picker for hotkey_ptt.
+        if (!daemon_learn_available_) {
+            if (hotkey_capture_available_) {
+                OpenHotkeyCapture("hotkey_ptt");
+            } else {
+                OpenHotkeyPresetPicker("hotkey_ptt");
+            }
+            return;
+        }
         BeginHotkeyCapture();
         return;
     }
@@ -791,6 +847,7 @@ void SettingsMenuModel::BeginEdit() {
     }
     editor_key_ = row.key;
     editor_draft_ = row.value;
+    editor_masked_ = false;
     page_ = Page::Editor;
 }
 
@@ -818,6 +875,27 @@ bool SettingsMenuModel::EditorBackspaceChar() {
 }
 
 std::optional<std::string> SettingsMenuModel::CommitEditor() {
+    if (editor_masked_) {
+        const std::string env_name = editor_key_;
+        const std::string value = editor_draft_;
+        editor_draft_.clear();
+        editor_masked_ = false;
+        if (!secret_saver_) {
+            page_ = Page::Items;
+            return std::string("secret storage is not wired in this build");
+        }
+        if (!secret_saver_(env_name, value)) {
+            page_ = Page::Items;
+            return std::string("failed to save " + env_name + " to secrets.env");
+        }
+        if (value.empty()) {
+            status_ = env_name + " cleared from secrets.env (F5/R restarts daemon)";
+        } else {
+            status_ = env_name + " saved to secrets.env (0600, config.json untouched; F5/R restarts daemon)";
+        }
+        OpenApiKeyPicker();
+        return std::nullopt;
+    }
     const auto& schema = SettingsStore::Schema();
     const SettingsStore::SchemaEntry* entry = nullptr;
     for (const auto& candidate : schema) {
@@ -970,8 +1048,16 @@ std::string SettingsMenuModel::Apply(Action action) {
                 page_ = Page::Groups;
                 status_.clear();
             } else if (page_ == Page::Editor) {
-                page_ = Page::Items;
-                status_ = "edit cancelled";
+                const bool was_secret = editor_masked_;
+                editor_draft_.clear();
+                editor_masked_ = false;
+                if (was_secret) {
+                    OpenApiKeyPicker();
+                    status_ = "API key edit cancelled";
+                } else {
+                    page_ = Page::Items;
+                    status_ = "edit cancelled";
+                }
             } else if (page_ == Page::Picker) {
                 page_ = Page::Items;
                 if (picker_kind_ == PickerKind::SttProvider) {
@@ -1032,6 +1118,12 @@ std::string SettingsMenuModel::Apply(Action action) {
                 page_ = Page::Items;
             }
             break;
+        case Action::OpenApiKeys:
+            if (page_ != Page::Groups && page_ != Page::Items) {
+                return status_;
+            }
+            OpenApiKeyPicker();
+            return status_;
         case Action::OpenMicPicker:
             if (page_ != Page::Groups && page_ != Page::Items) {
                 return status_;
@@ -1319,7 +1411,8 @@ std::int64_t SettingsMenuModel::ClockNow() const {
 std::string SettingsMenuModel::LearnRowValue() const {
     switch (learn_state_) {
         case LearnState::Idle:
-            return "press Enter, then the new chord";
+            return daemon_learn_available_ ? "press Enter, then the new chord"
+                                           : "press Enter to pick preset or capture";
         case LearnState::Waiting:
             return "press the new hotkey now...";
         case LearnState::Learned:

@@ -258,6 +258,8 @@ if(CMAKE_SYSTEM_NAME STREQUAL "Linux")
         # other half).
         src/os/LinuxDaemonUpgrade.cpp
         src/os/LinuxAudioDevices.cpp
+        src/os/LinuxSecrets.cpp
+        src/cli/CliAlias.cpp
         src/os/LinuxRestart.cpp
         src/ui/tui/SettingsMenuModel.cpp
     )
@@ -632,8 +634,11 @@ if(CMAKE_SYSTEM_NAME STREQUAL "Linux")
         src/os/LinuxDaemonUpgrade.cpp
         tests/test_linux_daemon_upgrade.cpp
         src/os/LinuxAudioDevices.cpp
+        src/os/LinuxSecrets.cpp
+        src/cli/CliAlias.cpp
         src/os/LinuxRestart.cpp
         tests/test_linux_audio_devices.cpp
+        tests/test_linux_secrets_and_alias.cpp
         tests/test_linux_restart.cpp
         tests/test_postinst.cpp
         tests/test_linux_evdev.cpp
@@ -1125,6 +1130,10 @@ if(CMAKE_SYSTEM_NAME STREQUAL "Linux")
             COMPONENT lwf)
     install(PROGRAMS packaging/local-wisper-flow.sh
             RENAME local-wisper-flow
+            DESTINATION bin
+            COMPONENT lwf)
+    install(PROGRAMS packaging/local-wisper-flow.sh
+            RENAME lwf
             DESTINATION bin
             COMPONENT lwf)
     install(FILES packaging/localwisperflow.service

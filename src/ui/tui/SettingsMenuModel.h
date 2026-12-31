@@ -37,12 +37,13 @@ public:
         ResetDefault,   // reset the selected hotkey row to its schema default
         RestartDaemon,  // restart daemon (prompts on unsaved edits)
         OpenMicPicker,  // jump straight to mic_device picker/editor
+        OpenApiKeys,    // open TUI API key manager (secrets.env, never config.json)
         Quit,
     };
 
     enum class Page { Groups, Items, Editor, Picker, HotkeyCapture, ConfirmRestart, Log, Status, Help };
 
-    enum class PickerKind { MicDevice, SttProvider, HotkeyPreset };
+    enum class PickerKind { MicDevice, SttProvider, HotkeyPreset, ApiKey };
 
     struct ItemRow {
         std::string key;        // empty for an action row (it is not a config key)
@@ -80,6 +81,9 @@ public:
     using EnvCheckFn = std::function<bool(const char* name)>;
     // Injectable daemon restart callback: returns {ok, status_message}.
     using RestartFn = std::function<std::pair<bool, std::string>()>;
+    // Injectable secret store callbacks (TUI-only API key entry; never touches config.json).
+    using SecretReadFn = std::function<std::string(const std::string& env_name)>;
+    using SecretSaveFn = std::function<bool(const std::string& env_name, const std::string& value)>;
 
     explicit SettingsMenuModel(SettingsStore& store);
 
@@ -106,6 +110,11 @@ public:
     // Overrides the env-var presence check used to label cloud providers in
     // the stt_provider picker (defaults to std::getenv non-empty check).
     void SetEnvChecker(EnvCheckFn fn);
+    void SetSecretCallbacks(SecretReadFn reader, SecretSaveFn saver);
+    void SetDaemonLearnAvailable(bool available);
+    bool daemon_learn_available() const { return daemon_learn_available_; }
+    bool editor_masked() const { return editor_masked_; }
+    const std::string& editor_key() const { return editor_key_; }
 
     // --- B (hotkey presets & quick switching) ----------------------------------
     // Curated role-appropriate presets plus custom/clear/default sentinels.
@@ -333,6 +342,8 @@ private:
     void OpenDevicePicker();
     // A.4: Enter pressed on stt_provider.
     void OpenProviderPicker();
+    // TUI-only API key manager (writes secrets.env with mode 0600, never config.json).
+    void OpenApiKeyPicker();
     // B: Open role-appropriate hotkey presets picker.
     void OpenHotkeyPresetPicker(const std::string& key);
     // B: Quick clear / reset-to-default helpers (work from Items or HotkeyCapture).
@@ -371,6 +382,10 @@ private:
     std::vector<PickerRow> picker_rows_;
     int picker_cursor_ = 0;
     EnvCheckFn env_checker_;
+    SecretReadFn secret_reader_;
+    SecretSaveFn secret_saver_;
+    bool editor_masked_ = false;
+    bool daemon_learn_available_ = true;
     RestartFn restart_fn_;
 
     // --- #85 (press-to-capture hotkey) --------------------------------------

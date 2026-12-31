@@ -6,6 +6,8 @@
 // capabilities), the config, the downloader and stdout/stdin.
 
 #include "cli/Autostart.h"
+#include "cli/CliAlias.h"
+#include "os/LinuxSecrets.h"
 #include "cli/CalibrateCommand.h"
 #include "cli/Doctor.h"
 #include "cli/ModelCommand.h"
@@ -233,8 +235,9 @@ DoctorInputs GatherDoctorInputs(const std::string& data_dir,
         in.stt_provider = config.SttProvider();
         in.stt_consent = config.SttConsentAccepted();
         const char* key_env = ApiKeyEnvFor(in.stt_provider);
-        const char* key_value = key_env != nullptr ? std::getenv(key_env) : nullptr;
-        in.stt_api_key_present = key_value != nullptr && *key_value != '\0';
+        in.stt_api_key_present =
+            key_env != nullptr &&
+            lwf::secrets::HasSecret(key_env, lwf::secrets::SecretsPath(data_dir));
     }
     // U3: stat AFTER the load - a corrupt config.json is quarantined to
     // config.json.bad by that very load, so exists/mode describe what is on
@@ -527,8 +530,9 @@ int StatusMain() {
         snapshot.stt_provider = config.SttProvider();
         snapshot.stt_consent = config.SttConsentAccepted();
         const char* key_env = ApiKeyEnvFor(snapshot.stt_provider);
-        const char* key_value = key_env != nullptr ? std::getenv(key_env) : nullptr;
-        snapshot.stt_api_key_present = key_value != nullptr && *key_value != '\0';
+        snapshot.stt_api_key_present =
+            key_env != nullptr &&
+            lwf::secrets::HasSecret(key_env, lwf::secrets::SecretsPath(data_dir));
     }
 #ifdef LWF_HAVE_CURL
     snapshot.stt_cloud_transport = true;
@@ -635,13 +639,15 @@ int SttTestMain() {
     const std::string provider = config.SttProvider();
     const bool consent = config.SttConsentAccepted();
     const char* key_env = ApiKeyEnvFor(provider);
-    const char* key_value = key_env != nullptr ? std::getenv(key_env) : nullptr;
-    const bool key_present = key_value != nullptr && key_value[0] != '\0';
+    const std::string secrets_path = lwf::secrets::SecretsPath(data_dir);
+    const std::string resolved_key =
+        key_env != nullptr ? lwf::secrets::ResolveSecret(key_env, secrets_path) : std::string();
+    const bool key_present = !resolved_key.empty();
 
     SttTestResult result = EvaluateSttTestGate(provider, consent, key_present);
     if (result.gate == SttTestGate::CloudConfigured) {
 #ifdef LWF_HAVE_CURL
-        const std::string api_key = key_value != nullptr ? key_value : "";
+        const std::string api_key = resolved_key;
         lwf::cloud::LinuxCloudProviderBundle bundle =
             lwf::cloud::BuildLinuxCloudProvider(
                 provider, consent, api_key, config.SttLanguage(),
@@ -672,9 +678,9 @@ int stt::SttListMain() {
     const std::string config_path = ConfigPathWithSeeding(data_dir);
     ConfigManager config(config_path);
 
-    const auto env_lookup = [](const std::string& env_name) {
-        const char* value = std::getenv(env_name.c_str());
-        return value != nullptr && value[0] != '\0';
+    const std::string secrets_path = lwf::secrets::SecretsPath(data_dir);
+    const auto env_lookup = [secrets_path](const std::string& env_name) {
+        return lwf::secrets::HasSecret(env_name, secrets_path);
     };
     const stt::CommandResult result =
         stt::ListProviders(config.SttProvider(), config.SttConsentAccepted(), env_lookup);
@@ -695,9 +701,9 @@ int stt::SttSetMain(const std::vector<std::string>& args) {
     const std::string config_path = ConfigPathWithSeeding(data_dir);
     ConfigManager config(config_path);
 
-    const auto env_lookup = [](const std::string& env_name) {
-        const char* value = std::getenv(env_name.c_str());
-        return value != nullptr && value[0] != '\0';
+    const std::string secrets_path = lwf::secrets::SecretsPath(data_dir);
+    const auto env_lookup = [secrets_path](const std::string& env_name) {
+        return lwf::secrets::HasSecret(env_name, secrets_path);
     };
 
     const bool interactive = ::isatty(STDIN_FILENO) != 0;
@@ -1268,9 +1274,9 @@ int setup::SetupMain() {
                 std::cout << "  invalid choice - keeping current provider ("
                           << current_provider << ")\n";
             } else if (!picked->empty()) {
-                const auto env_lookup = [](const std::string& env_name) {
-                    const char* value = std::getenv(env_name.c_str());
-                    return value != nullptr && value[0] != '\0';
+                const std::string secrets_path = lwf::secrets::SecretsPath(data_dir);
+                const auto env_lookup = [secrets_path](const std::string& env_name) {
+                    return lwf::secrets::HasSecret(env_name, secrets_path);
                 };
                 const stt::ConfirmConsentFn confirm = [](const std::string& provider,
                                                          const std::string& host) {
@@ -1319,11 +1325,29 @@ int setup::SetupMain() {
                      "apply at the next start\n";
     }
 
+    // --- CLI shorthand alias (`lwf`) -------------------------------------------
+    {
+        const char* path_env_raw = std::getenv("PATH");
+        const std::string path_env = path_env_raw != nullptr ? path_env_raw : "";
+        const alias::Result alias_res = alias::InstallLwfAlias(
+            alias::ResolveTargetExecutable(), alias::DefaultUserBinDir(), path_env);
+        if (alias_res.ok) {
+            std::cout << "\n  CLI shorthand installed: " << alias_res.detail
+                      << " (run `lwf` to open the settings TUI)\n";
+            if (!alias_res.in_path) {
+                std::cout << "  note: add ~/.local/bin to your PATH to use `lwf` directly:\n"
+                          << "    export PATH=\"$HOME/.local/bin:$PATH\"\n";
+            }
+        } else {
+            std::cout << "\n  CLI shorthand `lwf` skipped: " << alias_res.detail << "\n";
+        }
+    }
+
     // --- Done: verify with doctor ----------------------------------------------
     std::cout << "\nDone. Verifying the setup...\n";
     const int doctor_rc = DoctorMain();
     std::cout << "\nTry it: hold your dictation key, say \"hello\", release.\n"
-              << "Run `local-wisper-flow doctor` any time to re-check the setup.\n";
+              << "Run `lwf` to open the settings TUI, or `lwf doctor` any time to re-check.\n";
     return doctor_rc;
 }
 

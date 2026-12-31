@@ -2,6 +2,8 @@
 
 #include "audio/CaptureDevices.h"
 #include "os/LinuxAudioDevices.h"
+#include "os/LinuxHotkeyEvdev.h"
+#include "os/LinuxSecrets.h"
 #include "core/ConfigManager.h"
 #include "core/Log.h"
 #include "core/StatsStore.h"
@@ -92,9 +94,18 @@ void InstallTuiSignalHandlers() {
 // says the command was queued. An X11 hotkey backend is a precondition the
 // TUI can see itself (its session has none on Wayland-native/headless), so
 // that hopeless case fails at once instead of after the capture window.
-std::string SendLearnHotkeyCommand() {
-    if (!lwf::linuxplatform::ProbeCapabilities().x11_hotkey) {
-        return "hotkey capture needs the X11 hotkey backend (none in this session)";
+bool DaemonLearnBackendReady(const SettingsStore& store) {
+    const auto caps = lwf::linuxplatform::ProbeCapabilities();
+    if (caps.x11_hotkey) {
+        return true;
+    }
+    return store.GetBool("hotkey_evdev_enabled") && caps.evdev_hotkey;
+}
+
+std::string SendLearnHotkeyCommand(bool evdev_enabled) {
+    const auto caps = lwf::linuxplatform::ProbeCapabilities();
+    if (!caps.x11_hotkey && !(evdev_enabled && caps.evdev_hotkey)) {
+        return "hotkey capture needs the X11 or evdev hotkey backend (none in this session)";
     }
     const lwf::cli::trigger::ClientResult result =
         lwf::cli::trigger::Send(lwf::cli::trigger::Command::LearnHotkey, 5000);
@@ -390,6 +401,12 @@ bool TuiApp::HandleKey(int key) {
             }
             return true;
         }
+        case 'K':
+            if (model_.page() == SettingsMenuModel::Page::Groups ||
+                model_.page() == SettingsMenuModel::Page::Items) {
+                model_.Apply(SettingsMenuModel::Action::OpenApiKeys);
+            }
+            return true;
         case 't': {
             if (model_.page() == SettingsMenuModel::Page::Picker &&
                 model_.picker_kind() == SettingsMenuModel::PickerKind::MicDevice) {
@@ -496,6 +513,10 @@ bool TuiApp::HandleKey(int key) {
             model_.item_cursor() < static_cast<int>(rows.size())) {
             if (rows[model_.item_cursor()].key == "mic_device") {
                 RefreshCaptureDevices();
+            } else if (rows[model_.item_cursor()].is_action &&
+                       rows[model_.item_cursor()].label == "Capture Hotkey") {
+                RefreshHotkeyCapture();
+                model_.SetDaemonLearnAvailable(DaemonLearnBackendReady(config_.Store()));
             } else if (lwf::linuxhotkey::IsCaptureHotkeyKey(rows[model_.item_cursor()].key)) {
                 RefreshHotkeyCapture();
             }
@@ -657,7 +678,21 @@ bool TuiApp::HandleOverlayKey(int key) {
 }
 
 void TuiApp::WireHotkeyCapture() {
-    model_.SetLearnCommandSender([] { return SendLearnHotkeyCommand(); });
+    const std::string secrets_path = lwf::secrets::SecretsPath(GetDataDir());
+    model_.SetEnvChecker([secrets_path](const char* name) {
+        return name != nullptr && lwf::secrets::HasSecret(name, secrets_path);
+    });
+    model_.SetSecretCallbacks(
+        [secrets_path](const std::string& env_name) {
+            return lwf::secrets::ResolveSecret(env_name, secrets_path);
+        },
+        [secrets_path](const std::string& env_name, const std::string& value) {
+            return lwf::secrets::SaveSecret(env_name, value, secrets_path);
+        });
+    model_.SetDaemonLearnAvailable(DaemonLearnBackendReady(config_.Store()));
+    model_.SetLearnCommandSender([this] {
+        return SendLearnHotkeyCommand(config_.Store().GetBool("hotkey_evdev_enabled"));
+    });
     // The daemon's line for the latest learn request; the model decides
     // whether its stamp makes it this capture's.
     model_.SetLearnStatusReader([this] {
@@ -799,7 +834,9 @@ void TuiApp::DrawEditor() {
     attroff(A_BOLD);
     const auto& items = model_.item_rows();
     std::string label;
-    if (model_.item_cursor() >= 0 && model_.item_cursor() < static_cast<int>(items.size())) {
+    if (model_.editor_masked()) {
+        label = model_.editor_key();
+    } else if (model_.item_cursor() >= 0 && model_.item_cursor() < static_cast<int>(items.size())) {
         label = items[model_.item_cursor()].label;
     }
     mvprintw(4, 2, "Key:    %s", label.c_str());
@@ -809,11 +846,16 @@ void TuiApp::DrawEditor() {
     // a tail ellipsis so the end being typed stays visible.
     const int draft_cols = width - 2 /*margin*/ - 8 /*"Value:  "*/ - 1 /*cursor '_'*/;
     if (draft_cols > 0) {
+        const std::string display_draft =
+            model_.editor_masked() ? std::string(model_.editor_draft().size(), '*')
+                                   : model_.editor_draft();
         mvprintw(5, 2, "Value:  %s_",
-                 SettingsMenuModel::FitEllipsisTail(model_.editor_draft(), draft_cols)
-                     .c_str());
+                 SettingsMenuModel::FitEllipsisTail(display_draft, draft_cols).c_str());
     }
-    mvprintw(7, 2, "Enter commits, Esc cancels");
+    mvprintw(7, 2, "%s",
+             model_.editor_masked()
+                 ? "Enter saves to secrets.env (0600), empty Enter clears, Esc cancels"
+                 : "Enter commits, Esc cancels");
     curs_set(1);
     // D-1: the editor layout is fixed rows - height is intentionally
     // unused (same suppression as the other panes).
@@ -894,6 +936,8 @@ void TuiApp::DrawPicker() {
         title = "Pick STT provider";
     } else if (kind == SettingsMenuModel::PickerKind::HotkeyPreset) {
         title = "Pick hotkey preset (" + model_.picker_key() + ")";
+    } else if (kind == SettingsMenuModel::PickerKind::ApiKey) {
+        title = "API Keys (stored in secrets.env 0600; config.json untouched)";
     }
 
     attron(A_BOLD);
@@ -1089,7 +1133,8 @@ void TuiApp::DrawOverlay() {
         mvprintw(row++, 2, "                mic row: pick from a device list + live meter");
         mvprintw(row++, 2, "                stt_provider: pick local / gnani / elevenlabs / muse");
         mvprintw(row++, 2, "                hotkey rows: capture (or 'p' presets, 'c' clear, 'd' default)");
-        mvprintw(row++, 2, "                Capture Hotkey row: daemon learn mode (X11, hotkey_ptt)");
+        mvprintw(row++, 2, "                Capture Hotkey row: daemon learn (X11/evdev) or preset fallback");
+        mvprintw(row++, 2, "K               manage cloud API keys in TUI (secrets.env 0600)");
         mvprintw(row++, 2, "m               open microphone device picker (r refreshes, t types name)");
         mvprintw(row++, 2, "p / c / d       hotkey presets / clear binding / reset to default");
         mvprintw(row++, 2, "h/l or Esc      back / open");
