@@ -776,6 +776,7 @@ std::uint32_t LinuxTextInjector::CharToKeysym(std::uint32_t codepoint) {
 }
 
 bool LinuxTextInjector::HasNonTextClipboardTargets(const std::string& targets) {
+    const bool has_plain_text = HasPlainTextClipboardTarget(targets);
     std::istringstream lines(targets);
     std::string target;
     while (std::getline(lines, target)) {
@@ -798,8 +799,37 @@ bool LinuxTextInjector::HasNonTextClipboardTargets(const std::string& targets) {
             target == "compound_text" || target.rfind("text/plain", 0) == 0) {
             continue;
         }
-        // Includes image/*, text/html, text/uri-list (copied files/URLs),
-        // application/* and vendor-specific clipboard formats.
+        // Browsers, Electron apps, VS Code, Firefox, and office editors routinely
+        // attach rich-text or vendor metadata companions alongside plain text
+        // when copying ordinary text. Permit those companions when plain text is
+        // present, while still blocking genuine binary/file payloads (image/*,
+        // text/uri-list, x-special/gnome-copied-files, etc.) and rich-only
+        // clipboards with no plain-text representation.
+        if (has_plain_text) {
+            const bool is_rich_text_companion =
+                target == "text/html" || target.rfind("text/html;", 0) == 0 ||
+                target == "text/rtf" || target.rfind("text/rtf;", 0) == 0 ||
+                target == "text/richtext" || target.rfind("text/richtext;", 0) == 0 ||
+                target == "application/rtf" || target.rfind("application/rtf;", 0) == 0 ||
+                target == "text/markdown" || target.rfind("text/markdown;", 0) == 0 ||
+                target.rfind("text/_moz_", 0) == 0 ||
+                target.rfind("chromium/", 0) == 0 ||
+                target.rfind("org.chromium.", 0) == 0 ||
+                target == "vscode-editor-data" ||
+                target.rfind("text/x-vscode-", 0) == 0 ||
+                target.rfind("application/x-qt-windows-mime", 0) == 0 ||
+                target.rfind("application/x-gtk-", 0) == 0 ||
+                target.rfind("application/x-kde-", 0) == 0 ||
+                target == "gtk_text_buffer_contents" ||
+                target.rfind("text/x-libreoffice-", 0) == 0 ||
+                target.rfind("application/x-openoffice-", 0) == 0 ||
+                target.rfind("application/x-libreoffice-", 0) == 0;
+            if (is_rich_text_companion) {
+                continue;
+            }
+        }
+        // Includes image/*, text/uri-list (copied files/URLs), rich-only text/html,
+        // and unknown binary/vendor clipboard formats.
         return true;
     }
     return false;

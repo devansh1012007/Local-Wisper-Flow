@@ -447,6 +447,22 @@ TEST_CASE("clipboard target classification permits plain text and rejects rich c
         "TARGETS\nTIMESTAMP\nimage/png\nUTF8_STRING"));
     CHECK(LinuxTextInjector::HasNonTextClipboardTargets("text/html"));
     CHECK(LinuxTextInjector::HasNonTextClipboardTargets("text/uri-list"));
+
+    // Browser / editor text copies include plain text plus rich-text/vendor
+    // companions and should not block dictation.
+    CHECK_FALSE(LinuxTextInjector::HasNonTextClipboardTargets(
+        "text/plain\ntext/plain;charset=utf-8\ntext/html\n"
+        "chromium/x-web-custom-data\nchromium/x-internal-source-rfh-token"));
+    CHECK_FALSE(LinuxTextInjector::HasNonTextClipboardTargets(
+        "text/plain;charset=utf-8\ntext/html\ntext/_moz_htmlcontext\ntext/_moz_htmlinfo"));
+    CHECK_FALSE(LinuxTextInjector::HasNonTextClipboardTargets(
+        "UTF8_STRING\ntext/html\nvscode-editor-data\nchromium/x-web-custom-data"));
+
+    // Genuine binary/file payloads alongside plain text must still be protected.
+    CHECK(LinuxTextInjector::HasNonTextClipboardTargets(
+        "text/plain\ntext/html\nimage/png"));
+    CHECK(LinuxTextInjector::HasNonTextClipboardTargets(
+        "text/plain\ntext/uri-list\nx-special/gnome-copied-files"));
 }
 
 TEST_CASE("non-text clipboard is preserved by refusing the dictation copy") {
