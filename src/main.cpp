@@ -42,6 +42,7 @@
 #include "os/ActiveWindow.h"
 #include "os/CrashHandler.h"
 #include "os/DataDir.h"
+#include "os/LinuxSecrets.h"
 #include "os/SingleInstance.h"
 #include "os/WindowsHotkeyListener.h"
 #include "os/WindowsTextInjector.h"
@@ -432,10 +433,12 @@ int main() {
         RetryingTransport stt_transport(http_client,
                                          std::chrono::milliseconds(retry_total_ms),
                                          std::chrono::milliseconds(250));
+        const std::string win_secrets_path = lwf::secrets::SecretsPath(data_dir);
         if (IsKnownCloudProvider(stt_provider_name)) {
             const char* key_env = ApiKeyEnvFor(stt_provider_name);
-            const char* key_value = key_env != nullptr ? std::getenv(key_env) : nullptr;
-            const std::string api_key = key_value != nullptr ? key_value : "";
+            const std::string api_key =
+                key_env != nullptr ? lwf::secrets::ResolveSecret(key_env, win_secrets_path)
+                                   : std::string();
             SttConsentInputs consent_inputs;
             consent_inputs.provider = stt_provider_name;
             consent_inputs.consent_accepted = stt_consent;
@@ -489,10 +492,11 @@ int main() {
         // cloud provider routes local until restart.
         stt_routing.provider_source = [&config] { return config.SttProvider(); };
         stt_routing.consent_source = [&config] { return config.SttConsentAccepted(); };
-        stt_routing.api_key_source = [stt_provider_name] {
+        stt_routing.api_key_source = [stt_provider_name, win_secrets_path] {
             const char* env_name = ApiKeyEnvFor(stt_provider_name);
-            const char* key = env_name != nullptr ? std::getenv(env_name) : nullptr;
-            return key != nullptr ? std::string(key) : std::string();
+            return env_name != nullptr
+                       ? lwf::secrets::ResolveSecret(env_name, win_secrets_path)
+                       : std::string();
         };
         if (cloud_provider != nullptr) {
             stt_routing.cloud_provider_name = stt_provider_name;
@@ -652,16 +656,22 @@ int main() {
         full.SetInsightsPage(std::make_unique<lwf::ui::insights::InsightsPage>(usage_stats));
         full.SetProfilesPage(
             std::make_unique<lwf::ui::pages::ProfilesPage>(app_context, data_dir));
-        full.SetSnippetsPage(std::make_unique<lwf::ui::pages::SnippetsPage>(snippets));
+        full.SetSnippetsPage(std::make_unique<lwf::ui::pages::SnippetsPage>(
+            snippets, data_dir + "\\snippets.json",
+            [](const std::string& path) {
+                ShellExecuteA(nullptr, "open", path.c_str(), nullptr, nullptr, SW_SHOWNORMAL);
+            }));
         full.SetTransformsPage(std::make_unique<lwf::ui::TransformsPage>(transforms, transform_manager));
-        full.SetLanguageFetchFn([](const std::string& provider) {
+        full.SetSecretsPath(win_secrets_path);
+        full.SetLanguageFetchFn([win_secrets_path](const std::string& provider) {
             const std::string norm = lwf::stt::NormalizeProviderName(provider);
             if (norm == "local") {
                 return lwf::stt::FetchProviderLanguages(norm, "", nullptr);
             }
             const std::string env_name = lwf::stt::ApiKeyEnvForProvider(norm);
-            const char* raw_key = env_name.empty() ? nullptr : std::getenv(env_name.c_str());
-            const std::string api_key = raw_key != nullptr ? std::string(raw_key) : std::string();
+            const std::string api_key =
+                env_name.empty() ? std::string()
+                                 : lwf::secrets::ResolveSecret(env_name, win_secrets_path);
             if (api_key.empty()) {
                 return lwf::stt::FetchProviderLanguages(norm, "", nullptr);
             }

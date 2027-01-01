@@ -2,7 +2,9 @@
 
 #include "core/AtomicFile.h"
 
+#ifndef _WIN32
 #include <sys/stat.h>
+#endif
 
 #include <algorithm>
 #include <cstdlib>
@@ -63,10 +65,14 @@ std::string SecretsPath(const std::string& data_dir) {
     if (data_dir.empty()) {
         return "secrets.env";
     }
-    if (data_dir.back() == '/') {
+    if (data_dir.back() == '/' || data_dir.back() == '\\') {
         return data_dir + "secrets.env";
     }
+#ifdef _WIN32
+    return data_dir + "\\secrets.env";
+#else
     return data_dir + "/secrets.env";
+#endif
 }
 
 std::vector<std::pair<std::string, std::string>> ParseSecretsContent(const std::string& content) {
@@ -195,7 +201,9 @@ bool SaveSecret(const std::string& env_name, const std::string& value,
     if (!lwf::WriteAtomic(secrets_path, body)) {
         return false;
     }
+#ifndef _WIN32
     ::chmod(secrets_path.c_str(), 0600);
+#endif
     return true;
 }
 

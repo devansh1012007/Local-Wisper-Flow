@@ -155,12 +155,14 @@ TEST_CASE("dictionary editor adds removes and dedupes") {
     SettingsUiModel::DictionaryEditorModel editor;
     editor.AddWord("Kubernetes");
     editor.AddWord("Docker");
-    editor.AddWord("Kubernetes");
+    editor.AddWord("kubernetes");
     editor.AddReplacement("gihub", "GitHub");
-    editor.AddReplacement("gihub", "GitHub");
-    editor.Dedupe();
+    editor.AddReplacement("GIHUB", "GitHubOther");
+    const std::size_t removed = editor.Dedupe();
+    CHECK(removed == 2);
     CHECK(editor.words.size() == 2);
     CHECK(editor.replacements.size() == 1);
+    CHECK(editor.replacements[0].to == "GitHub");
     editor.RemoveWord(0);
     CHECK(editor.words.size() == 1);
     CHECK(editor.words[0].value == "Docker");
@@ -171,10 +173,12 @@ TEST_CASE("dictionary editor adds removes and dedupes") {
 TEST_CASE("snippet editor validates and dedupes") {
     SettingsUiModel::SnippetEditorModel editor;
     editor.Add("sig", "John Doe");
-    editor.Add("sig", "Other");
+    editor.Add("SIG", "Other");
     editor.Add("", "bad");
-    editor.Dedupe();
+    const std::size_t removed = editor.Dedupe();
+    CHECK(removed == 1);
     CHECK(editor.rows.size() == 1);
+    CHECK(editor.rows[0].expansion == "John Doe");
 
     std::string error;
     CHECK(editor.Valid(error));

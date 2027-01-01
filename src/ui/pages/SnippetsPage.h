@@ -4,6 +4,7 @@
 #include "ui/theme/ThemePalette.h"
 
 #include <algorithm>
+#include <functional>
 #include <string>
 #include <vector>
 
@@ -20,7 +21,8 @@ namespace lwf::ui::pages {
 // the pending-delete-with-undo machinery (delete is an edit operation) and
 // the entry-id keying all left with it; rows key by index now.
 
-inline constexpr const char* kSnippetsEmptyCopy = "No snippets yet.";
+inline constexpr const char* kSnippetsEmptyCopy =
+    "No snippets yet. Example snippets.json: {\"snippets\":[{\"trigger\":\"sig\",\"expansion\":\"Best regards,\"}]}";
 inline constexpr const char* kSnippetsNoMatchCopy = "No matching snippets.";
 inline constexpr const char* kSnippetsNotLoadedCopy = "Snippets not loaded.";
 // Sits where the old "Add new snippet" header button (and the per-row
@@ -78,7 +80,11 @@ class SnippetsPage {
 public:
     // Read-only browser over a SnippetStore loaded elsewhere (the wiring
     // owns the snippets.json path); the page never mutates the store.
-    explicit SnippetsPage(SnippetStore& store) : store_(store) {}
+    explicit SnippetsPage(SnippetStore& store, std::string snippets_path = {},
+                          std::function<void(const std::string&)> open_file_fn = {})
+        : store_(store),
+          snippets_path_(std::move(snippets_path)),
+          open_file_fn_(std::move(open_file_fn)) {}
 
     SnippetsPage(const SnippetsPage&) = delete;
     SnippetsPage& operator=(const SnippetsPage&) = delete;
@@ -95,6 +101,10 @@ private:
     void DrawRows(float scale, const lwf::ui::Palette& palette);
 
     SnippetStore& store_;
+    std::string snippets_path_;
+    std::function<void(const std::string&)> open_file_fn_;
+    std::string status_message_;
+    float status_until_ = -1.0f;
     char search_buffer_[256] = {};
     bool search_focus_pending_ = false;
 };

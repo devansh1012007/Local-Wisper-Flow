@@ -485,11 +485,12 @@ void TransformsPage::DrawEditor(float scale, const Palette& palette) {
         }
         ImGui::SameLine(0.0f, studio_metrics::gap_section * scale);
         if (widgets::LightButton("transforms_delete", "Delete", scale, palette)) {
-            DeleteEdit();
+            delete_modal_.Open();
         }
         if (recording_) {
             ImGui::EndDisabled();
         }
+        DrawDeleteConfirm(scale, palette);
         editor_sheet_.End();
     }
     if (editing_slot_ == 0 && editor_sheet_.IsOpen()) {
@@ -500,6 +501,37 @@ void TransformsPage::DrawEditor(float scale, const Palette& palette) {
     }
     if (editing_slot_ != 0 && !editor_sheet_.IsOpen()) {
         CloseEditor();
+    }
+}
+
+void TransformsPage::DrawDeleteConfirm(float scale, const Palette& palette) {
+    if (delete_modal_.Begin("Delete transform?", scale)) {
+        ImGui::PushFont(nullptr, studio_metrics::font_card_title_px);
+        ImGui::TextUnformatted("Delete transform?");
+        ImGui::PopFont();
+        ImGui::PushFont(nullptr, studio_metrics::font_helper_px);
+        const std::string trimmed = transforms::TrimCopy(edit_name_);
+        const std::string target =
+            trimmed.empty() ? ("Slot " + std::to_string(editing_slot_)) : ("\"" + trimmed + "\"");
+        const std::string prompt_text =
+            "Delete " + target + "? This clears the slot and cannot be undone.";
+        ImGui::PushTextWrapPos(ImGui::GetWindowWidth() - 24.0f * scale);
+        ImGui::TextUnformatted(prompt_text.c_str());
+        ImGui::PopTextWrapPos();
+        ImGui::PopFont();
+        ImGui::Dummy(ImVec2(0.0f, studio_metrics::gap_section * scale));
+        if (widgets::LightButton("transforms_delete_cancel", "Cancel", scale, palette)) {
+            delete_modal_.Close();
+        }
+        ImGui::SameLine(0.0f, studio_metrics::gap_section * scale);
+        if (widgets::PrimaryButton("transforms_delete_confirm", "Delete", scale, palette)) {
+            const bool deleted = DeleteEdit();
+            delete_modal_.Close();
+            if (deleted) {
+                toast_.Show("Deleted", "");
+            }
+        }
+        delete_modal_.End();
     }
 }
 

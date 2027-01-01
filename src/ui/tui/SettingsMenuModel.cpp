@@ -380,6 +380,8 @@ void SettingsMenuModel::SwitchMicPickerToTextEditor() {
     if (page_ != Page::Picker || picker_kind_ != PickerKind::MicDevice) {
         return;
     }
+    editor_mode_ = EditorMode::ConfigKey;
+    editor_masked_ = false;
     editor_key_ = "mic_device";
     editor_draft_ = store_.GetString("mic_device");
     page_ = Page::Editor;
@@ -571,9 +573,10 @@ void SettingsMenuModel::SwitchLanguagePickerToTextEditor() {
     if (page_ != Page::Picker || picker_kind_ != PickerKind::Language) {
         return;
     }
+    editor_mode_ = EditorMode::ConfigKey;
+    editor_masked_ = false;
     editor_key_ = picker_key_;
     editor_draft_ = store_.GetString(picker_key_);
-    editor_masked_ = false;
     page_ = Page::Editor;
     status_ = "type a custom language or code (e.g. en, hi-IN, auto) - Enter commits, Esc cancels";
 }
@@ -835,9 +838,10 @@ void SettingsMenuModel::CommitPickerSelection() {
     if (picker_kind_ == PickerKind::HotkeyPreset) {
         const std::string key = picker_key_;
         if (selected == kPresetCustom) {
+            editor_mode_ = EditorMode::ConfigKey;
+            editor_masked_ = false;
             editor_key_ = key;
             editor_draft_ = store_.GetString(key);
-            editor_masked_ = false;
             page_ = Page::Editor;
             status_ = "type the chord (e.g. Ctrl+Shift+F9) - Enter commits, Esc cancels";
             return;
@@ -936,6 +940,8 @@ void SettingsMenuModel::SwitchCaptureToTextEditor() {
     if (page_ != Page::HotkeyCapture) {
         return;
     }
+    editor_mode_ = EditorMode::ConfigKey;
+    editor_masked_ = false;
     editor_key_ = capture_key_;
     editor_draft_ = store_.GetString(capture_key_);
     capture_chord_.clear();
@@ -1051,9 +1057,10 @@ void SettingsMenuModel::BeginEdit() {
         }
         status_ = "no display backend for hotkey capture - type the chord (or press p for presets)";
     }
+    editor_mode_ = EditorMode::ConfigKey;
+    editor_masked_ = false;
     editor_key_ = row.key;
     editor_draft_ = row.value;
-    editor_masked_ = false;
     page_ = Page::Editor;
 }
 
@@ -1245,6 +1252,9 @@ std::optional<std::string> SettingsMenuModel::CommitEditor() {
 }
 
 std::string SettingsMenuModel::Apply(Action action) {
+    if (action != Action::QuitDaemon) {
+        quit_daemon_armed_ = false;
+    }
     // Issue #81: while the daemon owns the keyboard for a capture, a key
     // that reaches the TUI was pressed outside the grab - Esc ends the
     // wait (the daemon's own session ends by Escape or its 10 s timeout);
@@ -1471,6 +1481,14 @@ std::string SettingsMenuModel::Apply(Action action) {
                 status_ = "daemon quit not available in this session";
                 return status_;
             }
+            if (!quit_daemon_armed_) {
+                quit_daemon_armed_ = true;
+                quit_armed_ = false;
+                reload_armed_ = false;
+                status_ = "press Q again to shut down the daemon, or any other key to cancel";
+                return "confirm-quit-daemon";
+            }
+            quit_daemon_armed_ = false;
             const auto res = quit_daemon_fn_();
             status_ = res.second.empty()
                           ? (res.first ? "daemon shut down" : "failed to shut down daemon")

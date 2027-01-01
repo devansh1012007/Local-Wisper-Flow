@@ -34,6 +34,7 @@
 
 #include <algorithm>
 #include <cmath>
+#include <limits>
 #include <cstdlib>
 
 namespace {
@@ -246,7 +247,8 @@ void Overlay::SetWorkArea(const OverlayModel::Rect& area, double dpi_scale) {
 }
 
 void Overlay::SetSavedPosition(int x, int y) {
-    if (x < 0 && y < 0) {
+    if ((x == -1 && y == -1) || x == std::numeric_limits<int>::min() ||
+        y == std::numeric_limits<int>::min()) {
         return;  // sentinel: no saved position, keep the default anchor
     }
     has_saved_position_ = true;
