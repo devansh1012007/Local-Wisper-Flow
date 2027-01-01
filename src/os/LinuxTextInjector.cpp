@@ -149,6 +149,20 @@ lwf::process::Command ClipboardCopyCommand(const std::string& tool) {
     return command;
 }
 
+// Clear command that empties the clipboard before placing new dictated text.
+lwf::process::Command ClipboardClearCommand(const std::string& tool) {
+    lwf::process::Command command;
+    command.executable = tool;
+    if (tool == "wl-copy") {
+        command.args = {"--clear"};
+    } else if (tool == "xclip") {
+        command.args = {"-selection", "clipboard", "-i"};
+    } else if (tool == "xsel") {
+        command.args = {"--clipboard", "--clear"};
+    }
+    return command;
+}
+
 // W04-2 (post-fix review): with CapsLock locked, the server delivers a
 // plain letter as its uppercase and a Shift+letter as its lowercase
 // (XKB's ALPHABETIC interpretation on stock layouts - verified against a
@@ -1101,70 +1115,108 @@ void LinuxTextInjector::InjectViaClipboard(const std::string& text,
             "no clipboard helper found (install wl-clipboard or xclip)");
     }
 
+    const bool auto_clear = auto_clear_clipboard_.load();
     const lwf::process::Command targets_command = ClipboardTargetsCommand(tool);
+    std::string available_targets;
+    bool inspection_ok = false;
+
     if (targets_command.executable.empty() ||
         !lwf::process::Exists(targets_command.executable)) {
-        throw InjectionException(
-            ErrorCode::ClipboardBusy,
-            "cannot inspect clipboard formats safely (install xclip or wl-clipboard); "
-            "refusing to overwrite existing clipboard contents");
-    }
-    const lwf::process::RunResult targets =
-        runner_(targets_command, "", kToolTimeoutMs);
-    if (!targets.launched) {
-        throw InjectionException(
-            ErrorCode::ClipboardBusy,
-            "could not launch clipboard format inspection; refusing to overwrite clipboard");
-    }
-    // wl-paste reports an empty Wayland clipboard as exit 1 with one of these
-    // explicit diagnostics. Treat only those known-empty results as an empty
-    // target list; every other non-zero exit is an inspection failure.
-    std::string target_diagnostic = targets.output;
-    std::transform(target_diagnostic.begin(), target_diagnostic.end(),
-                   target_diagnostic.begin(),
-                   [](unsigned char ch) { return static_cast<char>(std::tolower(ch)); });
-    const bool empty_wayland_clipboard =
-        tool == "wl-copy" && targets.exit_code == 1 &&
-        (target_diagnostic.find("no selection") != std::string::npos ||
-         target_diagnostic.find("nothing is copied") != std::string::npos);
-    const bool empty_x11_clipboard =
-        tool == "xclip" && targets.exit_code == 1 &&
-        (target_diagnostic.find("target targets not available") != std::string::npos ||
-         target_diagnostic.find("no owner for the clipboard selection") !=
-             std::string::npos);
-    if (targets.exit_code != 0 &&
-        !empty_wayland_clipboard && !empty_x11_clipboard) {
-        throw InjectionException(
-            ErrorCode::ClipboardBusy,
-            "could not inspect existing clipboard formats; refusing to overwrite clipboard");
-    }
-    const std::string available_targets =
-        (empty_wayland_clipboard || empty_x11_clipboard) ? std::string() : targets.output;
-    if (HasNonTextClipboardTargets(available_targets)) {
-        throw InjectionException(
-            ErrorCode::ClipboardBusy,
-            "clipboard contains non-plain-text data (for example an image or copied file); "
-            "clear it before dictating so its contents are preserved");
+        if (!auto_clear) {
+            throw InjectionException(
+                ErrorCode::ClipboardBusy,
+                "cannot inspect clipboard formats safely (install xclip or wl-clipboard); "
+                "refusing to overwrite existing clipboard contents");
+        }
+        lwf::Log::Info("clipboard format inspection unavailable; auto-clearing clipboard before paste");
+    } else {
+        const lwf::process::RunResult targets =
+            runner_(targets_command, "", kToolTimeoutMs);
+        if (!targets.launched) {
+            if (!auto_clear) {
+                throw InjectionException(
+                    ErrorCode::ClipboardBusy,
+                    targets.timed_out
+                        ? "clipboard format inspection timed out; refusing to overwrite clipboard"
+                        : "could not launch clipboard format inspection; refusing to overwrite clipboard");
+            }
+            lwf::Log::Warning(
+                std::string("clipboard format inspection failed (") +
+                (targets.error.empty() ? "not launched" : targets.error) +
+                "); auto-clearing clipboard before paste");
+        } else {
+            // wl-paste reports an empty Wayland clipboard as exit 1 with one of these
+            // explicit diagnostics. Treat only those known-empty results as an empty
+            // target list; every other non-zero exit is an inspection failure.
+            std::string target_diagnostic = targets.output;
+            std::transform(target_diagnostic.begin(), target_diagnostic.end(),
+                           target_diagnostic.begin(),
+                           [](unsigned char ch) { return static_cast<char>(std::tolower(ch)); });
+            const bool empty_wayland_clipboard =
+                tool == "wl-copy" && targets.exit_code == 1 &&
+                (target_diagnostic.find("no selection") != std::string::npos ||
+                 target_diagnostic.find("nothing is copied") != std::string::npos);
+            const bool empty_x11_clipboard =
+                tool == "xclip" && targets.exit_code == 1 &&
+                (target_diagnostic.find("target targets not available") != std::string::npos ||
+                 target_diagnostic.find("no owner for the clipboard selection") !=
+                     std::string::npos);
+            if (targets.exit_code != 0 &&
+                !empty_wayland_clipboard && !empty_x11_clipboard) {
+                if (!auto_clear) {
+                    throw InjectionException(
+                        ErrorCode::ClipboardBusy,
+                        "could not inspect existing clipboard formats; refusing to overwrite clipboard");
+                }
+                lwf::Log::Warning(
+                    "clipboard format inspection exited with code " +
+                    std::to_string(targets.exit_code) +
+                    "; auto-clearing clipboard before paste");
+            } else {
+                available_targets =
+                    (empty_wayland_clipboard || empty_x11_clipboard) ? std::string() : targets.output;
+                inspection_ok = true;
+            }
+        }
     }
 
-    const bool has_previous_text = HasPlainTextClipboardTarget(available_targets);
+    const bool has_non_text = inspection_ok && HasNonTextClipboardTargets(available_targets);
+    if (has_non_text) {
+        if (!auto_clear) {
+            throw InjectionException(
+                ErrorCode::ClipboardBusy,
+                "clipboard contains non-plain-text data (for example an image or copied file); "
+                "clear it before dictating so its contents are preserved");
+        }
+        lwf::Log::Info("clipboard contains non-plain-text data; auto-clearing clipboard before paste");
+    }
+
+    const bool has_previous_text =
+        inspection_ok && !has_non_text && HasPlainTextClipboardTarget(available_targets);
     const lwf::process::Command readback = ClipboardReadbackCommand(tool);
     std::string previous;
     bool had_previous = false;
     if (has_previous_text) {
         if (readback.executable.empty() || !lwf::process::Exists(readback.executable)) {
-            throw InjectionException(
-                ErrorCode::ClipboardBusy,
-                "cannot preserve the current text clipboard; refusing to replace it");
+            if (!auto_clear) {
+                throw InjectionException(
+                    ErrorCode::ClipboardBusy,
+                    "cannot preserve the current text clipboard; refusing to replace it");
+            }
+        } else {
+            const lwf::process::RunResult saved = runner_(readback, "", kToolTimeoutMs);
+            if (!saved.launched || saved.exit_code != 0) {
+                if (!auto_clear) {
+                    throw InjectionException(
+                        ErrorCode::ClipboardBusy,
+                        "could not save the current text clipboard; refusing to replace it");
+                }
+                lwf::Log::Warning("could not save previous clipboard text; continuing with auto-clear");
+            } else {
+                previous = saved.output;
+                had_previous = true;
+            }
         }
-        const lwf::process::RunResult saved = runner_(readback, "", kToolTimeoutMs);
-        if (!saved.launched || saved.exit_code != 0) {
-            throw InjectionException(
-                ErrorCode::ClipboardBusy,
-                "could not save the current text clipboard; refusing to replace it");
-        }
-        previous = saved.output;
-        had_previous = true;
     }
 
     // Issue #63: on X11 the dictation is placed by owning the CLIPBOARD
@@ -1205,6 +1257,19 @@ void LinuxTextInjector::InjectViaClipboard(const std::string& text,
         clipboard_owner_ = owner;
     }
     if (owner == nullptr) {
+        if (auto_clear) {
+            const lwf::process::Command clear = ClipboardClearCommand(tool);
+            if (!clear.executable.empty()) {
+                const lwf::process::RunResult cleared = runner_(clear, "", kToolTimeoutMs);
+                if (!cleared.launched || cleared.exit_code != 0) {
+                    lwf::Log::Warning(
+                        "clipboard auto-clear failed (" +
+                        (cleared.error.empty() ? ("exit " + std::to_string(cleared.exit_code))
+                                               : cleared.error) +
+                        "); proceeding with clipboard copy");
+                }
+            }
+        }
         const lwf::process::Command copy = ClipboardCopyCommand(tool);
         const lwf::process::RunResult copied = runner_(copy, text, kToolTimeoutMs);
         if (!copied.launched || copied.exit_code != 0) {
