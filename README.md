@@ -57,9 +57,9 @@ cmake --build build -j4
 ctest --test-dir build
 ```
 
-## Linux (Ubuntu 24.04): daemon, TUI and CLI
+## Linux (Ubuntu 24.04 / 26.04): daemon, TUI and CLI
 
-On Ubuntu 24.04 the product is a background daemon (hotkey -> capture ->
+On Ubuntu 24.04 and 26.04 the product is a background daemon (hotkey -> capture ->
 local whisper -> inject into the focused app) plus a settings TUI and a CLI.
 Install the platform dependencies (see docs/UBUNTU_DEPS.md for the full
 recipe):
@@ -96,7 +96,7 @@ microphone test and autostart. The command surface:
 | `local-wisper-flow autostart enable\|disable\|status` | systemd --user unit |
 | `local-wisper-flow --daemon` | run the daemon in the foreground |
 | `local-wisper-flow --trigger toggle\|cancel\|paste-last\|retry\|learn-hotkey` | drive the running daemon (Wayland fallback; `retry` recovers the last failed dictation from memory - no re-speaking, no disk; `learn-hotkey` captures a new press-to-talk chord, see below) |
-| `local-wisper-flow` | the settings TUI (F2 saves + SIGHUPs the daemon) |
+| `local-wisper-flow` (or `lwf`) | the settings TUI (`F2` saves + SIGHUPs the daemon; `g` language picker, `m` mic picker, `K` API keys in `secrets.env`, `P` cleanup LLM prompts) |
 
 Every setting shows `[applies now]` (live on daemon reload) or `[restart]`.
 
@@ -387,6 +387,15 @@ shape for existing installs, and the consent notices above now name the dictiona
 instead of claiming recordings-only. Excluding the terms does not change local
 dictionary behavior - recognition of those terms may be less accurate in the cloud
 transcript. Dictionary contents are never written to logs.
+
+
+### Provider-aware language selection (Linux TUI & Windows GUI)
+
+Language selection adapts to the active speech-to-text provider in both the **Ubuntu 24.04 / 26.04 TUI** (press `g`, or press `Enter` on `stt_language` / `whisper_language` under *Speech & STT*) and the **Windows GUI** (*Speech > Language*):
+
+- **Cloud providers (`gnani`, `elevenlabs`, `muse`)**: Queries the active provider's API using your configured API key (`X-API-Key-ID`, `xi-api-key`, or `Authorization: Bearer`) to populate/verify supported languages, and falls back gracefully to the provider's documented language catalog if the API key is missing, rejected, or unreachable. Press `r` in the TUI (or click **Refresh** in the Windows GUI) to re-query the provider.
+- **Local Whisper (`local`)**: Keeps the default `auto` (auto-detect) plus standard Whisper languages with zero network calls.
+- **Custom language / code**: Every provider includes a **Custom language / code...** option (or press `t` in the TUI) so you can enter any custom language or code (for example `en`, `hi-IN`, `hi-IN,en-IN`, or `auto`).
 
 ## Troubleshooting
 

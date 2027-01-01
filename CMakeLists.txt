@@ -123,6 +123,7 @@ set(LWF_CORE_SOURCES
     src/stt/cloud/GnaniProvider.cpp
     src/stt/cloud/HttpStatus.cpp
     src/stt/cloud/LanguageMap.cpp
+    src/stt/cloud/ProviderLanguages.cpp
     src/stt/cloud/ElevenLabsRequest.cpp
     src/stt/cloud/ElevenLabsResponse.cpp
     src/stt/cloud/ElevenLabsProvider.cpp
@@ -542,6 +543,7 @@ add_executable(lwf_tests
     # owner (target negotiation, text encoding, restore-after-paste policy).
     # Portable by design so lwf_tests pins them without an X server.
     tests/test_x11_selection_policy.cpp
+    tests/test_provider_languages.cpp
 )
 target_include_directories(lwf_tests PRIVATE "${CMAKE_CURRENT_SOURCE_DIR}/src" "${CMAKE_CURRENT_SOURCE_DIR}")
 target_compile_definitions(lwf_tests PRIVATE LWF_SOURCE_DIR="${CMAKE_CURRENT_SOURCE_DIR}")

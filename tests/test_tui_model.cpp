@@ -2412,3 +2412,78 @@ TEST_CASE("TUI cleanup prompt manager selects presets and adds/edits/deletes cus
     CHECK(mem_store.active_id == "default");
     CHECK(save_calls == 4);
 }
+
+TEST_CASE("TUI language picker: provider-aware options, refresh, and custom code entry") {
+    SettingsStore store("");
+    SettingsMenuModel model(store);
+
+    int fetch_calls = 0;
+    std::string last_provider;
+    model.SetLanguageFetchFn([&](const std::string& provider) {
+        ++fetch_calls;
+        last_provider = provider;
+        lwf::stt::ProviderLanguageList list;
+        list.provider = provider;
+        list.settings_key = lwf::stt::LanguageSettingsKeyForProvider(provider);
+        list.fetched_from_api = (provider != "local");
+        list.api_key_present = (provider != "local");
+        if (provider == "local") {
+            list.options = {{"auto", "Auto-detect (default)"}, {"en", "English"}};
+            list.status_note = "Local Whisper default";
+        } else if (provider == "elevenlabs") {
+            list.options = {{"auto", "Auto-detect (default)"}, {"en", "English"}, {"hi", "Hindi"}};
+            list.status_note = "Loaded from ElevenLabs API (2 languages)";
+        } else {
+            list.options = {{"indic-auto", "Indic Auto-detect (default)"}, {"hi-IN", "Hindi"}};
+            list.status_note = "Loaded from provider API";
+        }
+        return list;
+    });
+
+    // Local default: OpenLanguagePicker targets whisper_language.
+    store.SetString("stt_provider", "local");
+    model.Apply(SettingsMenuModel::Action::OpenLanguagePicker);
+    CHECK(model.page() == SettingsMenuModel::Page::Picker);
+    CHECK(model.picker_kind() == SettingsMenuModel::PickerKind::Language);
+    CHECK(model.picker_key() == "whisper_language");
+    CHECK(last_provider == "local");
+    CHECK(fetch_calls == 1);
+    REQUIRE(model.picker_rows().size() == 3);  // auto, en, Custom
+    CHECK(model.picker_rows().back().value == SettingsMenuModel::kLanguageCustom);
+
+    // Select custom option -> transitions to Page::Editor and commits custom code.
+    model.Apply(SettingsMenuModel::Action::Down);
+    model.Apply(SettingsMenuModel::Action::Down);
+    CHECK(model.PickerSelectedValue() == SettingsMenuModel::kLanguageCustom);
+    model.Apply(SettingsMenuModel::Action::Enter);
+    CHECK(model.page() == SettingsMenuModel::Page::Editor);
+    CHECK(model.editor_key() == "whisper_language");
+    model.SetEditorText("fr");
+    const auto err = model.CommitEditor();
+    CHECK_FALSE(err.has_value());
+    CHECK(store.GetString("whisper_language") == "fr");
+    CHECK(model.dirty());
+
+    // Cloud provider: OpenLanguagePicker targets stt_language and queries provider.
+    store.SetString("stt_provider", "elevenlabs");
+    model.Apply(SettingsMenuModel::Action::OpenLanguagePicker);
+    CHECK(model.page() == SettingsMenuModel::Page::Picker);
+    CHECK(model.picker_kind() == SettingsMenuModel::PickerKind::Language);
+    CHECK(model.picker_key() == "stt_language");
+    CHECK(last_provider == "elevenlabs");
+    CHECK(fetch_calls == 2);
+    // Refresh re-queries the provider API.
+    model.RefreshLanguagePicker();
+    CHECK(fetch_calls == 3);
+
+    // Pick "hi" (index 2: auto=0, en=1, hi=2).
+    while (model.picker_cursor() > 0) {
+        model.Apply(SettingsMenuModel::Action::Up);
+    }
+    model.Apply(SettingsMenuModel::Action::Down);
+    model.Apply(SettingsMenuModel::Action::Down);
+    CHECK(model.PickerSelectedValue() == "hi");
+    model.Apply(SettingsMenuModel::Action::Enter);
+    CHECK(model.page() == SettingsMenuModel::Page::Items);
+    CHECK(store.GetString("stt_language") == "hi");
+}

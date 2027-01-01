@@ -5,6 +5,10 @@
 #include "os/LinuxHotkeyEvdev.h"
 #include "os/LinuxCleanupPrompts.h"
 #include "os/LinuxSecrets.h"
+#include "stt/cloud/ProviderLanguages.h"
+#ifdef LWF_HAVE_CURL
+#include "stt/cloud/CurlHttpClient.h"
+#endif
 #include "core/ConfigManager.h"
 #include "core/Log.h"
 #include "core/StatsStore.h"
@@ -416,6 +420,13 @@ bool TuiApp::HandleKey(int key) {
                 model_.Apply(SettingsMenuModel::Action::OpenCleanupPrompts);
             }
             return true;
+        case 'g':
+            if (model_.page() == SettingsMenuModel::Page::Groups ||
+                model_.page() == SettingsMenuModel::Page::Items ||
+                model_.page() == SettingsMenuModel::Page::Picker) {
+                status_flash_ = model_.Apply(SettingsMenuModel::Action::OpenLanguagePicker);
+            }
+            return true;
         case 'e':
             if (model_.page() == SettingsMenuModel::Page::Picker &&
                 model_.picker_kind() == SettingsMenuModel::PickerKind::CleanupPrompt) {
@@ -434,10 +445,19 @@ bool TuiApp::HandleKey(int key) {
                 model_.picker_kind() == SettingsMenuModel::PickerKind::MicDevice) {
                 model_.SwitchMicPickerToTextEditor();
                 curs_set(1);
+            } else if (model_.page() == SettingsMenuModel::Page::Picker &&
+                       model_.picker_kind() == SettingsMenuModel::PickerKind::Language) {
+                model_.SwitchLanguagePickerToTextEditor();
+                curs_set(1);
             }
             return true;
         }
         case 'r': {
+            if (model_.page() == SettingsMenuModel::Page::Picker &&
+                model_.picker_kind() == SettingsMenuModel::PickerKind::Language) {
+                status_flash_ = model_.RefreshLanguagePicker();
+                return true;
+            }
             if (model_.page() == SettingsMenuModel::Page::Picker &&
                 model_.picker_kind() == SettingsMenuModel::PickerKind::MicDevice) {
                 auto devices = lwf::audio::EnumerateCaptureDevices();
@@ -724,6 +744,22 @@ void TuiApp::WireHotkeyCapture() {
             }
             return true;
         });
+    model_.SetLanguageFetchFn([secrets_path](const std::string& provider) {
+        const std::string norm = lwf::stt::NormalizeProviderName(provider);
+        if (norm == "local") {
+            return lwf::stt::FetchProviderLanguages(norm, "", nullptr);
+        }
+        const std::string env_name = lwf::stt::ApiKeyEnvForProvider(norm);
+        const std::string api_key =
+            env_name.empty() ? std::string() : lwf::secrets::ResolveSecret(env_name, secrets_path);
+#ifdef LWF_HAVE_CURL
+        if (!api_key.empty()) {
+            CurlHttpClient client;
+            return lwf::stt::FetchProviderLanguages(norm, api_key, &client, 5000);
+        }
+#endif
+        return lwf::stt::FetchProviderLanguages(norm, api_key, nullptr);
+    });
     model_.SetDaemonLearnAvailable(DaemonLearnBackendReady(config_.Store()));
     model_.SetLearnCommandSender([this] {
         return SendLearnHotkeyCommand(config_.Store().GetBool("hotkey_evdev_enabled"));
@@ -975,6 +1011,9 @@ void TuiApp::DrawPicker() {
         title = "API Keys (stored in secrets.env 0600; config.json untouched)";
     } else if (kind == SettingsMenuModel::PickerKind::CleanupPrompt) {
         title = "Cleanup LLM Prompts / Modes (applies live via SIGHUP)";
+    } else if (kind == SettingsMenuModel::PickerKind::Language) {
+        title = "Pick language — " + lwf::stt::ProviderDisplayName(model_.language_picker_provider()) +
+                " (" + model_.picker_key() + ")";
     }
 
     attron(A_BOLD);
@@ -1049,6 +1088,10 @@ void TuiApp::DrawPicker() {
     } else if (kind == SettingsMenuModel::PickerKind::CleanupPrompt) {
         mvprintw(height - 5, 2, "Active prompt steers the cleanup LLM on every dictation (Wayland & X11).");
         mvprintw(height - 4, 2, "Enter: activate/add  e: edit custom  x: delete custom  Esc: back");
+    } else if (kind == SettingsMenuModel::PickerKind::Language) {
+        mvprintw(height - 5, 2, "%s",
+                 SettingsMenuModel::FitEllipsis(model_.language_picker_note(), width - 3).c_str());
+        mvprintw(height - 4, 2, "Enter: select  r: refresh from API  t: custom code  Esc: cancel");
     } else {
         mvprintw(height - 4, 2, "Enter selects, Esc cancels - save (F2) to apply");
     }
@@ -1177,6 +1220,7 @@ void TuiApp::DrawOverlay() {
         mvprintw(row++, 2, "K               manage cloud API keys in TUI (secrets.env 0600)");
         mvprintw(row++, 2, "P               manage cleanup LLM prompts / modes (applies live)");
         mvprintw(row++, 2, "m               open microphone device picker (r refreshes, t types name)");
+        mvprintw(row++, 2, "g               open provider-aware language picker (r refreshes API, t custom)");
         mvprintw(row++, 2, "p / c / d       hotkey presets / clear binding / reset to default");
         mvprintw(row++, 2, "h/l or Esc      back / open");
         mvprintw(row++, 2, "F2 or s         save + reload daemon (SIGHUP)");

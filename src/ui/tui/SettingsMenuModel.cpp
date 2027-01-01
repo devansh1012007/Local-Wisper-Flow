@@ -519,6 +519,65 @@ bool SettingsMenuModel::IsEnvSet(const char* name) const {
     return value != nullptr && value[0] != '\0';
 }
 
+void SettingsMenuModel::SetLanguageFetchFn(LanguageFetchFn fn) {
+    language_fetch_fn_ = std::move(fn);
+}
+
+void SettingsMenuModel::OpenLanguagePicker(const std::string& target_key,
+                                           const std::string& provider) {
+    picker_kind_ = PickerKind::Language;
+    picker_key_ = target_key;
+    language_picker_provider_ = lwf::stt::NormalizeProviderName(provider);
+    const lwf::stt::ProviderLanguageList list =
+        language_fetch_fn_
+            ? language_fetch_fn_(language_picker_provider_)
+            : lwf::stt::FetchProviderLanguages(language_picker_provider_, "", nullptr);
+    language_picker_note_ = list.status_note;
+    picker_rows_.clear();
+    const std::string current = store_.GetString(target_key);
+    int selected_idx = 0;
+    bool found_current = false;
+    for (const auto& opt : list.options) {
+        std::string label = (opt.label == opt.code)
+                                ? opt.code
+                                : (opt.label + " (" + opt.code + ")");
+        if (!current.empty() && opt.code == current) {
+            selected_idx = static_cast<int>(picker_rows_.size());
+            found_current = true;
+        }
+        picker_rows_.push_back(PickerRow{std::move(label), opt.code});
+    }
+    if (!current.empty() && !found_current) {
+        selected_idx = static_cast<int>(picker_rows_.size());
+        picker_rows_.push_back(PickerRow{"Current custom: " + current, current});
+    }
+    picker_rows_.push_back(PickerRow{"Custom language / code...", kLanguageCustom});
+    picker_cursor_ = selected_idx;
+    page_ = Page::Picker;
+    status_ = language_picker_note_.empty()
+                  ? "pick language - Enter selects, r refreshes, t custom code, Esc cancels"
+                  : language_picker_note_;
+}
+
+std::string SettingsMenuModel::RefreshLanguagePicker() {
+    if (page_ != Page::Picker || picker_kind_ != PickerKind::Language) {
+        return {};
+    }
+    OpenLanguagePicker(picker_key_, language_picker_provider_);
+    return status_;
+}
+
+void SettingsMenuModel::SwitchLanguagePickerToTextEditor() {
+    if (page_ != Page::Picker || picker_kind_ != PickerKind::Language) {
+        return;
+    }
+    editor_key_ = picker_key_;
+    editor_draft_ = store_.GetString(picker_key_);
+    editor_masked_ = false;
+    page_ = Page::Editor;
+    status_ = "type a custom language or code (e.g. en, hi-IN, auto) - Enter commits, Esc cancels";
+}
+
 void SettingsMenuModel::OpenProviderPicker() {
     picker_kind_ = PickerKind::SttProvider;
     picker_key_ = "stt_provider";
@@ -728,6 +787,19 @@ void SettingsMenuModel::CommitPickerSelection() {
                   "' (applied live)";
         return;
     }
+    if (picker_kind_ == PickerKind::Language) {
+        if (selected == kLanguageCustom) {
+            SwitchLanguagePickerToTextEditor();
+            return;
+        }
+        store_.SetString(picker_key_, selected);
+        dirty_ = true;
+        MarkKeyDirty(picker_key_);
+        status_ = picker_key_ + " set to " + selected + " (save + restart daemon to apply)";
+        RefreshItemRows();
+        page_ = Page::Items;
+        return;
+    }
     if (picker_kind_ == PickerKind::SttProvider) {
         store_.SetString("stt_provider", selected);
         dirty_ = true;
@@ -933,6 +1005,15 @@ void SettingsMenuModel::BeginEdit() {
     }
     if (row.type == SettingsStore::Type::Bool) {
         ToggleBool(row);
+        return;
+    }
+    if (row.key == "whisper_language") {
+        OpenLanguagePicker("whisper_language", "local");
+        return;
+    }
+    if (row.key == "stt_language") {
+        OpenLanguagePicker("stt_language",
+                           lwf::stt::NormalizeProviderName(store_.GetString("stt_provider")));
         return;
     }
     // A.4: stt_provider uses Page::Picker with env-var presence hints.
@@ -1247,6 +1328,8 @@ std::string SettingsMenuModel::Apply(Action action) {
                     status_ = "API key manager closed";
                 } else if (picker_kind_ == PickerKind::CleanupPrompt) {
                     status_ = "cleanup prompt picker closed";
+                } else if (picker_kind_ == PickerKind::Language) {
+                    status_ = "language pick cancelled";
                 } else {
                     status_ = "mic pick cancelled";
                 }
@@ -1319,6 +1402,27 @@ std::string SettingsMenuModel::Apply(Action action) {
         case Action::DeletePrompt:
             DeleteSelectedPrompt();
             return status_;
+        case Action::OpenLanguagePicker: {
+            if (page_ != Page::Groups && page_ != Page::Items && page_ != Page::Picker) {
+                return status_;
+            }
+            const std::string provider =
+                lwf::stt::NormalizeProviderName(store_.GetString("stt_provider"));
+            const std::string target_key = lwf::stt::LanguageSettingsKeyForProvider(provider);
+            for (std::size_t gi = 0; gi < group_names_.size(); ++gi) {
+                group_cursor_ = static_cast<int>(gi);
+                RefreshItemRows();
+                for (std::size_t ii = 0; ii < item_rows_.size(); ++ii) {
+                    if (item_rows_[ii].key == target_key) {
+                        item_cursor_ = static_cast<int>(ii);
+                        OpenLanguagePicker(target_key, provider);
+                        return status_;
+                    }
+                }
+            }
+            OpenLanguagePicker(target_key, provider);
+            return status_;
+        }
         case Action::OpenMicPicker:
             if (page_ != Page::Groups && page_ != Page::Items) {
                 return status_;
