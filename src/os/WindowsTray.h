@@ -22,6 +22,7 @@ public:
     void Start();
     void Stop();
     void NotifyError(ErrorCode code, const std::string& detail);
+    void NotifyInfo(const std::string& title, const std::string& body);
 
 private:
     struct Impl;

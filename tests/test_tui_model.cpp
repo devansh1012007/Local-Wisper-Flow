@@ -2487,3 +2487,30 @@ TEST_CASE("TUI language picker: provider-aware options, refresh, and custom code
     CHECK(model.page() == SettingsMenuModel::Page::Items);
     CHECK(store.GetString("stt_language") == "hi");
 }
+
+TEST_CASE("TUI daemon sleep and quit actions") {
+    SettingsStore store("");
+    SettingsMenuModel model(store);
+
+    CHECK(model.Apply(SettingsMenuModel::Action::SleepDaemon).find("not available") !=
+          std::string::npos);
+    CHECK(model.Apply(SettingsMenuModel::Action::QuitDaemon).find("not available") !=
+          std::string::npos);
+
+    int sleep_calls = 0;
+    int quit_calls = 0;
+    model.SetSleepDaemonFn([&]() -> std::pair<bool, std::string> {
+        ++sleep_calls;
+        return {true, "daemon sleeping (models unloaded)"};
+    });
+    model.SetQuitDaemonFn([&]() -> std::pair<bool, std::string> {
+        ++quit_calls;
+        return {true, "daemon shut down completely"};
+    });
+
+    CHECK(model.Apply(SettingsMenuModel::Action::SleepDaemon) ==
+          "daemon sleeping (models unloaded)");
+    CHECK(sleep_calls == 1);
+    CHECK(model.Apply(SettingsMenuModel::Action::QuitDaemon) == "daemon shut down completely");
+    CHECK(quit_calls == 1);
+}

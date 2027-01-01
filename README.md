@@ -95,8 +95,10 @@ microphone test and autostart. The command surface:
 | `local-wisper-flow model install\|list\|remove` | model management (consent + hash check) |
 | `local-wisper-flow autostart enable\|disable\|status` | systemd --user unit |
 | `local-wisper-flow --daemon` | run the daemon in the foreground |
+| `local-wisper-flow --sleep` (or `lwf --sleep`) | unload all loaded models in the running daemon to free RAM/VRAM; pressing the hotkey wakes them (`model waking up from sleep, wait for 2 mins`) |
+| `local-wisper-flow --quit` (or `lwf --quit`) | shut down the running daemon completely |
 | `local-wisper-flow --trigger toggle\|cancel\|paste-last\|retry\|learn-hotkey` | drive the running daemon (Wayland fallback; `retry` recovers the last failed dictation from memory - no re-speaking, no disk; `learn-hotkey` captures a new press-to-talk chord, see below) |
-| `local-wisper-flow` (or `lwf`) | the settings TUI (`F2` saves + SIGHUPs the daemon; `g` language picker, `m` mic picker, `K` API keys in `secrets.env`, `P` cleanup LLM prompts) |
+| `local-wisper-flow` (or `lwf`) | the settings TUI (`F2` saves + SIGHUPs the daemon; `g` language picker, `m` mic picker, `K` API keys in `secrets.env`, `P` cleanup LLM prompts, `Z` sleep/unload models, `Q` shut down daemon) |
 
 Every setting shows `[applies now]` (live on daemon reload) or `[restart]`.
 

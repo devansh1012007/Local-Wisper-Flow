@@ -294,6 +294,12 @@ void MainWindow::SetLanguageFetchFn(LanguageFetchFn fn) {
     lang_loaded_provider_.clear();
 }
 
+void MainWindow::SetSleepCallbacks(std::function<void()> on_sleep,
+                                   std::function<int()> state_provider) {
+    on_sleep_ = std::move(on_sleep);
+    sleep_state_fn_ = std::move(state_provider);
+}
+
 void MainWindow::EnsureProviderLanguagesLoaded(const std::string& provider, bool force_refresh) {
     if (lang_loading_ && lang_future_.valid()) {
         if (lang_future_.wait_for(std::chrono::milliseconds(0)) == std::future_status::ready) {
@@ -541,17 +547,24 @@ void MainWindow::DrawRail(float scale) {
         // Rail bottom: live status and the way back to mini.
         const float line = ImGui::GetTextLineHeightWithSpacing();
         const float bottom_h =
-            2.0f * metrics::space_m * scale + 3.0f * line + 8.0f * scale + 32.0f * scale;
+            2.0f * metrics::space_m * scale + 3.0f * line + 16.0f * scale + 64.0f * scale;
         if (ImGui::GetContentRegionAvail().y > bottom_h) {
             ImGui::SetCursorPosY(ImGui::GetCursorPosY() +
                                  ImGui::GetContentRegionAvail().y - bottom_h);
         }
         ImGui::Separator();
+        const int sleep_state = sleep_state_fn_ ? sleep_state_fn_() : 0;
         const State fsm_state = fsm_.CurrentState();
         const bool enabled = settings_.GetBool("dictation_enabled");
         const char* status_word = "Ready";
         std::uint32_t status_color = kDarkPalette.ok;
-        if (!enabled) {
+        if (sleep_state == 2) {
+            status_word = "Waking up...";
+            status_color = kDarkPalette.warn;
+        } else if (sleep_state == 1) {
+            status_word = "Sleeping";
+            status_color = kDarkPalette.muted;
+        } else if (!enabled) {
             status_word = "Paused";
             status_color = kDarkPalette.muted;
         } else if (fsm_state == State::CAPTURING) {
@@ -568,9 +581,27 @@ void MainWindow::DrawRail(float scale) {
         ImGui::Dummy(ImVec2(14.0f * scale, 0.0f));
         ImGui::SameLine();
         ImGui::TextUnformatted(status_word);
-        ImGui::TextDisabled("The mini dot shows this too.");
-        if (ImGui::Button("Hide window")) {
+        if (sleep_state == 1) {
+            ImGui::TextDisabled("Models unloaded; hotkey wakes.");
+        } else if (sleep_state == 2) {
+            ImGui::TextDisabled("Loading models...");
+        } else {
+            ImGui::TextDisabled("The mini dot shows this too.");
+        }
+        if (ImGui::Button("Hide")) {
             SetVisible(false);
+        }
+        if (on_sleep_) {
+            ImGui::SameLine();
+            ImGui::BeginDisabled(sleep_state != 0);
+            if (ImGui::Button("Sleep")) {
+                on_sleep_();
+            }
+            ImGui::EndDisabled();
+        }
+        ImGui::SameLine();
+        if (ImGui::Button("Quit")) {
+            bus_.PostCommand(UiCommandType::Quit);
         }
     }
     ImGui::EndChild();

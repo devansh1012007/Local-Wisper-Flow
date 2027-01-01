@@ -90,6 +90,10 @@ public:
     using LanguageFetchFn = std::function<lwf::stt::ProviderLanguageList(const std::string& provider)>;
     void SetLanguageFetchFn(LanguageFetchFn fn);
 
+    // Sleep/unload models callback + state query (0=Awake, 1=Sleeping, 2=Waking).
+    void SetSleepCallbacks(std::function<void()> on_sleep,
+                           std::function<int()> state_provider);
+
     // Navigation seams: the tray's OpenHistory command (previously the
     // logs-folder stand-in) and HistoryPage's "retention" link.
     void OpenHistoryPage();
@@ -199,4 +203,6 @@ private:
     std::future<lwf::stt::ProviderLanguageList> lang_future_;
     bool lang_custom_mode_ = false;
     char lang_custom_buf_[128] = {};
+    std::function<void()> on_sleep_;
+    std::function<int()> sleep_state_fn_;
 };

@@ -32,10 +32,18 @@ public:
     // whisper language code (e.g. "en", "de").
     void SetLanguage(const std::string& language);
 
+    // Sleep/wake lifecycle: Unload() frees whisper_context to reclaim
+    // RAM/VRAM; Reload() loads model_path_ back on demand.
+    void Unload();
+    bool Reload();
+    bool IsLoaded() const { return loaded_.load(std::memory_order_acquire); }
+
 private:
     std::string RunWhisper(const std::vector<float>& audio_pcm, const std::string& prompt);
 
+    std::string model_path_;
     whisper_context* ctx_ = nullptr;
+    std::atomic<bool> loaded_{false};
     // R17-2: RequestCancel() bumps this generation instead of setting a flag
     // the next call would have to clear; a RunWhisper call is cancelled iff
     // the generation moved past the token it snapshotted at entry, so a
