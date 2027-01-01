@@ -151,6 +151,11 @@ public:
         restore_delay_ms_.store(delay_ms < 250 ? 250 : (delay_ms > 10000 ? 10000 : delay_ms));
     }
     int ClipboardRestoreDelayMs() const { return restore_delay_ms_.load(); }
+    // Automatically clear the clipboard before copying dictated text (default: true).
+    // When true, stalled/unlaunchable format inspection or non-text clipboard contents
+    // (e.g. screenshots or copied files) are cleared instead of blocking dictation.
+    void SetAutoClearClipboard(bool enabled) { auto_clear_clipboard_.store(enabled); }
+    bool AutoClearClipboard() const { return auto_clear_clipboard_.load(); }
     void SetNotifier(LinuxNotifier* notifier) { notifier_ = notifier; }
 
     // Opt-in automatic Ctrl+V on Wayland (issue #82). When never set, reads
@@ -324,6 +329,7 @@ private:
     std::atomic<int> inject_delay_ms_{0};
     std::atomic<int> wayland_auto_paste_{-1};  // -1: consult LWF_WAYLAND_AUTO_PASTE
     std::atomic<int> restore_delay_ms_{1500};
+    std::atomic<bool> auto_clear_clipboard_{true};
     std::atomic<InjectionOutcome> last_outcome_{InjectionOutcome::Delivered};
     bool restore_async_ = true;
     bool focus_unknown_logged_ = false;

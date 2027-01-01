@@ -251,16 +251,18 @@ TEST_CASE("inject throws on headless and falls back to clipboard on wayland") {
         path.Plant("wl-copy");   // chosen tool; the fake runner intercepts exec
         path.Plant("wl-paste");  // the format inspection runs before any copy
         injector.InjectText("hello wayland");
-        // The inspection reports an empty target list (no previous text to
-        // save), so exactly one copy follows it - carrying the payload
-        // through stdin, never through argv.
-        REQUIRE(calls.size() == 2);
+        // The inspection runs, then wl-copy --clear empties any prior clipboard,
+        // then wl-copy places the payload through stdin (never argv).
+        REQUIRE(calls.size() == 3);
         CHECK(calls[0].command.executable == "wl-paste");
         CHECK(calls[0].stdin_data.empty());
-        CHECK(calls[1].stdin_data == "hello wayland");
         CHECK(calls[1].command.executable == "wl-copy");
+        REQUIRE(calls[1].command.args.size() == 1);
+        CHECK(calls[1].command.args[0] == "--clear");
+        CHECK(calls[2].stdin_data == "hello wayland");
+        CHECK(calls[2].command.executable == "wl-copy");
         bool payload_in_argv = false;
-        for (const std::string& arg : calls[1].command.args) {
+        for (const std::string& arg : calls[2].command.args) {
             if (arg == "hello wayland") {
                 payload_in_argv = true;
             }
@@ -282,6 +284,7 @@ namespace {
 struct ClipboardHarness {
     std::mutex mutex;
     std::vector<std::string> copy_stdins;  // stdin payload of every copy call
+    int clear_calls = 0;
     std::string content = "user's old text";
     std::string targets = "TARGETS\nTIMESTAMP\nMULTIPLE\nUTF8_STRING\ntext/plain;charset=utf-8";
     bool empty_clipboard = false;
@@ -307,9 +310,11 @@ struct ClipboardHarness {
             result.exit_code = 0;
             bool is_target_list = false;
             bool is_readback = false;
+            bool is_clear = false;
             for (const std::string& arg : command.args) {
                 is_target_list |= arg == "--list-types" || arg == "TARGETS";
                 is_readback |= arg == "-o" || arg == "--output" || arg == "--no-newline";
+                is_clear |= arg == "--clear" || (arg == "-i" && stdin_data.empty());
             }
             if (is_target_list) {
                 if (empty_clipboard) {
@@ -320,6 +325,9 @@ struct ClipboardHarness {
                 }
             } else if (is_readback) {
                 result.output = content;
+            } else if (is_clear) {
+                ++clear_calls;
+                content.clear();
             } else {
                 copy_stdins.push_back(stdin_data);
                 content = user_copy_during_window.empty() ? stdin_data
@@ -416,9 +424,10 @@ TEST_CASE("empty X11 and Wayland clipboards still accept a dictation") {
     }
 }
 
-TEST_CASE("xsel-only systems fail closed when clipboard formats cannot be inspected") {
+TEST_CASE("xsel-only systems fail closed when auto-clear is disabled") {
     ClipboardHarness clip;
     LinuxTextInjector injector;
+    injector.SetAutoClearClipboard(false);
     injector.SetRunner(clip.runner());
 
     EnvOverride mode("LWF_INJECT_MODE", "x11");
@@ -465,11 +474,12 @@ TEST_CASE("clipboard target classification permits plain text and rejects rich c
         "text/plain\ntext/uri-list\nx-special/gnome-copied-files"));
 }
 
-TEST_CASE("non-text clipboard is preserved by refusing the dictation copy") {
+TEST_CASE("non-text clipboard is preserved when auto-clear is disabled") {
     ClipboardHarness clip;
     clip.targets = "TARGETS\nTIMESTAMP\nimage/png\n";
 
     LinuxTextInjector injector;
+    injector.SetAutoClearClipboard(false);
     injector.SetRunner(clip.runner());
 
     EnvOverride mode("LWF_INJECT_MODE", "x11");
@@ -1120,7 +1130,7 @@ TEST_CASE("focus guard refuses other-user windows but cannot identify same-user 
     // state from ordinary use.
     injector.SetFocusedWindowProbe([] { return FocusedWindowOwner::SameUser; });
     injector.InjectText("dictated");
-    CHECK(runner_calls == 2);
+    CHECK(runner_calls == 3);  // wl-paste + wl-copy --clear + wl-copy
 
     // Default (never-set) probe: best-effort proceed. The test build has no
     // X11, so the real resolver answers Unknown.
@@ -1134,7 +1144,7 @@ TEST_CASE("focus guard refuses other-user windows but cannot identify same-user 
         return result;
     });
     fresh.InjectText("dictated");
-    CHECK(fresh_calls == 2);
+    CHECK(fresh_calls == 3);  // wl-paste + wl-copy --clear + wl-copy
 }
 
 TEST_CASE("proc status uid parsing takes the real uid (P1-3)") {
@@ -1340,7 +1350,8 @@ TEST_CASE("wayland portal reuses persistent session across dictations and closes
         injector.SetPortalBackend(std::make_unique<PortalBackendProxy>(&portal));
         injector.SetRunner([&copy_stdins, &ydotool_calls](const Command& command,
                                                           const std::string& stdin_data, int) {
-            if (command.executable == "wl-copy") {
+            const bool is_clear = !command.args.empty() && command.args[0] == "--clear";
+            if (command.executable == "wl-copy" && !is_clear) {
                 copy_stdins.push_back(stdin_data);
             } else if (command.executable == "ydotool") {
                 ++ydotool_calls;
@@ -1542,7 +1553,8 @@ TEST_CASE("wayland auto-paste uses ydotool when portal unavailable and clipboard
         injector.SetNotifier(&notifier);
         int copy_calls = 0;
         injector.SetRunner([&copy_calls](const Command& command, const std::string&, int) {
-            if (command.executable == "wl-copy") {
+            const bool is_clear = !command.args.empty() && command.args[0] == "--clear";
+            if (command.executable == "wl-copy" && !is_clear) {
                 ++copy_calls;
             }
             RunResult result;
@@ -1662,4 +1674,69 @@ TEST_CASE("without a newline policy line breaks are delivered as text (issue #87
     path.Plant("wl-paste");
     injector.InjectText("first line\nsecond line");
     CHECK(clip.saw_copy_of("first line\nsecond line"));
+}
+
+TEST_CASE("default auto-clear clears non-text clipboard and injects dictated text") {
+    ClipboardHarness clip;
+    clip.targets = "image/png\n";
+    clip.content = "<binary png>";
+
+    LinuxTextInjector injector;
+    injector.SetRunner(clip.runner());
+
+    EnvOverride mode("LWF_INJECT_MODE", "wayland");
+    FakePath path;
+    path.Plant("wl-copy");
+    path.Plant("wl-paste");
+
+    CHECK_NOTHROW(injector.InjectText("hello after screenshot"));
+    CHECK(clip.clear_calls == 1);
+    CHECK(clip.saw_copy_of("hello after screenshot"));
+    CHECK(clip.content == "hello after screenshot");
+}
+
+TEST_CASE("default auto-clear recovers when clipboard format inspection times out or fails to launch") {
+    LinuxTextInjector injector;
+    std::vector<Command> commands;
+    injector.SetRunner([&](const Command& cmd, const std::string& stdin_data, int) {
+        commands.push_back(cmd);
+        RunResult r;
+        if (cmd.executable == "wl-paste") {
+            r.launched = false;
+            r.timed_out = true;
+            r.error = "timed out";
+            return r;
+        }
+        r.launched = true;
+        r.exit_code = 0;
+        (void)stdin_data;
+        return r;
+    });
+
+    EnvOverride mode("LWF_INJECT_MODE", "wayland");
+    FakePath path;
+    path.Plant("wl-copy");
+    path.Plant("wl-paste");
+
+    CHECK_NOTHROW(injector.InjectText("hello after timeout"));
+    REQUIRE(commands.size() == 3);
+    CHECK(commands[0].executable == "wl-paste");
+    CHECK(commands[1].executable == "wl-copy");
+    REQUIRE(commands[1].args.size() == 1);
+    CHECK(commands[1].args[0] == "--clear");
+    CHECK(commands[2].executable == "wl-copy");
+}
+
+TEST_CASE("default auto-clear works on xsel-only systems without format inspection") {
+    ClipboardHarness clip;
+    LinuxTextInjector injector;
+    injector.SetRunner(clip.runner());
+
+    EnvOverride mode("LWF_INJECT_MODE", "x11");
+    FakePath path;
+    path.Plant("xsel");
+
+    CHECK_NOTHROW(injector.InjectText("hello xsel"));
+    CHECK(clip.clear_calls == 1);
+    CHECK(clip.saw_copy_of("hello xsel"));
 }
