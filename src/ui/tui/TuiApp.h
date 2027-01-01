@@ -96,6 +96,18 @@ private:
     std::optional<SttEngineStatus> last_engine_;
     std::string status_flash_;
     bool quit_ = false;
+    // TUI-04: respects terminal capability and NO_COLOR across all draw paths.
+    bool color_ok_ = false;
+    // TUI-06: saved terminal cursor position for the inline editor (applied
+    // after DrawKeyBar before refresh).
+    int editor_cursor_y_ = -1;
+    int editor_cursor_x_ = -1;
+    // TUI-07: live '/' search filter typing state on Page::Picker.
+    bool picker_filter_active_ = false;
+    // TUI-09 / TUI-10: scroll state for Help and Log overlays.
+    int help_scroll_offset_ = 0;
+    int log_scroll_offset_ = 0;
+    bool log_follow_tail_ = true;
     // Issue #81: last config re-read of a waiting capture (5 Hz throttle).
     std::chrono::steady_clock::time_point last_capture_poll_{};
     // Issue #81: <data dir>/learn.status - the daemon's line for the latest

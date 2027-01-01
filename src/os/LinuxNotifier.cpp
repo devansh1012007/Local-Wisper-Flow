@@ -10,6 +10,7 @@ namespace {
 
 // notification spec icon names; a missing icon degrades to the default one.
 const char* kIconName = "audio-input-microphone";
+const char* kErrorIconName = "dialog-error";
 
 // P1-13 (audit M8, spec 3.6) collapse windows.
 constexpr std::chrono::milliseconds kStartCueMinGap{2000};   // <= 1 cue / 2 s
@@ -153,7 +154,7 @@ bool LinuxNotifier::WaitUntilIdleFor(int timeout_ms) {
     const auto deadline =
         std::chrono::steady_clock::now() + std::chrono::milliseconds(timeout_ms);
     return idle_cv_.wait_until(lock, deadline, [this] {
-        return queue_.empty() && !busy_.load() && pending_error_.count == 0;
+        return queue_.empty() && !busy_.load() && pending_errors_.empty();
     });
 }
 
@@ -167,12 +168,16 @@ void LinuxNotifier::Deliver(std::unique_lock<std::mutex>& lock, const Item& item
     command.executable = "notify-send";
     command.args = {
         "--app-name", "Local WisperFlow",
-        "--icon", kIconName,
+        "--icon", item.is_error ? kErrorIconName : kIconName,
         "--urgency", UrgencyFlag(item.urgency),
         "--expire-time", std::to_string(item.timeout_ms > 0 ? item.timeout_ms : 4000),
-        item.title,
-        body,
     };
+    if (!item.is_error) {
+        // TUI-13: replace transient status cues in-place so rapid dictations never stack toasts.
+        command.args.push_back("--hint=string:x-canonical-private-synchronous:lwf-status");
+    }
+    command.args.push_back(item.title);
+    command.args.push_back(body);
     busy_.store(true);
     lock.unlock();
     const lwf::process::RunResult result = runner_(command, "", kToolTimeoutMs);
@@ -191,11 +196,17 @@ void LinuxNotifier::RunWorker() {
     while (!stop_.load()) {
         const auto now = std::chrono::steady_clock::now();
 
-        // A quiet error aggregate fires now; a still-arriving one waits for
-        // its debounce gap (spec 3.6 collapse rule).
-        if (pending_error_.count > 0 && now - pending_error_.last_arrival >= kErrorDebounce) {
-            ErrorAggregate fire = pending_error_;
-            pending_error_ = ErrorAggregate{};
+        // TUI-14: fire any error aggregate whose debounce window has elapsed.
+        std::size_t ready_idx = pending_errors_.size();
+        for (std::size_t i = 0; i < pending_errors_.size(); ++i) {
+            if (now - pending_errors_[i].last_arrival >= kErrorDebounce) {
+                ready_idx = i;
+                break;
+            }
+        }
+        if (ready_idx < pending_errors_.size()) {
+            ErrorAggregate fire = std::move(pending_errors_[ready_idx]);
+            pending_errors_.erase(pending_errors_.begin() + static_cast<std::ptrdiff_t>(ready_idx));
             Deliver(lock, fire.item, fire.count);
             continue;
         }
@@ -207,31 +218,51 @@ void LinuxNotifier::RunWorker() {
                 Deliver(lock, item, 1);
                 continue;
             }
-            // Error: fold into the pending aggregate when it repeats within
-            // the 60 s window; otherwise flush the old one first.
+            // TUI-14: fold into matching pending error aggregate (bounded 8-entry LRU),
+            // so distinct error classes never flush/drop each other mid-burst.
             const std::string key = item.title + "\n" + item.body;
-            const bool repeats = pending_error_.count > 0 && pending_error_.key == key &&
-                                 now - pending_error_.last_arrival < kErrorRepeatWindow;
-            if (!repeats && pending_error_.count > 0) {
-                ErrorAggregate fire = pending_error_;
-                pending_error_ = ErrorAggregate{};
-                Deliver(lock, fire.item, fire.count);
+            std::size_t match_idx = pending_errors_.size();
+            for (std::size_t i = 0; i < pending_errors_.size(); ++i) {
+                if (pending_errors_[i].key == key &&
+                    now - pending_errors_[i].last_arrival < kErrorRepeatWindow) {
+                    match_idx = i;
+                    break;
+                }
             }
-            if (!repeats) {
-                pending_error_.key = key;
-                pending_error_.item = std::move(item);
-                pending_error_.count = 1;
+            if (match_idx < pending_errors_.size()) {
+                ErrorAggregate hit = std::move(pending_errors_[match_idx]);
+                pending_errors_.erase(pending_errors_.begin() +
+                                      static_cast<std::ptrdiff_t>(match_idx));
+                ++hit.count;
+                hit.last_arrival = std::chrono::steady_clock::now();
+                pending_errors_.push_back(std::move(hit));
             } else {
-                ++pending_error_.count;
+                if (pending_errors_.size() >= kMaxPendingErrors) {
+                    // Evict and deliver the oldest pending aggregate before inserting.
+                    ErrorAggregate oldest = std::move(pending_errors_.front());
+                    pending_errors_.erase(pending_errors_.begin());
+                    Deliver(lock, oldest.item, oldest.count);
+                }
+                ErrorAggregate agg;
+                agg.key = key;
+                agg.item = std::move(item);
+                agg.count = 1;
+                agg.last_arrival = std::chrono::steady_clock::now();
+                pending_errors_.push_back(std::move(agg));
             }
-            pending_error_.last_arrival = std::chrono::steady_clock::now();
             continue;
         }
 
-        // Nothing ready: wait for the next item, the debounce deadline, or
-        // stop.
-        if (pending_error_.count > 0) {
-            worker_cv_.wait_until(lock, pending_error_.last_arrival + kErrorDebounce, [this] {
+        // Nothing ready: wait for the next item, the earliest debounce deadline, or stop.
+        if (!pending_errors_.empty()) {
+            auto next_deadline = pending_errors_.front().last_arrival + kErrorDebounce;
+            for (std::size_t i = 1; i < pending_errors_.size(); ++i) {
+                const auto candidate = pending_errors_[i].last_arrival + kErrorDebounce;
+                if (candidate < next_deadline) {
+                    next_deadline = candidate;
+                }
+            }
+            worker_cv_.wait_until(lock, next_deadline, [this] {
                 return stop_.load() || !queue_.empty();
             });
         } else {

@@ -46,15 +46,18 @@ std::vector<std::string> HotkeyMenuLines(int current_keysym,
     lines.push_back("1) Right Alt (recommended on most keyboards)");
     lines.push_back("2) Caps Lock");
     const bool has_current = current_keysym > 0 || !current_ptt.empty();
+    int next_num = 3;
     if (has_current) {
-        lines.push_back("3) Keep the current key");
+        lines.push_back(std::to_string(next_num++) + ") Keep the current key");
     }
     if (capture_available) {
-        lines.push_back("4) Press to capture a hotkey chord (Escape cancels)");
+        lines.push_back(std::to_string(next_num++) +
+                        ") Press to capture a hotkey chord (Escape cancels)");
     } else {
-        lines.push_back("4) Press to capture a hotkey chord (unavailable headless - falls back to text entry)");
+        lines.push_back(std::to_string(next_num++) +
+                        ") Press to capture a hotkey chord (unavailable headless - falls back to text entry)");
     }
-    lines.push_back("5) Type a hotkey chord (e.g. Ctrl+Shift+F9)");
+    lines.push_back(std::to_string(next_num++) + ") Type a hotkey chord (e.g. Ctrl+Shift+F9)");
     return lines;
 }
 
@@ -97,23 +100,28 @@ std::vector<std::string> ModelMenu(const std::vector<model::Row>& rows) {
         lines.push_back(std::to_string(index) + ") " + row.name + " (" + size + ")" + state);
         ++index;
     }
-    lines.push_back("9) Skip for now (dictation needs a model - `model install` later)");
+    lines.push_back(std::to_string(index) +
+                    ") Skip for now (dictation needs a model - `model install` later)");
     return lines;
 }
 
 int ModelChoiceIndex(const std::string& answer, const std::vector<model::Row>& rows) {
-    const auto choice = ParseChoice(answer, 1, 9);
+    // R14-3: empty catalog has no valid default model; only legacy "9" skips ("1" returns -2).
+    if (rows.empty()) {
+        if (answer == "9") {
+            return -1;
+        }
+        return -2;
+    }
+    const int skip_choice = static_cast<int>(rows.size()) + 1;
+    const auto choice = ParseChoice(answer, 1, skip_choice);
     if (!choice.has_value()) {
         return -2;  // invalid input, ask again
     }
-    if (*choice == 9) {
+    if (*choice == skip_choice) {
         return -1;  // explicit skip
     }
-    const int index = *choice - 1;
-    if (index >= static_cast<int>(rows.size())) {
-        return -2;
-    }
-    return index;
+    return *choice - 1;
 }
 
 std::string MicTestUnavailableNote() {
@@ -147,6 +155,7 @@ std::vector<std::string> SttProviderMenuLines(const std::string& current_provide
     lines.push_back("3) elevenlabs (cloud, requires ELEVENLABS_API_KEY)");
     lines.push_back("4) muse (cloud, requires META_MODEL_API_KEY)");
     lines.push_back("5) Keep current (" + current + ")");
+    lines.push_back("Note: Cloud keys can be set in the TUI (press K -> secrets.env); cloud STT also requires stt_consent_accepted.");
     return lines;
 }
 

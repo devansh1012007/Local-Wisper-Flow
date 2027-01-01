@@ -45,6 +45,7 @@ inline constexpr int kMenuIdOpenSettings = 3;
 inline constexpr int kMenuIdSeparator = 4;
 inline constexpr int kMenuIdQuit = 5;
 inline constexpr int kMenuIdRestart = 6;
+inline constexpr int kMenuIdSleep = 7;
 
 enum class LinuxTrayState {
     Idle,
@@ -52,12 +53,14 @@ enum class LinuxTrayState {
     Transcribing,
     Error,
     Paused,
+    Sleeping,
 };
 
 enum class LinuxTrayAction {
     None,
     TogglePause,
     OpenSettings,
+    Sleep,
     Restart,
     Quit,
 };
@@ -66,7 +69,7 @@ enum class LinuxTrayAction {
 // Precedence: explicit error > paused (when not actively finishing a session)
 // > active listening/transcribing > idle.
 inline LinuxTrayState MapFsmStateToTrayState(State fsm_state, bool dictation_enabled,
-                                             bool has_error) {
+                                             bool has_error, bool is_sleeping = false) {
     if (has_error) {
         return LinuxTrayState::Error;
     }
@@ -79,6 +82,9 @@ inline LinuxTrayState MapFsmStateToTrayState(State fsm_state, bool dictation_ena
         case State::EMITTING:
             return LinuxTrayState::Transcribing;
         case State::IDLE:
+            if (is_sleeping) {
+                return LinuxTrayState::Sleeping;
+            }
             return dictation_enabled ? LinuxTrayState::Idle : LinuxTrayState::Paused;
     }
     return LinuxTrayState::Idle;
@@ -96,6 +102,8 @@ inline const char* ToString(LinuxTrayState state) {
             return "error";
         case LinuxTrayState::Paused:
             return "paused";
+        case LinuxTrayState::Sleeping:
+            return "sleeping";
     }
     return "idle";
 }

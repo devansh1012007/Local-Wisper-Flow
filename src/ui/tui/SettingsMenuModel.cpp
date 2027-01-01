@@ -245,6 +245,9 @@ void SettingsMenuModel::RefreshItemRows() {
             }
         }
     }
+    for (ItemRow& r : item_rows_) {
+        r.is_dirty = !r.is_action && dirty_keys_.count(r.key) > 0;
+    }
     AnnotateHotkeyConflicts();
 }
 
@@ -339,10 +342,13 @@ void SettingsMenuModel::OpenDevicePicker() {
     picker_cursor_ = 0;
     for (std::size_t i = 0; i < picker_rows_.size(); ++i) {
         if (picker_rows_[i].value == current) {
+            picker_rows_[i].is_current = true;
             picker_cursor_ = static_cast<int>(i);
             break;
         }
     }
+    picker_filter_.clear();
+    RebuildPickerFilter();
     page_ = Page::Picker;
     status_ = "pick the microphone - Enter selects, r refreshes, t types name, Esc cancels";
 }
@@ -362,13 +368,17 @@ std::string SettingsMenuModel::RefreshDevicePicker(const std::vector<std::string
             row.value = device;
             picker_rows_.push_back(std::move(row));
         }
+        const std::string stored = store_.GetString("mic_device");
         picker_cursor_ = 0;
         for (std::size_t i = 0; i < picker_rows_.size(); ++i) {
+            if (picker_rows_[i].value == stored) {
+                picker_rows_[i].is_current = true;
+            }
             if (picker_rows_[i].value == previous) {
                 picker_cursor_ = static_cast<int>(i);
-                break;
             }
         }
+        RebuildPickerFilter();
     }
     status_ = capture_devices_.empty()
                   ? "refreshed: no capture devices found (press t to type a device name)"
@@ -384,6 +394,8 @@ void SettingsMenuModel::SwitchMicPickerToTextEditor() {
     editor_masked_ = false;
     editor_key_ = "mic_device";
     editor_draft_ = store_.GetString("mic_device");
+    editor_cursor_ = editor_draft_.size();
+    editor_error_.clear();
     page_ = Page::Editor;
     status_ = "type the exact microphone device name - Enter saves, Esc cancels";
 }
@@ -427,8 +439,13 @@ void SettingsMenuModel::OpenCleanupPromptPicker() {
         }
         picker_rows_.push_back(PickerRow{std::move(label), e.id});
     }
+    if (active_idx >= 0 && active_idx < static_cast<int>(picker_rows_.size())) {
+        picker_rows_[static_cast<std::size_t>(active_idx)].is_current = true;
+    }
     picker_rows_.push_back(PickerRow{"+ Add new custom cleanup prompt...", kPromptAddNew});
     picker_cursor_ = active_idx;
+    picker_filter_.clear();
+    RebuildPickerFilter();
     page_ = Page::Picker;
     status_ = "Enter: activate/add | e: edit custom | x: delete custom | Esc: back (applies live)";
 }
@@ -450,6 +467,8 @@ void SettingsMenuModel::EditSelectedPrompt() {
             editing_prompt_id_ = id;
             editor_key_ = "Edit prompt: " + entry.name;
             editor_draft_ = entry.prompt;
+            editor_cursor_ = editor_draft_.size();
+            editor_error_.clear();
             editor_masked_ = false;
             editor_mode_ = EditorMode::PromptEditText;
             page_ = Page::Editor;
@@ -506,6 +525,8 @@ void SettingsMenuModel::OpenApiKeyPicker() {
         picker_rows_.push_back(std::move(pr));
     }
     picker_cursor_ = 0;
+    picker_filter_.clear();
+    RebuildPickerFilter();
     page_ = Page::Picker;
     status_ = "Enter: set/update key in secrets.env (0600) | Esc: back (never touches config.json)";
 }
@@ -553,8 +574,13 @@ void SettingsMenuModel::OpenLanguagePicker(const std::string& target_key,
         selected_idx = static_cast<int>(picker_rows_.size());
         picker_rows_.push_back(PickerRow{"Current custom: " + current, current});
     }
+    if (selected_idx >= 0 && selected_idx < static_cast<int>(picker_rows_.size())) {
+        picker_rows_[static_cast<std::size_t>(selected_idx)].is_current = true;
+    }
     picker_rows_.push_back(PickerRow{"Custom language / code...", kLanguageCustom});
     picker_cursor_ = selected_idx;
+    picker_filter_.clear();
+    RebuildPickerFilter();
     page_ = Page::Picker;
     status_ = language_picker_note_.empty()
                   ? "pick language - Enter selects, r refreshes, t custom code, Esc cancels"
@@ -577,6 +603,8 @@ void SettingsMenuModel::SwitchLanguagePickerToTextEditor() {
     editor_masked_ = false;
     editor_key_ = picker_key_;
     editor_draft_ = store_.GetString(picker_key_);
+    editor_cursor_ = editor_draft_.size();
+    editor_error_.clear();
     page_ = Page::Editor;
     status_ = "type a custom language or code (e.g. en, hi-IN, auto) - Enter commits, Esc cancels";
 }
@@ -599,10 +627,13 @@ void SettingsMenuModel::OpenProviderPicker() {
     picker_cursor_ = 0;
     for (std::size_t i = 0; i < picker_rows_.size(); ++i) {
         if (picker_rows_[i].value == current) {
+            picker_rows_[i].is_current = true;
             picker_cursor_ = static_cast<int>(i);
             break;
         }
     }
+    picker_filter_.clear();
+    RebuildPickerFilter();
     page_ = Page::Picker;
     status_ = "pick STT provider - Enter selects, K manages API keys, Esc cancels";
 }
@@ -656,11 +687,14 @@ void SettingsMenuModel::OpenHotkeyPresetPicker(const std::string& key) {
                 continue;
             }
             if (CanonicalizeHotkeyForConflict(picker_rows_[i].value, key) == current_norm) {
+                picker_rows_[i].is_current = true;
                 picker_cursor_ = static_cast<int>(i);
                 break;
             }
         }
     }
+    picker_filter_.clear();
+    RebuildPickerFilter();
     page_ = Page::Picker;
     status_ = "pick preset for " + key + " - Enter selects, Esc cancels";
 }
@@ -741,19 +775,86 @@ std::string SettingsMenuModel::CancelConfirmRestart() {
     return status_;
 }
 
-void SettingsMenuModel::MovePickerCursor(int delta, int page_delta) {
-    const int count = static_cast<int>(picker_rows_.size());
-    if (count == 0) {
+void SettingsMenuModel::RebuildPickerFilter() {
+    picker_filtered_indices_.clear();
+    const std::string needle = LowerTrimAscii(picker_filter_);
+    for (std::size_t i = 0; i < picker_rows_.size(); ++i) {
+        if (needle.empty()) {
+            picker_filtered_indices_.push_back(static_cast<int>(i));
+            continue;
+        }
+        const std::string hay_label = LowerTrimAscii(picker_rows_[i].label);
+        const std::string hay_val = LowerTrimAscii(picker_rows_[i].value);
+        if (hay_label.find(needle) != std::string::npos ||
+            hay_val.find(needle) != std::string::npos) {
+            picker_filtered_indices_.push_back(static_cast<int>(i));
+        }
+    }
+    if (picker_filtered_indices_.empty()) {
+        picker_cursor_ = -1;
         return;
     }
-    if (page_delta != 0) {
-        picker_cursor_ = std::clamp(picker_cursor_ + page_delta, 0, count - 1);
-    } else {
-        picker_cursor_ = std::clamp(picker_cursor_ + delta, 0, count - 1);
+    if (std::find(picker_filtered_indices_.begin(), picker_filtered_indices_.end(),
+                  picker_cursor_) == picker_filtered_indices_.end()) {
+        picker_cursor_ = picker_filtered_indices_.front();
     }
 }
 
+void SettingsMenuModel::SetPickerFilter(const std::string& filter) {
+    picker_filter_ = filter;
+    RebuildPickerFilter();
+}
+
+void SettingsMenuModel::PickerFilterInsertByte(char byte) {
+    picker_filter_.push_back(byte);
+    RebuildPickerFilter();
+}
+
+bool SettingsMenuModel::PickerFilterBackspace() {
+    if (picker_filter_.empty()) {
+        return false;
+    }
+    std::size_t pos = picker_filter_.size() - 1;
+    while (pos > 0 && (static_cast<unsigned char>(picker_filter_[pos]) & 0xC0) == 0x80) {
+        --pos;
+    }
+    picker_filter_.erase(pos);
+    RebuildPickerFilter();
+    return true;
+}
+
+void SettingsMenuModel::ClearPickerFilter() {
+    if (picker_filter_.empty()) {
+        return;
+    }
+    picker_filter_.clear();
+    RebuildPickerFilter();
+}
+
+void SettingsMenuModel::MovePickerCursor(int delta, int page_delta) {
+    if (picker_filtered_indices_.empty()) {
+        picker_cursor_ = -1;
+        return;
+    }
+    int vis_pos = 0;
+    for (std::size_t i = 0; i < picker_filtered_indices_.size(); ++i) {
+        if (picker_filtered_indices_[i] == picker_cursor_) {
+            vis_pos = static_cast<int>(i);
+            break;
+        }
+    }
+    const int vis_count = static_cast<int>(picker_filtered_indices_.size());
+    const int step = (page_delta != 0) ? page_delta : delta;
+    vis_pos = std::clamp(vis_pos + step, 0, vis_count - 1);
+    picker_cursor_ = picker_filtered_indices_[static_cast<std::size_t>(vis_pos)];
+}
+
 void SettingsMenuModel::CommitPickerSelection() {
+    if (picker_filtered_indices_.empty() && !picker_rows_.empty()) {
+        page_ = Page::Picker;
+        status_ = "no matching options - adjust or clear filter (Esc)";
+        return;
+    }
     if (picker_cursor_ < 0 || picker_cursor_ >= static_cast<int>(picker_rows_.size())) {
         page_ = Page::Items;
         return;
@@ -762,6 +863,8 @@ void SettingsMenuModel::CommitPickerSelection() {
     if (picker_kind_ == PickerKind::ApiKey) {
         editor_key_ = selected;
         editor_draft_.clear();
+        editor_cursor_ = 0;
+        editor_error_.clear();
         editor_masked_ = true;
         editor_mode_ = EditorMode::SecretKey;
         page_ = Page::Editor;
@@ -775,6 +878,8 @@ void SettingsMenuModel::CommitPickerSelection() {
             editing_prompt_id_.clear();
             editor_key_ = "New prompt name (optional)";
             editor_draft_.clear();
+            editor_cursor_ = 0;
+            editor_error_.clear();
             editor_masked_ = false;
             editor_mode_ = EditorMode::PromptName;
             page_ = Page::Editor;
@@ -842,6 +947,8 @@ void SettingsMenuModel::CommitPickerSelection() {
             editor_masked_ = false;
             editor_key_ = key;
             editor_draft_ = store_.GetString(key);
+            editor_cursor_ = editor_draft_.size();
+            editor_error_.clear();
             page_ = Page::Editor;
             status_ = "type the chord (e.g. Ctrl+Shift+F9) - Enter commits, Esc cancels";
             return;
@@ -948,6 +1055,8 @@ void SettingsMenuModel::SwitchCaptureToTextEditor() {
     capture_error_.clear();
     capture_warnings_.clear();
     capture_has_result_ = false;
+    editor_cursor_ = editor_draft_.size();
+    editor_error_.clear();
     page_ = Page::Editor;
     status_ = "type the chord (e.g. Ctrl+Shift+F9) - Enter commits, Esc cancels";
 }
@@ -1061,39 +1170,152 @@ void SettingsMenuModel::BeginEdit() {
     editor_masked_ = false;
     editor_key_ = row.key;
     editor_draft_ = row.value;
+    editor_cursor_ = editor_draft_.size();
+    editor_error_.clear();
     page_ = Page::Editor;
 }
 
 void SettingsMenuModel::SetEditorText(const std::string& text) {
     editor_draft_ = text;
+    editor_cursor_ = editor_draft_.size();
+    editor_error_.clear();
 }
 
 void SettingsMenuModel::EditorInsertByte(char byte) {
-    editor_draft_ += byte;
+    if (editor_cursor_ > editor_draft_.size()) {
+        editor_cursor_ = editor_draft_.size();
+    }
+    editor_draft_.insert(editor_cursor_, 1, byte);
+    ++editor_cursor_;
+    editor_error_.clear();
 }
 
 bool SettingsMenuModel::EditorBackspaceChar() {
-    if (editor_draft_.empty()) {
+    if (editor_cursor_ > editor_draft_.size()) {
+        editor_cursor_ = editor_draft_.size();
+    }
+    if (editor_cursor_ == 0 || editor_draft_.empty()) {
         return false;
     }
-    // Remove one UTF-8 character: back up over continuation bytes (10xxxxxx)
-    // to the lead byte, then erase from there (audit L1: byte-wise pop_back
-    // used to shred multibyte characters).
-    std::size_t pos = editor_draft_.size() - 1;
+    // Remove one UTF-8 character before editor_cursor_: back up over
+    // continuation bytes (10xxxxxx) to the lead byte, then erase [pos, cursor).
+    std::size_t pos = editor_cursor_ - 1;
     while (pos > 0 && (static_cast<unsigned char>(editor_draft_[pos]) & 0xC0) == 0x80) {
         --pos;
     }
-    editor_draft_.erase(pos);
+    editor_draft_.erase(pos, editor_cursor_ - pos);
+    editor_cursor_ = pos;
+    editor_error_.clear();
+    return true;
+}
+
+bool SettingsMenuModel::EditorMoveLeft() {
+    if (editor_cursor_ > editor_draft_.size()) {
+        editor_cursor_ = editor_draft_.size();
+    }
+    if (editor_cursor_ == 0) {
+        return false;
+    }
+    std::size_t pos = editor_cursor_ - 1;
+    while (pos > 0 && (static_cast<unsigned char>(editor_draft_[pos]) & 0xC0) == 0x80) {
+        --pos;
+    }
+    editor_cursor_ = pos;
+    return true;
+}
+
+bool SettingsMenuModel::EditorMoveRight() {
+    if (editor_cursor_ >= editor_draft_.size()) {
+        editor_cursor_ = editor_draft_.size();
+        return false;
+    }
+    std::size_t pos = editor_cursor_ + 1;
+    while (pos < editor_draft_.size() &&
+           (static_cast<unsigned char>(editor_draft_[pos]) & 0xC0) == 0x80) {
+        ++pos;
+    }
+    editor_cursor_ = pos;
+    return true;
+}
+
+void SettingsMenuModel::EditorMoveHome() {
+    editor_cursor_ = 0;
+}
+
+void SettingsMenuModel::EditorMoveEnd() {
+    editor_cursor_ = editor_draft_.size();
+}
+
+bool SettingsMenuModel::EditorDeleteChar() {
+    if (editor_cursor_ >= editor_draft_.size()) {
+        return false;
+    }
+    std::size_t end = editor_cursor_ + 1;
+    while (end < editor_draft_.size() &&
+           (static_cast<unsigned char>(editor_draft_[end]) & 0xC0) == 0x80) {
+        ++end;
+    }
+    editor_draft_.erase(editor_cursor_, end - editor_cursor_);
+    editor_error_.clear();
+    return true;
+}
+
+bool SettingsMenuModel::EditorClearLine() {
+    if (editor_draft_.empty()) {
+        return false;
+    }
+    editor_draft_.clear();
+    editor_cursor_ = 0;
+    editor_error_.clear();
+    return true;
+}
+
+bool SettingsMenuModel::EditorDeleteWord() {
+    if (editor_cursor_ > editor_draft_.size()) {
+        editor_cursor_ = editor_draft_.size();
+    }
+    if (editor_cursor_ == 0) {
+        return false;
+    }
+    std::size_t pos = editor_cursor_;
+    while (pos > 0 && (editor_draft_[pos - 1] == ' ' || editor_draft_[pos - 1] == '\t')) {
+        --pos;
+    }
+    while (pos > 0 && editor_draft_[pos - 1] != ' ' && editor_draft_[pos - 1] != '\t') {
+        --pos;
+    }
+    while (pos > 0 && (static_cast<unsigned char>(editor_draft_[pos]) & 0xC0) == 0x80) {
+        --pos;
+    }
+    editor_draft_.erase(pos, editor_cursor_ - pos);
+    editor_cursor_ = pos;
+    editor_error_.clear();
+    return true;
+}
+
+bool SettingsMenuModel::EditorKillToEnd() {
+    if (editor_cursor_ >= editor_draft_.size()) {
+        return false;
+    }
+    editor_draft_.erase(editor_cursor_);
+    editor_error_.clear();
     return true;
 }
 
 std::optional<std::string> SettingsMenuModel::CommitEditor() {
+    auto fail = [this](std::string msg) -> std::optional<std::string> {
+        editor_error_ = msg;
+        return msg;
+    };
+    editor_error_.clear();
     if (editor_mode_ == EditorMode::PromptName) {
         pending_prompt_name_ = editor_draft_;
         editor_key_ = "Prompt instructions for '" +
                       (pending_prompt_name_.empty() ? std::string("Custom") : pending_prompt_name_) +
                       "'";
         editor_draft_.clear();
+        editor_cursor_ = 0;
+        editor_error_.clear();
         editor_mode_ = EditorMode::PromptText;
         status_ = "type cleanup LLM instructions (Enter saves & activates, Esc cancels)";
         return std::nullopt;
@@ -1103,13 +1325,13 @@ std::optional<std::string> SettingsMenuModel::CommitEditor() {
         const std::string id =
             lwf::prompts::AddCustomPrompt(prompt_store_, pending_prompt_name_, editor_draft_, err);
         if (id.empty()) {
-            return err;
+            return fail(err);
         }
         if (prompt_saver_) {
             std::string save_err;
             if (!prompt_saver_(prompt_store_, save_err)) {
-                return save_err.empty() ? std::string("failed to save cleanup_prompts.json")
-                                        : save_err;
+                return fail(save_err.empty() ? std::string("failed to save cleanup_prompts.json")
+                                             : save_err);
             }
         }
         editor_mode_ = EditorMode::ConfigKey;
@@ -1124,13 +1346,13 @@ std::optional<std::string> SettingsMenuModel::CommitEditor() {
         std::string err;
         if (!lwf::prompts::UpdateCustomPrompt(prompt_store_, editing_prompt_id_, editor_draft_,
                                               err)) {
-            return err;
+            return fail(err);
         }
         if (prompt_saver_) {
             std::string save_err;
             if (!prompt_saver_(prompt_store_, save_err)) {
-                return save_err.empty() ? std::string("failed to save cleanup_prompts.json")
-                                        : save_err;
+                return fail(save_err.empty() ? std::string("failed to save cleanup_prompts.json")
+                                             : save_err);
             }
         }
         editor_mode_ = EditorMode::ConfigKey;
@@ -1187,7 +1409,7 @@ std::optional<std::string> SettingsMenuModel::CommitEditor() {
                 std::size_t parsed_len = 0;
                 const long long parsed = std::stoll(editor_draft_, &parsed_len);
                 if (parsed_len != editor_draft_.size()) {
-                    return std::string("invalid value for " + std::string(entry->key));
+                    return fail("invalid value for " + std::string(entry->key));
                 }
                 const long long min = static_cast<long long>(entry->min_value);
                 const long long max = static_cast<long long>(entry->max_value);
@@ -1207,7 +1429,7 @@ std::optional<std::string> SettingsMenuModel::CommitEditor() {
                 std::size_t parsed_len = 0;
                 const double parsed = std::stod(editor_draft_, &parsed_len);
                 if (parsed_len != editor_draft_.size()) {
-                    return std::string("invalid value for " + std::string(entry->key));
+                    return fail("invalid value for " + std::string(entry->key));
                 }
                 // R09-1: stod happily parses "nan"/"inf" and
                 // std::clamp(NaN) is NaN - SetNumber's range guard misses
@@ -1215,7 +1437,7 @@ std::optional<std::string> SettingsMenuModel::CommitEditor() {
                 // silently reverts to the default. Non-finite input is an
                 // invalid value, same as unparsable text (draft untouched).
                 if (!std::isfinite(parsed)) {
-                    return std::string("invalid value for " + std::string(entry->key));
+                    return fail("invalid value for " + std::string(entry->key));
                 }
                 const double clamped = std::clamp(parsed, entry->min_value, entry->max_value);
                 store_.SetDouble(entry->key, clamped);
@@ -1242,7 +1464,7 @@ std::optional<std::string> SettingsMenuModel::CommitEditor() {
     } catch (const std::exception&) {
         // Invalid text for the type - the caller shows the returned error and
         // the draft stays untouched.
-        return std::string("invalid value for " + std::string(entry->key));
+        return fail("invalid value for " + std::string(entry->key));
     }
     dirty_ = true;
     MarkKeyDirty(entry->key);
@@ -1454,8 +1676,12 @@ std::string SettingsMenuModel::Apply(Action action) {
                         if (!capture_devices_.empty()) {
                             OpenDevicePicker();
                         } else {
+                            editor_mode_ = EditorMode::ConfigKey;
+                            editor_masked_ = false;
                             editor_key_ = "mic_device";
                             editor_draft_ = store_.GetString("mic_device");
+                            editor_cursor_ = editor_draft_.size();
+                            editor_error_.clear();
                             page_ = Page::Editor;
                             status_ = "no capture devices detected - type the exact device name";
                         }
@@ -1658,26 +1884,26 @@ std::string SettingsMenuModel::ComposeItemRow(const ItemRow& row, bool selected,
     // ellipsized BEFORE the marker, so at the advertised 80-column minimum
     // nothing wraps onto the next row (the old fixed-width format needed
     // 90-91 columns).
-    constexpr int kCursorCols = 2;   // "> " or "  "
-    constexpr int kLabelCols = 22;   // longest label is 26 chars
+    constexpr int kCursorCols = 2;   // "> " / ">*" / " *" / "  "
+    const int label_cols = (width >= 100) ? 26 : 22;
     constexpr int kMarkerCols = 13;  // "[applies now]"
     const std::string conflict_tag = row.has_conflict ? " [!]" : "";
-    const int value_cols = width - kItemPaneX - kCursorCols - kLabelCols - 1 - 1 - kMarkerCols -
+    const int value_cols = width - kItemPaneX - kCursorCols - label_cols - 1 - 1 - kMarkerCols -
                            static_cast<int>(conflict_tag.size());
     if (value_cols < 1) {
         return std::string();  // below the composed minimum; the TUI's size
                                // gate (kMinCols = 80) already replaced the UI
     }
-    std::string label = FitEllipsis(row.label, kLabelCols);
+    std::string label = FitEllipsis(row.label, label_cols);
     std::string value = row.value.empty() ? std::string("(empty)") : row.value;
     value = FitEllipsis(value, value_cols);
     std::string line;
-    line.reserve(static_cast<std::size_t>(kCursorCols + kLabelCols + 1 + value_cols + 1 +
+    line.reserve(static_cast<std::size_t>(kCursorCols + label_cols + 1 + value_cols + 1 +
                                           kMarkerCols + static_cast<int>(conflict_tag.size())));
     line += selected ? '>' : ' ';
-    line += ' ';
+    line += row.is_dirty ? '*' : ' ';
     line += label;
-    if (const int pad = kLabelCols - static_cast<int>(label.size()); pad > 0) {
+    if (const int pad = label_cols - static_cast<int>(label.size()); pad > 0) {
         line.append(static_cast<std::size_t>(pad), ' ');
     }
     line += ' ';
@@ -1702,6 +1928,68 @@ void SettingsMenuModel::MarkKeyDirty(const std::string& key) {
     dirty_keys_.insert(key);
     quit_armed_ = false;
     reload_armed_ = false;
+}
+
+std::string SettingsMenuModel::DirtyKeysSummary(std::size_t max_count) const {
+    if (dirty_keys_.empty()) {
+        return {};
+    }
+    std::string out;
+    std::size_t shown = 0;
+    for (const std::string& key : dirty_keys_) {
+        if (shown >= max_count) {
+            out += " (+" + std::to_string(dirty_keys_.size() - shown) + " more)";
+            break;
+        }
+        if (shown > 0) {
+            out += ", ";
+        }
+        out += key;
+        ++shown;
+    }
+    return out;
+}
+
+bool SettingsMenuModel::NeedsRestartForDirtyKeys() const {
+    for (const std::string& key : dirty_keys_) {
+        if (!LinuxKeyAppliesOnReload(key)) {
+            return true;
+        }
+    }
+    return false;
+}
+
+std::string SettingsMenuModel::CurrentItemFullValue() const {
+    if (page_ != Page::Items || item_cursor_ < 0 ||
+        item_cursor_ >= static_cast<int>(item_rows_.size())) {
+        return {};
+    }
+    const ItemRow& row = item_rows_[static_cast<std::size_t>(item_cursor_)];
+    if (row.is_action) {
+        return {};
+    }
+    return row.value.empty() ? std::string("(empty)") : row.value;
+}
+
+std::string SettingsMenuModel::CurrentItemHint() const {
+    if (page_ != Page::Items || item_cursor_ < 0 ||
+        item_cursor_ >= static_cast<int>(item_rows_.size())) {
+        return {};
+    }
+    const ItemRow& row = item_rows_[static_cast<std::size_t>(item_cursor_)];
+    if (row.has_conflict && !row.conflict_note.empty()) {
+        return "CONFLICT: " + row.conflict_note;
+    }
+    const std::string kh = KeysymHint();
+    if (!kh.empty()) {
+        return kh;
+    }
+    if (row.is_action) {
+        return "Action: press Enter to run";
+    }
+    std::string hint = row.key + " = " + (row.value.empty() ? "(empty)" : row.value);
+    hint += row.linux_applies_now ? " [applies now]" : " [requires daemon restart]";
+    return hint;
 }
 
 std::string SettingsMenuModel::KeysymHint() const {

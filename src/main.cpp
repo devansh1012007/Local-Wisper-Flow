@@ -2541,6 +2541,10 @@ int RunDaemon() {
                     }
                     break;
                 }
+                case lwf::linuxtray::LinuxTrayAction::Sleep:
+                    lwf::Log::Info("tray: sleep requested");
+                    linux_enter_sleep();
+                    break;
                 case lwf::linuxtray::LinuxTrayAction::Restart:
                     lwf::Log::Info("tray: restart requested");
                     restart_requested = true;
@@ -2569,10 +2573,19 @@ int RunDaemon() {
             bridge.ClearTrayError();
         }
         const DaemonBridge::TrayErrorState tray_err = bridge.GetTrayError();
+        const lwf::SleepState sleep_state = linux_sleep_ctrl.State();
+        const bool is_sleeping =
+            sleep_state == lwf::SleepState::Sleeping || sleep_state == lwf::SleepState::Waking;
         const lwf::linuxtray::LinuxTrayState tray_state =
             lwf::linuxtray::MapFsmStateToTrayState(state, settings.dictation_enabled,
-                                                   tray_err.has_error);
-        tray.UpdateState(tray_state, settings.dictation_enabled, tray_err.detail);
+                                                   tray_err.has_error, is_sleeping);
+        const std::string tray_detail =
+            tray_err.has_error
+                ? tray_err.detail
+                : (sleep_state == lwf::SleepState::Waking
+                       ? "Waking up - loading models..."
+                       : std::string());
+        tray.UpdateState(tray_state, settings.dictation_enabled, tray_detail);
         previous_state = state;
 
         std::this_thread::sleep_for(std::chrono::milliseconds(50));

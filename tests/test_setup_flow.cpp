@@ -72,7 +72,7 @@ TEST_CASE("model menu lists catalog names with catalog sizes and a skip option")
     CHECK(lines[0].find("1) ggml-base.en.bin (141 MiB)") == 0);
     CHECK(lines[1].find("2) ggml-small.bin (465 MiB)") == 0);
     CHECK(lines[1].find("(already installed)") != std::string::npos);
-    CHECK(lines[2].find("9) Skip for now") != std::string::npos);
+    CHECK(lines[2].find("3) Skip for now") != std::string::npos);
     // sizes come from the catalog rows, never hard-coded (FR-02 rule)
     CHECK(lines[0].find("147964211") == std::string::npos);
 }
@@ -81,8 +81,8 @@ TEST_CASE("model choice: default 1, explicit skip, invalid asks again") {
     const auto rows = TwoRows();
     CHECK(lwf::cli::setup::ModelChoiceIndex("", rows) == 0);
     CHECK(lwf::cli::setup::ModelChoiceIndex("2", rows) == 1);
-    CHECK(lwf::cli::setup::ModelChoiceIndex("9", rows) == -1);
-    CHECK(lwf::cli::setup::ModelChoiceIndex("3", rows) == -2);
+    CHECK(lwf::cli::setup::ModelChoiceIndex("3", rows) == -1);
+    CHECK(lwf::cli::setup::ModelChoiceIndex("4", rows) == -2);
     CHECK(lwf::cli::setup::ModelChoiceIndex("banana", rows) == -2);
     CHECK(lwf::cli::setup::ModelChoiceIndex("0", rows) == -2);
 }
@@ -133,9 +133,9 @@ TEST_CASE("#85: hotkey menu offers press-to-capture when available and headless 
     REQUIRE(avail.size() == 4);
     CHECK(avail[0].find("1) Right Alt") == 0);
     CHECK(avail[1].find("2) Caps Lock") == 0);
-    CHECK(avail[2].find("4) Press to capture") == 0);
+    CHECK(avail[2].find("3) Press to capture") == 0);
     CHECK(avail[2].find("unavailable") == std::string::npos);
-    CHECK(avail[3].find("5) Type a hotkey chord") == 0);
+    CHECK(avail[3].find("4) Type a hotkey chord") == 0);
 
     const auto with_current_headless = lwf::cli::setup::HotkeyMenuLines(0, "Ctrl+Win", false);
     REQUIRE(with_current_headless.size() == 5);
@@ -176,7 +176,8 @@ TEST_CASE("#85: format capture summary reports clean check or conflict warnings"
 
 TEST_CASE("setup stt provider menu lists local, cloud providers, and keep-current option") {
     const auto lines = lwf::cli::setup::SttProviderMenuLines("gnani");
-    REQUIRE(lines.size() == 5);
+    REQUIRE(lines.size() == 6);
+    CHECK(lines[5].find("secrets.env") != std::string::npos);
     CHECK(lines[0].find("1) local") == 0);
     CHECK(lines[1].find("2) gnani") == 0);
     CHECK(lines[2].find("3) elevenlabs") == 0);

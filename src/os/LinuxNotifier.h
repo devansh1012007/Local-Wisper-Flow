@@ -26,6 +26,7 @@
 #include <mutex>
 #include <string>
 #include <thread>
+#include <vector>
 
 class LinuxNotifier {
 public:
@@ -106,7 +107,8 @@ private:
         int count = 0;
         std::chrono::steady_clock::time_point last_arrival{};
     };
-    ErrorAggregate pending_error_;
+    static constexpr std::size_t kMaxPendingErrors = 8;
+    std::vector<ErrorAggregate> pending_errors_;
 
     std::atomic<bool> stop_{false};
     std::thread worker_;

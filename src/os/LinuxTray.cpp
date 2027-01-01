@@ -61,6 +61,10 @@ LinuxTraySnapshot BuildTraySnapshot(LinuxTrayState state, bool dictation_enabled
             snap.icon_name = "microphone-disabled-symbolic";
             snap.tooltip_body = "Paused - dictation disabled";
             break;
+        case LinuxTrayState::Sleeping:
+            snap.icon_name = "weather-clear-night-symbolic";
+            snap.tooltip_body = detail.empty() ? "Sleeping - models unloaded" : TruncateDetail(detail);
+            break;
     }
     return snap;
 }
@@ -83,13 +87,19 @@ std::vector<LinuxTrayMenuItem> BuildTrayMenu(LinuxTrayState state, bool dictatio
         case LinuxTrayState::Paused:
             status_label += "Paused";
             break;
+        case LinuxTrayState::Sleeping:
+            status_label += "Sleeping";
+            break;
     }
 
+    const bool sleeping = (state == LinuxTrayState::Sleeping);
     return {
         {kMenuIdStatus, status_label, false, true, false},
         {kMenuIdTogglePause, dictation_enabled ? "Pause Dictation" : "Resume Dictation", true,
          true, false},
         {kMenuIdOpenSettings, "Open Settings", true, true, false},
+        {kMenuIdSleep, sleeping ? "Sleeping (models unloaded)" : "Sleep (Unload Models)",
+         !sleeping, true, false},
         {kMenuIdSeparator, "", true, true, true},
         {kMenuIdRestart, "Restart Daemon", true, true, false},
         {kMenuIdQuit, "Quit", true, true, false},
@@ -102,6 +112,8 @@ LinuxTrayAction ResolveTrayMenuAction(int menu_item_id) {
             return LinuxTrayAction::TogglePause;
         case kMenuIdOpenSettings:
             return LinuxTrayAction::OpenSettings;
+        case kMenuIdSleep:
+            return LinuxTrayAction::Sleep;
         case kMenuIdRestart:
             return LinuxTrayAction::Restart;
         case kMenuIdQuit:

@@ -225,3 +225,61 @@ TEST_CASE("ClipboardBusy missing-tool detail still includes E-09 install guidanc
     CHECK(any_arg_contains(calls, "Install wl-clipboard"));
     CHECK(any_arg_contains(calls, "cannot inspect clipboard formats safely"));
 }
+
+TEST_CASE("TUI-13: error toasts use dialog-error icon and status cues use synchronous replace hint") {
+    RecordingRunner recorder;
+    LinuxNotifier notifier(recorder.runner());
+    FakePath path;
+    path.Plant("notify-send");
+
+    CHECK(notifier.NotifyStartCue("Listening...", "release the hotkey", 1500));
+    notifier.NotifyError(ErrorCode::ModelMissing, "speech model is missing");
+    REQUIRE(notifier.WaitUntilIdleFor(5000));
+
+    const std::vector<Command> calls = recorder.snapshot();
+    REQUIRE(calls.size() == 2);
+
+    // Status cue carries synchronous replace hint and default app icon.
+    bool saw_sync_hint = false;
+    for (const auto& arg : calls[0].args) {
+        if (arg.find("x-canonical-private-synchronous:lwf-status") != std::string::npos) {
+            saw_sync_hint = true;
+        }
+    }
+    CHECK(saw_sync_hint);
+
+    // Error toast carries dialog-error icon and no synchronous status-cue replace hint.
+    bool saw_error_icon = false;
+    bool saw_sync_on_error = false;
+    for (const auto& arg : calls[1].args) {
+        if (arg == "dialog-error") {
+            saw_error_icon = true;
+        }
+        if (arg.find("x-canonical-private-synchronous:lwf-status") != std::string::npos) {
+            saw_sync_on_error = true;
+        }
+    }
+    CHECK(saw_error_icon);
+    CHECK_FALSE(saw_sync_on_error);
+}
+
+TEST_CASE("TUI-14: interleaved alternating errors collapse independently without resetting each other") {
+    RecordingRunner recorder;
+    LinuxNotifier notifier(recorder.runner());
+    FakePath path;
+    path.Plant("notify-send");
+
+    // Alternating A, B, A, B, A within the 60 s window should collapse into 2 toasts
+    // (A x3 and B x2) rather than 5 separate toasts.
+    notifier.NotifyError(ErrorCode::ModelMissing, "model missing");
+    notifier.NotifyError(ErrorCode::SttFailed, "stt failed");
+    notifier.NotifyError(ErrorCode::ModelMissing, "model missing");
+    notifier.NotifyError(ErrorCode::SttFailed, "stt failed");
+    notifier.NotifyError(ErrorCode::ModelMissing, "model missing");
+    REQUIRE(notifier.WaitUntilIdleFor(5000));
+
+    const std::vector<Command> calls = recorder.snapshot();
+    REQUIRE(calls.size() == 2);
+    CHECK(any_arg_contains(calls, "(x3)"));
+    CHECK(any_arg_contains(calls, "(x2)"));
+}

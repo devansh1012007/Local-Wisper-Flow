@@ -2525,3 +2525,125 @@ TEST_CASE("TUI daemon sleep and quit actions") {
     CHECK(model.Apply(SettingsMenuModel::Action::QuitDaemon) == "daemon shut down completely");
     CHECK(quit_calls == 1);
 }
+
+TEST_CASE("TUI-06: UTF-8 cursor movement, mid-string insert, delete, word-delete, clear, and kill") {
+    const std::string path = TempConfigPath("cursor_edit");
+    std::remove(path.c_str());
+    SettingsStore store(path);
+    SettingsMenuModel model(store);
+    model.SetEditorText("ab\xC3\xA9" "cd ef");  // "abécd ef"
+
+    CHECK(model.editor_cursor() == model.editor_draft().size());
+    REQUIRE(model.EditorMoveLeft());   // before 'f'
+    REQUIRE(model.EditorMoveLeft());   // before 'e'
+    REQUIRE(model.EditorMoveLeft());   // before ' '
+    REQUIRE(model.EditorMoveLeft());   // before 'd'
+    REQUIRE(model.EditorMoveLeft());   // before 'c'
+    REQUIRE(model.EditorMoveLeft());   // before 'é' (skips both UTF-8 bytes)
+    CHECK(model.editor_cursor() == 2);
+
+    // Insert mid-string before 'é'.
+    model.EditorInsertByte('X');
+    CHECK(model.editor_draft() == "abX\xC3\xA9" "cd ef");
+    CHECK(model.editor_cursor() == 3);
+
+    // Forward delete removes the entire 2-byte 'é'.
+    REQUIRE(model.EditorDeleteChar());
+    CHECK(model.editor_draft() == "abXcd ef");
+    CHECK(model.editor_cursor() == 3);
+
+    // Move right and kill to end.
+    REQUIRE(model.EditorMoveRight());  // after 'c'
+    REQUIRE(model.EditorKillToEnd());
+    CHECK(model.editor_draft() == "abXc");
+
+    // Append words and test Ctrl+W (delete word) and Home/End/Ctrl+U.
+    model.SetEditorText("hello world  ");
+    REQUIRE(model.EditorDeleteWord());
+    CHECK(model.editor_draft() == "hello ");
+    model.EditorMoveHome();
+    CHECK(model.editor_cursor() == 0);
+    CHECK_FALSE(model.EditorMoveLeft());
+    model.EditorMoveEnd();
+    CHECK(model.editor_cursor() == model.editor_draft().size());
+    CHECK_FALSE(model.EditorMoveRight());
+    REQUIRE(model.EditorClearLine());
+    CHECK(model.editor_draft().empty());
+    CHECK(model.editor_cursor() == 0);
+    std::remove(path.c_str());
+}
+
+TEST_CASE("TUI-07: picker live search filter and is_current badge") {
+    const std::string path = TempConfigPath("picker_filter");
+    std::remove(path.c_str());
+    SettingsStore store(path);
+    store.SetString("mic_device", "USB Desk Mic");
+
+    auto model = FocusRow(store, "mic_device");
+    REQUIRE(model != nullptr);
+    model->SetCaptureDevices({"Built-in Array", "USB Desk Mic", "Bluetooth Headset"});
+    model->Apply(SettingsMenuModel::Action::Enter);
+    REQUIRE(model->page() == SettingsMenuModel::Page::Picker);
+    REQUIRE(model->picker_rows().size() == 4);
+    CHECK_FALSE(model->picker_rows()[0].is_current);
+    CHECK_FALSE(model->picker_rows()[1].is_current);
+    CHECK(model->picker_rows()[2].is_current);
+    CHECK_FALSE(model->picker_rows()[3].is_current);
+    CHECK(model->picker_visible_indices().size() == 4);
+
+    // Case-insensitive substring filter narrows visible rows and snaps cursor.
+    model->SetPickerFilter("blue");
+    REQUIRE(model->picker_visible_indices().size() == 1);
+    CHECK(model->picker_visible_indices()[0] == 3);
+    CHECK(model->picker_cursor() == 3);
+    CHECK(model->PickerSelectedValue() == "Bluetooth Headset");
+
+    // Backspace widens filter back; Clear restores all rows.
+    REQUIRE(model->PickerFilterBackspace());
+    model->ClearPickerFilter();
+    CHECK(model->picker_visible_indices().size() == 4);
+    std::remove(path.c_str());
+}
+
+TEST_CASE("TUI-08: dirty tracking, DirtyKeysSummary, NeedsRestartForDirtyKeys, and ComposeItemRow gutter") {
+    const std::string path = TempConfigPath("dirty_summary");
+    std::remove(path.c_str());
+    SettingsStore store(path);
+    SettingsMenuModel model(store);
+
+    CHECK(model.dirty_count() == 0);
+    CHECK(model.DirtyKeysSummary().empty());
+    CHECK_FALSE(model.NeedsRestartForDirtyKeys());
+
+    // Edit a hot-apply key (hotkey_ptt).
+    model.Apply(SettingsMenuModel::Action::Enter);
+    model.Apply(SettingsMenuModel::Action::Enter);
+    REQUIRE(model.page() == SettingsMenuModel::Page::Editor);
+    model.SetEditorText("ctrl+shift+k");
+    REQUIRE_FALSE(model.CommitEditor().has_value());
+    CHECK(model.dirty_count() == 1);
+    CHECK(model.IsKeyDirty("hotkey_ptt"));
+    CHECK(model.DirtyKeysSummary().find("hotkey_ptt") != std::string::npos);
+    CHECK_FALSE(model.NeedsRestartForDirtyKeys());
+
+    // Verify dirty gutter '*' appears in ComposeItemRow.
+    const auto& rows = model.item_rows();
+    REQUIRE_FALSE(rows.empty());
+    CHECK(rows[0].is_dirty);
+    const std::string composed80 = SettingsMenuModel::ComposeItemRow(rows[0], true, 80);
+    const std::string composed110 = SettingsMenuModel::ComposeItemRow(rows[0], false, 110);
+    CHECK(composed80.rfind(">*", 0) == 0);
+    CHECK(composed110.rfind(" *", 0) == 0);
+    CHECK(DisplayCols(composed80) <= static_cast<std::size_t>(80 - SettingsMenuModel::kItemPaneX));
+    CHECK(DisplayCols(composed110) <= static_cast<std::size_t>(110 - SettingsMenuModel::kItemPaneX));
+    CHECK_FALSE(model.CurrentItemHint().empty());
+
+    // Edit a restart-only key (min_hold_ms) -> NeedsRestartForDirtyKeys flips true.
+    auto model2 = FocusRow(store, "min_hold_ms");
+    REQUIRE(model2 != nullptr);
+    model2->Apply(SettingsMenuModel::Action::Enter);
+    model2->SetEditorText("450");
+    REQUIRE_FALSE(model2->CommitEditor().has_value());
+    CHECK(model2->NeedsRestartForDirtyKeys());
+    std::remove(path.c_str());
+}
