@@ -1011,13 +1011,15 @@ int setup::SetupMain() {
                 std::cout << "  input closed - skipping the dictation key step\n";
                 break;
             }
-            const auto choice = setup::ParseChoice(*answer, 1, 5);
-            if (!choice.has_value() || (*choice == 3 && !has_current)) {
-                std::cout << "  enter "
-                          << (has_current ? "1-5" : "1, 2, 4, or 5") << ": ";
+            const int max_choice = has_current ? 5 : 4;
+            const int capture_choice = has_current ? 4 : 3;
+            const int type_choice = has_current ? 5 : 4;
+            const auto choice = setup::ParseChoice(*answer, 1, max_choice);
+            if (!choice.has_value()) {
+                std::cout << "  enter 1-" << max_choice << ": ";
                 continue;
             }
-            if (*choice == 4) {
+            if (*choice == capture_choice) {
                 int outcome = 0;
                 if (!capture_available) {
                     std::cout << "  no display backend available for capture - "
@@ -1047,7 +1049,7 @@ int setup::SetupMain() {
                 std::cout << "Choice [1]: ";
                 continue;
             }
-            if (*choice == 5) {
+            if (*choice == type_choice) {
                 const int outcome = prompt_typed_chord();
                 if (outcome == -1) {
                     return 1;
@@ -1066,9 +1068,6 @@ int setup::SetupMain() {
                         : lwf::linuxkeys::KeysymDisplayName(static_cast<std::uint32_t>(current));
                 std::cout << "  keeping the current key (" << label << ")\n";
                 break;
-            }
-            if (*choice == 3 && current <= 0) {
-                std::cout << "  no current key set - using the default\n";
             }
             const std::uint32_t keysym = setup::HotkeyKeysymFor(selection);
             config.Store().SetInt("hotkey_keysym", static_cast<int>(keysym));
@@ -1123,7 +1122,7 @@ int setup::SetupMain() {
                 }
                 const int index = setup::ModelChoiceIndex(*answer, rows);
                 if (index == -2) {
-                    std::cout << "  enter 1-" << rows.size() << " or 9: ";
+                    std::cout << "  enter 1-" << (rows.size() + 1) << ": ";
                     continue;
                 }
                 if (index == -1) {

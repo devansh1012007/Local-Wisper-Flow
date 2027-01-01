@@ -71,6 +71,8 @@ public:
         // the same non-empty binding. Does not alter `value`.
         bool has_conflict = false;
         std::string conflict_note;
+        // TUI-08: true when this key has unsaved edits since the last save/reload.
+        bool is_dirty = false;
     };
 
     // #48 (mic picker), A.4 (provider picker), B (hotkey presets): one
@@ -78,6 +80,8 @@ public:
     struct PickerRow {
         std::string label;
         std::string value;
+        // TUI-07: true for the row matching the currently active setting value.
+        bool is_current = false;
     };
 
     // Sentinel picker values for hotkey presets.
@@ -168,6 +172,14 @@ public:
     // Cursor into picker_rows() while page() == Picker.
     int picker_cursor() const { return picker_cursor_; }
 
+    // TUI-07: live picker search filter (Language / Mic / Provider / Preset pickers).
+    const std::string& picker_filter() const { return picker_filter_; }
+    const std::vector<int>& picker_visible_indices() const { return picker_filtered_indices_; }
+    void SetPickerFilter(const std::string& filter);
+    void PickerFilterInsertByte(char byte);
+    bool PickerFilterBackspace();
+    void ClearPickerFilter();
+
     // Value the highlighted picker row would write ("" = system default /
     // empty). Valid while page() == Picker; the mic meter (TuiApp) opens its
     // preview capture on this name only when picker_kind() == MicDevice.
@@ -208,7 +220,17 @@ public:
     const std::vector<ItemRow>& item_rows() const { return item_rows_; }
     int item_cursor() const { return item_cursor_; }
     const std::string& editor_draft() const { return editor_draft_; }
+    std::size_t editor_cursor() const { return editor_cursor_; }
+    const std::string& editor_error() const { return editor_error_; }
+    void ClearEditorError() { editor_error_.clear(); }
     bool dirty() const { return dirty_; }
+    const std::set<std::string>& dirty_keys() const { return dirty_keys_; }
+    std::size_t dirty_count() const { return dirty_keys_.size(); }
+    bool IsKeyDirty(const std::string& key) const { return dirty_keys_.count(key) > 0; }
+    std::string DirtyKeysSummary(std::size_t max_count = 4) const;
+    bool NeedsRestartForDirtyKeys() const;
+    std::string CurrentItemFullValue() const;
+    std::string CurrentItemHint() const;
     const std::string& status() const { return status_; }
 
     // Hint for keysym-valued int keys ("0xffe9 = RightAlt"), "" otherwise.
@@ -312,9 +334,17 @@ public:
     // Appends one raw byte of a (possibly multi-byte) UTF-8 sequence; the
     // frontend feeds ncurses bytes as they arrive.
     void EditorInsertByte(char byte);
-    // Removes one UTF-8 CHARACTER (not one byte): continuation bytes are
-    // stripped back to the lead byte. False when the draft is empty.
+    // Removes one UTF-8 CHARACTER before editor_cursor_. False when at start.
     bool EditorBackspaceChar();
+    // TUI-06: UTF-8 cursor navigation and editing helpers.
+    bool EditorMoveLeft();
+    bool EditorMoveRight();
+    void EditorMoveHome();
+    void EditorMoveEnd();
+    bool EditorDeleteChar();
+    bool EditorClearLine();
+    bool EditorDeleteWord();
+    bool EditorKillToEnd();
 
     // --- P2-9 (FR-16/FR-17, UP-N12): honest save reporting ----------------
     // Reported by the frontend after its persist attempt:
@@ -376,6 +406,7 @@ private:
     void AnnotateHotkeyConflicts();
     bool IsEnvSet(const char* name) const;
     // Picker navigation / selection commit (wired from Apply()).
+    void RebuildPickerFilter();
     void MovePickerCursor(int delta, int page_delta);
     void CommitPickerSelection();
     void OpenCleanupPromptPicker();
@@ -396,6 +427,8 @@ private:
     Page restart_return_page_ = Page::Groups;
     std::string editor_key_;
     std::string editor_draft_;
+    std::size_t editor_cursor_ = 0;
+    std::string editor_error_;
     bool dirty_ = false;
     std::string status_;
     std::set<std::string> dirty_keys_;
@@ -408,6 +441,8 @@ private:
     PickerKind picker_kind_ = PickerKind::MicDevice;
     std::string picker_key_;
     std::vector<PickerRow> picker_rows_;
+    std::string picker_filter_;
+    std::vector<int> picker_filtered_indices_;
     int picker_cursor_ = 0;
     EnvCheckFn env_checker_;
     SecretReadFn secret_reader_;
