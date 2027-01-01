@@ -992,6 +992,7 @@ int main() {
 #include "os/LinuxDaemonUpgrade.h"
 #include "os/LinuxRestart.h"
 #include "os/LinuxHotkeyEvdev.h"
+#include "os/LinuxCleanupPrompts.h"
 #include "os/LinuxSecrets.h"
 #include "stt/cloud/LinuxCloudFactory.h"
 #include "os/LinuxNotifier.h"
@@ -1709,9 +1710,32 @@ int RunDaemon() {
         }
         return options;
     });
-    cleanup.SetContextSource([&app_context, active_window] {
-        return lwf::linuxprofiles::CleanupContextFor(
+    std::mutex active_prompt_mu;
+    std::string active_cleanup_prompt;
+    {
+        const auto loaded_prompts = lwf::prompts::LoadPrompts(data_dir);
+        active_cleanup_prompt = lwf::prompts::ActivePromptText(loaded_prompts);
+        if (!active_cleanup_prompt.empty()) {
+            lwf::Log::Info("cleanup prompt mode active: " +
+                           lwf::prompts::ActivePromptName(loaded_prompts));
+        }
+    }
+    cleanup.SetContextSource([&app_context, active_window, &active_prompt_mu,
+                              &active_cleanup_prompt] {
+        CleanupContext ctx = lwf::linuxprofiles::CleanupContextFor(
             lwf::linuxprofiles::ResolveActiveProfile(app_context, *active_window));
+        std::string user_prompt;
+        {
+            std::lock_guard<std::mutex> lock(active_prompt_mu);
+            user_prompt = active_cleanup_prompt;
+        }
+        if (!user_prompt.empty()) {
+            if (!ctx.prompt_addendum.empty()) {
+                ctx.prompt_addendum += "\n";
+            }
+            ctx.prompt_addendum += user_prompt;
+        }
+        return ctx;
     });
 
     // Linux command mode captures the active PRIMARY selection without
@@ -2014,6 +2038,16 @@ int RunDaemon() {
             spoken.SetAggressive(config.Store().GetBool("spoken_commands_aggressive"));
             cleanup.SetEnabled(cleanup_llm_available &&
                                config.Store().GetBool("cleanup_enabled"));
+            {
+                const auto reloaded_prompts = lwf::prompts::LoadPrompts(data_dir);
+                const std::string new_prompt = lwf::prompts::ActivePromptText(reloaded_prompts);
+                std::lock_guard<std::mutex> lock(active_prompt_mu);
+                if (new_prompt != active_cleanup_prompt) {
+                    active_cleanup_prompt = new_prompt;
+                    lwf::Log::Info("cleanup prompt reloaded: " +
+                                   lwf::prompts::ActivePromptName(reloaded_prompts));
+                }
+            }
             // Issue #19: push the live pause switch into the engine (hot key
             // dictation_enabled, so the reload honors it). The engine is the
             // gate authority now - the hotkey loop below posts every event

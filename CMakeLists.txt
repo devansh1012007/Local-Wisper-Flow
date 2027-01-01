@@ -259,6 +259,7 @@ if(CMAKE_SYSTEM_NAME STREQUAL "Linux")
         src/os/LinuxDaemonUpgrade.cpp
         src/os/LinuxAudioDevices.cpp
         src/os/LinuxSecrets.cpp
+        src/os/LinuxCleanupPrompts.cpp
         src/cli/CliAlias.cpp
         src/os/LinuxRestart.cpp
         src/ui/tui/SettingsMenuModel.cpp
@@ -635,6 +636,7 @@ if(CMAKE_SYSTEM_NAME STREQUAL "Linux")
         tests/test_linux_daemon_upgrade.cpp
         src/os/LinuxAudioDevices.cpp
         src/os/LinuxSecrets.cpp
+        src/os/LinuxCleanupPrompts.cpp
         src/cli/CliAlias.cpp
         src/os/LinuxRestart.cpp
         tests/test_linux_audio_devices.cpp
