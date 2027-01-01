@@ -423,6 +423,13 @@ struct LinuxHotkeyEvdev::Impl {
 
     std::mutex queue_mutex;
     std::deque<EngineEvent> events;
+    bool has_learned = false;
+    std::string learned_binding;
+
+    EvdevLearnPhase learn_phase;
+    bool learn_active = false;
+    std::int64_t learn_deadline_ms = 0;
+    EvdevLearnTracker learn_tracker;
 
     std::atomic<bool> stop{false};
     std::atomic<bool> worker_running{false};
@@ -545,6 +552,28 @@ void LinuxHotkeyEvdev::SetTrackerOptions(const HotkeyTracker::Options& options) 
     impl_->tracker.SetOptions(options);
 }
 
+void LinuxHotkeyEvdev::BeginLearnMode() {
+    impl_->learn_phase.Request();
+}
+
+bool LinuxHotkeyEvdev::TryTakeLearnedBinding(std::string& out) {
+    std::lock_guard<std::mutex> lock(impl_->queue_mutex);
+    if (!impl_->has_learned) {
+        return false;
+    }
+    impl_->has_learned = false;
+    out = impl_->learned_binding;
+    return true;
+}
+
+bool LinuxHotkeyEvdev::LearnBusy() const {
+    return impl_ != nullptr && impl_->learn_phase.Busy();
+}
+
+bool LinuxHotkeyEvdev::WorkerAlive() const {
+    return impl_ != nullptr && impl_->worker_running.load();
+}
+
 void LinuxHotkeyEvdev::RunLoop(std::vector<EvdevDevicePoller::Device> devices) {
     // The poller owns the fds and identifies any that die. Per-device key
     // ownership lets us synthesize key-up events for only the lost keyboard,
@@ -575,7 +604,40 @@ void LinuxHotkeyEvdev::RunLoop(std::vector<EvdevDevicePoller::Device> devices) {
         PushEvents(generated);
     };
 
+    impl_->learn_active = false;
+    impl_->learn_phase.End();
+    impl_->learn_tracker.Reset();
+
+    const auto finish_learn_capture = [this]() {
+        const std::string label = impl_->learn_tracker.CapturedLabel();
+        impl_->learn_tracker.Reset();
+        impl_->learn_active = false;
+        if (!label.empty()) {
+            {
+                std::lock_guard<std::mutex> lock(impl_->queue_mutex);
+                impl_->learned_binding = label;
+                impl_->has_learned = true;
+            }
+            lwf::Log::Info("evdev hotkey: learned binding " + label);
+        }
+        impl_->learn_phase.End();
+    };
+
+    const auto finish_learn_cancel = [this](const char* reason) {
+        impl_->learn_tracker.Reset();
+        impl_->learn_active = false;
+        lwf::Log::Info(std::string("evdev hotkey: learn mode ") + reason);
+        impl_->learn_phase.End();
+    };
+
     while (!impl_->stop.load()) {
+        if (impl_->learn_phase.Begin()) {
+            impl_->learn_active = true;
+            impl_->learn_deadline_ms = NowMs() + kEvdevLearnTimeoutMs;
+            impl_->learn_tracker.Reset();
+            lwf::Log::Info("evdev hotkey: learn mode active (press the new hotkey; Escape cancels)");
+        }
+
         const EvdevDevicePoller::StepResult step = poller.StepOnce();
         // Issue #67: return one device-open slot for every fd this step
         // closed as dead (POLLERR/POLLHUP/POLLNVAL). The ceiling counts live
@@ -652,9 +714,19 @@ void LinuxHotkeyEvdev::RunLoop(std::vector<EvdevDevicePoller::Device> devices) {
                     feed_tracker = raw.is_down
                                        ? impl_->key_state.KeyDown(fd, vk)
                                        : impl_->key_state.KeyUp(fd, vk);
-                    if (feed_tracker) {
+                    if (feed_tracker && !impl_->learn_active) {
                         result = impl_->tracker.Feed(raw);
                     }
+                }
+                if (impl_->learn_active && feed_tracker) {
+                    const EvdevLearnExit exit_action = impl_->learn_tracker.OnEvent(
+                        raw.is_down, vk, raw.timestamp_ms, impl_->learn_deadline_ms);
+                    if (exit_action == EvdevLearnExit::Capture) {
+                        finish_learn_capture();
+                    } else if (exit_action == EvdevLearnExit::Cancel) {
+                        finish_learn_cancel(vk == 0x1B ? "cancelled by Escape" : "timed out");
+                    }
+                    continue;
                 }
                 if (feed_tracker) {
                     PushEvents(result.events);
@@ -662,6 +734,15 @@ void LinuxHotkeyEvdev::RunLoop(std::vector<EvdevDevicePoller::Device> devices) {
             }
         }
 
+        if (impl_->learn_active) {
+            const EvdevLearnExit tick_exit =
+                impl_->learn_tracker.OnTick(NowMs(), impl_->learn_deadline_ms);
+            if (tick_exit == EvdevLearnExit::Capture) {
+                finish_learn_capture();
+            } else if (tick_exit == EvdevLearnExit::Cancel) {
+                finish_learn_cancel("timed out after 10 s");
+            }
+        }
         if (step.readable.empty()) {
             std::vector<EngineEvent> ticked;
             {

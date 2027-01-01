@@ -991,6 +991,8 @@ int main() {
 #include "os/DataDir.h"
 #include "os/LinuxDaemonUpgrade.h"
 #include "os/LinuxRestart.h"
+#include "os/LinuxHotkeyEvdev.h"
+#include "os/LinuxSecrets.h"
 #include "stt/cloud/LinuxCloudFactory.h"
 #include "os/LinuxNotifier.h"
 #include "os/LinuxSelectionCapture.h"
@@ -1278,75 +1280,83 @@ void PublishLearnStatus(const std::string& status_path,
     }
 }
 
-#ifdef LWF_HAVE_X11
-// Issue #81: the trigger socket's learn-hotkey command (the TUI's "Capture
-// Hotkey" row, or `--trigger learn-hotkey`). Only the X11 listener can
-// learn. The listener's own worker logs the session ("press the new
-// hotkey ...") and owns its Escape / 10 s exits; the outcome reaches the
-// TUI through the status file - here at once when no session can start,
-// otherwise from TakeLearnedHotkey on a later loop pass.
+LinuxHotkeyEvdev* EvdevListener(IHotkeyListener* hotkey) {
+    return dynamic_cast<LinuxHotkeyEvdev*>(hotkey);
+}
+
+// Unified Linux learn-mode request handler: supports X11 (LinuxHotkeyListener)
+// when compiled and active, AND native Wayland/evdev (LinuxHotkeyEvdev) when
+// hotkey_evdev_enabled is active.
 void RequestHotkeyLearn(IHotkeyListener* hotkey, const std::string& status_path,
                         lwf::linuxplatform::LearnSession& session) {
     lwf::Log::Info("hotkey learn mode requested");
     const std::int64_t now = lwf::linuxplatform::SteadyNowMs();
-    LinuxHotkeyListener* x11 = X11Listener(hotkey);
-    // Issue #81 (round 3): the gate is worker LIVENESS (WorkerAlive), not
-    // HookInstalled - that flag only says a chord is grabbed, and a daemon
-    // started with an unparseable hotkey_ptt installs zero grabs although
-    // its worker learns perfectly well; it refused every capture until a
-    // restart. A dead worker (lost X connection, never reconnects - P2-11)
-    // would leave the TUI waiting out its whole capture window.
-    const std::optional<std::string> refusal =
-        lwf::linuxplatform::LearnRequestRefusal(x11 != nullptr,
-                                                x11 != nullptr && x11->WorkerAlive());
-    if (refusal.has_value()) {
-        lwf::Log::Warning("hotkey learn mode ignored: " + *refusal +
-                          (x11 == nullptr ? std::string()
-                                          : " (the X connection may have been lost; "
-                                            "restart the daemon)"));
-        PublishLearnStatus(status_path,
-                           {now, lwf::linuxplatform::LearnOutcome::Ignored, *refusal});
+#ifdef LWF_HAVE_X11
+    if (LinuxHotkeyListener* x11 = X11Listener(hotkey)) {
+        const std::optional<std::string> refusal =
+            lwf::linuxplatform::LearnRequestRefusal(true, x11->WorkerAlive());
+        if (refusal.has_value()) {
+            lwf::Log::Warning("hotkey learn mode ignored: " + *refusal +
+                              " (the X connection may have been lost; restart the daemon)");
+            PublishLearnStatus(status_path,
+                               {now, lwf::linuxplatform::LearnOutcome::Ignored, *refusal});
+            return;
+        }
+        x11->BeginLearnMode();
+        session.NoteRequested(now);
         return;
     }
-    x11->BeginLearnMode();
-    session.NoteRequested(now);
+#endif
+    if (LinuxHotkeyEvdev* evdev = EvdevListener(hotkey)) {
+        if (!evdev->WorkerAlive()) {
+            const std::string reason = "the evdev hotkey worker is not running";
+            lwf::Log::Warning("hotkey learn mode ignored: " + reason);
+            PublishLearnStatus(status_path,
+                               {now, lwf::linuxplatform::LearnOutcome::Ignored, reason});
+            return;
+        }
+        evdev->BeginLearnMode();
+        session.NoteRequested(now);
+        return;
+    }
+#ifdef LWF_HAVE_X11
+    const std::optional<std::string> refusal =
+        lwf::linuxplatform::LearnRequestRefusal(false, false);
+    const std::string reason =
+        refusal.has_value() ? *refusal
+                            : "the X11 hotkey backend is not active (evdev session or Wayland)";
+#else
+    const std::string reason = "built without X11 and evdev hotkey backend is not active";
+#endif
+    lwf::Log::Warning("hotkey learn mode ignored: " + reason);
+    PublishLearnStatus(status_path, {now, lwf::linuxplatform::LearnOutcome::Ignored, reason});
 }
 
-// Issue #81: a chord captured in learn mode is persisted as hotkey_ptt and
-// applied exactly like a SIGHUP reload. The listener publishes the chord
-// already serialized (HotkeyBinding::Serialize); it is parsed back so an
-// unparseable value can never reach config.json, and the success log
-// carries the chord's label and nothing else. Every pass also lets the
-// session publish `ended` once the listener's budget (plus a settle
-// margin) has passed without a chord - the listener keeps its own
-// Escape / timeout exits to itself, so both read as "ended" here.
-// DECISION: hotkey_keysym (the legacy single-key int) is left untouched -
-// a learned chord has exactly the standing of a chord typed into the
-// hotkey_ptt row, no more. LoadBindingsLinux keeps both a hotkey_ptt chord
-// and a configured keysym active; making an explicit chord exclusive is
-// the loader change tracked by PR fix/hotkey-chord-replaces-keysym.
 void TakeLearnedHotkey(IHotkeyListener& hotkey, ConfigManager& config,
                        lwf::linuxplatform::LearnSession& session,
                        const std::string& status_path) {
-    LinuxHotkeyListener* x11 = X11Listener(&hotkey);
-    if (x11 == nullptr) {
+    bool listener_busy = false;
+    std::string learned;
+    bool took_binding = false;
+    bool supported = false;
+#ifdef LWF_HAVE_X11
+    if (LinuxHotkeyListener* x11 = X11Listener(&hotkey)) {
+        supported = true;
+        listener_busy = x11->WorkerAlive() && x11->LearnBusy();
+        took_binding = x11->TryTakeLearnedBinding(learned);
+    }
+#endif
+    if (!supported) {
+        if (LinuxHotkeyEvdev* evdev = EvdevListener(&hotkey)) {
+            supported = true;
+            listener_busy = evdev->WorkerAlive() && evdev->LearnBusy();
+            took_binding = evdev->TryTakeLearnedBinding(learned);
+        }
+    }
+    if (!supported) {
         return;
     }
     const std::int64_t now = lwf::linuxplatform::SteadyNowMs();
-    // The listener still owes an outcome while its learn phase is not Idle
-    // (LinuxHotkeyListener::LearnBusy: the request is waiting for the
-    // worker, or its session is active); a worker that lost its X
-    // connection owes nothing. Escape therefore reaches the status file one
-    // pass (~50 ms) after the listener handled it, not at the budget's
-    // deadline.
-    // INVARIANT: sampled BEFORE the take. The listener publishes the chord
-    // and releases the keyboard, and only then leaves the active phase, so
-    // "not busy" read first means the take below is final - taken the other
-    // way round, a capture landing between the take and this sample read as
-    // `ended` with the chord left behind for the next pass.
-    const bool listener_busy = x11->WorkerAlive() && x11->LearnBusy();
-    std::string learned;
-    const bool took_binding = x11->TryTakeLearnedBinding(learned);
     std::optional<lwf::linuxplatform::LearnStatus> outcome =
         session.Poll(now, took_binding, listener_busy);
     if (!took_binding) {
@@ -1368,12 +1378,6 @@ void TakeLearnedHotkey(IHotkeyListener& hotkey, ConfigManager& config,
         return;
     }
     const std::string label = HotkeyBinding::Serialize(*binding);
-    // Issue #81 (round 3): re-read config.json first. Save() writes the
-    // in-memory store, which would silently revert a known key hand-edited
-    // since the last SIGHUP; the reload makes the file the base of the save.
-    // Corrupt / clamped values are surfaced like the SIGHUP path (a corrupt
-    // file is moved aside by the load and would otherwise be overwritten
-    // silently by the save below).
     config.Reload();
     for (const std::string& clamped : config.Store().ClampedOnLastLoad()) {
         lwf::Log::Warning(std::string("config value clamped: ") + clamped);
@@ -1385,50 +1389,18 @@ void TakeLearnedHotkey(IHotkeyListener& hotkey, ConfigManager& config,
     config.Store().SetString("hotkey_ptt", label);
     const bool saved = config.Save();
     if (!saved) {
-        // The chord is applied below regardless: it works until the next
-        // SIGHUP reload re-reads the file it could not be written to.
         lwf::Log::Error("hotkey learned: config.json could not be saved - the chord "
                         "applies now but will not survive a reload");
-        // Issue #81 (round 4): `captured` would make the TUI report "Hotkey
-        // set to <chord>" and re-read a config.json that does not hold it
-        // (a stale row). `ignored` carries the reason instead, and the TUI
-        // shows the failure and keeps its row.
         outcome->outcome = lwf::linuxplatform::LearnOutcome::Ignored;
         outcome->detail = "the chord was captured but could not be saved to config.json";
     }
     lwf::Log::Info("hotkey learned: " + label);
     ApplyHotkeyBindings(hotkey, config);
-    // Published after the save: a TUI that reads "captured" finds the
-    // chord in config.json on its next reload.
     if (saved) {
         outcome->detail = label;
     }
     PublishLearnStatus(status_path, *outcome);
 }
-#else
-// Issue #81: LinuxHotkeyListener.cpp is compiled only when X11 was found
-// (CMakeLists.txt), so none of its types exist here. The learn-hotkey
-// command still reaches the daemon from a TUI built against X11 headers or
-// from `--trigger learn-hotkey`; it is answered honestly - logged, and
-// published to the TUI as "ignored" - and nothing is grabbed. Without
-// these stubs the X11-less configure - a supported shape ("a configure on
-// a minimal box still produces a working daemon") - failed to compile
-// main.cpp.
-void RequestHotkeyLearn(IHotkeyListener*, const std::string& status_path,
-                        lwf::linuxplatform::LearnSession&) {
-    lwf::Log::Info("hotkey learn mode requested");
-    lwf::Log::Warning("built without X11: hotkey capture ignored");
-    PublishLearnStatus(status_path, {lwf::linuxplatform::SteadyNowMs(),
-                                     lwf::linuxplatform::LearnOutcome::Ignored,
-                                     "built without X11"});
-}
-
-void TakeLearnedHotkey(IHotkeyListener&, ConfigManager&, lwf::linuxplatform::LearnSession&,
-                       const std::string&) {
-    // No X11 listener exists in this build, so no session is ever pending
-    // and no chord can be learned.
-}
-#endif
 
 int RunDaemon() {
     const std::string data_dir = GetDataDir();
@@ -1602,8 +1574,10 @@ int RunDaemon() {
     lwf::cloud::LinuxCloudProviderBundle cloud_bundle;
     {
         const char* key_env = ApiKeyEnvFor(stt_provider_name);
-        const char* key_value = key_env != nullptr ? std::getenv(key_env) : nullptr;
-        const std::string api_key = key_value != nullptr ? key_value : "";
+        const std::string secrets_path = lwf::secrets::SecretsPath(data_dir);
+        const std::string api_key =
+            key_env != nullptr ? lwf::secrets::ResolveSecret(key_env, secrets_path)
+                               : std::string();
         cloud_bundle = lwf::cloud::BuildLinuxCloudProvider(
             stt_provider_name, config.SttConsentAccepted(), api_key, config.SttLanguage(),
             config.SttTimeoutMs(), static_cast<std::size_t>(config.SttMaxClips()),
@@ -1631,10 +1605,12 @@ int RunDaemon() {
     // local until restart.
     stt_routing.provider_source = [&config] { return config.SttProvider(); };
     stt_routing.consent_source = [&config] { return config.SttConsentAccepted(); };
-    stt_routing.api_key_source = [stt_provider_name] {
+    const std::string secrets_path_for_router = lwf::secrets::SecretsPath(data_dir);
+    stt_routing.api_key_source = [stt_provider_name, secrets_path_for_router] {
         const char* env_name = ApiKeyEnvFor(stt_provider_name);
-        const char* key = env_name != nullptr ? std::getenv(env_name) : nullptr;
-        return key != nullptr ? std::string(key) : std::string();
+        return env_name != nullptr
+                   ? lwf::secrets::ResolveSecret(env_name, secrets_path_for_router)
+                   : std::string();
     };
     if (cloud_provider != nullptr) {
         stt_routing.cloud_provider_name = stt_provider_name;

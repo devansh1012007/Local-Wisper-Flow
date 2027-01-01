@@ -2267,3 +2267,77 @@ TEST_CASE("TUI mic picker quick-open (m), live hotplug refresh (r), and text fal
 
     std::remove(path.c_str());
 }
+
+TEST_CASE("TUI API Keys editor saves to secret store without dirtying config.json") {
+    SettingsStore store("/tmp/lwf_tui_test_unused.json");
+    SettingsMenuModel model(store);
+
+    std::map<std::string, std::string> stored;
+    model.SetSecretCallbacks(
+        [&](const std::string& key) -> std::string {
+            auto it = stored.find(key);
+            return it == stored.end() ? std::string() : it->second;
+        },
+        [&](const std::string& key, const std::string& val) -> bool {
+            if (val.empty()) {
+                stored.erase(key);
+            } else {
+                stored[key] = val;
+            }
+            return true;
+        });
+
+    model.Apply(SettingsMenuModel::Action::OpenApiKeys);
+    REQUIRE(model.page() == SettingsMenuModel::Page::Picker);
+    REQUIRE(model.picker_kind() == SettingsMenuModel::PickerKind::ApiKey);
+    REQUIRE(model.picker_rows().size() == 4);
+
+    model.Apply(SettingsMenuModel::Action::Enter);
+    REQUIRE(model.page() == SettingsMenuModel::Page::Editor);
+    CHECK(model.editor_masked());
+    CHECK(model.editor_key() == "GNANI_API_KEY");
+
+    model.SetEditorText("test-gnani-key-7777");
+    const auto err = model.CommitEditor();
+    CHECK_FALSE(err.has_value());
+    CHECK(stored["GNANI_API_KEY"] == "test-gnani-key-7777");
+    CHECK_FALSE(model.dirty());
+    CHECK(model.page() == SettingsMenuModel::Page::Picker);
+    CHECK(model.picker_rows()[0].label.find("****7777") != std::string::npos);
+}
+
+TEST_CASE("Capture Hotkey row falls back to TUI capture/presets when daemon learn is unavailable") {
+    SettingsStore store("/tmp/lwf_tui_test_unused.json");
+    SettingsMenuModel model(store);
+
+    model.SetDaemonLearnAvailable(false);
+    model.SetHotkeyCaptureAvailable(false);
+
+    bool opened_hotkeys = false;
+    for (std::size_t i = 0; i < model.group_names().size(); ++i) {
+        if (model.group_names()[i] == "Hotkeys") {
+            while (model.group_cursor() < static_cast<int>(i)) {
+                model.Apply(SettingsMenuModel::Action::Down);
+            }
+            model.Apply(SettingsMenuModel::Action::Enter);
+            opened_hotkeys = true;
+            break;
+        }
+    }
+    REQUIRE(opened_hotkeys);
+    REQUIRE(model.item_rows().size() > 1);
+    REQUIRE(model.item_rows()[1].label == "Capture Hotkey");
+    CHECK(model.item_rows()[1].value.find("preset") != std::string::npos);
+
+    model.Apply(SettingsMenuModel::Action::Down);
+    model.Apply(SettingsMenuModel::Action::Enter);
+    CHECK(model.page() == SettingsMenuModel::Page::Picker);
+    CHECK(model.picker_kind() == SettingsMenuModel::PickerKind::HotkeyPreset);
+    CHECK(model.picker_key() == "hotkey_ptt");
+
+    model.Apply(SettingsMenuModel::Action::Back);
+    model.SetHotkeyCaptureAvailable(true);
+    model.Apply(SettingsMenuModel::Action::Enter);
+    CHECK(model.page() == SettingsMenuModel::Page::HotkeyCapture);
+    CHECK(model.capture_key() == "hotkey_ptt");
+}
