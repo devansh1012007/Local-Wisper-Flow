@@ -49,6 +49,7 @@
 #include "stt/cloud/ElevenLabsProvider.h"
 #include "stt/cloud/GnaniProvider.h"
 #include "stt/cloud/LanguageMap.h"
+#include "stt/cloud/ProviderLanguages.h"
 #include "stt/cloud/MuseProvider.h"
 #include "stt/cloud/RetryingTransport.h"
 #include "stt/cloud/WindowsHttpClient.h"
@@ -652,6 +653,20 @@ int main() {
             std::make_unique<lwf::ui::pages::ProfilesPage>(app_context, data_dir));
         full.SetSnippetsPage(std::make_unique<lwf::ui::pages::SnippetsPage>(snippets));
         full.SetTransformsPage(std::make_unique<lwf::ui::TransformsPage>(transforms, transform_manager));
+        full.SetLanguageFetchFn([](const std::string& provider) {
+            const std::string norm = lwf::stt::NormalizeProviderName(provider);
+            if (norm == "local") {
+                return lwf::stt::FetchProviderLanguages(norm, "", nullptr);
+            }
+            const std::string env_name = lwf::stt::ApiKeyEnvForProvider(norm);
+            const char* raw_key = env_name.empty() ? nullptr : std::getenv(env_name.c_str());
+            const std::string api_key = raw_key != nullptr ? std::string(raw_key) : std::string();
+            if (api_key.empty()) {
+                return lwf::stt::FetchProviderLanguages(norm, "", nullptr);
+            }
+            WindowsHttpClient lang_http;
+            return lwf::stt::FetchProviderLanguages(norm, api_key, &lang_http, 5000);
+        });
 
         if (!full.Init()) {
             lwf::Log::Error("full window init failed");

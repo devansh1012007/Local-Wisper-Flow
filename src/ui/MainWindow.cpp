@@ -45,6 +45,9 @@
 #endif
 
 #include <algorithm>
+#include <cctype>
+#include <chrono>
+#include <cstring>
 #include <cfloat>
 #include <cmath>
 #include <cstdint>
@@ -235,6 +238,14 @@ void MainWindow::Shutdown() noexcept {
     shutdown_done_ = true;
     // Issue #29: stop the onboarding mic preview capture before the window
     // stack tears down (MicPreview's destructor stops it; it never throws).
+    if (lang_future_.valid()) {
+        try {
+            lang_future_.wait();
+        } catch (...) {
+            lang_loading_ = false;
+        }
+    }
+    lang_loading_ = false;
     mic_preview_.reset();
     if (imgui_context_ != nullptr) {
         ImGui::SetCurrentContext(imgui_context_);
@@ -276,6 +287,38 @@ void MainWindow::SetLastTranscript(const std::string& text) {
 
 void MainWindow::SetDetectedHotkey(const std::string& chord) {
     detected_hotkey_ = chord;
+}
+
+void MainWindow::SetLanguageFetchFn(LanguageFetchFn fn) {
+    language_fetch_fn_ = std::move(fn);
+    lang_loaded_provider_.clear();
+}
+
+void MainWindow::EnsureProviderLanguagesLoaded(const std::string& provider, bool force_refresh) {
+    if (lang_loading_ && lang_future_.valid()) {
+        if (lang_future_.wait_for(std::chrono::milliseconds(0)) == std::future_status::ready) {
+            try {
+                lang_list_ = lang_future_.get();
+            } catch (...) {
+                lang_list_ = lwf::stt::FetchProviderLanguages(provider, "", nullptr);
+            }
+            lang_loading_ = false;
+        }
+    }
+    const std::string norm = lwf::stt::NormalizeProviderName(provider);
+    if (!lang_loading_ && (force_refresh || lang_loaded_provider_ != norm)) {
+        lang_loaded_provider_ = norm;
+        lang_custom_mode_ = false;
+        if (norm == "local" || !language_fetch_fn_) {
+            lang_list_ = lwf::stt::FetchProviderLanguages(norm, "", nullptr);
+        } else {
+            lang_loading_ = true;
+            auto fn = language_fetch_fn_;
+            lang_future_ = std::async(std::launch::async, [fn, norm]() {
+                return fn(norm);
+            });
+        }
+    }
 }
 
 bool MainWindow::FirstRunNeeded() const {
@@ -905,22 +948,105 @@ void MainWindow::DrawSpeechPage(float scale) {
 
     BeginCard("##card_lang", width, scale);
     {
+        const std::string provider =
+            lwf::stt::NormalizeProviderName(settings_.GetString("stt_provider"));
+        const std::string lang_key = lwf::stt::LanguageSettingsKeyForProvider(provider);
+        EnsureProviderLanguagesLoaded(provider, false);
+
         ImGui::SetWindowFontScale(15.0f / kBaseFontPx);
-        ImGui::TextUnformatted("Language");
+        const std::string heading =
+            "Language (" + lwf::stt::ProviderDisplayName(provider) + ")";
+        ImGui::TextUnformatted(heading.c_str());
         ImGui::SetWindowFontScale(1.0f);
-        const std::string current = settings_.GetString("whisper_language");
-        if (ImGui::BeginCombo("##language", current.c_str())) {
-            if (ImGui::Selectable("auto", current == "auto")) {
-                settings_.SetString("whisper_language", "auto");
-                ApplyAndSave();
+
+        if (provider != "local") {
+            ImGui::SameLine();
+            ImGui::BeginDisabled(lang_loading_);
+            if (ImGui::SmallButton("Refresh")) {
+                EnsureProviderLanguagesLoaded(provider, true);
             }
-            for (const auto& language : Languages::WhisperLanguages()) {
-                if (ImGui::Selectable(language.name, current == language.code)) {
-                    settings_.SetString("whisper_language", language.code);
+            ImGui::EndDisabled();
+        }
+
+        const std::string current = settings_.GetString(lang_key);
+        bool in_options = false;
+        std::string preview = current;
+        for (const auto& opt : lang_list_.options) {
+            if (opt.code == current) {
+                in_options = true;
+                preview = (opt.label == opt.code) ? opt.code
+                                                  : (opt.label + " (" + opt.code + ")");
+                break;
+            }
+        }
+        const bool is_custom = !current.empty() && !in_options;
+        if (is_custom) {
+            preview = "Custom (" + current + ")";
+        } else if (preview.empty()) {
+            preview = (provider == "gnani") ? "indic-auto" : "auto";
+        }
+
+        if (lang_loading_) {
+            const std::string loading_msg =
+                "Fetching supported languages from " +
+                lwf::stt::ProviderDisplayName(provider) + "...";
+            ImGui::TextDisabled("%s", loading_msg.c_str());
+        } else if (ImGui::BeginCombo("##language", preview.c_str())) {
+            for (const auto& opt : lang_list_.options) {
+                const std::string item_label =
+                    (opt.label == opt.code) ? opt.code
+                                            : (opt.label + " (" + opt.code + ")");
+                const bool selected = !lang_custom_mode_ && current == opt.code;
+                if (ImGui::Selectable(item_label.c_str(), selected)) {
+                    settings_.SetString(lang_key, opt.code);
+                    lang_custom_mode_ = false;
+                    restart_needed_ = true;
                     ApplyAndSave();
                 }
             }
+            ImGui::Separator();
+            if (ImGui::Selectable("Custom language / code...", lang_custom_mode_ || is_custom)) {
+                lang_custom_mode_ = true;
+                std::strncpy(lang_custom_buf_, current.c_str(), sizeof(lang_custom_buf_) - 1);
+                lang_custom_buf_[sizeof(lang_custom_buf_) - 1] = '\0';
+            }
             ImGui::EndCombo();
+        }
+
+        if (lang_custom_mode_ || is_custom) {
+            if (lang_custom_buf_[0] == '\0' && !current.empty()) {
+                std::strncpy(lang_custom_buf_, current.c_str(), sizeof(lang_custom_buf_) - 1);
+                lang_custom_buf_[sizeof(lang_custom_buf_) - 1] = '\0';
+            }
+            ImGui::SetNextItemWidth(std::max(160.0f, width * 0.55f));
+            const bool enter_pressed = ImGui::InputTextWithHint(
+                "##custom_language", "Custom code (e.g. en, hi-IN, auto)",
+                lang_custom_buf_, sizeof(lang_custom_buf_),
+                ImGuiInputTextFlags_EnterReturnsTrue);
+            ImGui::SameLine();
+            if (ImGui::Button("Apply##custom_language") || enter_pressed) {
+                std::string value(lang_custom_buf_);
+                std::size_t start = 0;
+                while (start < value.size() &&
+                       std::isspace(static_cast<unsigned char>(value[start]))) {
+                    ++start;
+                }
+                std::size_t end = value.size();
+                while (end > start &&
+                       std::isspace(static_cast<unsigned char>(value[end - 1]))) {
+                    --end;
+                }
+                value = value.substr(start, end - start);
+                if (!value.empty()) {
+                    settings_.SetString(lang_key, value);
+                    restart_needed_ = true;
+                    ApplyAndSave();
+                }
+            }
+        }
+
+        if (!lang_list_.status_note.empty()) {
+            ImGui::TextDisabled("%s", lang_list_.status_note.c_str());
         }
     }
     EndCard(scale);

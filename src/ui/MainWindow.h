@@ -1,7 +1,10 @@
 #pragma once
 
 #include "core/DictationFSM.h"
+#include "stt/cloud/ProviderLanguages.h"
 
+#include <functional>
+#include <future>
 #include <memory>
 #include <string>
 #include <vector>
@@ -81,6 +84,11 @@ public:
     void SetProfilesPage(std::unique_ptr<lwf::ui::pages::ProfilesPage> page);
     void SetSnippetsPage(std::unique_ptr<lwf::ui::pages::SnippetsPage> page);
     void SetTransformsPage(std::unique_ptr<lwf::ui::TransformsPage> page);
+
+    // Provider-aware language discovery callback (queries active cloud STT
+    // provider API on a background thread; local Whisper returns default).
+    using LanguageFetchFn = std::function<lwf::stt::ProviderLanguageList(const std::string& provider)>;
+    void SetLanguageFetchFn(LanguageFetchFn fn);
 
     // Navigation seams: the tray's OpenHistory command (previously the
     // logs-folder stand-in) and HistoryPage's "retention" link.
@@ -182,4 +190,13 @@ private:
     // picker (enumerated once on first visit or when Refresh list is clicked).
     std::vector<std::string> capture_devices_;
     bool capture_devices_loaded_ = false;
+
+    void EnsureProviderLanguagesLoaded(const std::string& provider, bool force_refresh);
+    LanguageFetchFn language_fetch_fn_;
+    std::string lang_loaded_provider_;
+    lwf::stt::ProviderLanguageList lang_list_;
+    bool lang_loading_ = false;
+    std::future<lwf::stt::ProviderLanguageList> lang_future_;
+    bool lang_custom_mode_ = false;
+    char lang_custom_buf_[128] = {};
 };

@@ -16,6 +16,7 @@
 #include "os/LinuxHotkeyCapture.h"
 #include "os/LinuxCleanupPrompts.h"
 #include "os/LinuxLearnStatus.h"
+#include "stt/cloud/ProviderLanguages.h"
 
 #include <cstdint>
 #include <functional>
@@ -38,6 +39,7 @@ public:
         ResetDefault,   // reset the selected hotkey row to its schema default
         RestartDaemon,  // restart daemon (prompts on unsaved edits)
         OpenMicPicker,  // jump straight to mic_device picker/editor
+        OpenLanguagePicker, // open provider-aware language picker + custom input
         OpenApiKeys,        // open TUI API key manager (secrets.env, never config.json)
         OpenCleanupPrompts, // open cleanup LLM prompt modes / custom prompt manager
         EditPrompt,         // edit highlighted custom cleanup prompt
@@ -47,7 +49,7 @@ public:
 
     enum class Page { Groups, Items, Editor, Picker, HotkeyCapture, ConfirmRestart, Log, Status, Help };
 
-    enum class PickerKind { MicDevice, SttProvider, HotkeyPreset, ApiKey, CleanupPrompt };
+    enum class PickerKind { MicDevice, SttProvider, HotkeyPreset, ApiKey, CleanupPrompt, Language };
 
     struct ItemRow {
         std::string key;        // empty for an action row (it is not a config key)
@@ -81,6 +83,7 @@ public:
     static constexpr const char* kPresetClear = "__clear__";
     static constexpr const char* kPresetDefault = "__default__";
     static constexpr const char* kPromptAddNew = "__add_prompt__";
+    static constexpr const char* kLanguageCustom = "__custom_language__";
 
     // Injectable env-var presence checker (never returns key values).
     using EnvCheckFn = std::function<bool(const char* name)>;
@@ -92,6 +95,8 @@ public:
     // Injectable cleanup prompt store callbacks (persists to cleanup_prompts.json).
     using PromptLoadFn = std::function<lwf::prompts::CleanupPromptStore()>;
     using PromptSaveFn = std::function<bool(const lwf::prompts::CleanupPromptStore&, std::string&)>;
+    // Injectable provider-aware language fetcher (queries active cloud provider API or returns local default).
+    using LanguageFetchFn = std::function<lwf::stt::ProviderLanguageList(const std::string& provider)>;
 
     explicit SettingsMenuModel(SettingsStore& store);
 
@@ -120,6 +125,11 @@ public:
     void SetEnvChecker(EnvCheckFn fn);
     void SetSecretCallbacks(SecretReadFn reader, SecretSaveFn saver);
     void SetCleanupPromptCallbacks(PromptLoadFn loader, PromptSaveFn saver);
+    void SetLanguageFetchFn(LanguageFetchFn fn);
+    std::string RefreshLanguagePicker();
+    void SwitchLanguagePickerToTextEditor();
+    const std::string& language_picker_provider() const { return language_picker_provider_; }
+    const std::string& language_picker_note() const { return language_picker_note_; }
     void SetDaemonLearnAvailable(bool available);
     bool daemon_learn_available() const { return daemon_learn_available_; }
     bool editor_masked() const { return editor_masked_; }
@@ -351,6 +361,7 @@ private:
     void OpenDevicePicker();
     // A.4: Enter pressed on stt_provider.
     void OpenProviderPicker();
+    void OpenLanguagePicker(const std::string& target_key, const std::string& provider);
     // TUI-only API key manager (writes secrets.env with mode 0600, never config.json).
     void OpenApiKeyPicker();
     // B: Open role-appropriate hotkey presets picker.
@@ -437,4 +448,7 @@ private:
     // status line counts only when its stamp is at least this.
     std::int64_t learn_sent_at_ms_ = 0;
     std::int64_t learn_deadline_ms_ = 0;
+    LanguageFetchFn language_fetch_fn_;
+    std::string language_picker_provider_;
+    std::string language_picker_note_;
 };
