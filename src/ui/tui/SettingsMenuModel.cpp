@@ -76,7 +76,7 @@ bool IsReservedUnwiredKey(const std::string& key) {
 // hotkey_ptt is empty (HotkeyBinding.cpp), so it stays editable.
 bool IsWindowsOnlyKey(const std::string& key) {
     return key == "reduce_motion" || key == "mini_x" || key == "mini_y" ||
-           key == "first_run";
+           key == "first_run" || key == "theme";
 }
 
 // The Linux menu never offers either class of key.

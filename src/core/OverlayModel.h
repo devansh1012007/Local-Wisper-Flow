@@ -1,6 +1,7 @@
 #pragma once
 
 #include <cstdint>
+#include <functional>
 #include <string>
 #include <vector>
 
@@ -17,7 +18,7 @@
 //   Attention - something needs the user; hover the badge to read the message
 namespace OverlayModel {
 
-enum class PillState { Hidden, Ready, Listening, Thinking, Done, Paused, Attention };
+enum class PillState { Hidden, Ready, Listening, Thinking, Done, Paused, Attention, Sleeping, Waking };
 
 struct Visual {
     bool visible = false;
@@ -29,6 +30,13 @@ struct Visual {
 };
 
 Visual VisualFor(PillState state, const std::string& message);
+
+// GUI-17: Trims UTF-8 codepoints from the left until measure(candidate) <= max_width.
+// Always preserves valid UTF-8 codepoint boundaries; prepends ellipsis only when trimmed.
+std::string TailFitUtf8(const std::string& text,
+                        float max_width,
+                        const std::function<float(const std::string&)>& measure,
+                        const std::string& ellipsis = "...");
 
 class WaveformRing {
 public:

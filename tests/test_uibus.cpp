@@ -341,3 +341,15 @@ TEST_CASE("#200: a full status line is terminated at the API boundary") {
     const StatusSnapshotValue exact_read = snapshot.Read();
     CHECK(std::string(exact_read.error_message) == std::string(kContent, 'x'));
 }
+
+TEST_CASE("GUI-12: Sleep and Wake commands round-trip FIFO via UiBus") {
+    UiBus bus;
+    bus.PostCommand(UiCommandType::Sleep);
+    bus.PostCommand(UiCommandType::Wake);
+    UiCommand cmd{};
+    REQUIRE(bus.PollCommand(cmd));
+    CHECK(cmd.type == UiCommandType::Sleep);
+    REQUIRE(bus.PollCommand(cmd));
+    CHECK(cmd.type == UiCommandType::Wake);
+    CHECK_FALSE(bus.PollCommand(cmd));
+}

@@ -477,3 +477,16 @@ TEST_CASE("silence trim rows are persisted schema rows with defaults and clamps"
         CHECK(store.GetInt("silence_trim_pad_ms") == 0);
     }
 }
+
+TEST_CASE("GUI-14: theme schema row defaults to dark and hot-applies") {
+    bool found = false;
+    for (const auto& entry : SettingsStore::Schema()) {
+        if (std::string(entry.key) == "theme") {
+            found = true;
+            CHECK(entry.type == SettingsStore::Type::String);
+            CHECK(std::string(entry.default_string) == "dark");
+            CHECK(entry.hot_apply);
+        }
+    }
+    CHECK(found);
+}

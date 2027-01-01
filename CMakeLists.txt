@@ -182,6 +182,7 @@ set(LWF_CORE_SOURCES
     # runs it on the real capture stream.
     src/audio/Dsp.cpp
     src/os/LinuxSecrets.cpp
+    src/os/LinuxCleanupPrompts.cpp
 )
 
 add_library(lwf_core STATIC ${LWF_CORE_SOURCES})
@@ -260,7 +261,6 @@ if(CMAKE_SYSTEM_NAME STREQUAL "Linux")
         # other half).
         src/os/LinuxDaemonUpgrade.cpp
         src/os/LinuxAudioDevices.cpp
-        src/os/LinuxCleanupPrompts.cpp
         src/cli/CliAlias.cpp
         src/os/LinuxRestart.cpp
         src/ui/tui/SettingsMenuModel.cpp
@@ -507,6 +507,7 @@ add_executable(lwf_tests
     tests/test_vadcalibrator.cpp
     tests/test_transform.cpp
     tests/test_uibus.cpp
+    tests/test_windows_tray_model.cpp
     # D-9 (UP-N7): orphan test files wired back into lwf_tests - each
     # compiles against current HEAD and all its cases pass; preroll_test
     # and test_history_page only need header-inline subjects.
@@ -638,7 +639,6 @@ if(CMAKE_SYSTEM_NAME STREQUAL "Linux")
         src/os/LinuxDaemonUpgrade.cpp
         tests/test_linux_daemon_upgrade.cpp
         src/os/LinuxAudioDevices.cpp
-        src/os/LinuxCleanupPrompts.cpp
         src/cli/CliAlias.cpp
         src/os/LinuxRestart.cpp
         tests/test_linux_audio_devices.cpp
@@ -874,7 +874,6 @@ if(LWF_BUILD_FULL)
         target_sources(local-wisper-flow PRIVATE
             src/os/ActiveWindow.cpp
             src/os/DataDir.cpp
-            src/os/FileDialogs.cpp
             src/os/SingleInstance.cpp
             src/os/WindowsDownloader.cpp
             src/os/WindowsHotkeyListener.cpp
@@ -956,7 +955,7 @@ if(LWF_BUILD_FULL)
         if(NOT MSVC)
             target_link_options(local-wisper-flow PRIVATE -static -static-libgcc -static-libstdc++)
         endif()
-        target_link_libraries(local-wisper-flow PRIVATE user32 wtsapi32 winhttp bcrypt shell32 advapi32 dwmapi)
+        target_link_libraries(local-wisper-flow PRIVATE user32 wtsapi32 winhttp bcrypt shell32 advapi32 dwmapi comdlg32)
 
         # R24-1 / KINK-10: glfw/imgui/OpenGL are GUI-frontend-only deps -
         # fetch and link them only when LWF_GUI=ON (see the option comment

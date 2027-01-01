@@ -133,6 +133,7 @@ const std::vector<SettingsStore::SchemaEntry>& BuildSchema() {
         {"sound_enabled", SettingsStore::Type::Bool, 1, "", 0, 0, false},
         {"sound_volume", SettingsStore::Type::Double, 0.3, "", 0.0, 1.0, false},
         {"reduce_motion", SettingsStore::Type::Bool, 0, "", 0, 0, false},
+        {"theme", SettingsStore::Type::String, 0, "dark", 0, 0, true},
         {"mini_x", SettingsStore::Type::Int, -1, "", -1000000, 1000000, false},
         {"mini_y", SettingsStore::Type::Int, -1, "", -1000000, 1000000, false},
         // Privacy switch: append is gated by HistoryStore::SetEnabled on SIGHUP.

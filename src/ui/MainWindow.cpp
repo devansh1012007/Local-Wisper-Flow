@@ -4,14 +4,17 @@
 #include "audio/MicPreview.h"
 #include "audio/MiniaudioCapture.h"
 #include "core/AppVersion.h"
+#include "core/CloudKeyterms.h"
 #include "core/IAudioCapture.h"
 #include "core/Languages.h"
 #include "core/Onboarding.h"
 #include "core/SettingsStore.h"
 #include "core/SettingsUiModel.h"
-#include "os/LinuxSecrets.h"
 #include "core/UiBus.h"
 #include "os/DataDir.h"
+#include "os/LinuxCleanupPrompts.h"
+#include "os/LinuxSecrets.h"
+#include "os/FileDialogs.h"
 #include "ui/pages/DictionaryPage.h"
 #include "ui/pages/HistoryPage.h"
 #include "ui/pages/InsightsPage.h"
@@ -20,6 +23,7 @@
 #include "ui/pages/TransformsPage.h"
 #include "ui/theme/ThemePalette.h"
 #include "ui/theme/ThemeStyle.h"
+#include "ui/widgets/Widgets.h"
 
 // windows.h must precede <GL/gl.h> and <shellapi.h> (both rely on its
 // types). The guards mirror the WIN32 files in src/os (see src/os/AppPaths.cpp);
@@ -47,26 +51,26 @@
 
 #include <algorithm>
 #include <cctype>
-#include <chrono>
-#include <cstring>
 #include <cfloat>
+#include <chrono>
 #include <cmath>
 #include <cstdint>
 #include <cstdio>
 #include <cstdlib>
+#include <cstring>
 #include <exception>
+#include <filesystem>
 #include <memory>
+#include <sstream>
 #include <string>
+#include <utility>
 #include <vector>
 
 namespace {
 
 namespace metrics = lwf::ui::metrics;
 using lwf::ui::Color;
-using lwf::ui::kDarkPalette;
 using lwf::ui::Pack;
-
-constexpr float kBaseFontPx = 13.0f;  // built-in font until real fonts are approved
 
 // Issue #29: the onboarding preview capture runs at the engine's capture
 // geometry (kSampleRate = 16000, mono in main.cpp) so the meter shows the
@@ -96,22 +100,44 @@ std::vector<std::string> SplitChord(const std::string& chord) {
     return cleaned;
 }
 
-// A switch in the mockup's shape: pill track, round knob, accent when on.
-bool ToggleSwitch(const char* id, bool value, float scale) {
-    const float w = 52.0f * scale;
-    const float h = 32.0f * scale;
-    const ImVec2 p = ImGui::GetCursorScreenPos();
-    const bool toggled = ImGui::InvisibleButton(id, ImVec2(w, h));
-    ImDrawList& draw = *ImGui::GetWindowDrawList();
-    draw.AddRectFilled(p, ImVec2(p.x + w, p.y + h),
-                       value ? Pack(kDarkPalette.accent) : Pack(kDarkPalette.text, 0.15f),
-                       h * 0.5f);
-    const float knob = 24.0f * scale;
-    const float pad = 4.0f * scale;
-    const float x = value ? p.x + w - pad - knob : p.x + pad;
-    draw.AddCircleFilled(ImVec2(x + knob * 0.5f, p.y + h * 0.5f), knob * 0.5f,
-                         Pack(kDarkPalette.surface));
-    return toggled;
+bool ContainsCaseInsensitive(const std::string& haystack, const std::string& needle) {
+    if (needle.empty()) {
+        return true;
+    }
+    auto lower = [](unsigned char c) { return static_cast<char>(std::tolower(c)); };
+    std::string h;
+    h.reserve(haystack.size());
+    for (char c : haystack) {
+        h.push_back(lower(static_cast<unsigned char>(c)));
+    }
+    std::string n;
+    n.reserve(needle.size());
+    for (char c : needle) {
+        n.push_back(lower(static_cast<unsigned char>(c)));
+    }
+    return h.find(n) != std::string::npos;
+}
+
+std::string FormatFileSize(std::uintmax_t bytes) {
+    char buf[64] = {};
+    if (bytes >= 1024ULL * 1024ULL * 1024ULL) {
+        std::snprintf(buf, sizeof(buf), "%.2f GB",
+                      static_cast<double>(bytes) / (1024.0 * 1024.0 * 1024.0));
+    } else if (bytes >= 1024ULL * 1024ULL) {
+        std::snprintf(buf, sizeof(buf), "%.1f MB",
+                      static_cast<double>(bytes) / (1024.0 * 1024.0));
+    } else if (bytes >= 1024ULL) {
+        std::snprintf(buf, sizeof(buf), "%.1f KB", static_cast<double>(bytes) / 1024.0);
+    } else {
+        std::snprintf(buf, sizeof(buf), "%llu B", static_cast<unsigned long long>(bytes));
+    }
+    return std::string(buf);
+}
+
+void DrawSectionTitle(const char* text) {
+    ImGui::PushFont(nullptr, metrics::font_card_title_px);
+    ImGui::TextUnformatted(text);
+    ImGui::PopFont();
 }
 
 }  // namespace
@@ -151,18 +177,31 @@ void MainWindow::SetTransformsPage(std::unique_ptr<lwf::ui::TransformsPage> page
 }
 
 // Navigation seams: a page link or the tray command needs to land on a
-// specific page, so route it through the same state changes a rail click
-// makes (clear the owning page's validation error, show the window).
+// specific page, so route it through the same state changes a rail click makes.
 void MainWindow::OpenHistoryPage() {
-    validation_error_.clear();
+    speech_validation_error_.clear();
+    cleanup_validation_error_.clear();
     page_ = Page::History;
     SetVisible(true);
 }
 
 void MainWindow::OpenPrivacyPage() {
-    validation_error_.clear();
+    speech_validation_error_.clear();
+    cleanup_validation_error_.clear();
     page_ = Page::Privacy;
     SetVisible(true);
+}
+
+void MainWindow::RefreshTheme() {
+    const std::string setting = settings_.GetString("theme");
+    const lwf::ui::Palette& resolved =
+        lwf::ui::ResolvePalette(setting, lwf::ui::IsSystemLightTheme());
+    current_palette_ = &resolved;
+    applied_theme_setting_ = setting;
+    if (imgui_context_ != nullptr) {
+        ImGui::SetCurrentContext(imgui_context_);
+        lwf::ui::ApplyImGuiStyle(*current_palette_, static_cast<float>(dpi_scale_));
+    }
 }
 
 bool MainWindow::Init() {
@@ -218,13 +257,17 @@ bool MainWindow::Init() {
     ImGuiIO& io = ImGui::GetIO();
     io.IniFilename = nullptr;
     io.ConfigWindowsMoveFromTitleBarOnly = true;
+    // GUI-16: full keyboard navigation (Tab/Shift+Tab, Arrow keys, Enter/Space).
+    io.ConfigFlags |= ImGuiConfigFlags_NavEnableKeyboard;
+    // GUI-15: crisp native TrueType font (Segoe UI -> Arial -> bitmap fallback).
+    lwf::ui::LoadUiFont(io, metrics::font_body_px);
 
     ImGui_ImplGlfw_InitForOpenGL(window_, true);
     if (!ImGui_ImplOpenGL3_Init("#version 130")) {
         Shutdown();
         return false;
     }
-    lwf::ui::ApplyImGuiStyle(kDarkPalette, static_cast<float>(dpi_scale_));
+    RefreshTheme();
 
     if (FirstRunNeeded()) {
         page_ = Page::Welcome;
@@ -238,8 +281,6 @@ void MainWindow::Shutdown() noexcept {
         return;
     }
     shutdown_done_ = true;
-    // Issue #29: stop the onboarding mic preview capture before the window
-    // stack tears down (MicPreview's destructor stops it; it never throws).
     if (lang_future_.valid()) {
         try {
             lang_future_.wait();
@@ -248,6 +289,15 @@ void MainWindow::Shutdown() noexcept {
         }
     }
     lang_loading_ = false;
+    if (cloud_test_future_.valid()) {
+        try {
+            cloud_test_future_.wait();
+        } catch (...) {
+            cloud_testing_ = false;
+        }
+    }
+    cloud_testing_ = false;
+    speech_mic_test_active_ = false;
     mic_preview_.reset();
     if (imgui_context_ != nullptr) {
         ImGui::SetCurrentContext(imgui_context_);
@@ -268,8 +318,13 @@ void MainWindow::SetVisible(bool visible) {
     }
     if (visible) {
         glfwShowWindow(window_);
-    } else if (glfwGetWindowAttrib(window_, GLFW_VISIBLE)) {
-        glfwHideWindow(window_);
+    } else {
+        mic_preview_.reset();
+        mic_preview_failed_ = false;
+        speech_mic_test_active_ = false;
+        if (glfwGetWindowAttrib(window_, GLFW_VISIBLE)) {
+            glfwHideWindow(window_);
+        }
     }
 }
 
@@ -304,6 +359,11 @@ void MainWindow::SetSleepCallbacks(std::function<void()> on_sleep,
 
 void MainWindow::SetSecretsPath(std::string path) {
     secrets_path_ = std::move(path);
+}
+
+void MainWindow::SetDataDir(std::string data_dir) {
+    data_dir_ = std::move(data_dir);
+    prompts_loaded_ = false;
 }
 
 void MainWindow::EnsureProviderLanguagesLoaded(const std::string& provider, bool force_refresh) {
@@ -345,6 +405,140 @@ void MainWindow::OnContentScale(GLFWwindow* window, float scale_x, float) {
     }
 }
 
+MainWindow::StatusDisplay MainWindow::ResolveStatus() const {
+    const lwf::ui::Palette& pal = *current_palette_;
+    const int sleep_state = sleep_state_fn_ ? sleep_state_fn_() : 0;
+    const State fsm_state = fsm_.CurrentState();
+    const bool enabled = settings_.GetBool("dictation_enabled");
+    const std::string hotkey = settings_.GetString("hotkey_ptt");
+
+    StatusDisplay out;
+    out.color = pal.ok;
+    if (sleep_state == 2) {
+        out.word = "Waking up...";
+        out.detail = "Reloading speech models into memory.";
+        out.rail_hint = "Loading models...";
+        out.color = pal.warn;
+    } else if (sleep_state == 1) {
+        out.word = "Sleeping";
+        out.detail = "Models unloaded; press your hotkey to wake.";
+        out.rail_hint = "Models unloaded; hotkey wakes.";
+        out.color = pal.muted;
+    } else if (!enabled) {
+        out.word = "Paused";
+        out.detail = "Dictation is off.";
+        out.color = pal.muted;
+    } else if (fsm_state == State::CAPTURING) {
+        out.word = "Listening";
+        out.detail = "Speak, then release.";
+        out.color = pal.accent;
+    } else if (fsm_state == State::TRANSCRIBING || fsm_state == State::POSTPROCESSING ||
+               fsm_state == State::EMITTING) {
+        out.word = "Thinking";
+        out.detail = "Turning speech into text.";
+        out.color = pal.text;
+    } else if (hotkey.empty()) {
+        out.word = "Ready";
+        out.detail = "Set a hotkey to start.";
+        out.color = pal.ok;
+    } else {
+        out.word = "Ready";
+        out.detail = "Hold the hotkey to dictate.";
+        out.color = pal.ok;
+    }
+    return out;
+}
+
+void MainWindow::HandleKeyboardShortcuts() {
+    const ImGuiIO& io = ImGui::GetIO();
+    if (!io.KeyCtrl || io.WantTextInput) {
+        return;
+    }
+    static constexpr std::pair<ImGuiKey, Page> kShortcuts[] = {
+        {ImGuiKey_1, Page::Home},
+        {ImGuiKey_2, Page::History},
+        {ImGuiKey_3, Page::Insights},
+        {ImGuiKey_4, Page::Dictionary},
+        {ImGuiKey_5, Page::Snippets},
+        {ImGuiKey_6, Page::Transforms},
+        {ImGuiKey_7, Page::Profiles},
+        {ImGuiKey_8, Page::Speech},
+        {ImGuiKey_9, Page::Cloud},
+    };
+    for (const auto& [key, target] : kShortcuts) {
+        if (ImGui::IsKeyPressed(key, false)) {
+            if (page_ != target) {
+                speech_validation_error_.clear();
+                cleanup_validation_error_.clear();
+                page_ = target;
+            }
+            break;
+        }
+    }
+}
+
+void MainWindow::DrawAppearanceSelector(const char* combo_id) {
+    struct ThemeOpt {
+        const char* value;
+        const char* label;
+    };
+    static constexpr ThemeOpt kThemes[] = {
+        {"dark", "Dark"},
+        {"light", "Light"},
+        {"system", "System (follow Windows)"},
+    };
+    const std::string cur = settings_.GetString("theme");
+    const char* preview = "Dark";
+    for (const auto& t : kThemes) {
+        if (cur == t.value) {
+            preview = t.label;
+            break;
+        }
+    }
+    ImGui::TextUnformatted("Appearance");
+    ImGui::SetNextItemWidth(-1.0f);
+    if (ImGui::BeginCombo(combo_id, preview)) {
+        for (const auto& t : kThemes) {
+            const bool selected = (cur == t.value) || (cur.empty() && std::string(t.value) == "dark");
+            if (ImGui::Selectable(t.label, selected)) {
+                settings_.SetString("theme", t.value);
+                RefreshTheme();
+                ApplyAndSave();
+            }
+            if (selected) {
+                ImGui::SetItemDefaultFocus();
+            }
+        }
+        ImGui::EndCombo();
+    }
+}
+
+void MainWindow::DrawQuitConfirmModal() {
+    if (quit_confirm_open_) {
+        ImGui::OpenPopup("Quit Local WisperFlow?");
+        quit_confirm_open_ = false;
+    }
+    ImGui::SetNextWindowPos(ImGui::GetMainViewport()->GetCenter(), ImGuiCond_Appearing,
+                            ImVec2(0.5f, 0.5f));
+    if (ImGui::BeginPopupModal("Quit Local WisperFlow?", nullptr,
+                               ImGuiWindowFlags_AlwaysAutoResize)) {
+        ImGui::TextWrapped(
+            "Quitting stops background dictation and removes the system tray icon.");
+        ImGui::Spacing();
+        ImGui::Checkbox("Don't ask again this session", &quit_confirm_skip_session_);
+        ImGui::Spacing();
+        if (ImGui::Button("Quit", ImVec2(100.0f * static_cast<float>(dpi_scale_), 0.0f))) {
+            ImGui::CloseCurrentPopup();
+            bus_.PostCommand(UiCommandType::Quit);
+        }
+        ImGui::SameLine();
+        if (ImGui::Button("Cancel", ImVec2(100.0f * static_cast<float>(dpi_scale_), 0.0f))) {
+            ImGui::CloseCurrentPopup();
+        }
+        ImGui::EndPopup();
+    }
+}
+
 void MainWindow::RunOnce(float) {
     if (window_ == nullptr || imgui_context_ == nullptr) {
         return;
@@ -353,6 +547,9 @@ void MainWindow::RunOnce(float) {
     // Closing hides; the tray owns Quit.
     if (glfwWindowShouldClose(window_)) {
         glfwSetWindowShouldClose(window_, 0);
+        mic_preview_.reset();
+        mic_preview_failed_ = false;
+        speech_mic_test_active_ = false;
         glfwHideWindow(window_);
         close_requested_ = true;
     }
@@ -370,20 +567,24 @@ void MainWindow::RunOnce(float) {
     if (pending_dpi_scale_ > 0.0f) {
         dpi_scale_ = pending_dpi_scale_;
         pending_dpi_scale_ = 0.0f;
-        lwf::ui::ApplyImGuiStyle(kDarkPalette, static_cast<float>(dpi_scale_));
+        lwf::ui::ApplyImGuiStyle(*current_palette_, static_cast<float>(dpi_scale_));
+    } else if (settings_.GetString("theme") != applied_theme_setting_) {
+        RefreshTheme();
     }
 
     int fb_width = 0;
     int fb_height = 0;
     glfwGetFramebufferSize(window_, &fb_width, &fb_height);
     glViewport(0, 0, fb_width, fb_height);
-    const ImVec4 clear = Color(kDarkPalette.bg);
+    const ImVec4 clear = Color(current_palette_->bg);
     glClearColor(clear.x, clear.y, clear.z, 1.0f);
     glClear(GL_COLOR_BUFFER_BIT);
 
     ImGui_ImplOpenGL3_NewFrame();
     ImGui_ImplGlfw_NewFrame();
     ImGui::NewFrame();
+
+    HandleKeyboardShortcuts();
 
     const float scale = static_cast<float>(dpi_scale_);
 
@@ -422,8 +623,10 @@ void MainWindow::RunOnce(float) {
         const ImVec2 text_size = ImGui::CalcTextSize("Saved");
         const float right = content_pos.x + content_size.x - metrics::space_m * scale;
         draw.AddText(ImVec2(right - text_size.x, content_pos.y + 10.0f * scale),
-                     Pack(kDarkPalette.muted), "Saved");
+                     Pack(current_palette_->muted), "Saved");
     }
+
+    DrawQuitConfirmModal();
 
     ImGui::End();
 
@@ -433,13 +636,17 @@ void MainWindow::RunOnce(float) {
 }
 
 void MainWindow::RenderPages(float scale) {
-    // Issue #29: leaving welcome step 1 (passed, skipped, finished, or the
-    // rail navigating away from the wizard mid-step) stops the preview
-    // capture and re-arms the failure latch; the wizard never revisits
-    // the step afterwards (and reset() on a null preview is a no-op).
-    if (page_ != Page::Welcome || welcome_step_ != 1) {
+    // Issue #29 & GUI-07: keep MicPreview alive only while Welcome step 1
+    // or an active Speech-page mic test is visible.
+    const bool keep_mic_preview =
+        (page_ == Page::Welcome && welcome_step_ == 1) ||
+        (page_ == Page::Speech && speech_mic_test_active_);
+    if (!keep_mic_preview) {
         mic_preview_.reset();
         mic_preview_failed_ = false;
+        if (page_ != Page::Speech) {
+            speech_mic_test_active_ = false;
+        }
     }
     switch (page_) {
         case Page::Welcome:
@@ -485,22 +692,23 @@ void MainWindow::RenderPages(float scale) {
 }
 
 void MainWindow::DrawRail(float scale) {
+    const lwf::ui::Palette& pal = *current_palette_;
     const ImVec2 size(metrics::rail_width * scale, ImGui::GetIO().DisplaySize.y);
-    ImGui::PushStyleColor(ImGuiCol_ChildBg, Color(kDarkPalette.surface));
-    ImGui::BeginChild("##rail", size, ImGuiChildFlags_None);
+    ImGui::PushStyleColor(ImGuiCol_ChildBg, Color(pal.surface));
+    ImGui::BeginChild("##rail", size, ImGuiChildFlags_None,
+                      ImGuiWindowFlags_NoScrollbar | ImGuiWindowFlags_NoScrollWithMouse);
     ImGui::PopStyleColor();
     {
         const ImVec2 rail_pos = ImGui::GetWindowPos();
         const float rail_right = rail_pos.x + size.x;
         ImDrawList& draw = *ImGui::GetWindowDrawList();
         draw.AddLine(ImVec2(rail_right - 1.0f, rail_pos.y),
-                     ImVec2(rail_right - 1.0f, rail_pos.y + size.y), Pack(kDarkPalette.border));
+                     ImVec2(rail_right - 1.0f, rail_pos.y + size.y), Pack(pal.border));
 
-        // Wordmark at display size until real fonts land.
-        ImGui::SetWindowFontScale(18.0f / kBaseFontPx);
+        ImGui::PushFont(nullptr, 18.0f);
         ImGui::TextUnformatted("Local WisperFlow");
-        ImGui::SetWindowFontScale(1.0f);
-        ImGui::Dummy(ImVec2(0.0f, metrics::space_m * scale));
+        ImGui::PopFont();
+        ImGui::Dummy(ImVec2(0.0f, metrics::space_s * scale));
 
         struct NavItem {
             const char* id;
@@ -522,113 +730,110 @@ void MainWindow::DrawRail(float scale) {
             {"##nav_about", "About", Page::About},
         };
 
-        const float item_h = 36.0f * scale;
-        const float font_h = ImGui::GetFontSize();
-        for (const NavItem& item : items) {
-            const ImVec2 p = ImGui::GetCursorScreenPos();
-            const float w = ImGui::GetContentRegionAvail().x;
-            ImGui::InvisibleButton(item.id, ImVec2(w, item_h));
-            if (ImGui::IsItemClicked()) {
-                if (page_ != item.page) {
-                    // A validation error belongs to the page that raised it;
-                    // never render it on a different page.
-                    validation_error_.clear();
-                }
-                page_ = item.page;
-            }
-            const bool active = page_ == item.page;
-            const bool hovered = ImGui::IsItemHovered();
-            const std::uint32_t color =
-                active ? kDarkPalette.accent : (hovered ? kDarkPalette.text : kDarkPalette.muted);
-            if (active) {
-                draw.AddRectFilled(
-                    ImVec2(p.x, p.y + (item_h - 20.0f * scale) * 0.5f),
-                    ImVec2(p.x + 3.0f * scale, p.y + (item_h + 20.0f * scale) * 0.5f),
-                    Pack(kDarkPalette.accent), 2.0f * scale);
-            }
-            draw.AddText(ImVec2(p.x + 19.0f * scale, p.y + (item_h - font_h) * 0.5f),
-                         Pack(color), item.label);
-        }
-
-        // Rail bottom: live status and the way back to mini.
+        // GUI-03: Reserve fixed space at the bottom for status + Hide/Sleep/Quit
+        // and put all 12 nav items in a scrollable child so short windows never clip.
         const float line = ImGui::GetTextLineHeightWithSpacing();
-        const float bottom_h =
-            2.0f * metrics::space_m * scale + 3.0f * line + 16.0f * scale + 64.0f * scale;
-        if (ImGui::GetContentRegionAvail().y > bottom_h) {
-            ImGui::SetCursorPosY(ImGui::GetCursorPosY() +
-                                 ImGui::GetContentRegionAvail().y - bottom_h);
+        const float footer_h = 3.0f * line + 54.0f * scale;
+        const float nav_h = std::max(80.0f * scale, ImGui::GetContentRegionAvail().y - footer_h);
+        ImGui::BeginChild("##rail_nav", ImVec2(0.0f, nav_h), ImGuiChildFlags_None);
+        {
+            ImDrawList& nav_draw = *ImGui::GetWindowDrawList();
+            const float item_h = 34.0f * scale;
+            const float font_h = ImGui::GetFontSize();
+            for (const NavItem& item : items) {
+                const ImVec2 p = ImGui::GetCursorScreenPos();
+                const float w = ImGui::GetContentRegionAvail().x;
+                const bool activated =
+                    ImGui::InvisibleButton(item.id, ImVec2(w, item_h), ImGuiButtonFlags_EnableNav);
+                if (activated) {
+                    if (page_ != item.page) {
+                        speech_validation_error_.clear();
+                        cleanup_validation_error_.clear();
+                    }
+                    page_ = item.page;
+                }
+                const bool active = page_ == item.page;
+                const bool hovered = ImGui::IsItemHovered();
+                const bool focused = ImGui::IsItemFocused();
+                if (focused) {
+                    nav_draw.AddRect(p, ImVec2(p.x + w, p.y + item_h), Pack(pal.focus),
+                                     metrics::radius_control * scale, 0, 2.0f * scale);
+                }
+                const std::uint32_t color =
+                    active ? pal.accent : (hovered ? pal.text : pal.muted);
+                if (active) {
+                    nav_draw.AddRectFilled(
+                        ImVec2(p.x, p.y + (item_h - 20.0f * scale) * 0.5f),
+                        ImVec2(p.x + 3.0f * scale, p.y + (item_h + 20.0f * scale) * 0.5f),
+                        Pack(pal.accent), 2.0f * scale);
+                }
+                nav_draw.AddText(ImVec2(p.x + 16.0f * scale, p.y + (item_h - font_h) * 0.5f),
+                                 Pack(color), item.label);
+            }
         }
+        ImGui::EndChild();
+
         ImGui::Separator();
+        const StatusDisplay status = ResolveStatus();
         const int sleep_state = sleep_state_fn_ ? sleep_state_fn_() : 0;
-        const State fsm_state = fsm_.CurrentState();
-        const bool enabled = settings_.GetBool("dictation_enabled");
-        const char* status_word = "Ready";
-        std::uint32_t status_color = kDarkPalette.ok;
-        if (sleep_state == 2) {
-            status_word = "Waking up...";
-            status_color = kDarkPalette.warn;
-        } else if (sleep_state == 1) {
-            status_word = "Sleeping";
-            status_color = kDarkPalette.muted;
-        } else if (!enabled) {
-            status_word = "Paused";
-            status_color = kDarkPalette.muted;
-        } else if (fsm_state == State::CAPTURING) {
-            status_word = "Listening";
-            status_color = kDarkPalette.accent;
-        } else if (fsm_state == State::TRANSCRIBING || fsm_state == State::POSTPROCESSING ||
-                   fsm_state == State::EMITTING) {
-            status_word = "Thinking";
-            status_color = kDarkPalette.text;
-        }
         const ImVec2 status_pos = ImGui::GetCursorScreenPos();
         draw.AddCircleFilled(ImVec2(status_pos.x + 4.0f * scale, status_pos.y + line * 0.5f),
-                             4.0f * scale, Pack(status_color));
+                             4.0f * scale, Pack(status.color));
         ImGui::Dummy(ImVec2(14.0f * scale, 0.0f));
         ImGui::SameLine();
-        ImGui::TextUnformatted(status_word);
-        if (sleep_state == 1) {
-            ImGui::TextDisabled("Models unloaded; hotkey wakes.");
-        } else if (sleep_state == 2) {
-            ImGui::TextDisabled("Loading models...");
-        } else {
-            ImGui::TextDisabled("The mini dot shows this too.");
-        }
+        ImGui::TextUnformatted(status.word);
+        ImGui::TextDisabled("%s", status.rail_hint);
+
+        ImGui::Spacing();
         if (ImGui::Button("Hide")) {
             SetVisible(false);
         }
+        if (ImGui::IsItemHovered(ImGuiHoveredFlags_DelayShort)) {
+            ImGui::SetTooltip("Hide window to the system tray (dictation keeps running).");
+        }
         if (on_sleep_) {
-            ImGui::SameLine();
+            ImGui::SameLine(0.0f, metrics::space_xs * scale);
             ImGui::BeginDisabled(sleep_state != 0);
             if (ImGui::Button("Sleep")) {
                 on_sleep_();
             }
             ImGui::EndDisabled();
+            if (ImGui::IsItemHovered(ImGuiHoveredFlags_DelayShort |
+                                     ImGuiHoveredFlags_AllowWhenDisabled)) {
+                ImGui::SetTooltip("Unload speech models from RAM/VRAM until your next hotkey.");
+            }
         }
-        ImGui::SameLine();
+        ImGui::SameLine(0.0f, metrics::space_xs * scale);
         if (ImGui::Button("Quit")) {
-            bus_.PostCommand(UiCommandType::Quit);
+            if (quit_confirm_skip_session_) {
+                bus_.PostCommand(UiCommandType::Quit);
+            } else {
+                quit_confirm_open_ = true;
+            }
+        }
+        if (ImGui::IsItemHovered(ImGuiHoveredFlags_DelayShort)) {
+            ImGui::SetTooltip("Exit Local WisperFlow completely.");
         }
     }
     ImGui::EndChild();
 }
 
 void MainWindow::DrawPageChrome(const char* title, const char* subtitle, float scale) {
-    ImGui::SetWindowFontScale(28.0f / kBaseFontPx);
+    ImGui::PushFont(nullptr, metrics::font_page_title_px);
     ImGui::TextUnformatted(title);
-    ImGui::SetWindowFontScale(1.0f);
+    ImGui::PopFont();
     ImGui::TextDisabled("%s", subtitle);
     ImGui::Dummy(ImVec2(0.0f, metrics::space_s * scale));
 }
 
 void MainWindow::BeginCard(const char* id, float width, float scale) {
-    ImGui::PushStyleColor(ImGuiCol_ChildBg, Color(kDarkPalette.surface));
+    ImGui::PushStyleColor(ImGuiCol_ChildBg, Color(current_palette_->surface));
     ImGui::PushStyleVar(ImGuiStyleVar_ChildRounding, metrics::radius_card * scale);
     ImGui::PushStyleVar(ImGuiStyleVar_WindowPadding,
                         ImVec2(metrics::space_m * scale, metrics::space_m * scale));
     ImGui::BeginChild(id, ImVec2(width, 0.0f),
                       ImGuiChildFlags_Borders | ImGuiChildFlags_AutoResizeY);
-    ImGui::PopStyleVar();
+    ImGui::PopStyleVar(2);
     ImGui::PopStyleColor();
 }
 
@@ -646,9 +851,10 @@ bool MainWindow::ToggleRow(const char* label, bool value, const char* helper, fl
     const float switch_h = 32.0f * scale;
     const float avail = ImGui::GetContentRegionAvail().x;
 
-    // Switch on the right, vertically centered in the row.
+    // Switch on the right, vertically centered in the row (GUI-16: uses shared
+    // keyboard-navigable ToggleSwitch widget with focus ring).
     ImGui::SetCursorPos(ImVec2(start_x + avail - switch_w, start_y + (row_h - switch_h) * 0.5f));
-    const bool toggled = ToggleSwitch(label, value, scale);
+    const bool toggled = lwf::ui::widgets::ToggleSwitch(label, value, scale, *current_palette_);
 
     // Label (and helper) on the left.
     const float text_h = row_h - 2.0f * scale;
@@ -676,7 +882,7 @@ void MainWindow::DrawRestartBanner(float scale) {
     if (!restart_needed_) {
         return;
     }
-    ImGui::TextColored(Color(kDarkPalette.warn), "Applies after restart.");
+    ImGui::TextColored(Color(current_palette_->warn), "Applies after restart.");
     ImGui::Dummy(ImVec2(0.0f, metrics::space_xs * scale));
 }
 
@@ -685,6 +891,7 @@ void MainWindow::DrawHotkeyChips(const std::string& chord, float scale) {
         ImGui::TextDisabled("No hotkey set yet.");
         return;
     }
+    const lwf::ui::Palette& pal = *current_palette_;
     const std::vector<std::string> parts = SplitChord(chord);
     ImDrawList& draw = *ImGui::GetWindowDrawList();
     const float chip_h = 36.0f * scale;
@@ -696,15 +903,15 @@ void MainWindow::DrawHotkeyChips(const std::string& chord, float scale) {
         const ImVec2 text_size = ImGui::CalcTextSize(parts[i].c_str());
         const float chip_w = text_size.x + 2.0f * pad_x;
         draw.AddRectFilled(ImVec2(x, y), ImVec2(x + chip_w, y + chip_h),
-                           Pack(kDarkPalette.text, 0.05f), metrics::radius_control * scale);
-        draw.AddRect(ImVec2(x, y), ImVec2(x + chip_w, y + chip_h), Pack(kDarkPalette.border),
+                           Pack(pal.text, 0.05f), metrics::radius_control * scale);
+        draw.AddRect(ImVec2(x, y), ImVec2(x + chip_w, y + chip_h), Pack(pal.border),
                      metrics::radius_control * scale, 0, 1.0f * scale);
         draw.AddText(ImVec2(x + pad_x, y + (chip_h - text_size.y) * 0.5f),
-                     Pack(kDarkPalette.text), parts[i].c_str());
+                     Pack(pal.text), parts[i].c_str());
         x += chip_w;
         if (i + 1 < parts.size()) {
             draw.AddText(ImVec2(x + 5.0f * scale, y + (chip_h - text_size.y) * 0.5f),
-                         Pack(kDarkPalette.muted), "+");
+                         Pack(pal.muted), "+");
             x += 18.0f * scale;
         }
     }
@@ -712,57 +919,30 @@ void MainWindow::DrawHotkeyChips(const std::string& chord, float scale) {
 }
 
 void MainWindow::DrawHomePage(float scale) {
-    DrawPageChrome("Home", "Dictation runs on this computer and starts with one hotkey.", scale);
+    DrawPageChrome("Home", "Dictation starts with one hotkey.", scale);
 
     const float width = std::min(ImGui::GetContentRegionAvail().x, metrics::content_max * scale);
-    const State fsm_state = fsm_.CurrentState();
-    const bool enabled = settings_.GetBool("dictation_enabled");
 
     BeginCard("##card_now", width, scale);
     {
-        ImGui::SetWindowFontScale(15.0f / kBaseFontPx);
-        ImGui::TextUnformatted("Right now");
-        ImGui::SetWindowFontScale(1.0f);
-        const std::string hotkey = settings_.GetString("hotkey_ptt");
-        const char* rest = nullptr;
-        std::uint32_t status_color = kDarkPalette.ok;
-        const char* status_word = "Ready";
-        if (!enabled) {
-            status_word = "Paused";
-            status_color = kDarkPalette.muted;
-            rest = "Dictation is off.";
-        } else if (fsm_state == State::CAPTURING) {
-            status_word = "Listening";
-            status_color = kDarkPalette.accent;
-            rest = "Speak, then release.";
-        } else if (fsm_state == State::TRANSCRIBING || fsm_state == State::POSTPROCESSING ||
-                   fsm_state == State::EMITTING) {
-            status_word = "Thinking";
-            status_color = kDarkPalette.text;
-            rest = "Turning speech into text.";
-        } else if (hotkey.empty()) {
-            rest = "Set a hotkey to start.";
-        } else {
-            rest = "Hold the hotkey to dictate.";
-        }
+        DrawSectionTitle("Right now");
+        const StatusDisplay status = ResolveStatus();
         const ImVec2 word_pos = ImGui::GetCursorScreenPos();
         const float line = ImGui::GetTextLineHeight();
         ImDrawList& draw = *ImGui::GetWindowDrawList();
         draw.AddCircleFilled(ImVec2(word_pos.x + 4.0f * scale, word_pos.y + line * 0.5f),
-                             4.0f * scale, Pack(status_color));
+                             4.0f * scale, Pack(status.color));
         ImGui::Dummy(ImVec2(14.0f * scale, 0.0f));
         ImGui::SameLine();
-        ImGui::TextUnformatted(status_word);
+        ImGui::TextUnformatted(status.word);
         ImGui::SameLine();
-        ImGui::TextDisabled("%s", rest);
+        ImGui::TextDisabled("%s", status.detail);
     }
     EndCard(scale);
 
     BeginCard("##card_hotkey", width, scale);
     {
-        ImGui::SetWindowFontScale(15.0f / kBaseFontPx);
-        ImGui::TextUnformatted("Hotkey");
-        ImGui::SetWindowFontScale(1.0f);
+        DrawSectionTitle("Hotkey");
         DrawHotkeyChips(settings_.GetString("hotkey_ptt"), scale);
         ImGui::TextDisabled("Hold to speak, release to type.");
         if (ImGui::Button("Learn a new chord...")) {
@@ -773,21 +953,35 @@ void MainWindow::DrawHomePage(float scale) {
 
     BeginCard("##card_trust", width, scale);
     {
-        ImGui::SetWindowFontScale(15.0f / kBaseFontPx);
-        ImGui::TextUnformatted("Trust");
-        ImGui::SetWindowFontScale(1.0f);
-        ImGui::TextUnformatted("Everything runs on this computer.");
-        ImGui::TextDisabled("Cloud speech is off.");
-        // When cloud speech lands, this card switches to the mockup's cloud
-        // variant ("Speech is sent to <provider> for each sentence...").
+        DrawSectionTitle("Trust");
+        const std::string provider =
+            lwf::stt::NormalizeProviderName(settings_.GetString("stt_provider"));
+        const bool consent = settings_.GetBool("stt_consent_accepted");
+        const bool dict_off = settings_.GetBool(kSttCloudDictionaryOffKey);
+        if (provider != "local" && consent) {
+            const std::string name = lwf::stt::ProviderDisplayName(provider);
+            ImGui::TextWrapped("Speech is sent to %s for transcription (falls back to local "
+                               "Whisper if offline).",
+                               name.c_str());
+            if (dict_off) {
+                ImGui::TextDisabled("Personal dictionary hints are excluded (audio only).");
+            } else {
+                ImGui::TextDisabled(
+                    "Personal dictionary terms are sent as hints; toggle off on the Cloud page.");
+            }
+        } else if (provider != "local" && !consent) {
+            ImGui::TextUnformatted("Everything runs on this computer right now.");
+            ImGui::TextDisabled("Cloud provider is selected, but cloud consent is off.");
+        } else {
+            ImGui::TextUnformatted("Everything runs on this computer.");
+            ImGui::TextDisabled("Cloud speech is off.");
+        }
     }
     EndCard(scale);
 
     BeginCard("##card_quick", width, scale);
     {
-        ImGui::SetWindowFontScale(15.0f / kBaseFontPx);
-        ImGui::TextUnformatted("Quick settings");
-        ImGui::SetWindowFontScale(1.0f);
+        DrawSectionTitle("Quick settings");
         bool dictation = settings_.GetBool("dictation_enabled");
         if (ToggleRow("Dictation", dictation, nullptr, scale)) {
             settings_.SetBool("dictation_enabled", !dictation);
@@ -804,14 +998,14 @@ void MainWindow::DrawHomePage(float scale) {
             settings_.SetBool("double_tap_handsfree", !hands_free);
             ApplyAndSave();
         }
+        ImGui::Separator();
+        DrawAppearanceSelector("##home_theme");
     }
     EndCard(scale);
 
     BeginCard("##card_last", width, scale);
     {
-        ImGui::SetWindowFontScale(15.0f / kBaseFontPx);
-        ImGui::TextUnformatted("Last dictation");
-        ImGui::SetWindowFontScale(1.0f);
+        DrawSectionTitle("Last dictation");
         if (last_transcript_.empty()) {
             ImGui::TextDisabled("Nothing yet.");
         } else {
@@ -824,16 +1018,11 @@ void MainWindow::DrawHomePage(float scale) {
     EndCard(scale);
 }
 
-// KINK-10 wiring: the six ported pages render their own full-page chrome
-// (header + cards; the DrawPageChrome pattern the built-in pages use is
-// theirs to draw). The palette argument is the window's one live palette
-// (kDarkPalette, the same one ApplyImGuiStyle styled this context with -
-// the app has exactly one palette, so the pages' explicit-palette seam
-// takes that one). The stub fallback keeps a not-yet-injected page honest
-// instead of rendering an empty content region.
+// KINK-10 wiring: pass the active theme palette (*current_palette_) to every
+// injected studio page so Light/Dark/System switching applies uniformly.
 void MainWindow::DrawHistoryPage(float scale) {
     if (history_page_) {
-        history_page_->Draw(scale, kDarkPalette);
+        history_page_->Draw(scale, *current_palette_);
         return;
     }
     DrawPageChrome("History", "What you dictated, kept on this computer.", scale);
@@ -842,7 +1031,7 @@ void MainWindow::DrawHistoryPage(float scale) {
 
 void MainWindow::DrawInsightsPage(float scale) {
     if (insights_page_) {
-        insights_page_->Draw(scale, kDarkPalette);
+        insights_page_->Draw(scale, *current_palette_);
         return;
     }
     DrawPageChrome("Insights", "Your dictation at a glance.", scale);
@@ -851,7 +1040,7 @@ void MainWindow::DrawInsightsPage(float scale) {
 
 void MainWindow::DrawDictionaryPage(float scale) {
     if (dictionary_page_) {
-        dictionary_page_->Draw(scale, kDarkPalette);
+        dictionary_page_->Draw(scale, *current_palette_);
         return;
     }
     DrawPageChrome("Dictionary", "Words the app corrects.", scale);
@@ -860,7 +1049,7 @@ void MainWindow::DrawDictionaryPage(float scale) {
 
 void MainWindow::DrawSnippetsPage(float scale) {
     if (snippets_page_) {
-        snippets_page_->Draw(scale, kDarkPalette);
+        snippets_page_->Draw(scale, *current_palette_);
         return;
     }
     DrawPageChrome("Snippets", "Shortcuts that expand as you dictate.", scale);
@@ -869,7 +1058,7 @@ void MainWindow::DrawSnippetsPage(float scale) {
 
 void MainWindow::DrawTransformsPage(float scale) {
     if (transforms_page_) {
-        transforms_page_->Draw(scale, kDarkPalette);
+        transforms_page_->Draw(scale, *current_palette_);
         return;
     }
     DrawPageChrome("Transforms", "One-shot text rewrites, run on demand.", scale);
@@ -878,7 +1067,7 @@ void MainWindow::DrawTransformsPage(float scale) {
 
 void MainWindow::DrawProfilesPage(float scale) {
     if (profiles_page_) {
-        profiles_page_->Draw(scale, kDarkPalette);
+        profiles_page_->Draw(scale, *current_palette_);
         return;
     }
     DrawPageChrome("Profiles", "How the app behaves per application.", scale);
@@ -893,35 +1082,69 @@ void MainWindow::DrawSpeechPage(float scale) {
 
     BeginCard("##card_model", width, scale);
     {
-        ImGui::SetWindowFontScale(15.0f / kBaseFontPx);
-        ImGui::TextUnformatted("Model");
-        ImGui::SetWindowFontScale(1.0f);
+        DrawSectionTitle("Model");
 
-        // W05-10: load from settings only while the field is UNTOUCHED. The
-        // previous `buffer[0] == '\0'` reload repopulated a cleared field on
-        // the next frame (the edit could never stick) and hid external
-        // changes; the dirty flag tracks the user's in-progress edit and is
-        // cleared on a successful save so the buffer follows settings again.
         if (!model_path_dirty_) {
             const std::string current = settings_.GetString("whisper_model_path");
             std::snprintf(model_path_buffer_, sizeof(model_path_buffer_), "%s", current.c_str());
         }
-        ImGui::SetNextItemWidth(-1.0f);
+        const float browse_w = 88.0f * scale;
+        const float input_w =
+            std::max(140.0f * scale, ImGui::GetContentRegionAvail().x - browse_w - metrics::space_s * scale);
+        ImGui::SetNextItemWidth(input_w);
         ImGui::InputText("##model_path", model_path_buffer_, sizeof(model_path_buffer_));
         if (ImGui::IsItemEdited()) {
-            model_path_dirty_ = true;  // user typing: stop following settings
+            model_path_dirty_ = true;
         }
         if (ImGui::IsItemDeactivatedAfterEdit()) {
-            validation_error_ = SettingsUiModel::ValidateModelPath(model_path_buffer_);
-            if (validation_error_.empty()) {
+            speech_validation_error_ = SettingsUiModel::ValidateModelPath(model_path_buffer_);
+            if (speech_validation_error_.empty()) {
                 settings_.SetString("whisper_model_path", model_path_buffer_);
                 restart_needed_ = true;
                 ApplyAndSave();
-                model_path_dirty_ = false;  // saved: resume following settings
+                model_path_dirty_ = false;
             }
         }
-        if (!validation_error_.empty()) {
-            ImGui::TextColored(Color(kDarkPalette.err), "%s", validation_error_.c_str());
+        ImGui::SameLine();
+        if (ImGui::Button("Browse...", ImVec2(browse_w, 0.0f))) {
+            std::string initial_dir;
+            if (model_path_buffer_[0] != '\0') {
+                std::error_code ec;
+                const std::filesystem::path p(model_path_buffer_);
+                if (p.has_parent_path() && std::filesystem::exists(p.parent_path(), ec) && !ec) {
+                    initial_dir = p.parent_path().string();
+                }
+            }
+            if (auto chosen = lwf::ui::FileDialogs::PickModelFile(initial_dir)) {
+                std::snprintf(model_path_buffer_, sizeof(model_path_buffer_), "%s", chosen->c_str());
+                speech_validation_error_ = SettingsUiModel::ValidateModelPath(model_path_buffer_);
+                if (speech_validation_error_.empty()) {
+                    settings_.SetString("whisper_model_path", model_path_buffer_);
+                    restart_needed_ = true;
+                    ApplyAndSave();
+                    model_path_dirty_ = false;
+                }
+            }
+        }
+
+        // GUI-06: live file existence & size verification badge.
+        if (model_path_buffer_[0] != '\0') {
+            std::error_code ec;
+            const std::filesystem::path p(model_path_buffer_);
+            const bool exists = std::filesystem::is_regular_file(p, ec) && !ec;
+            if (exists) {
+                const auto sz = std::filesystem::file_size(p, ec);
+                const std::string badge =
+                    ec ? "Model file found" : ("Model file found (" + FormatFileSize(sz) + ")");
+                ImGui::TextColored(Color(current_palette_->ok), "%s", badge.c_str());
+            } else {
+                ImGui::TextColored(Color(current_palette_->warn),
+                                   "File not found at this path yet.");
+            }
+        }
+        if (!speech_validation_error_.empty()) {
+            ImGui::TextColored(Color(current_palette_->err), "%s",
+                               speech_validation_error_.c_str());
         }
         ImGui::TextDisabled("Restart is needed after changing the model path.");
     }
@@ -929,9 +1152,7 @@ void MainWindow::DrawSpeechPage(float scale) {
 
     BeginCard("##card_mic_device", width, scale);
     {
-        ImGui::SetWindowFontScale(15.0f / kBaseFontPx);
-        ImGui::TextUnformatted("Microphone");
-        ImGui::SetWindowFontScale(1.0f);
+        DrawSectionTitle("Microphone");
 
         if (!capture_devices_loaded_) {
             capture_devices_ = lwf::audio::EnumerateCaptureDevices();
@@ -950,6 +1171,8 @@ void MainWindow::DrawSpeechPage(float scale) {
                 if (!current.empty()) {
                     settings_.SetString("mic_device", "");
                     restart_needed_ = true;
+                    mic_preview_.reset();
+                    mic_preview_failed_ = false;
                     ApplyAndSave();
                 }
             }
@@ -960,6 +1183,8 @@ void MainWindow::DrawSpeechPage(float scale) {
                     if (current != capture_devices_[i]) {
                         settings_.SetString("mic_device", capture_devices_[i]);
                         restart_needed_ = true;
+                        mic_preview_.reset();
+                        mic_preview_failed_ = false;
                         ApplyAndSave();
                     }
                 }
@@ -972,6 +1197,36 @@ void MainWindow::DrawSpeechPage(float scale) {
         }
         if (ImGui::Button("Refresh list")) {
             capture_devices_ = lwf::audio::EnumerateCaptureDevices();
+        }
+        // GUI-07: live microphone level test reusing MicPreview.
+        ImGui::SameLine();
+        if (ImGui::Button(speech_mic_test_active_ ? "Stop test" : "Test microphone")) {
+            speech_mic_test_active_ = !speech_mic_test_active_;
+            if (!speech_mic_test_active_) {
+                mic_preview_.reset();
+                mic_preview_failed_ = false;
+            }
+        }
+        if (speech_mic_test_active_) {
+            if (mic_preview_ == nullptr && !mic_preview_failed_) {
+                try {
+                    mic_preview_ = std::make_unique<MicPreview>(
+                        std::make_unique<MiniaudioCapture>(kPreviewSampleRate, 1, current),
+                        current);
+                    mic_preview_->Start();
+                } catch (const std::exception&) {
+                    mic_preview_.reset();
+                    mic_preview_failed_ = true;
+                }
+            }
+            if (mic_preview_failed_) {
+                ImGui::TextColored(Color(current_palette_->err),
+                                   "Could not open microphone for preview.");
+            } else {
+                const float level = mic_preview_ != nullptr ? mic_preview_->Level() : 0.0f;
+                ImGui::ProgressBar(level, ImVec2(-FLT_MIN, 0.0f));
+                ImGui::TextDisabled("Speak into your microphone; level bar reacts live.");
+            }
         }
         if (capture_devices_.empty()) {
             ImGui::TextDisabled("No capture devices found. Using system default.");
@@ -990,11 +1245,9 @@ void MainWindow::DrawSpeechPage(float scale) {
         const std::string lang_key = lwf::stt::LanguageSettingsKeyForProvider(provider);
         EnsureProviderLanguagesLoaded(provider, false);
 
-        ImGui::SetWindowFontScale(15.0f / kBaseFontPx);
         const std::string heading =
             "Language (" + lwf::stt::ProviderDisplayName(provider) + ")";
-        ImGui::TextUnformatted(heading.c_str());
-        ImGui::SetWindowFontScale(1.0f);
+        DrawSectionTitle(heading.c_str());
 
         if (provider != "local") {
             ImGui::SameLine();
@@ -1028,26 +1281,48 @@ void MainWindow::DrawSpeechPage(float scale) {
                 "Fetching supported languages from " +
                 lwf::stt::ProviderDisplayName(provider) + "...";
             ImGui::TextDisabled("%s", loading_msg.c_str());
-        } else if (ImGui::BeginCombo("##language", preview.c_str())) {
-            for (const auto& opt : lang_list_.options) {
-                const std::string item_label =
-                    (opt.label == opt.code) ? opt.code
-                                            : (opt.label + " (" + opt.code + ")");
-                const bool selected = !lang_custom_mode_ && current == opt.code;
-                if (ImGui::Selectable(item_label.c_str(), selected)) {
-                    settings_.SetString(lang_key, opt.code);
-                    lang_custom_mode_ = false;
-                    restart_needed_ = true;
-                    ApplyAndSave();
+        } else {
+            ImGui::SetNextItemWidth(-1.0f);
+            if (ImGui::BeginCombo("##language", preview.c_str())) {
+                // GUI-05: inline filter box for large language lists.
+                ImGui::SetNextItemWidth(-1.0f);
+                ImGui::InputTextWithHint("##lang_filter", "Filter languages...", lang_filter_buf_,
+                                         sizeof(lang_filter_buf_));
+                ImGui::Separator();
+                const std::string filter_str(lang_filter_buf_);
+                int shown = 0;
+                for (const auto& opt : lang_list_.options) {
+                    const std::string item_label =
+                        (opt.label == opt.code) ? opt.code
+                                                : (opt.label + " (" + opt.code + ")");
+                    if (!ContainsCaseInsensitive(item_label, filter_str) &&
+                        !ContainsCaseInsensitive(opt.code, filter_str)) {
+                        continue;
+                    }
+                    ++shown;
+                    ImGui::PushID(opt.code.c_str());
+                    const bool selected = !lang_custom_mode_ && current == opt.code;
+                    if (ImGui::Selectable(item_label.c_str(), selected)) {
+                        settings_.SetString(lang_key, opt.code);
+                        lang_custom_mode_ = false;
+                        lang_filter_buf_[0] = '\0';
+                        restart_needed_ = true;
+                        ApplyAndSave();
+                    }
+                    ImGui::PopID();
                 }
+                if (shown == 0) {
+                    ImGui::TextDisabled("No matching languages.");
+                }
+                ImGui::Separator();
+                if (ImGui::Selectable("Custom language / code...",
+                                      lang_custom_mode_ || is_custom)) {
+                    lang_custom_mode_ = true;
+                    std::strncpy(lang_custom_buf_, current.c_str(), sizeof(lang_custom_buf_) - 1);
+                    lang_custom_buf_[sizeof(lang_custom_buf_) - 1] = '\0';
+                }
+                ImGui::EndCombo();
             }
-            ImGui::Separator();
-            if (ImGui::Selectable("Custom language / code...", lang_custom_mode_ || is_custom)) {
-                lang_custom_mode_ = true;
-                std::strncpy(lang_custom_buf_, current.c_str(), sizeof(lang_custom_buf_) - 1);
-                lang_custom_buf_[sizeof(lang_custom_buf_) - 1] = '\0';
-            }
-            ImGui::EndCombo();
         }
 
         if (lang_custom_mode_ || is_custom) {
@@ -1090,9 +1365,7 @@ void MainWindow::DrawSpeechPage(float scale) {
 
     BeginCard("##card_listen", width, scale);
     {
-        ImGui::SetWindowFontScale(15.0f / kBaseFontPx);
-        ImGui::TextUnformatted("Listening");
-        ImGui::SetWindowFontScale(1.0f);
+        DrawSectionTitle("Listening");
         bool boost = settings_.GetBool("quiet_speech_boost");
         if (ToggleRow("Boost quiet speech", boost, "Lifts a soft voice without clipping", scale)) {
             settings_.SetBool("quiet_speech_boost", !boost);
@@ -1106,26 +1379,61 @@ void MainWindow::DrawCloudPage(float scale) {
     DrawPageChrome("Cloud", "Where your speech is transcribed.", scale);
     DrawRestartBanner(scale);
 
+    // Poll async connection test completion if active.
+    const std::string active_provider_now =
+        lwf::stt::NormalizeProviderName(settings_.GetString("stt_provider"));
+    if (cloud_testing_ && cloud_test_future_.valid()) {
+        if (cloud_test_future_.wait_for(std::chrono::milliseconds(0)) ==
+            std::future_status::ready) {
+            try {
+                const auto result = cloud_test_future_.get();
+                if (cloud_test_provider_ == active_provider_now) {
+                    if (result.fetched_live) {
+                        cloud_test_ok_ = true;
+                        cloud_test_status_ =
+                            "Connected to " + lwf::stt::ProviderDisplayName(cloud_test_provider_) +
+                            " (" + std::to_string(result.options.size()) + " languages available).";
+                    } else {
+                        cloud_test_ok_ = false;
+                        cloud_test_status_ =
+                            result.status_note.empty()
+                                ? "Could not verify live connection (check API key and network)."
+                                : result.status_note;
+                    }
+                }
+            } catch (const std::exception& e) {
+                if (cloud_test_provider_ == active_provider_now) {
+                    cloud_test_ok_ = false;
+                    cloud_test_status_ = std::string("Connection test failed: ") + e.what();
+                }
+            } catch (...) {
+                if (cloud_test_provider_ == active_provider_now) {
+                    cloud_test_ok_ = false;
+                    cloud_test_status_ = "Connection test failed.";
+                }
+            }
+            cloud_testing_ = false;
+        }
+    }
+
     const float width = std::min(ImGui::GetContentRegionAvail().x, metrics::content_max * scale);
+    const std::string provider =
+        lwf::stt::NormalizeProviderName(settings_.GetString("stt_provider"));
 
     BeginCard("##card_cloud_provider", width, scale);
     {
-        ImGui::SetWindowFontScale(15.0f / kBaseFontPx);
-        ImGui::TextUnformatted("Provider");
-        ImGui::SetWindowFontScale(1.0f);
+        DrawSectionTitle("Provider");
 
         static const char* kProviderItems[] = {"local", "gnani", "elevenlabs", "muse"};
-        const std::string provider = settings_.GetString("stt_provider");
         int provider_index = provider == "gnani" ? 1
                              : provider == "elevenlabs" ? 2
                              : provider == "muse" ? 3 : 0;
+        ImGui::SetNextItemWidth(-1.0f);
         if (ImGui::BeginCombo("##stt_provider", kProviderItems[provider_index])) {
             for (int item = 0; item < 4; ++item) {
                 if (ImGui::Selectable(kProviderItems[item], item == provider_index)) {
                     settings_.SetString("stt_provider", kProviderItems[item]);
-                    // Issue #20: only a cloud selection needs the restart
-                    // that builds that vendor's client; switching to local
-                    // is honored live (see the note below).
+                    cloud_test_status_.clear();
                     if (std::string(kProviderItems[item]) != "local") {
                         restart_needed_ = true;
                     }
@@ -1134,13 +1442,46 @@ void MainWindow::DrawCloudPage(float scale) {
             }
             ImGui::EndCombo();
         }
+
+        // GUI-08: expected env var badge + async Test connection button.
+        if (provider != "local") {
+            const std::string env_var = lwf::stt::ApiKeyEnvForProvider(provider);
+            const std::string resolved_key =
+                env_var.empty() ? std::string()
+                                : lwf::secrets::ResolveSecret(env_var, secrets_path_);
+            if (!env_var.empty()) {
+                if (!resolved_key.empty()) {
+                    ImGui::TextColored(Color(current_palette_->ok),
+                                       "API key detected (%s).", env_var.c_str());
+                } else {
+                    ImGui::TextColored(Color(current_palette_->warn),
+                                       "Expected API key: %s (not configured yet).",
+                                       env_var.c_str());
+                }
+            }
+            ImGui::BeginDisabled(cloud_testing_ || !language_fetch_fn_);
+            if (ImGui::Button(cloud_testing_ ? "Testing..." : "Test connection")) {
+                cloud_testing_ = true;
+                cloud_test_provider_ = provider;
+                cloud_test_status_.clear();
+                auto fn = language_fetch_fn_;
+                cloud_test_future_ = std::async(std::launch::async, [fn, provider]() {
+                    return fn(provider);
+                });
+            }
+            ImGui::EndDisabled();
+            if (!cloud_test_status_.empty()) {
+                ImGui::SameLine();
+                ImGui::TextColored(Color(cloud_test_ok_ ? current_palette_->ok
+                                                        : current_palette_->err),
+                                   "%s", cloud_test_status_.c_str());
+            }
+        }
+
         ImGui::TextWrapped("Local Whisper keeps every recording on this machine. A cloud "
                            "provider sends recordings, and the terms in your personal "
-                           "dictionary as transcription hints unless you exclude them, "
+                           "dictionary as transcription hints unless you exclude them below, "
                            "to that provider's servers.");
-        // Issue #20: switching to local is honored live by the router (the
-        // provider is read per utterance); a switch to a DIFFERENT cloud
-        // vendor still needs the restart that builds that vendor's client.
         ImGui::TextDisabled(
             "Switching to local takes effect on the next utterance; a different "
             "cloud provider applies after a restart.");
@@ -1149,50 +1490,45 @@ void MainWindow::DrawCloudPage(float scale) {
 
     BeginCard("##card_cloud_consent", width, scale);
     {
-        ImGui::SetWindowFontScale(15.0f / kBaseFontPx);
-        ImGui::TextUnformatted("Consent");
-        ImGui::SetWindowFontScale(1.0f);
+        DrawSectionTitle("Consent & privacy");
 
         bool consent = settings_.GetBool("stt_consent_accepted");
         if (ToggleRow("I understand; enable cloud transcription", consent, nullptr, scale)) {
             settings_.SetBool("stt_consent_accepted", !consent);
-            // Issue #20: a revocation applies at the next utterance - the
-            // router reads consent live, so no restart banner for turning
-            // cloud off. A re-grant needs a restart: the cloud instance is
-            // only constructed at startup when consent (plus the API key)
-            // passes the gate, so re-granting mid-run still routes local
-            // until relaunch.
             if (!consent) {
                 restart_needed_ = true;
             }
             ApplyAndSave();
         }
-        if (consent && settings_.GetString("stt_provider") != "local") {
-            ImGui::TextColored(Color(kDarkPalette.warn),
+        // PAR-03: expose stt_cloud_dictionary_off directly in the GUI.
+        bool dict_off = settings_.GetBool(kSttCloudDictionaryOffKey);
+        if (ToggleRow("Do not send personal dictionary to cloud", dict_off,
+                      "Send audio only without dictionary transcription hints (applies after restart)",
+                      scale)) {
+            settings_.SetBool(kSttCloudDictionaryOffKey, !dict_off);
+            restart_needed_ = true;
+            ApplyAndSave();
+        }
+        if (consent && provider != "local") {
+            ImGui::TextColored(Color(current_palette_->warn),
                                "Cloud is active only while the provider API key is set below "
                                "or in the environment.");
             ImGui::TextWrapped("API keys are stored in secrets.env (or read from environment "
                                "variables) and are never written to config.json, logs, or "
-                               "history. Cloud requests also carry the terms in your personal "
-                               "dictionary (up to 200) as transcription hints; set "
-                               "stt_cloud_dictionary_off in config.json to send audio only - "
-                               "applied after restart. Dictionary contents are never written "
-                               "to logs. If a cloud request fails, that utterance falls back "
-                               "to local Whisper.");
+                               "history. Dictionary contents are never written to logs. If a "
+                               "cloud request fails, that utterance falls back to local Whisper.");
         }
     }
     EndCard(scale);
 
     BeginCard("##card_cloud_api_keys", width, scale);
     {
-        ImGui::SetWindowFontScale(15.0f / kBaseFontPx);
-        ImGui::TextUnformatted("API keys");
-        ImGui::SetWindowFontScale(1.0f);
+        DrawSectionTitle("API keys");
         ImGui::TextWrapped(
             "Keys saved here are stored in secrets.env (never in config.json or logs). "
             "Environment variables take precedence if set. Restart after changing a key.");
         if (!api_key_status_.empty()) {
-            ImGui::TextColored(Color(kDarkPalette.accent), "%s", api_key_status_.c_str());
+            ImGui::TextColored(Color(current_palette_->accent), "%s", api_key_status_.c_str());
         }
         ImGui::Spacing();
 
@@ -1212,7 +1548,8 @@ void MainWindow::DrawCloudPage(float scale) {
             auto& buf = api_key_inputs_[spec.env_name];
             const float btn_w = 64.0f * scale;
             const float input_w =
-                std::max(140.0f * scale, ImGui::GetContentRegionAvail().x - (btn_w * 2.0f + 16.0f * scale));
+                std::max(140.0f * scale,
+                         ImGui::GetContentRegionAvail().x - (btn_w * 2.0f + 16.0f * scale));
             ImGui::SetNextItemWidth(input_w);
             ImGui::InputTextWithHint("##key_input", "Paste API key...", buf.data(), buf.size(),
                                      ImGuiInputTextFlags_Password);
@@ -1259,9 +1596,7 @@ void MainWindow::DrawCleanupPage(float scale) {
 
     BeginCard("##card_cleanup", width, scale);
     {
-        ImGui::SetWindowFontScale(15.0f / kBaseFontPx);
-        ImGui::TextUnformatted("Cleanup");
-        ImGui::SetWindowFontScale(1.0f);
+        DrawSectionTitle("Cleanup");
 
         bool enabled = settings_.GetBool("cleanup_enabled");
         if (ToggleRow("Enable cleanup", enabled, nullptr, scale)) {
@@ -1270,46 +1605,163 @@ void MainWindow::DrawCleanupPage(float scale) {
         }
         ImGui::Separator();
 
+        // GUI-10: external labels + BeginDisabled(!enabled) + Reset to defaults.
+        ImGui::BeginDisabled(!enabled);
+        ImGui::TextUnformatted("Minimum words to clean up");
         int min_words = settings_.GetInt("cleanup_min_words");
         ImGui::SetNextItemWidth(-1.0f);
-        if (ImGui::SliderInt("##min_words", &min_words, 1, 100, "skip short: %d words")) {
-            validation_error_ =
+        if (ImGui::SliderInt("##min_words", &min_words, 1, 100, "%d words")) {
+            cleanup_validation_error_ =
                 SettingsUiModel::ValidateInt("cleanup_min_words", min_words, 1, 100);
-            if (validation_error_.empty()) {
+            if (cleanup_validation_error_.empty()) {
                 settings_.SetInt("cleanup_min_words", min_words);
                 ApplyAndSave();
             }
         }
+        ImGui::TextUnformatted("Cleanup timeout");
         int timeout = settings_.GetInt("cleanup_timeout_ms");
         ImGui::SetNextItemWidth(-1.0f);
-        if (ImGui::SliderInt("##timeout", &timeout, 200, 30000, "give up after %d ms")) {
+        if (ImGui::SliderInt("##timeout", &timeout, 200, 30000, "%d ms")) {
             settings_.SetInt("cleanup_timeout_ms", timeout);
             ApplyAndSave();
         }
+        ImGui::EndDisabled();
+
         bool aggressive = settings_.GetBool("spoken_commands_aggressive");
         if (ToggleRow("Aggressive spoken commands", aggressive,
                       "Rewrite commands even inside longer sentences", scale)) {
             settings_.SetBool("spoken_commands_aggressive", !aggressive);
             ApplyAndSave();
         }
-        if (!validation_error_.empty()) {
-            ImGui::TextColored(Color(kDarkPalette.err), "%s", validation_error_.c_str());
+        if (ImGui::Button("Reset to defaults")) {
+            settings_.SetInt("cleanup_min_words", 5);
+            settings_.SetInt("cleanup_timeout_ms", 5000);
+            settings_.SetBool("spoken_commands_aggressive", false);
+            cleanup_validation_error_.clear();
+            ApplyAndSave();
+        }
+        if (!cleanup_validation_error_.empty()) {
+            ImGui::TextColored(Color(current_palette_->err), "%s",
+                               cleanup_validation_error_.c_str());
         }
     }
     EndCard(scale);
+
+    // PAR-02: Cleanup prompt mode selector + custom prompts (shared with Linux).
+    if (!data_dir_.empty()) {
+        if (!prompts_loaded_) {
+            prompt_store_ = lwf::prompts::LoadPrompts(data_dir_);
+            prompts_loaded_ = true;
+        }
+        BeginCard("##card_cleanup_prompt", width, scale);
+        {
+            DrawSectionTitle("Cleanup prompt mode");
+            const auto all_prompts = lwf::prompts::AllPrompts(prompt_store_);
+            const std::string active_name = lwf::prompts::ActivePromptName(prompt_store_);
+
+            ImGui::SetNextItemWidth(-1.0f);
+            if (ImGui::BeginCombo("##cleanup_prompt_mode", active_name.c_str())) {
+                for (const auto& entry : all_prompts) {
+                    ImGui::PushID(entry.id.c_str());
+                    const bool selected = (entry.id == prompt_store_.active_id);
+                    const std::string label =
+                        entry.built_in ? (entry.name + " (built-in)") : entry.name;
+                    if (ImGui::Selectable(label.c_str(), selected)) {
+                        std::string err;
+                        if (lwf::prompts::SetActivePrompt(prompt_store_, entry.id, err) &&
+                            lwf::prompts::SavePrompts(data_dir_, prompt_store_, err)) {
+                            prompt_status_ = "Active prompt set to " + entry.name + ".";
+                            ApplyAndSave();
+                        } else {
+                            prompt_status_ = err.empty() ? "Failed to save prompt." : err;
+                        }
+                    }
+                    if (selected) {
+                        ImGui::SetItemDefaultFocus();
+                    }
+                    ImGui::PopID();
+                }
+                ImGui::EndCombo();
+            }
+
+            const std::string active_text = lwf::prompts::ActivePromptText(prompt_store_);
+            if (active_text.empty()) {
+                ImGui::TextDisabled("Using the built-in default cleanup instructions.");
+            } else {
+                ImGui::TextWrapped("%s", active_text.c_str());
+            }
+
+            // Allow deleting the currently selected custom prompt.
+            bool active_is_custom = false;
+            for (const auto& c : prompt_store_.custom) {
+                if (c.id == prompt_store_.active_id) {
+                    active_is_custom = true;
+                    break;
+                }
+            }
+            if (active_is_custom) {
+                if (ImGui::SmallButton("Delete active custom prompt")) {
+                    std::string err;
+                    if (lwf::prompts::DeleteCustomPrompt(prompt_store_, prompt_store_.active_id,
+                                                         err) &&
+                        lwf::prompts::SavePrompts(data_dir_, prompt_store_, err)) {
+                        prompt_status_ = "Deleted custom prompt.";
+                        ApplyAndSave();
+                    } else {
+                        prompt_status_ = err.empty() ? "Failed to delete prompt." : err;
+                    }
+                }
+            }
+
+            ImGui::Separator();
+            ImGui::TextUnformatted("Add custom prompt");
+            ImGui::SetNextItemWidth(-1.0f);
+            ImGui::InputTextWithHint("##new_prompt_name", "Name (e.g. Concise email)",
+                                     new_prompt_name_, sizeof(new_prompt_name_));
+            ImGui::SetNextItemWidth(-1.0f);
+            ImGui::InputTextMultiline("##new_prompt_text", new_prompt_text_,
+                                      sizeof(new_prompt_text_), ImVec2(-1.0f, 64.0f * scale));
+            if (ImGui::Button("Add & activate prompt")) {
+                std::string err;
+                const std::string added_id = lwf::prompts::AddCustomPrompt(
+                    prompt_store_, std::string(new_prompt_name_), std::string(new_prompt_text_),
+                    err);
+                if (!added_id.empty() &&
+                    lwf::prompts::SavePrompts(data_dir_, prompt_store_, err)) {
+                    new_prompt_name_[0] = '\0';
+                    new_prompt_text_[0] = '\0';
+                    prompt_status_ = "Added and activated custom prompt.";
+                    ApplyAndSave();
+                } else {
+                    prompt_status_ = err.empty() ? "Could not add custom prompt." : err;
+                }
+            }
+            if (!prompt_status_.empty()) {
+                ImGui::TextColored(Color(current_palette_->accent), "%s", prompt_status_.c_str());
+            }
+        }
+        EndCard(scale);
+    }
 }
 
 void MainWindow::DrawPrivacyPage(float scale) {
     DrawPageChrome("Privacy", "What stays on this computer, and what gets written down.", scale);
 
     const float width = std::min(ImGui::GetContentRegionAvail().x, metrics::content_max * scale);
+    const std::string provider =
+        lwf::stt::NormalizeProviderName(settings_.GetString("stt_provider"));
+    const bool consent = settings_.GetBool("stt_consent_accepted");
 
     BeginCard("##card_privacy", width, scale);
     {
-        ImGui::SetWindowFontScale(15.0f / kBaseFontPx);
-        ImGui::TextUnformatted("Privacy");
-        ImGui::SetWindowFontScale(1.0f);
+        DrawSectionTitle("Privacy");
 
+        bool history_on = settings_.GetBool("history_enabled");
+        if (ToggleRow("Keep dictation history", history_on,
+                      "Store recent dictations locally in history.jsonl", scale)) {
+            settings_.SetBool("history_enabled", !history_on);
+            ApplyAndSave();
+        }
         bool debug_transcripts = settings_.GetBool("debug_log_transcripts");
         if (ToggleRow("Log transcript text", debug_transcripts,
                       "Writes dictated text to the local log file", scale)) {
@@ -1317,11 +1769,38 @@ void MainWindow::DrawPrivacyPage(float scale) {
             ApplyAndSave();
         }
         if (settings_.GetBool("debug_log_transcripts")) {
-            ImGui::TextColored(Color(kDarkPalette.err),
+            ImGui::TextColored(Color(current_palette_->err),
                                "WARNING: dictated text will be written to the local log.");
         }
         ImGui::Separator();
-        ImGui::TextWrapped("%s", "No telemetry. No network calls except explicit model downloads.");
+        // GUI-13: accurate conditional wording when cloud STT is enabled.
+        if (provider != "local" && consent) {
+            const std::string name = lwf::stt::ProviderDisplayName(provider);
+            ImGui::TextWrapped("No telemetry. Cloud transcription is currently enabled for %s; "
+                               "recordings are sent to %s when dictating.",
+                               name.c_str(), name.c_str());
+        } else {
+            ImGui::TextWrapped("No telemetry. Everything stays on this computer unless you opt "
+                               "in to a cloud speech provider or download models.");
+        }
+        if (!data_dir_.empty()) {
+            ImGui::Spacing();
+            if (ImGui::Button("Open data folder")) {
+                lwf::ui::FileDialogs::OpenPathInOS(data_dir_);
+            }
+            ImGui::SameLine();
+            if (ImGui::Button("Open logs folder")) {
+                lwf::ui::FileDialogs::OpenPathInOS(
+                    (std::filesystem::path(data_dir_) / "logs").string());
+            }
+        }
+    }
+    EndCard(scale);
+
+    BeginCard("##card_appearance", width, scale);
+    {
+        DrawSectionTitle("Appearance");
+        DrawAppearanceSelector("##privacy_theme");
     }
     EndCard(scale);
 }
@@ -1330,39 +1809,73 @@ void MainWindow::DrawAboutPage(float scale) {
     DrawPageChrome("About", "The short version.", scale);
 
     const float width = std::min(ImGui::GetContentRegionAvail().x, metrics::content_max * scale);
+    const std::string provider =
+        lwf::stt::NormalizeProviderName(settings_.GetString("stt_provider"));
+    const bool consent = settings_.GetBool("stt_consent_accepted");
 
     BeginCard("##card_about", width, scale);
     {
         ImGui::Text("Local WisperFlow %s", lwf::AppVersion());
         ImGui::Separator();
-        ImGui::TextWrapped("%s",
-                           "Local-first voice dictation. Whisper STT, optional local LLM cleanup, "
-                           "clipboard injection. All processing stays on this machine.");
+        if (provider != "local" && consent) {
+            ImGui::TextWrapped("Local-first voice dictation with optional cloud STT (%s active), "
+                               "optional local LLM cleanup, and clipboard injection.",
+                               lwf::stt::ProviderDisplayName(provider).c_str());
+        } else {
+            ImGui::TextWrapped("Local-first voice dictation. Local Whisper STT, optional local "
+                               "LLM cleanup, and clipboard injection. All processing stays on "
+                               "this machine.");
+        }
+        ImGui::Spacing();
+        if (ImGui::Button("Copy version & diagnostics")) {
+            std::ostringstream diag;
+            diag << "Local WisperFlow " << lwf::AppVersion() << "\n"
+                 << "STT provider: " << provider
+                 << (consent ? " (cloud consent: on)" : " (cloud consent: off)") << "\n"
+                 << "Theme: " << settings_.GetString("theme") << "\n"
+                 << "Cleanup enabled: " << (settings_.GetBool("cleanup_enabled") ? "yes" : "no")
+                 << "\n"
+                 << "History enabled: " << (settings_.GetBool("history_enabled") ? "yes" : "no")
+                 << "\n";
+            ImGui::SetClipboardText(diag.str().c_str());
+            diag_copied_until_ = static_cast<float>(ImGui::GetTime()) + 2.5f;
+        }
+        if (diag_copied_until_ > 0.0f && ImGui::GetTime() < diag_copied_until_) {
+            ImGui::SameLine();
+            ImGui::TextColored(Color(current_palette_->ok), "Copied to clipboard.");
+        }
     }
     EndCard(scale);
 }
 
 void MainWindow::DrawWelcomePage(float scale) {
-    DrawPageChrome("Welcome", "Three small steps and you are dictating.", scale);
+    // GUI-04: accurate 4-step copy, step indicator, Back buttons, and Step 3 Browse.
+    DrawPageChrome("Welcome", "Four quick steps and you are dictating.", scale);
 
     const float width = std::min(ImGui::GetContentRegionAvail().x, metrics::content_max * scale);
 
     BeginCard("##card_welcome", width, scale);
     {
+        static constexpr const char* kSteps[] = {"1 Mic", "2 Hotkey", "3 Model", "4 Try"};
+        for (int i = 0; i < 4; ++i) {
+            if (i > 0) {
+                ImGui::SameLine();
+                ImGui::TextDisabled(">");
+                ImGui::SameLine();
+            }
+            const bool current_step = (welcome_step_ == i + 1);
+            const bool done_step = (welcome_step_ > i + 1);
+            const std::uint32_t step_col =
+                current_step ? current_palette_->accent
+                             : (done_step ? current_palette_->ok : current_palette_->muted);
+            ImGui::TextColored(Color(step_col), "%s", kSteps[i]);
+        }
+        ImGui::Separator();
+        ImGui::Spacing();
+
         if (welcome_step_ == 1) {
-            ImGui::TextWrapped("%s", "Step 1 of 4 - microphone test.");
-            ImGui::TextWrapped("%s", "Speak now; the bar should move.");
-            // Issue #29: the engine capture's AudioLevel() is non-zero only
-            // while the engine is recording (hold the hotkey; the wizard runs
-            // before one exists), so the meter used to be dead and the pass
-            // gate could never fire. A dedicated preview capture runs while
-            // the step is visible; mic_device is honoured exactly like the
-            // main capture construction in main.cpp. A capture failure keeps
-            // the pre-fix degraded shape: a dead bar with the step still
-            // escapable via Skip - attempted once per step entry only
-            // (mic_preview_failed_ re-arms on leave), so a failing capture is
-            // not reconstructed every frame (device enumeration + init at
-            // frame rate, warning per attempt).
+            ImGui::TextWrapped("Step 1 of 4 - microphone test.");
+            ImGui::TextWrapped("Speak now; the bar should move.");
             if (mic_preview_ == nullptr && !mic_preview_failed_) {
                 try {
                     const std::string mic_device = settings_.GetString("mic_device");
@@ -1397,7 +1910,7 @@ void MainWindow::DrawWelcomePage(float scale) {
 #endif
             }
         } else if (welcome_step_ == 2) {
-            ImGui::TextWrapped("%s", "Step 2 of 4 - press your push-to-talk chord now.");
+            ImGui::TextWrapped("Step 2 of 4 - press your push-to-talk chord now.");
             if (detected_hotkey_.empty()) {
                 ImGui::TextDisabled("Waiting for a chord...");
             } else {
@@ -1407,13 +1920,42 @@ void MainWindow::DrawWelcomePage(float scale) {
                     settings_.Save();
                     welcome_step_ = 3;
                 }
+                ImGui::SameLine();
             }
+            if (ImGui::Button("Back")) {
+                welcome_step_ = 1;
+            }
+            ImGui::SameLine();
             if (ImGui::Button("Skip for now")) {
                 welcome_step_ = 3;
             }
             ImGui::TextDisabled("You can also learn a chord later from the Home page.");
         } else if (welcome_step_ == 3) {
-            ImGui::TextWrapped("%s", "Step 3 of 4 - models.");
+            ImGui::TextWrapped("Step 3 of 4 - speech model.");
+            const std::string cur_model = settings_.GetString("whisper_model_path");
+            if (!cur_model.empty()) {
+                ImGui::TextColored(Color(current_palette_->ok), "Selected model: %s",
+                                   cur_model.c_str());
+            } else {
+                ImGui::TextDisabled(
+                    "Pick an existing Whisper .bin/.gguf model file, or download one from "
+                    "the catalog below.");
+            }
+            if (ImGui::Button("Browse for model file...")) {
+                if (auto chosen = lwf::ui::FileDialogs::PickModelFile()) {
+                    speech_validation_error_ = SettingsUiModel::ValidateModelPath(*chosen);
+                    if (speech_validation_error_.empty()) {
+                        settings_.SetString("whisper_model_path", *chosen);
+                        restart_needed_ = true;
+                        ApplyAndSave();
+                    }
+                }
+            }
+            if (!speech_validation_error_.empty()) {
+                ImGui::TextColored(Color(current_palette_->err), "%s",
+                                   speech_validation_error_.c_str());
+            }
+            ImGui::Spacing();
             const std::string path = GetExeDir() + "/models.json";
             const Onboarding::ModelCatalog catalog = Onboarding::ParseModelsJson(path);
             for (const std::string& warning : catalog.warnings) {
@@ -1424,7 +1966,7 @@ void MainWindow::DrawWelcomePage(float scale) {
                                   static_cast<double>(model.size_bytes) / 1048576.0);
                 if (model.sha256.empty()) {
                     ImGui::SameLine();
-                    ImGui::TextColored(Color(kDarkPalette.warn), "unverified file");
+                    ImGui::TextColored(Color(current_palette_->warn), "unverified file");
                 }
             }
             for (const auto& model : catalog.llm) {
@@ -1432,17 +1974,24 @@ void MainWindow::DrawWelcomePage(float scale) {
                                   static_cast<double>(model.size_bytes) / 1048576.0);
                 if (model.sha256.empty()) {
                     ImGui::SameLine();
-                    ImGui::TextColored(Color(kDarkPalette.warn), "unverified file");
+                    ImGui::TextColored(Color(current_palette_->warn), "unverified file");
                 }
             }
-            ImGui::TextWrapped("%s",
-                               "Files are verified against the listed SHA-256 checksums.");
-            if (ImGui::Button("Skip (I have models)")) {
+            ImGui::TextWrapped("Files are verified against the listed SHA-256 checksums.");
+            if (ImGui::Button("Back")) {
+                welcome_step_ = 2;
+            }
+            ImGui::SameLine();
+            if (ImGui::Button(cur_model.empty() ? "Skip (I have models)" : "Continue")) {
                 welcome_step_ = 4;
             }
         } else {
-            ImGui::TextWrapped("%s", "Step 4 of 4 - try it.");
-            ImGui::TextWrapped("%s", "Hold the hotkey and read a sentence aloud.");
+            ImGui::TextWrapped("Step 4 of 4 - try it.");
+            ImGui::TextWrapped("Hold the hotkey and read a sentence aloud.");
+            if (ImGui::Button("Back")) {
+                welcome_step_ = 3;
+            }
+            ImGui::SameLine();
             if (ImGui::Button("Finish")) {
                 settings_.SetBool("first_run", false);
                 settings_.Save();

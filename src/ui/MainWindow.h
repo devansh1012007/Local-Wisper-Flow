@@ -1,11 +1,14 @@
 #pragma once
 
 #include "core/DictationFSM.h"
+#include "os/LinuxCleanupPrompts.h"
 #include "stt/cloud/ProviderLanguages.h"
+#include "ui/theme/ThemePalette.h"
 
+#include <array>
+#include <cstdint>
 #include <functional>
 #include <future>
-#include <array>
 #include <map>
 #include <memory>
 #include <string>
@@ -99,15 +102,31 @@ public:
     // Path to secrets.env for GUI API key management (PAR-01).
     void SetSecretsPath(std::string path);
 
+    // Data directory for cleanup prompts (PAR-02) and folder shortcuts (GUI-13).
+    void SetDataDir(std::string data_dir);
+
     // Navigation seams: the tray's OpenHistory command (previously the
     // logs-folder stand-in) and HistoryPage's "retention" link.
     void OpenHistoryPage();
     void OpenPrivacyPage();
 
 private:
+    struct StatusDisplay {
+        const char* word = "Ready";
+        const char* detail = "";
+        const char* rail_hint = "The mini dot shows this too.";
+        std::uint32_t color = 0;
+    };
+
     // GLFW trampoline: stores the new monitor scale; it is applied on the
     // next RunOnce with this window's ImGui context current.
     static void OnContentScale(GLFWwindow* window, float scale_x, float scale_y);
+
+    void RefreshTheme();
+    void HandleKeyboardShortcuts();
+    StatusDisplay ResolveStatus() const;
+    void DrawAppearanceSelector(const char* combo_id);
+    void DrawQuitConfirmModal();
 
     void RenderPages(float scale);
 
@@ -170,17 +189,17 @@ private:
     bool shutdown_done_ = false;
     bool close_requested_ = false;
 
+    const lwf::ui::Palette* current_palette_ = &lwf::ui::kDarkPalette;
+    std::string applied_theme_setting_;
+
     Page page_ = Page::Home;
     int welcome_step_ = 1;
-    // Issue #29: preview capture driving the welcome step-1 meter; null
-    // whenever the step is not visible (started on entry, stopped on
-    // leave/teardown - MicPreview's destructor stops it).
+    // Issue #29 & GUI-07: preview capture driving the welcome step-1 meter
+    // and the Speech page live mic test; stopped automatically on leave.
     std::unique_ptr<MicPreview> mic_preview_;
-    // Issue #29 review: one-shot latch set when the preview capture's
-    // construction/Start failed on this step entry, so the attempt is not
-    // retried every frame (device enumeration + init at frame rate, log
-    // spam). Re-armed when the step is left, so a re-entry attempts once.
     bool mic_preview_failed_ = false;
+    bool speech_mic_test_active_ = false;
+
     bool restart_needed_ = false;
     float saved_until_ = -1.0f;
     double dpi_scale_ = 1.0;
@@ -188,15 +207,14 @@ private:
 
     std::string last_transcript_;
     std::string detected_hotkey_;
-    std::string validation_error_;
+    // GUI-18: per-page validation error state so Speech and Cleanup never collide.
+    std::string speech_validation_error_;
+    std::string cleanup_validation_error_;
     char model_path_buffer_[512] = {};
     // W05-10: true once the user has edited the model-path input (and the
-    // edit has not been saved yet) - stops the buffer snapping back to the
-    // stored path while a cleared/retyped field is in progress; cleared
-    // again after a successful save so external changes land again.
+    // edit has not been saved yet).
     bool model_path_dirty_ = false;
-    // Issue #107: lazy-cached capture device names for the Speech page mic
-    // picker (enumerated once on first visit or when Refresh list is clicked).
+    // Issue #107: lazy-cached capture device names for the Speech page mic picker.
     std::vector<std::string> capture_devices_;
     bool capture_devices_loaded_ = false;
 
@@ -208,6 +226,30 @@ private:
     std::future<lwf::stt::ProviderLanguageList> lang_future_;
     bool lang_custom_mode_ = false;
     char lang_custom_buf_[128] = {};
+    char lang_filter_buf_[64] = {};
+
+    // GUI-08: async cloud connection test state.
+    bool cloud_testing_ = false;
+    std::future<lwf::stt::ProviderLanguageList> cloud_test_future_;
+    std::string cloud_test_provider_;
+    std::string cloud_test_status_;
+    bool cloud_test_ok_ = false;
+
+    // GUI-03: quit confirmation modal state.
+    bool quit_confirm_open_ = false;
+    bool quit_confirm_skip_session_ = false;
+
+    // PAR-02: cleanup prompt selector state.
+    std::string data_dir_;
+    lwf::prompts::CleanupPromptStore prompt_store_;
+    bool prompts_loaded_ = false;
+    char new_prompt_name_[96] = {};
+    char new_prompt_text_[512] = {};
+    std::string prompt_status_;
+
+    // GUI-13: About diagnostics copy feedback.
+    float diag_copied_until_ = -1.0f;
+
     std::function<void()> on_sleep_;
     std::function<int()> sleep_state_fn_;
     std::string secrets_path_;

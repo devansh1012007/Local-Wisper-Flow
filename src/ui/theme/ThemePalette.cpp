@@ -1,5 +1,7 @@
 #include "ui/theme/ThemePalette.h"
 
+#include "os/WindowsTheme.h"
+
 #include "imgui.h"
 
 #include <algorithm>
@@ -23,6 +25,10 @@ ImVec4 ToColor(std::uint32_t rgb, float alpha = 1.0f) {
 }
 
 }  // namespace
+
+bool IsSystemLightTheme() {
+    return lwf::os::IsSystemLightTheme();
+}
 
 void ApplyImGuiStyle(const Palette& palette, float scale) {
     ImGuiStyle& style = ImGui::GetStyle();

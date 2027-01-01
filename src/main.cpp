@@ -42,11 +42,13 @@
 #include "os/ActiveWindow.h"
 #include "os/CrashHandler.h"
 #include "os/DataDir.h"
+#include "os/LinuxCleanupPrompts.h"
 #include "os/LinuxSecrets.h"
 #include "os/SingleInstance.h"
 #include "os/WindowsHotkeyListener.h"
 #include "os/WindowsTextInjector.h"
 #include "os/WindowsTray.h"
+#include "os/WindowsTrayModel.h"
 #include "stt/cloud/ElevenLabsProvider.h"
 #include "stt/cloud/GnaniProvider.h"
 #include "stt/cloud/LanguageMap.h"
@@ -60,6 +62,7 @@
 #include "stt/LocalWhisperProvider.h"
 #include "ui/MainWindow.h"
 #include "ui/Overlay.h"
+#include "ui/theme/ThemePalette.h"
 #include "ui/pages/DictionaryPage.h"
 #include "ui/pages/HistoryPage.h"
 #include "ui/pages/InsightsPage.h"
@@ -397,6 +400,15 @@ int main() {
         }
         cleanup.SetMinWords(config.Store().GetInt("cleanup_min_words"));
         cleanup.SetTimeoutMs(config.Store().GetInt("cleanup_timeout_ms"));
+        std::mutex win_prompt_mu;
+        std::string win_active_cleanup_prompt =
+            lwf::prompts::ActivePromptText(lwf::prompts::LoadPrompts(data_dir));
+        cleanup.SetContextSource([&win_prompt_mu, &win_active_cleanup_prompt] {
+            CleanupContext ctx;
+            std::lock_guard<std::mutex> lock(win_prompt_mu);
+            ctx.prompt_addendum = win_active_cleanup_prompt;
+            return ctx;
+        });
         TextPipeline pipeline(cleanup);
         pipeline.SetSpokenCommands(&spoken);
         pipeline.SetDictionary(&dictionary);
@@ -680,6 +692,14 @@ int main() {
         });
         lwf::ModelSleepController win_sleep_ctrl;
         std::thread win_wake_thread;
+        struct ThreadJoinGuard {
+            std::thread& t;
+            ~ThreadJoinGuard() {
+                if (t.joinable()) {
+                    t.join();
+                }
+            }
+        } win_wake_guard{win_wake_thread};
         auto win_enter_sleep = [&]() {
             if (!win_sleep_ctrl.EnterSleep()) {
                 return;
@@ -733,6 +753,9 @@ int main() {
         full.SetSleepCallbacks(
             win_enter_sleep,
             [&win_sleep_ctrl]() { return static_cast<int>(win_sleep_ctrl.State()); });
+        full.SetDataDir(data_dir);
+        tray.SetSleepStateProvider(
+            [&win_sleep_ctrl]() { return static_cast<int>(win_sleep_ctrl.State()); });
 
         if (!full.Init()) {
             lwf::Log::Error("full window init failed");
@@ -753,6 +776,8 @@ int main() {
         });
         if (overlay.Init()) {
             overlay.SetReduceMotion(config.Store().GetBool("reduce_motion"));
+            overlay.SetPalette(lwf::ui::ResolvePalette(
+                config.Store().GetString("theme"), lwf::ui::IsSystemLightTheme()));
             overlay.SetActivateHandler([&ui_bus] {
                 ui_bus.PostCommand(UiCommandType::SetEnabled, "1");
             });
@@ -788,12 +813,19 @@ int main() {
                         break;
                     case UiCommandType::SetEnabled:
                         config.Store().SetBool("dictation_enabled", command.payload == "1");
+                        config.Save();
                         // Issue #19: push the pause switch into the engine -
                         // the tray menu, the GUI toggle row and the badge all
                         // funnel through this command, and the engine's own
                         // gate (plus its pause-cancel) needs the live value or
                         // a Paused badge would still record.
                         engine.SetDictationEnabled(command.payload == "1");
+                        break;
+                    case UiCommandType::Sleep:
+                        win_enter_sleep();
+                        break;
+                    case UiCommandType::Wake:
+                        win_wake_if_sleeping();
                         break;
                     case UiCommandType::StartLearnHotkey:
                         hotkey.BeginLearnMode();
@@ -878,6 +910,14 @@ int main() {
                             config.Store().GetBool("spoken_commands_aggressive"));
                         snippets.SetMode(config.Store().GetString("snippet_mode"));
                         overlay.SetReduceMotion(config.Store().GetBool("reduce_motion"));
+                        overlay.SetPalette(lwf::ui::ResolvePalette(
+                            config.Store().GetString("theme"), lwf::ui::IsSystemLightTheme()));
+                        {
+                            const std::string refreshed_prompt =
+                                lwf::prompts::ActivePromptText(lwf::prompts::LoadPrompts(data_dir));
+                            std::lock_guard<std::mutex> lock(win_prompt_mu);
+                            win_active_cleanup_prompt = refreshed_prompt;
+                        }
                         // Issue #24: ApplySettings is the Windows
                         // settings-apply hook - re-read the dictionary file
                         // (it is only ever written by an outside editor while
@@ -954,11 +994,15 @@ int main() {
                 }
             }
             ui_bus.PublishStatus(status);
+            const int win_sleep_state = static_cast<int>(win_sleep_ctrl.State());
+            tray.SetTooltipStatus(lwf::wintray::TooltipForStatus(
+                lwf::wintray::MapStateToTrayStatus(state, status.enabled, win_sleep_state)));
             overlay.PushLevel(audio_ref.AudioLevel());
 
             // Mini badge state, derived here so the engine thread never
             // touches the UI. Attention beats the done flash, which beats
-            // the live FSM state; the badge itself handles the dwell times.
+            // Sleeping/Waking (when idle) and the live FSM state; the badge
+            // itself handles the dwell times.
             std::string attention_message;
             if (attention.Take(attention_message)) {
                 overlay.SetState(OverlayModel::PillState::Attention, attention_message);
@@ -968,20 +1012,26 @@ int main() {
             } else if (state != State::IDLE ||
                        std::chrono::steady_clock::now() >= done_flash_until) {
                 OverlayModel::PillState mini_state;
-                switch (state) {
-                    case State::CAPTURING:
-                        mini_state = OverlayModel::PillState::Listening;
-                        break;
-                    case State::TRANSCRIBING:
-                    case State::POSTPROCESSING:
-                    case State::EMITTING:
-                        mini_state = OverlayModel::PillState::Thinking;
-                        break;
-                    default:
-                        mini_state = config.Store().GetBool("dictation_enabled")
-                                         ? OverlayModel::PillState::Ready
-                                         : OverlayModel::PillState::Paused;
-                        break;
+                if (state == State::IDLE && win_sleep_state == 2) {
+                    mini_state = OverlayModel::PillState::Waking;
+                } else if (state == State::IDLE && win_sleep_state == 1) {
+                    mini_state = OverlayModel::PillState::Sleeping;
+                } else {
+                    switch (state) {
+                        case State::CAPTURING:
+                            mini_state = OverlayModel::PillState::Listening;
+                            break;
+                        case State::TRANSCRIBING:
+                        case State::POSTPROCESSING:
+                        case State::EMITTING:
+                            mini_state = OverlayModel::PillState::Thinking;
+                            break;
+                        default:
+                            mini_state = config.Store().GetBool("dictation_enabled")
+                                             ? OverlayModel::PillState::Ready
+                                             : OverlayModel::PillState::Paused;
+                            break;
+                    }
                 }
                 overlay.SetState(mini_state, {});
             }

@@ -298,6 +298,21 @@ inline double ContrastRatio(std::uint32_t a, std::uint32_t b) {
 // window DPI scale (1.0 = 100%); metrics and the default font are scaled by
 // it. Real fonts land with the font-approval change; until then the built-in
 // font is scaled, which is deliberate and temporary.
+// GUI-14: Pure palette resolver (header-only so unit tests run headless).
+inline const Palette& ResolvePalette(const std::string& theme_setting,
+                                     bool system_is_light = false) {
+    if (theme_setting == "light") {
+        return kLightPalette;
+    }
+    if (theme_setting == "system") {
+        return system_is_light ? kLightPalette : kDarkPalette;
+    }
+    return kDarkPalette;
+}
+
+// Queries Windows HKCU AppsUseLightTheme when built on Windows; false elsewhere.
+bool IsSystemLightTheme();
+
 void ApplyImGuiStyle(const Palette& palette, float scale);
 
 }  // namespace lwf::ui

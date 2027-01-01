@@ -103,7 +103,8 @@ TEST_CASE("the model groups cover every schema key exactly once") {
     // too. Every OTHER schema key is listed exactly once.
     const std::set<std::string> hidden = {"use_remote",    "remote_endpoint",
                                           "reduce_motion", "mini_x",
-                                          "mini_y",        "first_run"};
+                                          "mini_y",        "first_run",
+                                          "theme"};
     for (const auto& entry : SettingsStore::Schema()) {
         if (hidden.count(entry.key) != 0) {
             CHECK(rows.count(entry.key) == 0);
@@ -204,7 +205,8 @@ TEST_CASE("per-key group membership is pinned (W09-1)") {
     // same membership map).
     const std::set<std::string> hidden_keys = {"use_remote",   "remote_endpoint",
                                                "reduce_motion", "mini_x",
-                                               "mini_y",       "first_run"};
+                                               "mini_y",       "first_run",
+                                               "theme"};
     for (const std::string& key : hidden_keys) {
         INFO("key=", key);
         CHECK(placed.count(key) == 0);
@@ -974,7 +976,7 @@ TEST_CASE("windows-only GUI keys stay in the schema but out of the Linux menu (W
     // The schema keeps them - it is shared with the Windows GUI, which is
     // exactly why the model filters at menu-build time instead.
     const std::set<std::string> windows_only = {"reduce_motion", "mini_x", "mini_y",
-                                                "first_run"};
+                                                "first_run", "theme"};
     std::set<std::string> schema_keys;
     for (const auto& entry : SettingsStore::Schema()) {
         schema_keys.insert(entry.key);
