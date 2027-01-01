@@ -1485,8 +1485,8 @@ int calibrate::CalibrateMain() {
             std::cout << "  no running daemon signaled - the threshold applies at the "
                          "next daemon start\n";
         }
-        std::cout << "  fine-tune later: the settings TUI (Speech & STT) or the web GUI's "
-                     "VAD sensitivity slider\n";
+        std::cout << "  fine-tune later: the settings TUI (Speech & STT) or "
+                     "config.json (vad_threshold)\n";
         return 0;
     } catch (const std::exception& e) {
         std::cout << "  calibration failed: " << e.what() << " (E-10)\n";

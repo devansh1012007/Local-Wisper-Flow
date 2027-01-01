@@ -236,3 +236,47 @@ TEST_CASE("contrast math matches the WCAG formula") {
     CHECK(std::abs(ContrastRatio(0xC9A96E, 0x14221D) - 7.35) < 0.02);
     CHECK(std::abs(ContrastRatio(0x1C2B26, 0xF6F1E4) - 13.09) < 0.02);
 }
+
+TEST_CASE("GUI-11: Sleeping and Waking pill states are visible with zero dwell") {
+    const auto sleep_vis = OverlayModel::VisualFor(OverlayModel::PillState::Sleeping, "");
+    CHECK(sleep_vis.visible);
+    CHECK(sleep_vis.dwell_after_ms == 0);
+
+    const auto wake_vis = OverlayModel::VisualFor(OverlayModel::PillState::Waking, "");
+    CHECK(wake_vis.visible);
+    CHECK(wake_vis.dwell_after_ms == 0);
+}
+
+TEST_CASE("GUI-17: TailFitUtf8 trims left on UTF-8 boundaries using pixel width") {
+    auto mono_measure = [](const std::string& s) -> float {
+        int cols = 0;
+        for (char c : s) {
+            if ((static_cast<unsigned char>(c) & 0xC0) != 0x80) {
+                ++cols;
+            }
+        }
+        return static_cast<float>(cols) * 10.0f;
+    };
+    CHECK(OverlayModel::TailFitUtf8("", 100.0f, mono_measure).empty());
+    CHECK(OverlayModel::TailFitUtf8("short", 100.0f, mono_measure) == "short");
+
+    const std::string ascii = OverlayModel::TailFitUtf8("hello world streaming text", 100.0f, mono_measure);
+    CHECK(ascii.rfind("...", 0) == 0);
+    CHECK(mono_measure(ascii) <= 100.0f);
+
+    // 3-byte UTF-8 Devanagari characters must never split mid-codepoint.
+    const std::string devanagari = "\xE0\xA4\xA8\xE0\xA4\xAE\xE0\xA4\xB8\xE0\xA5\x8D\xE0\xA4\xA4\xE0\xA5\x87 \xE0\xA4\xA6\xE0\xA5\x81\xE0\xA4\xA8\xE0\xA4\xBF\xE0\xA4\xAF\xE0\xA4\xBE";
+    const std::string fitted = OverlayModel::TailFitUtf8(devanagari, 80.0f, mono_measure);
+    CHECK(fitted.rfind("...", 0) == 0);
+    CHECK(mono_measure(fitted) <= 80.0f);
+    REQUIRE(fitted.size() > 3);
+    CHECK((static_cast<unsigned char>(fitted[3]) & 0xC0) != 0x80);
+}
+
+TEST_CASE("GUI-14: ResolvePalette maps dark, light, and system deterministically") {
+    CHECK(lwf::ui::ResolvePalette("light", false).bg == lwf::ui::kLightPalette.bg);
+    CHECK(lwf::ui::ResolvePalette("dark", true).bg == lwf::ui::kDarkPalette.bg);
+    CHECK(lwf::ui::ResolvePalette("unknown", true).bg == lwf::ui::kDarkPalette.bg);
+    CHECK(lwf::ui::ResolvePalette("system", true).bg == lwf::ui::kLightPalette.bg);
+    CHECK(lwf::ui::ResolvePalette("system", false).bg == lwf::ui::kDarkPalette.bg);
+}

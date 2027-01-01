@@ -34,13 +34,12 @@
 
 #include <algorithm>
 #include <cmath>
-#include <limits>
 #include <cstdlib>
+#include <limits>
 
 namespace {
 
 namespace metrics = lwf::ui::metrics;
-using lwf::ui::kDarkPalette;
 using lwf::ui::Pack;
 
 constexpr float kPi = 3.14159265358979323846f;
@@ -172,12 +171,8 @@ bool Overlay::Init() {
     io.ConfigWindowsMoveFromTitleBarOnly = true;
     io.IniFilename = nullptr;
 
-    // Tiny status-label font for this window only. SizePixels is the design
-    // size; style.FontScaleMain (set below) applies the DPI factor on top:
-    // GetFontSize() == SizePixels * FontScaleMain.
-    ImFontConfig label_font;
-    label_font.SizePixels = metrics::mini_text_px;
-    io.Fonts->AddFontDefaultBitmap(&label_font);
+    // GUI-15: Load crisp TrueType UI font for the mini badge (falls back to bitmap).
+    lwf::ui::LoadUiFont(io, metrics::mini_text_px);
 
     // Track monitor scale changes so the badge follows DPI moves live.
     glfwSetWindowUserPointer(window_, this);
@@ -189,7 +184,8 @@ bool Overlay::Init() {
     glfwSwapInterval(1);
     ImGui_ImplGlfw_InitForOpenGL(window_, true);
     ImGui_ImplOpenGL3_Init("#version 130");
-    lwf::ui::ApplyImGuiStyle(kDarkPalette, static_cast<float>(dpi_scale_));
+    lwf::ui::ApplyImGuiStyle(*palette_, static_cast<float>(dpi_scale_));
+    style_dirty_ = false;
 
     // Topmost tool window, never activates, click-through until hovered.
     WindowStyles::ApplyOverlayStyles(glfwGetWin32Window(window_));
@@ -227,6 +223,13 @@ void Overlay::PushLevel(float level) {
 
 void Overlay::SetReduceMotion(bool reduce) {
     reduce_motion_ = reduce;
+}
+
+void Overlay::SetPalette(const lwf::ui::Palette& palette) {
+    if (palette_ != &palette) {
+        palette_ = &palette;
+        style_dirty_ = true;
+    }
 }
 
 void Overlay::SetPartialTranscript(const std::string& text) {
@@ -344,13 +347,17 @@ void Overlay::RenderFrame(float delta_seconds) {
     ImGui::SetCurrentContext(imgui_context_);
     glfwMakeContextCurrent(window_);
 
-    // A monitor scale change lands here, where this window's ImGui context
-    // is current: re-apply the style and re-anchor the geometry.
+    // A monitor scale change or theme switch lands here, where this window's
+    // ImGui context is current: re-apply the style and re-anchor geometry.
     if (pending_dpi_scale_ > 0.0f) {
         dpi_scale_ = pending_dpi_scale_;
         pending_dpi_scale_ = 0.0f;
-        lwf::ui::ApplyImGuiStyle(kDarkPalette, static_cast<float>(dpi_scale_));
+        lwf::ui::ApplyImGuiStyle(*palette_, static_cast<float>(dpi_scale_));
+        style_dirty_ = false;
         ApplyWindowGeometry();
+    } else if (style_dirty_) {
+        lwf::ui::ApplyImGuiStyle(*palette_, static_cast<float>(dpi_scale_));
+        style_dirty_ = false;
     }
 
     int fb_width = 0;
@@ -374,6 +381,7 @@ void Overlay::RenderFrame(float delta_seconds) {
 void Overlay::DrawBadge() {
     const float scale = static_cast<float>(dpi_scale_);
     const float dot = metrics::mini_dot * scale;
+    const lwf::ui::Palette& pal = *palette_;
 
     // Full-window ImGui host: no visuals of its own, input only.
     ImGui::SetNextWindowPos(ImVec2(0.0f, 0.0f));
@@ -439,25 +447,35 @@ void Overlay::DrawBadge() {
     // Badge base: surface at a deliberately low opacity so it never blocks
     // the desktop; it rises while hovered, dragged or busy.
     float badge_alpha = fade_alpha_;
-    if (state_ == OverlayModel::PillState::Ready && !hovered_) {
+    if ((state_ == OverlayModel::PillState::Ready ||
+         state_ == OverlayModel::PillState::Sleeping) &&
+        !hovered_) {
         badge_alpha *= metrics::mini_idle_alpha;
     } else {
         badge_alpha *= metrics::mini_active_alpha;
     }
     const float breathe = reduce_motion_ ? 0.75f : 0.6f + 0.4f * Wave01(animation_time_, metrics::ring_breathe);
 
-    draw.AddCircleFilled(center, radius, Pack(kDarkPalette.surface, kDarkPalette.surface_alpha * badge_alpha), 0);
-    draw.AddCircle(center, radius, Pack(kDarkPalette.border, badge_alpha), 0, 1.0f * scale);
+    draw.AddCircleFilled(center, radius, Pack(pal.surface, pal.surface_alpha * badge_alpha), 0);
+    draw.AddCircle(center, radius, Pack(pal.border, badge_alpha), 0, 1.0f * scale);
 
     switch (state_) {
         case OverlayModel::PillState::Ready:
-            DrawMic(draw, center, scale, Pack(kDarkPalette.text, badge_alpha), false);
+            DrawMic(draw, center, scale, Pack(pal.text, badge_alpha), false);
+            break;
+        case OverlayModel::PillState::Sleeping:
+            DrawMic(draw, center, scale, Pack(pal.muted, 0.75f * badge_alpha), false);
+            break;
+        case OverlayModel::PillState::Waking:
+            draw.AddCircle(center, radius + 4.0f * scale,
+                           Pack(pal.warn, breathe * fade_alpha_), 0, 2.0f * scale);
+            DrawMic(draw, center, scale, Pack(pal.warn, fade_alpha_), false);
             break;
         case OverlayModel::PillState::Listening: {
             // Filled brass mic, breathing ring, five level bars.
             draw.AddCircle(center, radius + 6.0f * scale,
-                           Pack(kDarkPalette.accent, breathe * fade_alpha_), 0, 2.0f * scale);
-            DrawMic(draw, center, scale, Pack(kDarkPalette.accent, fade_alpha_), true);
+                           Pack(pal.accent, breathe * fade_alpha_), 0, 2.0f * scale);
+            DrawMic(draw, center, scale, Pack(pal.accent, fade_alpha_), true);
             const std::vector<float> levels = waveform_.Snapshot();
             float avg = 0.0f;
             for (float level : levels) {
@@ -477,7 +495,7 @@ void Overlay::DrawBadge() {
                 }
                 const float h = std::clamp(2.0f + level * max_h, 2.0f * scale, max_h);
                 draw.AddRectFilled(ImVec2(x, base_y - h), ImVec2(x + bar_w, base_y),
-                                   Pack(kDarkPalette.accent, fade_alpha_), bar_w * 0.5f);
+                                   Pack(pal.accent, fade_alpha_), bar_w * 0.5f);
                 x += bar_w + bar_gap;
             }
             break;
@@ -497,7 +515,7 @@ void Overlay::DrawBadge() {
                 }
                 const ImVec2 p(center.x + (static_cast<float>(i) - 1.0f) * 7.0f * scale, center.y);
                 draw.AddCircleFilled(p, 2.2f * scale,
-                                     Pack(kDarkPalette.text, alpha * fade_alpha_), 0);
+                                     Pack(pal.text, alpha * fade_alpha_), 0);
             }
             break;
         }
@@ -505,22 +523,22 @@ void Overlay::DrawBadge() {
             // A check for 600 ms, then back to Ready (dwell handled above).
             const float s = scale;
             draw.AddLine(ImVec2(center.x - 6.0f * s, center.y), ImVec2(center.x - 1.5f * s, center.y + 5.0f * s),
-                         Pack(kDarkPalette.ok, fade_alpha_), 2.0f * s);
+                         Pack(pal.ok, fade_alpha_), 2.0f * s);
             draw.AddLine(ImVec2(center.x - 1.5f * s, center.y + 5.0f * s), ImVec2(center.x + 6.5f * s, center.y - 6.0f * s),
-                         Pack(kDarkPalette.ok, fade_alpha_), 2.0f * s);
+                         Pack(pal.ok, fade_alpha_), 2.0f * s);
             break;
         }
         case OverlayModel::PillState::Paused: {
             // Outline mic with a bar through it; click resumes.
-            DrawMic(draw, center, scale, Pack(kDarkPalette.muted, fade_alpha_), false);
+            DrawMic(draw, center, scale, Pack(pal.muted, fade_alpha_), false);
             draw.AddLine(ImVec2(center.x - 8.0f * scale, center.y + 8.0f * scale),
                          ImVec2(center.x + 8.0f * scale, center.y - 8.0f * scale),
-                         Pack(kDarkPalette.muted, fade_alpha_), 1.5f * scale);
+                         Pack(pal.muted, fade_alpha_), 1.5f * scale);
             break;
         }
         case OverlayModel::PillState::Attention: {
             draw.AddCircleFilled(center, 5.0f * scale,
-                                  Pack(kDarkPalette.err_fill, fade_alpha_), 0);
+                                  Pack(pal.err_fill, fade_alpha_), 0);
             if (hovered_ && !message_.empty()) {
                 DrawAttentionMessage(draw, dot_min, scale);
             }
@@ -539,37 +557,31 @@ void Overlay::DrawBadge() {
             case OverlayModel::PillState::Listening: status_word = "Listening"; break;
             case OverlayModel::PillState::Thinking: status_word = "Thinking"; break;
             case OverlayModel::PillState::Paused: status_word = "Paused"; break;
+            case OverlayModel::PillState::Sleeping: status_word = "Sleeping"; break;
+            case OverlayModel::PillState::Waking: status_word = "Waking up..."; break;
             default: break;
         }
         if (status_word[0] != '\0') {
             const ImVec2 text_size = ImGui::CalcTextSize(status_word);
+            const std::uint32_t word_color =
+                (state_ == OverlayModel::PillState::Waking) ? pal.warn : pal.muted;
             draw.AddText(ImVec2(center.x - text_size.x * 0.5f, dot_max.y + 2.0f * scale),
-                         Pack(kDarkPalette.muted, 0.75f * badge_alpha), status_word);
+                         Pack(word_color, 0.75f * badge_alpha), status_word);
         }
     }
 
-    // Issue #52 (live partial transcript): the newest committed streaming
-    // text under the status word while a session runs; an empty string
-    // clears it (cancel / session end - the engine's clear callback).
-    // Honest limits of the text-level wiring into the KINK-10 tree: one
-    // line, tail-clipped to a fixed byte budget with an ellipsis marker
-    // (the badge window is ~140 design px and the ImGui clip rect trims
-    // any remainder); no wrapping, no scrolling, no layout changes - the
-    // full transcript still only arrives via the final injected result.
+    // GUI-17 / Issue #52 (live partial transcript): pixel-accurate UTF-8 tail
+    // fit against the actual badge window width so proportional glyphs and
+    // multi-byte scripts (Indic, CJK, accented Latin) never clip mid-width.
     if (!partial_transcript_.empty() && state_ != OverlayModel::PillState::Attention) {
-        std::string line = partial_transcript_;
-        constexpr std::string::size_type kPartialTailBytes = 24;
-        if (line.size() > kPartialTailBytes) {
-            std::string::size_type start = line.size() - kPartialTailBytes;
-            while (start > 0 && (static_cast<unsigned char>(line[start]) & 0xC0) == 0x80) {
-                --start;  // land on a UTF-8 lead byte, never mid-sequence
-            }
-            line = "..." + line.substr(start);
-        }
+        const float max_w = std::max(0.0f, display.x - 8.0f * scale);
+        const std::string line = OverlayModel::TailFitUtf8(
+            partial_transcript_, max_w,
+            [](const std::string& s) { return ImGui::CalcTextSize(s.c_str()).x; });
         const ImVec2 text_size = ImGui::CalcTextSize(line.c_str());
         draw.AddText(ImVec2(center.x - text_size.x * 0.5f,
                             dot_max.y + 2.0f * scale + ImGui::GetFontSize() + 1.0f * scale),
-                     Pack(kDarkPalette.text, 0.75f * badge_alpha), line.c_str());
+                     Pack(pal.text, 0.75f * badge_alpha), line.c_str());
     }
 
     ImGui::End();
@@ -661,6 +673,7 @@ void Overlay::DrawMic(ImDrawList& draw, const ImVec2& center, float scale, ImU32
 void Overlay::DrawAttentionMessage(ImDrawList& draw, const ImVec2& dot_min, float scale) {
     // One calm line under the dot, spanning the window width (the dot is
     // centered in it, so the box is window-wide, never clipped).
+    const lwf::ui::Palette& pal = *palette_;
     const ImVec2 display = ImGui::GetIO().DisplaySize;
     const float pad = metrics::space_s * scale;
     const float text_w = display.x - 2.0f * pad;
@@ -668,10 +681,10 @@ void Overlay::DrawAttentionMessage(ImDrawList& draw, const ImVec2& dot_min, floa
     const ImVec2 text_size = ImGui::CalcTextSize(message_.c_str(), nullptr, false, text_w);
     const ImVec2 box_min(0.0f, dot_min.y + metrics::mini_dot * scale);
     const ImVec2 box_max(display.x, box_min.y + text_size.y + 2.0f * pad);
-    draw.AddRectFilled(box_min, box_max, Pack(kDarkPalette.surface, 0.97f * fade_alpha_),
+    draw.AddRectFilled(box_min, box_max, Pack(pal.surface, 0.97f * fade_alpha_),
                        metrics::radius_control * scale);
-    draw.AddRect(box_min, box_max, Pack(kDarkPalette.border, fade_alpha_),
+    draw.AddRect(box_min, box_max, Pack(pal.border, fade_alpha_),
                  metrics::radius_control * scale, 0, 1.0f * scale);
     draw.AddText(ImGui::GetFont(), ImGui::GetFontSize(), text_pos,
-                 Pack(kDarkPalette.err, fade_alpha_), message_.c_str(), nullptr, text_w);
+                 Pack(pal.err, fade_alpha_), message_.c_str(), nullptr, text_w);
 }

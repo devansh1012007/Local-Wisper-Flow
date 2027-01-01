@@ -15,6 +15,8 @@ Visual VisualFor(PillState state, const std::string& message) {
         case PillState::Listening:
         case PillState::Thinking:
         case PillState::Paused:
+        case PillState::Sleeping:
+        case PillState::Waking:
             visual.visible = true;
             break;
         case PillState::Done:
@@ -28,6 +30,44 @@ Visual VisualFor(PillState state, const std::string& message) {
             break;
     }
     return visual;
+}
+
+std::string TailFitUtf8(const std::string& text,
+                        float max_width,
+                        const std::function<float(const std::string&)>& measure,
+                        const std::string& ellipsis) {
+    if (text.empty() || max_width <= 0.0f || !measure) {
+        return {};
+    }
+    if (measure(text) <= max_width) {
+        return text;
+    }
+    std::vector<std::size_t> starts;
+    starts.reserve(text.size());
+    for (std::size_t i = 0; i < text.size(); ++i) {
+        if ((static_cast<unsigned char>(text[i]) & 0xC0) != 0x80) {
+            starts.push_back(i);
+        }
+    }
+    if (starts.empty()) {
+        return {};
+    }
+    // Binary search for the smallest index lo where ellipsis + text[starts[lo]..] fits.
+    std::size_t lo = 0;
+    std::size_t hi = starts.size();
+    while (lo < hi) {
+        const std::size_t mid = lo + (hi - lo) / 2;
+        const std::string cand = ellipsis + text.substr(starts[mid]);
+        if (measure(cand) <= max_width) {
+            hi = mid;
+        } else {
+            lo = mid + 1;
+        }
+    }
+    if (lo >= starts.size()) {
+        return measure(ellipsis) <= max_width ? ellipsis : std::string();
+    }
+    return ellipsis + text.substr(starts[lo]);
 }
 
 WaveformRing::WaveformRing(std::size_t capacity) : buffer_(capacity, 0.0f) {}

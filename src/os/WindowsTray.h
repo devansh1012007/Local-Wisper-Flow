@@ -5,7 +5,9 @@
 
 #include <atomic>
 #include <cstdint>
+#include <functional>
 #include <memory>
+#include <string>
 #include <thread>
 
 class UiBus;
@@ -23,6 +25,10 @@ public:
     void Stop();
     void NotifyError(ErrorCode code, const std::string& detail);
     void NotifyInfo(const std::string& title, const std::string& body);
+
+    // GUI-12: live tray tooltip status + Sleep/Wake menu item integration.
+    void SetTooltipStatus(const std::string& status_label);
+    void SetSleepStateProvider(std::function<int()> state_provider);
 
 private:
     struct Impl;

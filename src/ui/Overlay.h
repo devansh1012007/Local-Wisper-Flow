@@ -1,6 +1,7 @@
 #pragma once
 
 #include "core/OverlayModel.h"
+#include "ui/theme/ThemePalette.h"
 
 #include "imgui.h"
 
@@ -41,6 +42,8 @@ public:
     void SetState(OverlayModel::PillState state, const std::string& message);
     void PushLevel(float level);
     void SetReduceMotion(bool reduce);
+    // GUI-14: apply the active Dark/Light/System palette live.
+    void SetPalette(const lwf::ui::Palette& palette);
     // Issue #52 (live partial transcript): the latest committed streaming
     // text for the line under the status word, or an empty string to clear
     // it (cancel / session end). Main-thread only, like every other setter.
@@ -88,6 +91,8 @@ private:
     double dpi_scale_ = 1.0;
     float pending_dpi_scale_ = 0.0f;  // deferred content-scale callback value
     bool reduce_motion_ = false;
+    const lwf::ui::Palette* palette_ = &lwf::ui::kDarkPalette;
+    bool style_dirty_ = false;
     float dwell_remaining_ms_ = 0.0f;
     float fade_alpha_ = 0.0f;
     float animation_time_ = 0.0f;

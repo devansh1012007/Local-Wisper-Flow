@@ -3,11 +3,13 @@
 #include "core/Log.h"
 #include "core/SettingsStore.h"
 #include "core/UiBus.h"
+#include "os/WindowsTrayModel.h"
 
 #include <windows.h>
 #include <shellapi.h>
 
 #include <condition_variable>
+#include <functional>
 #include <mutex>
 #include <string>
 
@@ -19,12 +21,6 @@ namespace {
 constexpr UINT kWmTrayIcon = WM_APP + 7;
 constexpr UINT kWmOpenSettingsEvent = WM_APP + 8;
 constexpr int kIconId = 1;
-constexpr int kMenuEnable = 1001;
-constexpr int kMenuSettings = 1002;
-constexpr int kMenuHistory = 1003;
-constexpr int kMenuLogs = 1004;
-constexpr int kMenuAutostart = 1005;
-constexpr int kMenuQuit = 1006;
 
 constexpr wchar_t kRunKey[] = L"Software\\Microsoft\\Windows\\CurrentVersion\\Run";
 constexpr wchar_t kRunValue[] = L"LocalWisperFlow";
@@ -44,7 +40,7 @@ std::wstring Utf8ToWide(const std::string& text) {
     return wide;
 }
 
-}
+}  // namespace
 
 struct WindowsTray::Impl {
     UiBus& bus;
@@ -55,6 +51,8 @@ struct WindowsTray::Impl {
     HWND window = nullptr;
     NOTIFYICONDATAW icon_data{};
     std::mutex mutex;
+    std::string last_status_sent;
+    std::function<int()> sleep_state_provider;
 
     explicit Impl(UiBus& bus_ref, SettingsStore& settings_ref) : bus(bus_ref), settings(settings_ref) {}
 
@@ -81,25 +79,39 @@ LRESULT CALLBACK WindowsTray::Impl::WindowProc(HWND window, UINT message, WPARAM
     if (message == WM_COMMAND) {
         const int command = LOWORD(wParam);
         switch (command) {
-            case kMenuEnable: {
+            case lwf::wintray::kMenuEnable: {
                 const bool now_enabled = self->settings.GetBool("dictation_enabled") == false;
-                self->settings.SetBool("dictation_enabled", now_enabled);
                 self->bus.PostCommand(UiCommandType::SetEnabled, now_enabled ? "1" : "0");
                 break;
             }
-            case kMenuSettings:
+            case lwf::wintray::kMenuSleep: {
+                int sleep_state = 0;
+                {
+                    std::lock_guard<std::mutex> lock(self->mutex);
+                    if (self->sleep_state_provider) {
+                        sleep_state = self->sleep_state_provider();
+                    }
+                }
+                if (sleep_state == 0) {
+                    self->bus.PostCommand(UiCommandType::Sleep);
+                } else if (sleep_state == 1) {
+                    self->bus.PostCommand(UiCommandType::Wake);
+                }
+                break;
+            }
+            case lwf::wintray::kMenuSettings:
                 self->bus.PostCommand(UiCommandType::OpenSettings);
                 break;
-            case kMenuHistory:
+            case lwf::wintray::kMenuHistory:
                 self->bus.PostCommand(UiCommandType::OpenHistory);
                 break;
-            case kMenuLogs:
+            case lwf::wintray::kMenuLogs:
                 self->bus.PostCommand(UiCommandType::OpenLogsFolder);
                 break;
-            case kMenuAutostart:
+            case lwf::wintray::kMenuAutostart:
                 Autostart::SetEnabled(!Autostart::IsEnabled());
                 break;
-            case kMenuQuit:
+            case lwf::wintray::kMenuQuit:
                 self->bus.PostCommand(UiCommandType::Quit);
                 break;
             default:
@@ -129,15 +141,31 @@ void WindowsTray::Impl::ShowContextMenu() {
     GetCursorPos(&point);
     HMENU menu = CreatePopupMenu();
     const bool enabled = settings.GetBool("dictation_enabled");
-    AppendMenuW(menu, MF_STRING | (enabled ? MF_CHECKED : 0), kMenuEnable, L"Enable dictation");
+    AppendMenuW(menu, MF_STRING | (enabled ? MF_CHECKED : 0), lwf::wintray::kMenuEnable,
+                L"Enable dictation");
+    int sleep_state = 0;
+    bool has_sleep = false;
+    {
+        std::lock_guard<std::mutex> lock(mutex);
+        if (sleep_state_provider) {
+            has_sleep = true;
+            sleep_state = sleep_state_provider();
+        }
+    }
+    if (has_sleep) {
+        const auto sleep_item = lwf::wintray::SleepMenuItemFor(sleep_state);
+        const std::wstring wide_label = Utf8ToWide(sleep_item.label);
+        UINT flags = MF_STRING | (sleep_item.enabled ? 0u : MF_GRAYED);
+        AppendMenuW(menu, flags, lwf::wintray::kMenuSleep, wide_label.c_str());
+    }
     AppendMenuW(menu, MF_SEPARATOR, 0, nullptr);
-    AppendMenuW(menu, MF_STRING, kMenuSettings, L"Settings...");
-    AppendMenuW(menu, MF_STRING, kMenuHistory, L"History...");
-    AppendMenuW(menu, MF_STRING, kMenuLogs, L"Open logs folder");
-    AppendMenuW(menu, MF_STRING | (Autostart::IsEnabled() ? MF_CHECKED : 0), kMenuAutostart,
-                L"Start with Windows");
+    AppendMenuW(menu, MF_STRING, lwf::wintray::kMenuSettings, L"Settings...");
+    AppendMenuW(menu, MF_STRING, lwf::wintray::kMenuHistory, L"History...");
+    AppendMenuW(menu, MF_STRING, lwf::wintray::kMenuLogs, L"Open logs folder");
+    AppendMenuW(menu, MF_STRING | (Autostart::IsEnabled() ? MF_CHECKED : 0),
+                lwf::wintray::kMenuAutostart, L"Start with Windows");
     AppendMenuW(menu, MF_SEPARATOR, 0, nullptr);
-    AppendMenuW(menu, MF_STRING, kMenuQuit, L"Quit");
+    AppendMenuW(menu, MF_STRING, lwf::wintray::kMenuQuit, L"Quit");
     SetForegroundWindow(window);
     TrackPopupMenu(menu, TPM_RIGHTBUTTON, point.x, point.y, 0, window, nullptr);
     // W05-13: the documented TrackPopupMenu dismissal idiom (KB135238):
@@ -206,13 +234,43 @@ bool SetEnabled(bool enabled) {
     return result == ERROR_SUCCESS;
 }
 
-}
+}  // namespace Autostart
 
 WindowsTray::WindowsTray(UiBus& bus, SettingsStore& settings)
     : impl_(std::make_unique<Impl>(bus, settings)) {}
 
 WindowsTray::~WindowsTray() {
     Stop();
+}
+
+void WindowsTray::SetSleepStateProvider(std::function<int()> state_provider) {
+    std::lock_guard<std::mutex> lock(impl_->mutex);
+    impl_->sleep_state_provider = std::move(state_provider);
+}
+
+void WindowsTray::SetTooltipStatus(const std::string& status_label) {
+    NOTIFYICONDATAW data{};
+    bool should_send = false;
+    {
+        std::lock_guard<std::mutex> lock(impl_->mutex);
+        if (impl_->last_status_sent == status_label) {
+            return;
+        }
+        impl_->last_status_sent = status_label;
+        const std::string formatted = lwf::wintray::FormatTooltipText(status_label);
+        const std::wstring wide_tip = Utf8ToWide(formatted);
+        wcsncpy_s(impl_->icon_data.szTip, wide_tip.c_str(), _TRUNCATE);
+        if (impl_->icon_data.hWnd != nullptr) {
+            data = impl_->icon_data;
+            should_send = true;
+        }
+    }
+    if (should_send) {
+        // W05-02: modify tooltip on a local copy so icon_data.uFlags stays
+        // intact for ReaddIcon after an Explorer restart.
+        data.uFlags = NIF_TIP;
+        Shell_NotifyIconW(NIM_MODIFY, &data);
+    }
 }
 
 void WindowsTray::Start() {
@@ -250,7 +308,9 @@ void WindowsTray::Start() {
             if (data.hIcon == nullptr) {
                 data.hIcon = LoadIconW(nullptr, MAKEINTRESOURCEW(32512));
             }
-            wcscpy_s(data.szTip, L"Local WisperFlow");
+            if (data.szTip[0] == L'\0') {
+                wcscpy_s(data.szTip, L"Local WisperFlow");
+            }
             Shell_NotifyIconW(NIM_ADD, &data);
         }
 

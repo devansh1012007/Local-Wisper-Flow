@@ -15,6 +15,8 @@ enum class UiCommandType {
     ToggleAutostart,
     StartLearnHotkey,
     ApplySettings,
+    Sleep,
+    Wake,
     Quit,
 };
 
