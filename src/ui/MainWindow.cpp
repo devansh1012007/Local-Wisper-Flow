@@ -9,6 +9,7 @@
 #include "core/Onboarding.h"
 #include "core/SettingsStore.h"
 #include "core/SettingsUiModel.h"
+#include "os/LinuxSecrets.h"
 #include "core/UiBus.h"
 #include "os/DataDir.h"
 #include "ui/pages/DictionaryPage.h"
@@ -52,6 +53,7 @@
 #include <cmath>
 #include <cstdint>
 #include <cstdio>
+#include <cstdlib>
 #include <exception>
 #include <memory>
 #include <string>
@@ -298,6 +300,10 @@ void MainWindow::SetSleepCallbacks(std::function<void()> on_sleep,
                                    std::function<int()> state_provider) {
     on_sleep_ = std::move(on_sleep);
     sleep_state_fn_ = std::move(state_provider);
+}
+
+void MainWindow::SetSecretsPath(std::string path) {
+    secrets_path_ = std::move(path);
 }
 
 void MainWindow::EnsureProviderLanguagesLoaded(const std::string& provider, bool force_refresh) {
@@ -1163,16 +1169,84 @@ void MainWindow::DrawCloudPage(float scale) {
         }
         if (consent && settings_.GetString("stt_provider") != "local") {
             ImGui::TextColored(Color(kDarkPalette.warn),
-                               "Cloud is active only while the provider API key is present in "
-                               "the environment.");
-            ImGui::TextWrapped("The API key is read from the environment and is never written "
-                               "to config.json, logs, or history. Cloud requests also carry "
-                               "the terms in your personal dictionary (up to 200) as "
-                               "transcription hints; set stt_cloud_dictionary_off in "
-                               "config.json (or the web GUI's Cloud page) to send audio "
-                               "only - applied after restart. Dictionary contents are never "
-                               "written to logs. If a cloud request fails, that utterance "
-                               "falls back to local Whisper.");
+                               "Cloud is active only while the provider API key is set below "
+                               "or in the environment.");
+            ImGui::TextWrapped("API keys are stored in secrets.env (or read from environment "
+                               "variables) and are never written to config.json, logs, or "
+                               "history. Cloud requests also carry the terms in your personal "
+                               "dictionary (up to 200) as transcription hints; set "
+                               "stt_cloud_dictionary_off in config.json to send audio only - "
+                               "applied after restart. Dictionary contents are never written "
+                               "to logs. If a cloud request fails, that utterance falls back "
+                               "to local Whisper.");
+        }
+    }
+    EndCard(scale);
+
+    BeginCard("##card_cloud_api_keys", width, scale);
+    {
+        ImGui::SetWindowFontScale(15.0f / kBaseFontPx);
+        ImGui::TextUnformatted("API keys");
+        ImGui::SetWindowFontScale(1.0f);
+        ImGui::TextWrapped(
+            "Keys saved here are stored in secrets.env (never in config.json or logs). "
+            "Environment variables take precedence if set. Restart after changing a key.");
+        if (!api_key_status_.empty()) {
+            ImGui::TextColored(Color(kDarkPalette.accent), "%s", api_key_status_.c_str());
+        }
+        ImGui::Spacing();
+
+        for (const auto& spec : lwf::secrets::KnownApiKeys()) {
+            ImGui::PushID(spec.env_name.c_str());
+            const char* env_raw = std::getenv(spec.env_name.c_str());
+            const bool from_env = env_raw != nullptr && env_raw[0] != '\0';
+            const std::string resolved =
+                lwf::secrets::ResolveSecret(spec.env_name, secrets_path_);
+            const std::string masked = lwf::secrets::MaskSecret(resolved);
+            std::string status_line = spec.label + " (" + spec.env_name + "): " + masked;
+            if (from_env) {
+                status_line += " [env]";
+            }
+            ImGui::TextUnformatted(status_line.c_str());
+
+            auto& buf = api_key_inputs_[spec.env_name];
+            const float btn_w = 64.0f * scale;
+            const float input_w =
+                std::max(140.0f * scale, ImGui::GetContentRegionAvail().x - (btn_w * 2.0f + 16.0f * scale));
+            ImGui::SetNextItemWidth(input_w);
+            ImGui::InputTextWithHint("##key_input", "Paste API key...", buf.data(), buf.size(),
+                                     ImGuiInputTextFlags_Password);
+            ImGui::SameLine();
+            const bool has_input = buf[0] != '\0';
+            ImGui::BeginDisabled(!has_input || secrets_path_.empty());
+            if (ImGui::Button("Save", ImVec2(btn_w, 0.0f))) {
+                if (lwf::secrets::SaveSecret(spec.env_name, std::string(buf.data()),
+                                             secrets_path_)) {
+                    buf.fill('\0');
+                    restart_needed_ = true;
+                    api_key_status_ = "Saved " + spec.env_name + " (restart to apply).";
+                } else {
+                    api_key_status_ = "Failed to save " + spec.env_name + ".";
+                }
+            }
+            ImGui::EndDisabled();
+            ImGui::SameLine();
+            const bool has_stored =
+                !secrets_path_.empty() &&
+                !lwf::secrets::ReadStoredSecret(spec.env_name, secrets_path_).empty();
+            ImGui::BeginDisabled(!has_stored);
+            if (ImGui::Button("Clear", ImVec2(btn_w, 0.0f))) {
+                if (lwf::secrets::SaveSecret(spec.env_name, "", secrets_path_)) {
+                    buf.fill('\0');
+                    restart_needed_ = true;
+                    api_key_status_ = "Cleared " + spec.env_name + " from secrets.env.";
+                } else {
+                    api_key_status_ = "Failed to clear " + spec.env_name + ".";
+                }
+            }
+            ImGui::EndDisabled();
+            ImGui::Spacing();
+            ImGui::PopID();
         }
     }
     EndCard(scale);

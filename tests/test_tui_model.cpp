@@ -2511,6 +2511,17 @@ TEST_CASE("TUI daemon sleep and quit actions") {
     CHECK(model.Apply(SettingsMenuModel::Action::SleepDaemon) ==
           "daemon sleeping (models unloaded)");
     CHECK(sleep_calls == 1);
+
+    // TUI-03: QuitDaemon requires a second confirmation press.
+    const std::string arm_msg = model.Apply(SettingsMenuModel::Action::QuitDaemon);
+    CHECK(arm_msg.find("confirm") != std::string::npos);
+    CHECK(quit_calls == 0);
+    // Any other action disarms the pending confirmation.
+    model.Apply(SettingsMenuModel::Action::Down);
+    const std::string rearm_msg = model.Apply(SettingsMenuModel::Action::QuitDaemon);
+    CHECK(rearm_msg.find("confirm") != std::string::npos);
+    CHECK(quit_calls == 0);
+    // Second consecutive press executes shutdown.
     CHECK(model.Apply(SettingsMenuModel::Action::QuitDaemon) == "daemon shut down completely");
     CHECK(quit_calls == 1);
 }

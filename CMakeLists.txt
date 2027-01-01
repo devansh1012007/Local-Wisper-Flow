@@ -181,6 +181,7 @@ set(LWF_CORE_SOURCES
     # lwf_core, the tests drive it with synthetic vectors, the FULL build
     # runs it on the real capture stream.
     src/audio/Dsp.cpp
+    src/os/LinuxSecrets.cpp
 )
 
 add_library(lwf_core STATIC ${LWF_CORE_SOURCES})
@@ -259,7 +260,6 @@ if(CMAKE_SYSTEM_NAME STREQUAL "Linux")
         # other half).
         src/os/LinuxDaemonUpgrade.cpp
         src/os/LinuxAudioDevices.cpp
-        src/os/LinuxSecrets.cpp
         src/os/LinuxCleanupPrompts.cpp
         src/cli/CliAlias.cpp
         src/os/LinuxRestart.cpp
@@ -638,7 +638,6 @@ if(CMAKE_SYSTEM_NAME STREQUAL "Linux")
         src/os/LinuxDaemonUpgrade.cpp
         tests/test_linux_daemon_upgrade.cpp
         src/os/LinuxAudioDevices.cpp
-        src/os/LinuxSecrets.cpp
         src/os/LinuxCleanupPrompts.cpp
         src/cli/CliAlias.cpp
         src/os/LinuxRestart.cpp

@@ -5,6 +5,8 @@
 
 #include <functional>
 #include <future>
+#include <array>
+#include <map>
 #include <memory>
 #include <string>
 #include <vector>
@@ -93,6 +95,9 @@ public:
     // Sleep/unload models callback + state query (0=Awake, 1=Sleeping, 2=Waking).
     void SetSleepCallbacks(std::function<void()> on_sleep,
                            std::function<int()> state_provider);
+
+    // Path to secrets.env for GUI API key management (PAR-01).
+    void SetSecretsPath(std::string path);
 
     // Navigation seams: the tray's OpenHistory command (previously the
     // logs-folder stand-in) and HistoryPage's "retention" link.
@@ -205,4 +210,7 @@ private:
     char lang_custom_buf_[128] = {};
     std::function<void()> on_sleep_;
     std::function<int()> sleep_state_fn_;
+    std::string secrets_path_;
+    std::map<std::string, std::array<char, 256>> api_key_inputs_;
+    std::string api_key_status_;
 };

@@ -88,6 +88,9 @@ void SnippetsPage::DrawHeader(float scale, const lwf::ui::Palette& palette) {
     // names where snippets are managed now.
     ImGui::PushFont(nullptr, studio_metrics::font_helper_px);
     ImGui::TextColored(Color(palette.muted), "%s", kSnippetsManagedCopy);
+    if (!snippets_path_.empty()) {
+        ImGui::TextColored(Color(palette.muted), "File: %s", snippets_path_.c_str());
+    }
     ImGui::PopFont();
     ImGui::Dummy(ImVec2(0.0f, studio_metrics::gap_section * scale));
 }
@@ -103,10 +106,26 @@ void SnippetsPage::DrawToolbar(float scale, const lwf::ui::Palette& palette) {
     ImGui::SetNextItemWidth(kSearchWidth * scale);
     ImGui::InputTextWithHint("##snippets_search", "Search", search_buffer_,
                              sizeof(search_buffer_));
-    ImGui::SameLine(0.0f, studio_metrics::gap_inline * scale);
-    // KINK-10 port: where a match-mode control would be — the store has no
-    // mode getter and SetMode has no persistence, so the note points at the
-    // snippet_mode setting the wiring applies when the store loads.
+    if (!snippets_path_.empty()) {
+        if (open_file_fn_) {
+            ImGui::SameLine(0.0f, studio_metrics::gap_inline * scale);
+            if (ImGui::Button("Open file##snippets_open")) {
+                open_file_fn_(snippets_path_);
+            }
+        }
+        ImGui::SameLine(0.0f, studio_metrics::gap_inline * scale);
+        if (ImGui::Button("Reload##snippets_reload")) {
+            const bool ok = store_.Load(snippets_path_);
+            status_message_ = ok ? "Reloaded snippets.json" : "Could not reload snippets.json";
+            status_until_ = static_cast<float>(ImGui::GetTime()) + 2.5f;
+        }
+    }
+    if (!status_message_.empty() && static_cast<float>(ImGui::GetTime()) < status_until_) {
+        ImGui::SameLine(0.0f, studio_metrics::gap_inline * scale);
+        ImGui::PushFont(nullptr, studio_metrics::font_helper_px);
+        ImGui::TextColored(Color(palette.accent), "%s", status_message_.c_str());
+        ImGui::PopFont();
+    }
     ImGui::PushFont(nullptr, studio_metrics::font_helper_px);
     ImGui::TextColored(Color(palette.muted), "%s", kSnippetsModeCopy);
     ImGui::PopFont();
@@ -147,16 +166,18 @@ void SnippetsPage::DrawRows(float scale, const lwf::ui::Palette& palette) {
         // Mirrors DictionaryPage/HistoryPage: the list always says WHY it is
         // empty — not loaded, nothing on file yet, or a search with no match.
         ImGui::PushFont(nullptr, studio_metrics::font_card_title_px);
-        const ImVec2 pos = ImGui::GetCursorScreenPos();
-        ImDrawList& draw = *ImGui::GetWindowDrawList();
         const char* empty_text =
             !store_.Loaded() ? kSnippetsNotLoadedCopy
                             : (search.empty() ? kSnippetsEmptyCopy : kSnippetsNoMatchCopy);
-        const ImVec2 text_size = ImGui::CalcTextSize(empty_text);
-        draw.AddText(ImVec2(pos.x + kRowTextPadding * scale,
-                            pos.y + (studio_metrics::row_height * scale - text_size.y) * 0.5f),
-                     Pack(palette.muted), empty_text);
-        ImGui::Dummy(ImVec2(0.0f, studio_metrics::row_height * scale));
+        const float pad = kRowTextPadding * scale;
+        ImGui::Dummy(ImVec2(0.0f, 10.0f * scale));
+        ImGui::SetCursorPosX(ImGui::GetCursorPosX() + pad);
+        ImGui::PushTextWrapPos(ImGui::GetContentRegionMax().x - pad);
+        ImGui::PushStyleColor(ImGuiCol_Text, Color(palette.muted));
+        ImGui::TextWrapped("%s", empty_text);
+        ImGui::PopStyleColor();
+        ImGui::PopTextWrapPos();
+        ImGui::Dummy(ImVec2(0.0f, 10.0f * scale));
         ImGui::PopFont();
     } else {
         ImDrawList& draw = *ImGui::GetWindowDrawList();
@@ -173,13 +194,25 @@ void SnippetsPage::DrawRows(float scale, const lwf::ui::Palette& palette) {
             // the editing API). The press does nothing — the row keeps its
             // hover/focus chrome for read-only browsing.
             const std::string row_id = std::string("##snippets_row_") + std::to_string(i);
-            ImGui::InvisibleButton(row_id.c_str(), ImVec2(0.0f, row_h),
-                                   ImGuiButtonFlags_EnableNav | ImGuiButtonFlags_AllowOverlap);
+            if (ImGui::InvisibleButton(row_id.c_str(), ImVec2(0.0f, row_h),
+                                       ImGuiButtonFlags_EnableNav | ImGuiButtonFlags_AllowOverlap)) {
+                ImGui::SetClipboardText(entry.expansion.c_str());
+                status_message_ = "Copied expansion for '" + entry.trigger + "'";
+                status_until_ = static_cast<float>(ImGui::GetTime()) + 2.0f;
+            }
             const ImVec2 row_min = ImGui::GetItemRectMin();
             const ImVec2 row_max = ImGui::GetItemRectMax();
             if (ImGui::IsItemHovered()) {
                 draw.AddRectFilled(row_min, row_max, Pack(palette.border, 0.35f),
                                    studio_metrics::radius_row * scale);
+                ImGui::BeginTooltip();
+                ImGui::PushTextWrapPos(420.0f * scale);
+                ImGui::TextUnformatted(entry.trigger.c_str());
+                ImGui::Separator();
+                ImGui::TextUnformatted(entry.expansion.c_str());
+                ImGui::TextDisabled("Click row to copy expansion");
+                ImGui::PopTextWrapPos();
+                ImGui::EndTooltip();
             }
             if (ImGui::IsItemFocused()) {
                 draw.AddRect(ImVec2(row_min.x - 2.0f * scale, row_min.y - 2.0f * scale),

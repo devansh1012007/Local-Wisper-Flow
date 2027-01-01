@@ -26,6 +26,9 @@ ImVec4 ToColor(std::uint32_t rgb, float alpha = 1.0f) {
 
 void ApplyImGuiStyle(const Palette& palette, float scale) {
     ImGuiStyle& style = ImGui::GetStyle();
+    // GUI-01: reset base style before applying tokens and ScaleAllSizes so
+    // repeated monitor DPI changes never compound un-overwritten fields.
+    style = ImGuiStyle{};
 
     // Geometry from the token set.
     style.WindowRounding = metrics::radius_card;

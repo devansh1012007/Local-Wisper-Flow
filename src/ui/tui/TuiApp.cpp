@@ -422,14 +422,17 @@ bool TuiApp::HandleKey(int key) {
             return true;
         case 'Z':
             if (model_.page() == SettingsMenuModel::Page::Groups ||
-                model_.page() == SettingsMenuModel::Page::Items) {
+                model_.page() == SettingsMenuModel::Page::Items ||
+                model_.page() == SettingsMenuModel::Page::Picker) {
                 status_flash_ = model_.Apply(SettingsMenuModel::Action::SleepDaemon);
             }
             return true;
         case 'Q':
             if (model_.page() == SettingsMenuModel::Page::Groups ||
-                model_.page() == SettingsMenuModel::Page::Items) {
-                status_flash_ = model_.Apply(SettingsMenuModel::Action::QuitDaemon);
+                model_.page() == SettingsMenuModel::Page::Items ||
+                model_.page() == SettingsMenuModel::Page::Picker) {
+                const std::string res = model_.Apply(SettingsMenuModel::Action::QuitDaemon);
+                status_flash_ = (res == "confirm-quit-daemon") ? model_.status() : res;
             }
             return true;
         case 'g':
@@ -570,27 +573,7 @@ bool TuiApp::HandleKey(int key) {
             } else if (rows[model_.item_cursor()].is_action &&
                        rows[model_.item_cursor()].label == "Capture Hotkey") {
                 RefreshHotkeyCapture();
-                model_.SetSleepDaemonFn([]() -> std::pair<bool, std::string> {
-        const lwf::cli::trigger::ClientResult res =
-            lwf::cli::trigger::Send(lwf::cli::trigger::Command::Sleep, 5000);
-        if (res.ok) {
-            return {true, "daemon sleeping (models unloaded; press hotkey to wake)"};
-        }
-        return {false, res.response.empty() ? "daemon not running" : res.response};
-    });
-    model_.SetQuitDaemonFn([]() -> std::pair<bool, std::string> {
-        const lwf::cli::trigger::ClientResult res =
-            lwf::cli::trigger::Send(lwf::cli::trigger::Command::Quit, 5000);
-        if (res.ok) {
-            return {true, "daemon shut down completely"};
-        }
-        const int pid = lwf::linuxplatform::ReadDaemonPid();
-        if (pid > 0 && ::kill(pid, SIGTERM) == 0) {
-            return {true, "daemon stopped (SIGTERM)"};
-        }
-        return {false, res.response.empty() ? "no running daemon found" : res.response};
-    });
-    model_.SetDaemonLearnAvailable(DaemonLearnBackendReady(config_.Store()));
+                model_.SetDaemonLearnAvailable(DaemonLearnBackendReady(config_.Store()));
             } else if (lwf::linuxhotkey::IsCaptureHotkeyKey(rows[model_.item_cursor()].key)) {
                 RefreshHotkeyCapture();
             }
@@ -792,6 +775,26 @@ void TuiApp::WireHotkeyCapture() {
 #endif
         return lwf::stt::FetchProviderLanguages(norm, api_key, nullptr);
     });
+    model_.SetSleepDaemonFn([]() -> std::pair<bool, std::string> {
+        const lwf::cli::trigger::ClientResult res =
+            lwf::cli::trigger::Send(lwf::cli::trigger::Command::Sleep, 5000);
+        if (res.ok) {
+            return {true, "daemon sleeping (models unloaded; press hotkey to wake)"};
+        }
+        return {false, res.response.empty() ? "daemon not running" : res.response};
+    });
+    model_.SetQuitDaemonFn([]() -> std::pair<bool, std::string> {
+        const lwf::cli::trigger::ClientResult res =
+            lwf::cli::trigger::Send(lwf::cli::trigger::Command::Quit, 5000);
+        if (res.ok) {
+            return {true, "daemon shut down completely"};
+        }
+        const int pid = lwf::linuxplatform::ReadDaemonPid();
+        if (pid > 0 && ::kill(pid, SIGTERM) == 0) {
+            return {true, "daemon stopped (SIGTERM)"};
+        }
+        return {false, res.response.empty() ? "no running daemon found" : res.response};
+    });
     model_.SetDaemonLearnAvailable(DaemonLearnBackendReady(config_.Store()));
     model_.SetLearnCommandSender([this] {
         return SendLearnHotkeyCommand(config_.Store().GetBool("hotkey_evdev_enabled"));
@@ -938,6 +941,11 @@ void TuiApp::DrawEditor() {
     const auto& items = model_.item_rows();
     std::string label;
     if (model_.editor_masked()) {
+        label = model_.editor_key();
+    } else if (model_.item_cursor() >= 0 && model_.item_cursor() < static_cast<int>(items.size()) &&
+               items[model_.item_cursor()].key == model_.editor_key()) {
+        label = items[model_.item_cursor()].label;
+    } else if (!model_.editor_key().empty()) {
         label = model_.editor_key();
     } else if (model_.item_cursor() >= 0 && model_.item_cursor() < static_cast<int>(items.size())) {
         label = items[model_.item_cursor()].label;

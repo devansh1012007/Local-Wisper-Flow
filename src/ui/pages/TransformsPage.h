@@ -456,6 +456,7 @@ public:
         editor_open_ = false;
         recording_ = false;
         edit_error_.clear();
+        delete_modal_.Close();
     }
 
     bool SaveEdit() {
@@ -640,6 +641,18 @@ public:
         reset_modal_.Close();
     }
 
+    void OpenDeleteConfirm() {
+        delete_modal_.Open();
+    }
+
+    bool DeleteConfirmOpen() const {
+        return delete_modal_.IsOpen();
+    }
+
+    void CloseDeleteConfirm() {
+        delete_modal_.Close();
+    }
+
 private:
     void DrawHeader(float scale, const Palette& palette);
     // KINK-10 run flow: the text input the Run buttons execute on, the
@@ -656,6 +669,7 @@ private:
                   const Palette& palette);
     void DrawCreateCard(float width, float height, float scale, const Palette& palette);
     void DrawEditor(float scale, const Palette& palette);
+    void DrawDeleteConfirm(float scale, const Palette& palette);
     void DrawResetConfirm(float scale, const Palette& palette);
     void DrawDiff(float scale, const Palette& palette);
     void DrawHowItWorks(float scale, const Palette& palette);
@@ -708,6 +722,7 @@ private:
     std::string run_text_;
     std::string run_result_;
     lwf::TransformDiff result_;
+    widgets::Modal delete_modal_;
     widgets::Modal reset_modal_;
     widgets::Sheet editor_sheet_;
     widgets::Modal diff_modal_;

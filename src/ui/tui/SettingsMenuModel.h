@@ -399,8 +399,9 @@ private:
     bool dirty_ = false;
     std::string status_;
     std::set<std::string> dirty_keys_;
-    bool quit_armed_ = false;   // P2-9: unsaved-changes quit confirmation
-    bool reload_armed_ = false;  // W06-5: unsaved-changes reload confirmation
+    bool quit_armed_ = false;         // P2-9: unsaved-changes quit confirmation
+    bool reload_armed_ = false;       // W06-5: unsaved-changes reload confirmation
+    bool quit_daemon_armed_ = false;  // TUI-03: two-press Q daemon shutdown guard
 
     // --- #48 (mic picker), A.4 (provider picker), B (hotkey presets) --------
     std::vector<std::string> capture_devices_;

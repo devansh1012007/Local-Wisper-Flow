@@ -100,21 +100,38 @@ void DictionaryEditorModel::RemoveReplacement(std::size_t index) {
     }
 }
 
+namespace {
+std::string FoldAsciiLower(const std::string& text) {
+    std::string out;
+    out.reserve(text.size());
+    for (char c : text) {
+        if (c >= 'A' && c <= 'Z') {
+            out.push_back(static_cast<char>(c - 'A' + 'a'));
+        } else {
+            out.push_back(c);
+        }
+    }
+    return out;
+}
+}  // namespace
+
 std::size_t DictionaryEditorModel::Dedupe() {
+    const std::size_t before = words.size() + replacements.size();
     std::set<std::string> seen_words;
     words.erase(std::remove_if(words.begin(), words.end(),
                                [&seen_words](const Word& word) {
-                                   return !seen_words.insert(word.value).second;
+                                   return !seen_words.insert(FoldAsciiLower(word.value)).second;
                                }),
                 words.end());
-    std::set<std::pair<std::string, std::string>> seen_pairs;
-    const auto key_of = [](const Replacement& r) { return std::make_pair(r.from, r.to); };
+    // Dedupe replacements by normalized 'from' so conflicting targets for the
+    // same source phrase cannot both survive.
+    std::set<std::string> seen_from;
     replacements.erase(std::remove_if(replacements.begin(), replacements.end(),
-                                      [&seen_pairs, &key_of](const Replacement& r) {
-                                          return !seen_pairs.insert(key_of(r)).second;
+                                      [&seen_from](const Replacement& r) {
+                                          return !seen_from.insert(FoldAsciiLower(r.from)).second;
                                       }),
                        replacements.end());
-    return seen_words.size() + seen_pairs.size();
+    return before - (words.size() + replacements.size());
 }
 
 void SnippetEditorModel::Add(std::string trigger, std::string expansion) {
@@ -130,13 +147,14 @@ void SnippetEditorModel::Remove(std::size_t index) {
 }
 
 std::size_t SnippetEditorModel::Dedupe() {
+    const std::size_t before = rows.size();
     std::set<std::string> seen;
     rows.erase(std::remove_if(rows.begin(), rows.end(),
                               [&seen](const Row& row) {
-                                  return !seen.insert(row.trigger).second;
+                                  return !seen.insert(FoldAsciiLower(row.trigger)).second;
                               }),
                rows.end());
-    return rows.size();
+    return before - rows.size();
 }
 
 bool SnippetEditorModel::Valid(std::string& error) const {
