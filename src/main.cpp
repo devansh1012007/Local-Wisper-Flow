@@ -71,6 +71,7 @@
 #include <shellapi.h>  // ShellExecuteA + SW_SHOWNORMAL for the OpenLogsFolder command
 
 #include <atomic>
+#include <cerrno>
 #include <chrono>
 #include <cstdint>
 #include <cstdio>
@@ -989,6 +990,10 @@ int main() {
 #include "os/LinuxAppProfiles.h"
 #include "os/DataDir.h"
 #include "os/LinuxDaemonUpgrade.h"
+#include "os/LinuxRestart.h"
+#include "os/LinuxHotkeyEvdev.h"
+#include "os/LinuxSecrets.h"
+#include "stt/cloud/LinuxCloudFactory.h"
 #include "os/LinuxNotifier.h"
 #include "os/LinuxSelectionCapture.h"
 #include "os/LinuxPlatform.h"
@@ -1014,6 +1019,7 @@ int main() {
 #include "cli/ModelCommand.h"
 #include "cli/SetupFlow.h"
 #include "cli/StatusCommand.h"
+#include "cli/SttCommand.h"
 #include "cli/SttTest.h"
 #include "cli/TriggerSocket.h"
 #include "core/StatsStore.h"
@@ -1274,75 +1280,83 @@ void PublishLearnStatus(const std::string& status_path,
     }
 }
 
-#ifdef LWF_HAVE_X11
-// Issue #81: the trigger socket's learn-hotkey command (the TUI's "Capture
-// Hotkey" row, or `--trigger learn-hotkey`). Only the X11 listener can
-// learn. The listener's own worker logs the session ("press the new
-// hotkey ...") and owns its Escape / 10 s exits; the outcome reaches the
-// TUI through the status file - here at once when no session can start,
-// otherwise from TakeLearnedHotkey on a later loop pass.
+LinuxHotkeyEvdev* EvdevListener(IHotkeyListener* hotkey) {
+    return dynamic_cast<LinuxHotkeyEvdev*>(hotkey);
+}
+
+// Unified Linux learn-mode request handler: supports X11 (LinuxHotkeyListener)
+// when compiled and active, AND native Wayland/evdev (LinuxHotkeyEvdev) when
+// hotkey_evdev_enabled is active.
 void RequestHotkeyLearn(IHotkeyListener* hotkey, const std::string& status_path,
                         lwf::linuxplatform::LearnSession& session) {
     lwf::Log::Info("hotkey learn mode requested");
     const std::int64_t now = lwf::linuxplatform::SteadyNowMs();
-    LinuxHotkeyListener* x11 = X11Listener(hotkey);
-    // Issue #81 (round 3): the gate is worker LIVENESS (WorkerAlive), not
-    // HookInstalled - that flag only says a chord is grabbed, and a daemon
-    // started with an unparseable hotkey_ptt installs zero grabs although
-    // its worker learns perfectly well; it refused every capture until a
-    // restart. A dead worker (lost X connection, never reconnects - P2-11)
-    // would leave the TUI waiting out its whole capture window.
-    const std::optional<std::string> refusal =
-        lwf::linuxplatform::LearnRequestRefusal(x11 != nullptr,
-                                                x11 != nullptr && x11->WorkerAlive());
-    if (refusal.has_value()) {
-        lwf::Log::Warning("hotkey learn mode ignored: " + *refusal +
-                          (x11 == nullptr ? std::string()
-                                          : " (the X connection may have been lost; "
-                                            "restart the daemon)"));
-        PublishLearnStatus(status_path,
-                           {now, lwf::linuxplatform::LearnOutcome::Ignored, *refusal});
+#ifdef LWF_HAVE_X11
+    if (LinuxHotkeyListener* x11 = X11Listener(hotkey)) {
+        const std::optional<std::string> refusal =
+            lwf::linuxplatform::LearnRequestRefusal(true, x11->WorkerAlive());
+        if (refusal.has_value()) {
+            lwf::Log::Warning("hotkey learn mode ignored: " + *refusal +
+                              " (the X connection may have been lost; restart the daemon)");
+            PublishLearnStatus(status_path,
+                               {now, lwf::linuxplatform::LearnOutcome::Ignored, *refusal});
+            return;
+        }
+        x11->BeginLearnMode();
+        session.NoteRequested(now);
         return;
     }
-    x11->BeginLearnMode();
-    session.NoteRequested(now);
+#endif
+    if (LinuxHotkeyEvdev* evdev = EvdevListener(hotkey)) {
+        if (!evdev->WorkerAlive()) {
+            const std::string reason = "the evdev hotkey worker is not running";
+            lwf::Log::Warning("hotkey learn mode ignored: " + reason);
+            PublishLearnStatus(status_path,
+                               {now, lwf::linuxplatform::LearnOutcome::Ignored, reason});
+            return;
+        }
+        evdev->BeginLearnMode();
+        session.NoteRequested(now);
+        return;
+    }
+#ifdef LWF_HAVE_X11
+    const std::optional<std::string> refusal =
+        lwf::linuxplatform::LearnRequestRefusal(false, false);
+    const std::string reason =
+        refusal.has_value() ? *refusal
+                            : "the X11 hotkey backend is not active (evdev session or Wayland)";
+#else
+    const std::string reason = "built without X11 and evdev hotkey backend is not active";
+#endif
+    lwf::Log::Warning("hotkey learn mode ignored: " + reason);
+    PublishLearnStatus(status_path, {now, lwf::linuxplatform::LearnOutcome::Ignored, reason});
 }
 
-// Issue #81: a chord captured in learn mode is persisted as hotkey_ptt and
-// applied exactly like a SIGHUP reload. The listener publishes the chord
-// already serialized (HotkeyBinding::Serialize); it is parsed back so an
-// unparseable value can never reach config.json, and the success log
-// carries the chord's label and nothing else. Every pass also lets the
-// session publish `ended` once the listener's budget (plus a settle
-// margin) has passed without a chord - the listener keeps its own
-// Escape / timeout exits to itself, so both read as "ended" here.
-// DECISION: hotkey_keysym (the legacy single-key int) is left untouched -
-// a learned chord has exactly the standing of a chord typed into the
-// hotkey_ptt row, no more. LoadBindingsLinux keeps both a hotkey_ptt chord
-// and a configured keysym active; making an explicit chord exclusive is
-// the loader change tracked by PR fix/hotkey-chord-replaces-keysym.
 void TakeLearnedHotkey(IHotkeyListener& hotkey, ConfigManager& config,
                        lwf::linuxplatform::LearnSession& session,
                        const std::string& status_path) {
-    LinuxHotkeyListener* x11 = X11Listener(&hotkey);
-    if (x11 == nullptr) {
+    bool listener_busy = false;
+    std::string learned;
+    bool took_binding = false;
+    bool supported = false;
+#ifdef LWF_HAVE_X11
+    if (LinuxHotkeyListener* x11 = X11Listener(&hotkey)) {
+        supported = true;
+        listener_busy = x11->WorkerAlive() && x11->LearnBusy();
+        took_binding = x11->TryTakeLearnedBinding(learned);
+    }
+#endif
+    if (!supported) {
+        if (LinuxHotkeyEvdev* evdev = EvdevListener(&hotkey)) {
+            supported = true;
+            listener_busy = evdev->WorkerAlive() && evdev->LearnBusy();
+            took_binding = evdev->TryTakeLearnedBinding(learned);
+        }
+    }
+    if (!supported) {
         return;
     }
     const std::int64_t now = lwf::linuxplatform::SteadyNowMs();
-    // The listener still owes an outcome while its learn phase is not Idle
-    // (LinuxHotkeyListener::LearnBusy: the request is waiting for the
-    // worker, or its session is active); a worker that lost its X
-    // connection owes nothing. Escape therefore reaches the status file one
-    // pass (~50 ms) after the listener handled it, not at the budget's
-    // deadline.
-    // INVARIANT: sampled BEFORE the take. The listener publishes the chord
-    // and releases the keyboard, and only then leaves the active phase, so
-    // "not busy" read first means the take below is final - taken the other
-    // way round, a capture landing between the take and this sample read as
-    // `ended` with the chord left behind for the next pass.
-    const bool listener_busy = x11->WorkerAlive() && x11->LearnBusy();
-    std::string learned;
-    const bool took_binding = x11->TryTakeLearnedBinding(learned);
     std::optional<lwf::linuxplatform::LearnStatus> outcome =
         session.Poll(now, took_binding, listener_busy);
     if (!took_binding) {
@@ -1364,12 +1378,6 @@ void TakeLearnedHotkey(IHotkeyListener& hotkey, ConfigManager& config,
         return;
     }
     const std::string label = HotkeyBinding::Serialize(*binding);
-    // Issue #81 (round 3): re-read config.json first. Save() writes the
-    // in-memory store, which would silently revert a known key hand-edited
-    // since the last SIGHUP; the reload makes the file the base of the save.
-    // Corrupt / clamped values are surfaced like the SIGHUP path (a corrupt
-    // file is moved aside by the load and would otherwise be overwritten
-    // silently by the save below).
     config.Reload();
     for (const std::string& clamped : config.Store().ClampedOnLastLoad()) {
         lwf::Log::Warning(std::string("config value clamped: ") + clamped);
@@ -1381,50 +1389,18 @@ void TakeLearnedHotkey(IHotkeyListener& hotkey, ConfigManager& config,
     config.Store().SetString("hotkey_ptt", label);
     const bool saved = config.Save();
     if (!saved) {
-        // The chord is applied below regardless: it works until the next
-        // SIGHUP reload re-reads the file it could not be written to.
         lwf::Log::Error("hotkey learned: config.json could not be saved - the chord "
                         "applies now but will not survive a reload");
-        // Issue #81 (round 4): `captured` would make the TUI report "Hotkey
-        // set to <chord>" and re-read a config.json that does not hold it
-        // (a stale row). `ignored` carries the reason instead, and the TUI
-        // shows the failure and keeps its row.
         outcome->outcome = lwf::linuxplatform::LearnOutcome::Ignored;
         outcome->detail = "the chord was captured but could not be saved to config.json";
     }
     lwf::Log::Info("hotkey learned: " + label);
     ApplyHotkeyBindings(hotkey, config);
-    // Published after the save: a TUI that reads "captured" finds the
-    // chord in config.json on its next reload.
     if (saved) {
         outcome->detail = label;
     }
     PublishLearnStatus(status_path, *outcome);
 }
-#else
-// Issue #81: LinuxHotkeyListener.cpp is compiled only when X11 was found
-// (CMakeLists.txt), so none of its types exist here. The learn-hotkey
-// command still reaches the daemon from a TUI built against X11 headers or
-// from `--trigger learn-hotkey`; it is answered honestly - logged, and
-// published to the TUI as "ignored" - and nothing is grabbed. Without
-// these stubs the X11-less configure - a supported shape ("a configure on
-// a minimal box still produces a working daemon") - failed to compile
-// main.cpp.
-void RequestHotkeyLearn(IHotkeyListener*, const std::string& status_path,
-                        lwf::linuxplatform::LearnSession&) {
-    lwf::Log::Info("hotkey learn mode requested");
-    lwf::Log::Warning("built without X11: hotkey capture ignored");
-    PublishLearnStatus(status_path, {lwf::linuxplatform::SteadyNowMs(),
-                                     lwf::linuxplatform::LearnOutcome::Ignored,
-                                     "built without X11"});
-}
-
-void TakeLearnedHotkey(IHotkeyListener&, ConfigManager&, lwf::linuxplatform::LearnSession&,
-                       const std::string&) {
-    // No X11 listener exists in this build, so no session is ever pending
-    // and no chord can be learned.
-}
-#endif
 
 int RunDaemon() {
     const std::string data_dir = GetDataDir();
@@ -1438,8 +1414,8 @@ int RunDaemon() {
     // running". The lock file lives under $XDG_RUNTIME_DIR or the
     // per-user data dir, never /tmp. The log is initialized first so all
     // three outcomes leave a distinct line in lwf.log.
-    SingleInstance instance("localwisperflow-daemon");
-    switch (instance.Result()) {
+    auto instance = std::make_unique<SingleInstance>("localwisperflow-daemon");
+    switch (instance->Result()) {
         case SingleInstanceResult::Conflict:
             lwf::Log::Info("single-instance: another daemon holds the lock; exiting");
             std::cout << "Local WisperFlow daemon is already running." << std::endl;
@@ -1595,70 +1571,26 @@ int RunDaemon() {
     const std::vector<std::string> cloud_keyterms =
         CloudDictionaryKeyterms(dictionary.Words(),
                                 config.Store().GetBool(kSttCloudDictionaryOffKey));
-    std::unique_ptr<ISttProvider> cloud_provider;
-#ifdef LWF_HAVE_CURL
-    CurlHttpClient http_client;
-    const bool stt_consent = config.SttConsentAccepted();
-    if (IsKnownCloudProvider(stt_provider_name)) {
+    lwf::cloud::LinuxCloudProviderBundle cloud_bundle;
+    {
         const char* key_env = ApiKeyEnvFor(stt_provider_name);
-        const char* key_value = key_env != nullptr ? std::getenv(key_env) : nullptr;
-        const std::string api_key = key_value != nullptr ? key_value : "";
-        SttConsentInputs consent_inputs;
-        consent_inputs.provider = stt_provider_name;
-        consent_inputs.consent_accepted = stt_consent;
-        consent_inputs.api_key_present = !api_key.empty();
-        const SttConsentVerdict verdict = EvaluateCloudConsent(consent_inputs);
-        if (verdict.decision != SttConsentDecision::CloudAllowed) {
-            lwf::Log::Warning("stt_provider=" + stt_provider_name + " ignored: " +
-                              verdict.reason);
-        } else if (stt_provider_name == "gnani") {
-            GnaniProviderSettings gnani_settings;
-            gnani_settings.api_key_id = api_key;
-            gnani_settings.language = config.SttLanguage();
-            gnani_settings.timeout_ms = config.SttTimeoutMs();
-            gnani_settings.max_clips = static_cast<std::size_t>(config.SttMaxClips());
-            gnani_settings.keyterms = cloud_keyterms;
-            cloud_provider = std::make_unique<GnaniProvider>(http_client, gnani_settings);
-            lwf::Log::Info("cloud provider gnani enabled (language " + config.SttLanguage() +
-                           ")");
-        } else if (stt_provider_name == "elevenlabs") {
-            ElevenLabsProviderSettings elevenlabs_settings;
-            elevenlabs_settings.api_key = api_key;
-            elevenlabs_settings.language_code =
-                sttlang::ElevenLabsLanguageCode(config.SttLanguage());
-            elevenlabs_settings.timeout_ms = config.SttTimeoutMs();
-            elevenlabs_settings.max_clips = static_cast<std::size_t>(config.SttMaxClips());
-            elevenlabs_settings.keyterms = cloud_keyterms;
-            cloud_provider =
-                std::make_unique<ElevenLabsProvider>(http_client, elevenlabs_settings);
-            lwf::Log::Info("cloud provider elevenlabs enabled");
-        } else if (stt_provider_name == "muse") {
-            MuseProviderSettings muse_settings;
-            muse_settings.api_key = api_key;
-            muse_settings.language_bias = sttlang::MuseLanguageBias(config.SttLanguage());
-            muse_settings.keywords = cloud_keyterms;
-            muse_settings.timeout_ms = config.SttTimeoutMs();
-            muse_settings.max_clips = static_cast<std::size_t>(config.SttMaxClips());
-            cloud_provider = std::make_unique<MuseProvider>(http_client, muse_settings);
-            lwf::Log::Info("cloud provider muse enabled");
+        const std::string secrets_path = lwf::secrets::SecretsPath(data_dir);
+        const std::string api_key =
+            key_env != nullptr ? lwf::secrets::ResolveSecret(key_env, secrets_path)
+                               : std::string();
+        cloud_bundle = lwf::cloud::BuildLinuxCloudProvider(
+            stt_provider_name, config.SttConsentAccepted(), api_key, config.SttLanguage(),
+            config.SttTimeoutMs(), static_cast<std::size_t>(config.SttMaxClips()),
+            cloud_keyterms);
+        if (!cloud_bundle.status_message.empty()) {
+            if (cloud_bundle.provider != nullptr) {
+                lwf::Log::Info(cloud_bundle.status_message);
+            } else {
+                lwf::Log::Warning(cloud_bundle.status_message);
+            }
         }
-    } else if (stt_provider_name != "local") {
-        lwf::Log::Warning("unknown stt_provider '" + stt_provider_name + "'; using local");
     }
-#else
-    // Light builds without libcurl keep the pre-#55 honest degrade: the
-    // cloud stack stays null (the router's local chain only) and a cloud
-    // choice degrades with a clear reason - the same shape as the missing
-    // model downloader (see src/os/LinuxDownloader.cpp).
-    if (IsKnownCloudProvider(stt_provider_name)) {
-        lwf::Log::Warning("stt_provider=" + stt_provider_name +
-                          " ignored: this build has no cloud transport (libcurl dev "
-                          "headers were absent at configure time; install "
-                          "libcurl4-openssl-dev and rebuild, see docs/UBUNTU_DEPS.md)");
-    } else if (stt_provider_name != "local") {
-        lwf::Log::Warning("unknown stt_provider '" + stt_provider_name + "'; using local");
-    }
-#endif
+    std::unique_ptr<ISttProvider> cloud_provider = std::move(cloud_bundle.provider);
     // Preserve provider readiness before ownership is moved into SttRouter.
     const bool cloud_stt_available = cloud_provider != nullptr;
     SttRoutingConfig stt_routing;
@@ -1673,10 +1605,12 @@ int RunDaemon() {
     // local until restart.
     stt_routing.provider_source = [&config] { return config.SttProvider(); };
     stt_routing.consent_source = [&config] { return config.SttConsentAccepted(); };
-    stt_routing.api_key_source = [stt_provider_name] {
+    const std::string secrets_path_for_router = lwf::secrets::SecretsPath(data_dir);
+    stt_routing.api_key_source = [stt_provider_name, secrets_path_for_router] {
         const char* env_name = ApiKeyEnvFor(stt_provider_name);
-        const char* key = env_name != nullptr ? std::getenv(env_name) : nullptr;
-        return key != nullptr ? std::string(key) : std::string();
+        return env_name != nullptr
+                   ? lwf::secrets::ResolveSecret(env_name, secrets_path_for_router)
+                   : std::string();
     };
     if (cloud_provider != nullptr) {
         stt_routing.cloud_provider_name = stt_provider_name;
@@ -2043,6 +1977,7 @@ int RunDaemon() {
         lwf::Log::Info("daemon ready: hold the hotkey and speak");
     }
 
+    bool restart_requested = false;
     State previous_state = State::IDLE;
     while (!g_quit_requested) {
         if (g_reload_requested) {
@@ -2312,6 +2247,11 @@ int RunDaemon() {
                     // Answered immediately by trigger::Server::PollCommand;
                     // never queued onto the engine event stream.
                     break;
+                case lwf::cli::trigger::Command::Restart:
+                    lwf::Log::Info("trigger: restart requested");
+                    restart_requested = true;
+                    g_quit_requested = 1;
+                    break;
             }
         }
         // Issue #81: a chord captured in learn mode (requested above, or by
@@ -2392,6 +2332,11 @@ int RunDaemon() {
                     }
                     break;
                 }
+                case lwf::linuxtray::LinuxTrayAction::Restart:
+                    lwf::Log::Info("tray: restart requested");
+                    restart_requested = true;
+                    g_quit_requested = 1;
+                    break;
                 case lwf::linuxtray::LinuxTrayAction::Quit:
                     lwf::Log::Info("tray: quit requested");
                     g_quit_requested = 1;
@@ -2452,6 +2397,44 @@ int RunDaemon() {
     tray.Stop();
     trigger_server.Stop();
     lwf::Log::Info("shutdown complete");
+
+    if (restart_requested) {
+        if (lwf::linuxplatform::IsSystemdManaged(std::getenv("INVOCATION_ID"))) {
+            instance.reset();
+            lwf::Log::Info(
+                "restarting daemon via systemd (exit " +
+                std::to_string(lwf::linuxplatform::kSystemdRestartExitCode) + ")");
+            return lwf::linuxplatform::kSystemdRestartExitCode;
+        }
+        char exe_buf[4096];
+        const ssize_t exe_len = ::readlink("/proc/self/exe", exe_buf, sizeof(exe_buf) - 1);
+        std::string raw_exe;
+        if (exe_len > 0 && static_cast<size_t>(exe_len) < sizeof(exe_buf) - 1) {
+            exe_buf[exe_len] = '\0';
+            raw_exe.assign(exe_buf, static_cast<size_t>(exe_len));
+        }
+        const std::string exe_path = lwf::linuxplatform::ResolveRestartExecutable(raw_exe);
+        const std::vector<std::string> argv_storage =
+            lwf::linuxplatform::BuildDaemonRestartArgv(exe_path);
+        if (argv_storage.empty()) {
+            lwf::Log::Error("restart failed: could not resolve /proc/self/exe");
+            return 1;
+        }
+        std::vector<char*> exec_argv;
+        exec_argv.reserve(argv_storage.size() + 1);
+        for (const std::string& arg : argv_storage) {
+            exec_argv.push_back(const_cast<char*>(arg.c_str()));
+        }
+        exec_argv.push_back(nullptr);
+        // Release the single-instance lock only after all daemon resources
+        // have stopped and immediately before execv replaces this image.
+        instance.reset();
+        lwf::Log::Info("restarting standalone daemon via execv: " + exe_path);
+        ::execv(exe_path.c_str(), exec_argv.data());
+        lwf::Log::Error(std::string("restart execv failed for ") + exe_path + ": " +
+                        std::strerror(errno));
+        return 1;
+    }
     return 0;
 }
 
@@ -2486,6 +2469,11 @@ int RunInteractive() {
         // Issue #54: the stats path feeds the TUI status overlay's
         // "STT engine" row (the daemon's persisted last-engine record).
         TuiApp app(config, data_dir + "/logs/lwf.log", data_dir + "/stats.json");
+        app.SetRestartFn([]() -> std::pair<bool, std::string> {
+            const lwf::linuxplatform::RestartResult res =
+                lwf::linuxplatform::RequestDaemonRestartLive();
+            return {res.ok, res.detail};
+        });
         return app.Run();
     }
     PrintBanner(config);
@@ -2529,16 +2517,30 @@ int main(int argc, char** argv) {
                 return lwf::cli::StatusMain();
             }
             if (first == "stt") {
-                // Issue #54: the provider test button's CLI surface (the
-                // pure layers are cli/SttTest.cpp; SttTestMain is the glue).
                 const std::string action = argc >= 3 ? argv[2] : "";
+                if (action == "list") {
+                    return lwf::cli::stt::SttListMain();
+                }
+                if (action == "set") {
+                    const std::vector<std::string> args(argv + 3, argv + argc);
+                    return lwf::cli::stt::SttSetMain(args);
+                }
                 if (action == "test") {
                     return lwf::cli::SttTestMain();
                 }
-                std::cerr << "usage: local-wisper-flow stt test\n"
+                std::cerr << "usage: local-wisper-flow stt list | stt set [--accept-consent] "
+                             "PROVIDER | stt test\n"
+                             "  list: list speech providers, env var status, and consent\n"
+                             "  set:  switch stt_provider (local, gnani, elevenlabs, muse)\n"
                              "  test: check the configured cloud provider (consent, key, "
                              "connectivity)\n";
                 return 2;
+            }
+            if (first == "restart") {
+                const lwf::linuxplatform::RestartResult res =
+                    lwf::linuxplatform::RequestDaemonRestartLive();
+                std::cout << res.detail << std::endl;
+                return res.ok ? 0 : 1;
             }
             if (first == "report") {
                 // W08-3: delegate to ParseReportArgs - the local loop used
@@ -2673,7 +2675,7 @@ int main(int argc, char** argv) {
                     // R16-4: a valueless --trigger used to fall through to
                     // the unknown-flag message; name the real problem.
                     std::cerr << "usage: local-wisper-flow --trigger "
-                                 "toggle|cancel|paste-last|retry|learn-hotkey"
+                                 "toggle|cancel|paste-last|retry|learn-hotkey|restart"
                               << std::endl;
                     return 2;
                 }
@@ -2681,7 +2683,7 @@ int main(int argc, char** argv) {
                 ++i;
                 if (!command.has_value()) {
                     std::cerr << "usage: local-wisper-flow --trigger "
-                                 "toggle|cancel|paste-last|retry|learn-hotkey"
+                                 "toggle|cancel|paste-last|retry|learn-hotkey|restart"
                               << std::endl;
                     return 2;
                 }
@@ -2696,7 +2698,7 @@ int main(int argc, char** argv) {
                     << "  --daemon     background service: hotkey -> dictate -> inject\n"
                     << "  --smoke      print the build banner and exit 0\n"
                     << "  --version    print the version\n"
-                    << "  --trigger toggle|cancel|paste-last|retry|learn-hotkey\n"
+                    << "  --trigger toggle|cancel|paste-last|retry|learn-hotkey|restart\n"
                     << "               send a command to the running daemon (FR-05 fallback\n"
                     << "               - retry recovers the last failed dictation, #53;\n"
                     << "               learn-hotkey starts X11 learn mode: press the new\n"
@@ -2707,8 +2709,10 @@ int main(int argc, char** argv) {
                     << "  doctor [--e2e]\n"
                     << "               check setup + behavioral probes (optional guided E2E dictation)\n"
                     << "  status       one-screen summary: daemon, backend, today's counters\n"
-                    << "  stt test     check the configured cloud provider (consent + key +\n"
-                    << "               connectivity; 0.1 s of silence, no real audio)\n"
+                    << "  stt list | set [--accept-consent] PROVIDER | test\n"
+                    << "               list, switch, or test speech providers (local, gnani,\n"
+                    << "               elevenlabs, muse)\n"
+                    << "  restart      restart the running daemon (systemd or standalone)\n"
                     << "  report [--out FILE]\n"
                     << "               redacted local report for a maintainer\n"
                     << "  model install [--yes] NAME | list | remove NAME\n"

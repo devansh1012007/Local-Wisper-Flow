@@ -263,6 +263,142 @@ EvdevDeviceSelection SelectEvdevDevices(
 // must not qualify them as keyboards.
 bool EvdevKeyBitsIndicateKeyboard(const unsigned char* key_bits, std::size_t bytes);
 
+// Pure evdev learn-mode state machine (Wayland/evdev parity with X11 learn mode).
+// Supports both regular chords (e.g. Ctrl+Space, Ctrl+Shift+F9, F9) and
+// modifier-only holds (e.g. RightAlt, LeftWin/Super held alone for 600 ms).
+constexpr std::int64_t kEvdevLearnTimeoutMs = 10000;
+constexpr std::int64_t kEvdevModifierOnlyHoldMs = 600;
+
+enum class EvdevLearnExit { Ignore, Capture, Cancel };
+
+class EvdevLearnPhase {
+public:
+    enum class Phase { Idle, Requested, Active };
+
+    void Request() { phase_.store(Phase::Requested); }
+
+    bool Begin() {
+        Phase expected = Phase::Requested;
+        return phase_.compare_exchange_strong(expected, Phase::Active);
+    }
+
+    bool End() {
+        Phase expected = Phase::Active;
+        return phase_.compare_exchange_strong(expected, Phase::Idle);
+    }
+
+    bool Busy() const { return phase_.load() != Phase::Idle; }
+    Phase phase() const { return phase_.load(); }
+
+private:
+    std::atomic<Phase> phase_{Phase::Idle};
+};
+
+class EvdevLearnTracker {
+public:
+    static bool IsModifierVk(std::uint32_t vk) {
+        switch (vk) {
+            case 0x10:  // Shift
+            case 0x11:  // Ctrl
+            case 0x12:  // Alt
+            case 0x5B:  // LeftWin / Super_L
+            case 0x5C:  // RightWin / Super_R
+            case 0xA0:  // LeftShift
+            case 0xA1:  // RightShift
+            case 0xA2:  // LeftCtrl
+            case 0xA3:  // RightCtrl
+            case 0xA4:  // LeftAlt
+            case 0xA5:  // RightAlt
+                return true;
+            default:
+                return false;
+        }
+    }
+
+    EvdevLearnExit OnEvent(bool is_down, std::uint32_t vk, std::int64_t now_ms,
+                           std::int64_t deadline_ms) {
+        if (now_ms >= deadline_ms) {
+            Reset();
+            return EvdevLearnExit::Cancel;
+        }
+        if (is_down && vk == 0x1B) {  // Escape cancels immediately
+            Reset();
+            return EvdevLearnExit::Cancel;
+        }
+        if (HeldAloneFor(now_ms, kEvdevModifierOnlyHoldMs)) {
+            captured_vks_.assign(held_mods_.begin(), held_mods_.end());
+            return EvdevLearnExit::Capture;
+        }
+        if (IsModifierVk(vk)) {
+            const std::set<std::uint32_t> before = held_mods_;
+            if (is_down) {
+                held_mods_.insert(vk);
+            } else {
+                held_mods_.erase(vk);
+            }
+            if (held_mods_.empty()) {
+                Reset();
+            } else if (!pending_mod_only_ || !is_down || held_mods_ != before) {
+                held_since_ms_ = now_ms;
+                pending_mod_only_ = true;
+            }
+            return EvdevLearnExit::Ignore;
+        }
+        if (!is_down) {
+            return EvdevLearnExit::Ignore;
+        }
+        // Non-modifier key press: capture held modifiers + this key immediately.
+        std::set<std::uint32_t> vks = held_mods_;
+        vks.insert(vk);
+        captured_vks_.assign(vks.begin(), vks.end());
+        pending_mod_only_ = false;
+        held_mods_.clear();
+        held_since_ms_ = 0;
+        return EvdevLearnExit::Capture;
+    }
+
+    EvdevLearnExit OnTick(std::int64_t now_ms, std::int64_t deadline_ms) {
+        if (now_ms >= deadline_ms) {
+            Reset();
+            return EvdevLearnExit::Cancel;
+        }
+        if (HeldAloneFor(now_ms, kEvdevModifierOnlyHoldMs)) {
+            captured_vks_.assign(held_mods_.begin(), held_mods_.end());
+            return EvdevLearnExit::Capture;
+        }
+        return EvdevLearnExit::Ignore;
+    }
+
+    const std::vector<std::uint32_t>& CapturedVks() const { return captured_vks_; }
+
+    std::string CapturedLabel() const {
+        if (captured_vks_.empty()) {
+            return {};
+        }
+        Binding binding;
+        binding.role = BindingRole::PushToTalk;
+        binding.keys = captured_vks_;
+        return HotkeyBinding::Serialize(binding);
+    }
+
+    void Reset() {
+        pending_mod_only_ = false;
+        held_mods_.clear();
+        captured_vks_.clear();
+        held_since_ms_ = 0;
+    }
+
+private:
+    bool HeldAloneFor(std::int64_t now_ms, std::int64_t hold_ms) const {
+        return pending_mod_only_ && !held_mods_.empty() && (now_ms - held_since_ms_ >= hold_ms);
+    }
+
+    bool pending_mod_only_ = false;
+    std::set<std::uint32_t> held_mods_;
+    std::vector<std::uint32_t> captured_vks_;
+    std::int64_t held_since_ms_ = 0;
+};
+
 class LinuxHotkeyEvdev final : public IHotkeyListener {
 public:
     LinuxHotkeyEvdev(std::vector<Binding> bindings, HotkeyTracker::Options options);
@@ -278,6 +414,12 @@ public:
 
     void UpdateBindings(std::vector<Binding> bindings);
     void SetTrackerOptions(const HotkeyTracker::Options& options);
+
+    // Wayland/evdev daemon learn mode (parity with LinuxHotkeyListener).
+    void BeginLearnMode();
+    bool TryTakeLearnedBinding(std::string& out);
+    bool LearnBusy() const;
+    bool WorkerAlive() const;
 
     // True when at least one /dev/input/event* device is readable.
     static bool DevicesAvailable();

@@ -6,13 +6,17 @@
 // capabilities), the config, the downloader and stdout/stdin.
 
 #include "cli/Autostart.h"
+#include "cli/CliAlias.h"
+#include "os/LinuxSecrets.h"
 #include "cli/CalibrateCommand.h"
 #include "cli/Doctor.h"
 #include "cli/ModelCommand.h"
 #include "cli/SetupFlow.h"
+#include "cli/SttCommand.h"
 #include "cli/SttTest.h"
 #include "cli/StatusCommand.h"
 #include "cli/TriggerSocket.h"
+#include "stt/cloud/LinuxCloudFactory.h"
 #include "audio/CaptureDevices.h"
 #include "core/AppVersion.h"
 #include "core/ConfigManager.h"
@@ -41,6 +45,7 @@
 #include <optional>
 #include <sys/stat.h>
 #include <thread>
+#include <unistd.h>
 
 #ifdef LWF_BUILD_FULL
 #include "audio/MiniaudioCapture.h"
@@ -230,8 +235,9 @@ DoctorInputs GatherDoctorInputs(const std::string& data_dir,
         in.stt_provider = config.SttProvider();
         in.stt_consent = config.SttConsentAccepted();
         const char* key_env = ApiKeyEnvFor(in.stt_provider);
-        const char* key_value = key_env != nullptr ? std::getenv(key_env) : nullptr;
-        in.stt_api_key_present = key_value != nullptr && *key_value != '\0';
+        in.stt_api_key_present =
+            key_env != nullptr &&
+            lwf::secrets::HasSecret(key_env, lwf::secrets::SecretsPath(data_dir));
     }
     // U3: stat AFTER the load - a corrupt config.json is quarantined to
     // config.json.bad by that very load, so exists/mode describe what is on
@@ -524,8 +530,9 @@ int StatusMain() {
         snapshot.stt_provider = config.SttProvider();
         snapshot.stt_consent = config.SttConsentAccepted();
         const char* key_env = ApiKeyEnvFor(snapshot.stt_provider);
-        const char* key_value = key_env != nullptr ? std::getenv(key_env) : nullptr;
-        snapshot.stt_api_key_present = key_value != nullptr && *key_value != '\0';
+        snapshot.stt_api_key_present =
+            key_env != nullptr &&
+            lwf::secrets::HasSecret(key_env, lwf::secrets::SecretsPath(data_dir));
     }
 #ifdef LWF_HAVE_CURL
     snapshot.stt_cloud_transport = true;
@@ -632,20 +639,30 @@ int SttTestMain() {
     const std::string provider = config.SttProvider();
     const bool consent = config.SttConsentAccepted();
     const char* key_env = ApiKeyEnvFor(provider);
-    const char* key_value = key_env != nullptr ? std::getenv(key_env) : nullptr;
-    const bool key_present = key_value != nullptr && key_value[0] != '\0';
+    const std::string secrets_path = lwf::secrets::SecretsPath(data_dir);
+    const std::string resolved_key =
+        key_env != nullptr ? lwf::secrets::ResolveSecret(key_env, secrets_path) : std::string();
+    const bool key_present = !resolved_key.empty();
 
     SttTestResult result = EvaluateSttTestGate(provider, consent, key_present);
     if (result.gate == SttTestGate::CloudConfigured) {
-        // The gate is green (provider + consent + key), but this CLI has no
-        // cloud stack to invoke: the HTTP client is Windows-only and the
-        // Linux daemon routes local only. The honest degrade - never a
-        // fabricated result. (Where a real stack exists, the host glue
-        // constructs the provider over the real transport and calls
-        // RunProviderConnectivityTest here.)
+#ifdef LWF_HAVE_CURL
+        const std::string api_key = resolved_key;
+        lwf::cloud::LinuxCloudProviderBundle bundle =
+            lwf::cloud::BuildLinuxCloudProvider(
+                provider, consent, api_key, config.SttLanguage(),
+                config.SttTimeoutMs(), static_cast<std::size_t>(config.SttMaxClips()), {});
+        if (bundle.provider != nullptr) {
+            result = RunProviderConnectivityTest(provider, *bundle.provider);
+        } else {
+            result.detail = bundle.status_message;
+        }
+#else
         result.detail =
-            "the cloud STT stack is not available in this build (Linux routes local "
-            "only; run the check from the Windows app)";
+            "this build has no cloud transport (libcurl dev headers were absent at "
+            "configure time; install libcurl4-openssl-dev and rebuild, see "
+            "docs/UBUNTU_DEPS.md)";
+#endif
     }
 
     for (const std::string& line : FormatSttTestLines(result)) {
@@ -654,6 +671,69 @@ int SttTestMain() {
     // Exit code: 0 only for a green round-trip; refusals, the degrade and
     // failures are all "cloud not proven usable" for scripting.
     return result.attempted && result.ok ? 0 : 1;
+}
+
+int stt::SttListMain() {
+    const std::string data_dir = GetDataDir();
+    const std::string config_path = ConfigPathWithSeeding(data_dir);
+    ConfigManager config(config_path);
+
+    const std::string secrets_path = lwf::secrets::SecretsPath(data_dir);
+    const auto env_lookup = [secrets_path](const std::string& env_name) {
+        return lwf::secrets::HasSecret(env_name, secrets_path);
+    };
+    const stt::CommandResult result =
+        stt::ListProviders(config.SttProvider(), config.SttConsentAccepted(), env_lookup);
+    for (const std::string& line : result.lines) {
+        std::cout << line << "\n";
+    }
+    return result.exit_code;
+}
+
+int stt::SttSetMain(const std::vector<std::string>& args) {
+    const stt::SttSetArgs parsed = stt::ParseSttSetArgs(args);
+    if (!parsed.valid) {
+        std::cerr << parsed.error << "\n";
+        return 2;
+    }
+
+    const std::string data_dir = GetDataDir();
+    const std::string config_path = ConfigPathWithSeeding(data_dir);
+    ConfigManager config(config_path);
+
+    const std::string secrets_path = lwf::secrets::SecretsPath(data_dir);
+    const auto env_lookup = [secrets_path](const std::string& env_name) {
+        return lwf::secrets::HasSecret(env_name, secrets_path);
+    };
+
+    const bool interactive = ::isatty(STDIN_FILENO) != 0;
+    const stt::ConfirmConsentFn confirm =
+        interactive ? stt::ConfirmConsentFn([](const std::string& provider,
+                                               const std::string& host) {
+            std::cout << "Enable cloud STT provider '" << provider << "'";
+            if (!host.empty()) {
+                std::cout << " (audio uploaded to " << host << ")";
+            }
+            std::cout << "? [y/N]: ";
+            const std::optional<std::string> answer = ReadLine();
+            if (!answer.has_value()) {
+                return false;
+            }
+            const std::string normalized = NormalizeAnswer(*answer);
+            return normalized == "y" || normalized == "yes";
+        })
+                    : stt::ConfirmConsentFn{};
+
+    const stt::CommandResult result = stt::ApplySttSet(
+        config.Store(), parsed.provider, parsed.accept_consent, confirm, env_lookup);
+    if (result.exit_code == 0 && !config.Save()) {
+        std::cerr << "error: could not save config at " << config_path << "\n";
+        return 1;
+    }
+    for (const std::string& line : result.lines) {
+        std::cout << line << "\n";
+    }
+    return result.exit_code;
 }
 
 namespace {
@@ -1175,6 +1255,58 @@ int setup::SetupMain() {
         }
     }
 
+    // --- Optional: Cloud STT provider ----------------------------------------
+    std::cout << "\n(optional) Cloud STT provider\n";
+    {
+        const std::string current_provider = config.SttProvider();
+        for (const std::string& line : setup::SttProviderMenuLines(current_provider)) {
+            std::cout << "  " << line << "\n";
+        }
+        std::cout << "Choose [5]: ";
+        const std::optional<std::string> answer = ReadLine();
+        if (!answer.has_value()) {
+            std::cout << "  input closed - keeping current provider (" << current_provider
+                      << ")\n";
+        } else {
+            const std::optional<std::string> picked =
+                setup::ParseSttProviderChoice(*answer, current_provider);
+            if (!picked.has_value()) {
+                std::cout << "  invalid choice - keeping current provider ("
+                          << current_provider << ")\n";
+            } else if (!picked->empty()) {
+                const std::string secrets_path = lwf::secrets::SecretsPath(data_dir);
+                const auto env_lookup = [secrets_path](const std::string& env_name) {
+                    return lwf::secrets::HasSecret(env_name, secrets_path);
+                };
+                const stt::ConfirmConsentFn confirm = [](const std::string& provider,
+                                                         const std::string& host) {
+                    std::cout << "  Upload dictated audio to " << provider;
+                    if (!host.empty()) {
+                        std::cout << " (" << host << ")";
+                    }
+                    std::cout << "? [y/N]: ";
+                    const std::optional<std::string> consent_ans = ReadLine();
+                    if (!consent_ans.has_value()) {
+                        return false;
+                    }
+                    const std::string normalized = NormalizeAnswer(*consent_ans);
+                    return normalized == "y" || normalized == "yes";
+                };
+                const stt::CommandResult stt_res =
+                    stt::ApplySttSet(config.Store(), *picked, false, confirm, env_lookup);
+                if (stt_res.exit_code == 0) {
+                    if (!config.Save()) {
+                        std::cerr << "  warning: could not save config at " << config_path
+                                  << "\n";
+                    }
+                }
+                for (const std::string& line : stt_res.lines) {
+                    std::cout << "  " << line << "\n";
+                }
+            }
+        }
+    }
+
     // --- Done: notify a running daemon ---------------------------------------
     // Setup writes the Linux-only hotkey keysym into config.json. A running
     // daemon must reload it now; otherwise the wizard says the new key is set
@@ -1193,11 +1325,29 @@ int setup::SetupMain() {
                      "apply at the next start\n";
     }
 
+    // --- CLI shorthand alias (`lwf`) -------------------------------------------
+    {
+        const char* path_env_raw = std::getenv("PATH");
+        const std::string path_env = path_env_raw != nullptr ? path_env_raw : "";
+        const alias::Result alias_res = alias::InstallLwfAlias(
+            alias::ResolveTargetExecutable(), alias::DefaultUserBinDir(), path_env);
+        if (alias_res.ok) {
+            std::cout << "\n  CLI shorthand installed: " << alias_res.detail
+                      << " (run `lwf` to open the settings TUI)\n";
+            if (!alias_res.in_path) {
+                std::cout << "  note: add ~/.local/bin to your PATH to use `lwf` directly:\n"
+                          << "    export PATH=\"$HOME/.local/bin:$PATH\"\n";
+            }
+        } else {
+            std::cout << "\n  CLI shorthand `lwf` skipped: " << alias_res.detail << "\n";
+        }
+    }
+
     // --- Done: verify with doctor ----------------------------------------------
     std::cout << "\nDone. Verifying the setup...\n";
     const int doctor_rc = DoctorMain();
     std::cout << "\nTry it: hold your dictation key, say \"hello\", release.\n"
-              << "Run `local-wisper-flow doctor` any time to re-check the setup.\n";
+              << "Run `lwf` to open the settings TUI, or `lwf doctor` any time to re-check.\n";
     return doctor_rc;
 }
 

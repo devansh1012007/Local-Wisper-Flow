@@ -224,8 +224,10 @@ if(CMAKE_SYSTEM_NAME STREQUAL "Linux")
         src/cli/StatusCommand.cpp
         # Issue #54: `stt test` - the provider test button's pure layers (the
         # app glue SttTestMain lives in Mains.cpp, app-only).
+        src/cli/SttCommand.cpp
         src/cli/SttTest.cpp
         src/cli/TriggerSocket.cpp
+        src/stt/cloud/LinuxCloudFactory.cpp
         # #48 (mic picker): the portable capture-device enumeration seam -
         # compiled into the app in BOTH build flavors so doctor, setup and
         # the TUI pickers share one function. FULL builds (the define below
@@ -255,6 +257,10 @@ if(CMAKE_SYSTEM_NAME STREQUAL "Linux")
         # daemon's upgrade restart hint (packaging/debian/postinst is the
         # other half).
         src/os/LinuxDaemonUpgrade.cpp
+        src/os/LinuxAudioDevices.cpp
+        src/os/LinuxSecrets.cpp
+        src/cli/CliAlias.cpp
+        src/os/LinuxRestart.cpp
         src/ui/tui/SettingsMenuModel.cpp
     )
 
@@ -344,7 +350,17 @@ if(CMAKE_SYSTEM_NAME STREQUAL "Linux")
 
     find_package(PkgConfig QUIET)
     if(PKG_CONFIG_FOUND)
+        pkg_check_modules(LIBSYSTEMD QUIET libsystemd)
         pkg_check_modules(DBUS QUIET dbus-1)
+    endif()
+    if(LIBSYSTEMD_FOUND)
+        message(STATUS "libsystemd found: Wayland RemoteDesktop portal auto-paste enabled")
+        target_include_directories(local-wisper-flow PRIVATE ${LIBSYSTEMD_INCLUDE_DIRS})
+        target_compile_definitions(local-wisper-flow PRIVATE LWF_HAVE_SDBUS)
+        target_link_libraries(local-wisper-flow PRIVATE ${LIBSYSTEMD_LIBRARIES})
+    else()
+        message(STATUS "libsystemd not found: Wayland auto-paste uses ydotool/clipboard fallback "
+                       "(install libsystemd-dev and rebuild for XDG RemoteDesktop portal)")
     endif()
     if(DBUS_FOUND)
         message(STATUS "libdbus-1 found: StatusNotifierItem tray indicator enabled")
@@ -384,7 +400,9 @@ add_executable(lwf_tests
     # under MSVC too - the Linux-only block below used to be the sole
     # registration and the windows-2022 leg failed LNK2019 on the three
     # lwf::cli::SttTest* symbols.
+    src/cli/SttCommand.cpp
     src/cli/SttTest.cpp
+    src/stt/cloud/LinuxCloudFactory.cpp
     tests/main.cpp
     tests/test_cleanup.cpp
     # kink 6 (2026-12-19): command-mode coverage restored (D-9 REV-2 debt);
@@ -404,6 +422,7 @@ add_executable(lwf_tests
     tests/stt_router_test.cpp
     # Issue #54: the `stt test` pure layer (gate refusals, the scripted-
     # transport round-trip, the output lines).
+    tests/test_stt_command.cpp
     tests/test_stt_test.cpp
     tests/elevenlabs_provider_test.cpp
     tests/language_map_test.cpp
@@ -614,6 +633,13 @@ if(CMAKE_SYSTEM_NAME STREQUAL "Linux")
         # postinst harness (fake /run/user tree + recording fake systemctl).
         src/os/LinuxDaemonUpgrade.cpp
         tests/test_linux_daemon_upgrade.cpp
+        src/os/LinuxAudioDevices.cpp
+        src/os/LinuxSecrets.cpp
+        src/cli/CliAlias.cpp
+        src/os/LinuxRestart.cpp
+        tests/test_linux_audio_devices.cpp
+        tests/test_linux_secrets_and_alias.cpp
+        tests/test_linux_restart.cpp
         tests/test_postinst.cpp
         tests/test_linux_evdev.cpp
         tests/test_linux_hotkey_portal.cpp
@@ -1104,6 +1130,10 @@ if(CMAKE_SYSTEM_NAME STREQUAL "Linux")
             COMPONENT lwf)
     install(PROGRAMS packaging/local-wisper-flow.sh
             RENAME local-wisper-flow
+            DESTINATION bin
+            COMPONENT lwf)
+    install(PROGRAMS packaging/local-wisper-flow.sh
+            RENAME lwf
             DESTINATION bin
             COMPONENT lwf)
     install(FILES packaging/localwisperflow.service
