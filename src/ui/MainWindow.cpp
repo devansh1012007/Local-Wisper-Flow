@@ -1388,7 +1388,7 @@ void MainWindow::DrawCloudPage(float scale) {
             try {
                 const auto result = cloud_test_future_.get();
                 if (cloud_test_provider_ == active_provider_now) {
-                    if (result.fetched_live) {
+                    if (result.fetched_from_api) {
                         cloud_test_ok_ = true;
                         cloud_test_status_ =
                             "Connected to " + lwf::stt::ProviderDisplayName(cloud_test_provider_) +
