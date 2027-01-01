@@ -78,6 +78,15 @@ std::string MicTestUnavailableNote();
 std::vector<std::string> MicDeviceMissingLines(const std::string& mic_device,
                                                const std::vector<std::string>& devices);
 
+// Workstream A: optional Cloud STT provider step helpers. Pure.
+std::vector<std::string> SttProviderMenuLines(const std::string& current_provider);
+// Returns provider name ("local", "gnani", "elevenlabs", "muse"), "" to keep
+// current/skip, or nullopt on invalid input.
+std::optional<std::string> ParseSttProviderChoice(const std::string& answer,
+                                                  const std::string& current_provider);
+// Returns the contract host for a cloud provider (empty for local/unknown).
+std::string CloudConsentHostFor(const std::string& provider);
+
 // The interactive flow. Returns the process exit code.
 int SetupMain();
 

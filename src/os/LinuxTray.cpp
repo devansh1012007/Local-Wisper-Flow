@@ -91,6 +91,7 @@ std::vector<LinuxTrayMenuItem> BuildTrayMenu(LinuxTrayState state, bool dictatio
          true, false},
         {kMenuIdOpenSettings, "Open Settings", true, true, false},
         {kMenuIdSeparator, "", true, true, true},
+        {kMenuIdRestart, "Restart Daemon", true, true, false},
         {kMenuIdQuit, "Quit", true, true, false},
     };
 }
@@ -101,6 +102,8 @@ LinuxTrayAction ResolveTrayMenuAction(int menu_item_id) {
             return LinuxTrayAction::TogglePause;
         case kMenuIdOpenSettings:
             return LinuxTrayAction::OpenSettings;
+        case kMenuIdRestart:
+            return LinuxTrayAction::Restart;
         case kMenuIdQuit:
             return LinuxTrayAction::Quit;
         default:

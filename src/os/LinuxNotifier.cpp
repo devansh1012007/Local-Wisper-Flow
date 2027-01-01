@@ -102,9 +102,23 @@ void LinuxNotifier::NotifyError(ErrorCode code, const std::string& detail) {
     // step) when one exists, so toasts, `doctor` and `report` show the same
     // text for the same state; engine-internal codes fall back to the plain
     // user message.
-    std::string body = lwf::catalog::FormatForNotification(code);
-    if (!detail.empty() && detail != body) {
-        body += ": " + detail;
+    // MessageCatalog maps ErrorCode::ClipboardBusy to E-09 ("Install
+    // wl-clipboard (Wayland) or xclip (X11). Next: Command shown"), which is
+    // misleading when a clipboard helper IS installed and the failure is due
+    // to non-plain-text clipboard data or a read/copy error. Surface that
+    // actionable detail directly instead of the install-tool prompt.
+    std::string body;
+    const bool clipboard_busy_with_specific_detail =
+        code == ErrorCode::ClipboardBusy && !detail.empty() &&
+        detail.find("install ") == std::string::npos &&
+        detail.find("Install ") == std::string::npos;
+    if (clipboard_busy_with_specific_detail) {
+        body = detail;
+    } else {
+        body = lwf::catalog::FormatForNotification(code);
+        if (!detail.empty() && detail != body) {
+            body += ": " + detail;
+        }
     }
     Item item;
     item.title = "Dictation error";

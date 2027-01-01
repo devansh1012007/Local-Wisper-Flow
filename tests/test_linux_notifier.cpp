@@ -188,3 +188,40 @@ TEST_CASE("silenced notifier still runs nothing (daemon_toasts=0)") {
     CHECK(notifier.WaitUntilIdleFor(1000));
     CHECK(recorder.snapshot().empty());
 }
+
+TEST_CASE("ClipboardBusy non-text detail omits misleading install-tool prefix") {
+    RecordingRunner recorder;
+    LinuxNotifier notifier(recorder.runner());
+    FakePath path;
+    path.Plant("notify-send");
+
+    const std::string detail =
+        "clipboard contains non-plain-text data (for example an image or copied file); "
+        "clear it before dictating so its contents are preserved";
+    notifier.NotifyError(ErrorCode::ClipboardBusy, detail);
+    REQUIRE(notifier.WaitUntilIdleFor(5000));
+
+    const std::vector<Command> calls = recorder.snapshot();
+    REQUIRE(calls.size() == 1);
+    CHECK(any_arg_contains(calls, "non-plain-text data"));
+    CHECK_FALSE(any_arg_contains(calls, "Install wl-clipboard"));
+    CHECK_FALSE(any_arg_contains(calls, "Command shown"));
+}
+
+TEST_CASE("ClipboardBusy missing-tool detail still includes E-09 install guidance") {
+    RecordingRunner recorder;
+    LinuxNotifier notifier(recorder.runner());
+    FakePath path;
+    path.Plant("notify-send");
+
+    notifier.NotifyError(
+        ErrorCode::ClipboardBusy,
+        "cannot inspect clipboard formats safely (install xclip or wl-clipboard); "
+        "refusing to overwrite existing clipboard contents");
+    REQUIRE(notifier.WaitUntilIdleFor(5000));
+
+    const std::vector<Command> calls = recorder.snapshot();
+    REQUIRE(calls.size() == 1);
+    CHECK(any_arg_contains(calls, "Install wl-clipboard"));
+    CHECK(any_arg_contains(calls, "cannot inspect clipboard formats safely"));
+}

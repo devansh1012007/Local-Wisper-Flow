@@ -1,6 +1,9 @@
 #include "ui/tui/TuiApp.h"
 
 #include "audio/CaptureDevices.h"
+#include "os/LinuxAudioDevices.h"
+#include "os/LinuxHotkeyEvdev.h"
+#include "os/LinuxSecrets.h"
 #include "core/ConfigManager.h"
 #include "core/Log.h"
 #include "core/StatsStore.h"
@@ -91,9 +94,18 @@ void InstallTuiSignalHandlers() {
 // says the command was queued. An X11 hotkey backend is a precondition the
 // TUI can see itself (its session has none on Wayland-native/headless), so
 // that hopeless case fails at once instead of after the capture window.
-std::string SendLearnHotkeyCommand() {
-    if (!lwf::linuxplatform::ProbeCapabilities().x11_hotkey) {
-        return "hotkey capture needs the X11 hotkey backend (none in this session)";
+bool DaemonLearnBackendReady(const SettingsStore& store) {
+    const auto caps = lwf::linuxplatform::ProbeCapabilities();
+    if (caps.x11_hotkey) {
+        return true;
+    }
+    return store.GetBool("hotkey_evdev_enabled") && caps.evdev_hotkey;
+}
+
+std::string SendLearnHotkeyCommand(bool evdev_enabled) {
+    const auto caps = lwf::linuxplatform::ProbeCapabilities();
+    if (!caps.x11_hotkey && !(evdev_enabled && caps.evdev_hotkey)) {
+        return "hotkey capture needs the X11 or evdev hotkey backend (none in this session)";
     }
     const lwf::cli::trigger::ClientResult result =
         lwf::cli::trigger::Send(lwf::cli::trigger::Command::LearnHotkey, 5000);
@@ -127,6 +139,11 @@ TuiApp::TuiApp(ConfigManager& config, std::string log_path, std::string stats_pa
     RefreshCaptureDevices();
     RefreshHotkeyCapture();
     WireHotkeyCapture();
+}
+
+void TuiApp::SetRestartFn(SettingsMenuModel::RestartFn fn) {
+    restart_fn_ = std::move(fn);
+    model_.SetRestartFn(restart_fn_);
 }
 
 void TuiApp::ShowOverlay(OverlayPage page) {
@@ -287,6 +304,13 @@ int TuiApp::Run() {
                 }
                 continue;
             }
+            if (model_.page() == SettingsMenuModel::Page::ConfirmRestart) {
+                if (!HandleConfirmRestartKey(key)) {
+                    quit_ = true;
+                    exit_code = model_.dirty() ? 2 : 0;
+                }
+                continue;
+            }
             if (!HandleKey(key)) {
                 quit_ = true;
                 exit_code = model_.dirty() ? 2 : 0;
@@ -341,6 +365,23 @@ bool TuiApp::HandleKey(int key) {
         case 27:  // Esc
             action = SettingsMenuModel::Action::Back;
             break;
+        case 'p':
+            action = SettingsMenuModel::Action::OpenPresets;
+            break;
+        case 'c':
+            action = SettingsMenuModel::Action::ClearBinding;
+            break;
+        case 'd':
+            action = SettingsMenuModel::Action::ResetDefault;
+            break;
+        case KEY_F(5):
+        case 'R': {
+            const std::string result = model_.Apply(SettingsMenuModel::Action::RestartDaemon);
+            if (result != "confirm-restart") {
+                status_flash_ = result;
+            }
+            return true;
+        }
         case KEY_F(2):
         case 's': {
             const std::string result = model_.Apply(SettingsMenuModel::Action::Save);
@@ -349,7 +390,41 @@ bool TuiApp::HandleKey(int key) {
             }
             return true;
         }
+        case 'm': {
+            if (model_.page() == SettingsMenuModel::Page::Groups ||
+                model_.page() == SettingsMenuModel::Page::Items) {
+                RefreshCaptureDevices();
+                model_.Apply(SettingsMenuModel::Action::OpenMicPicker);
+                if (model_.page() == SettingsMenuModel::Page::Editor) {
+                    curs_set(1);
+                }
+            }
+            return true;
+        }
+        case 'K':
+            if (model_.page() == SettingsMenuModel::Page::Groups ||
+                model_.page() == SettingsMenuModel::Page::Items) {
+                model_.Apply(SettingsMenuModel::Action::OpenApiKeys);
+            }
+            return true;
+        case 't': {
+            if (model_.page() == SettingsMenuModel::Page::Picker &&
+                model_.picker_kind() == SettingsMenuModel::PickerKind::MicDevice) {
+                model_.SwitchMicPickerToTextEditor();
+                curs_set(1);
+            }
+            return true;
+        }
         case 'r': {
+            if (model_.page() == SettingsMenuModel::Page::Picker &&
+                model_.picker_kind() == SettingsMenuModel::PickerKind::MicDevice) {
+                auto devices = lwf::audio::EnumerateCaptureDevices();
+                if (devices.empty()) {
+                    devices = lwf::linuxaudio::EnumerateLinuxCaptureDevices();
+                }
+                status_flash_ = model_.RefreshDevicePicker(devices);
+                return true;
+            }
             const std::string result = model_.Apply(SettingsMenuModel::Action::ReloadFromDisk);
             if (result == "confirm-reload") {
                 // W06-5: reloading would discard unsaved edits - ask first,
@@ -370,6 +445,9 @@ bool TuiApp::HandleKey(int key) {
                 RefreshHotkeyCapture();
                 // Issue #81: the same goes for the capture's seams.
                 WireHotkeyCapture();
+                if (restart_fn_) {
+                    model_.SetRestartFn(restart_fn_);
+                }
                 // W06-5: say what actually loaded. SettingsStore::Load moves
                 // a corrupt file aside and reverts to the .bak or factory
                 // defaults (R02-3/R02-6) - the daemon's SIGHUP path surfaces
@@ -435,6 +513,10 @@ bool TuiApp::HandleKey(int key) {
             model_.item_cursor() < static_cast<int>(rows.size())) {
             if (rows[model_.item_cursor()].key == "mic_device") {
                 RefreshCaptureDevices();
+            } else if (rows[model_.item_cursor()].is_action &&
+                       rows[model_.item_cursor()].label == "Capture Hotkey") {
+                RefreshHotkeyCapture();
+                model_.SetDaemonLearnAvailable(DaemonLearnBackendReady(config_.Store()));
             } else if (lwf::linuxhotkey::IsCaptureHotkeyKey(rows[model_.item_cursor()].key)) {
                 RefreshHotkeyCapture();
             }
@@ -497,12 +579,28 @@ bool TuiApp::HandleEditorKey(int key) {
 bool TuiApp::HandleHotkeyCaptureKey(int key) {
     switch (key) {
         case 'e':
+        case 't':
             model_.SwitchCaptureToTextEditor();
+            return true;
+        case 'p':
+            model_.Apply(SettingsMenuModel::Action::OpenPresets);
+            return true;
+        case 'c':
+            model_.Apply(SettingsMenuModel::Action::ClearBinding);
+            return true;
+        case 'd':
+            model_.Apply(SettingsMenuModel::Action::ResetDefault);
             return true;
         case 27:  // Esc
             model_.Apply(SettingsMenuModel::Action::Back);
             return true;
-        case 'c': {
+        case KEY_ENTER:
+        case '\n':
+        case '\r': {
+            if (model_.capture_has_result() && model_.capture_error().empty()) {
+                model_.Apply(SettingsMenuModel::Action::Enter);
+                return true;
+            }
             status_flash_ = "press the hotkey chord now (Escape cancels, 10 s timeout)...";
             DrawFrame();
             const lwf::linuxhotkey::CaptureResult cap = lwf::linuxhotkey::CaptureNextChord();
@@ -517,21 +615,41 @@ bool TuiApp::HandleHotkeyCaptureKey(int key) {
             }
             return true;
         }
-        case KEY_ENTER:
-        case '\n':
-        case '\r':
-            if (model_.capture_has_result() && model_.capture_error().empty()) {
-                model_.Apply(SettingsMenuModel::Action::Enter);
-                return true;
-            }
-            return HandleHotkeyCaptureKey('c');
         case KEY_F(2):
             if (model_.capture_has_result() && model_.capture_error().empty()) {
                 model_.Apply(SettingsMenuModel::Action::Enter);
             }
             return HandleKey(KEY_F(2));
+        case KEY_F(5):
+        case 'R':
+            return HandleKey(key);
         case KEY_F(10):
             return HandleKey(KEY_F(10));
+        default:
+            return true;
+    }
+}
+
+bool TuiApp::HandleConfirmRestartKey(int key) {
+    switch (key) {
+        case 's': {
+            const bool saved = SaveNow();
+            status_flash_ = model_.ResolveConfirmRestart(saved);
+            return true;
+        }
+        case 'd': {
+            config_.Reload();
+            status_flash_ = model_.DiscardAndRestart();
+            return true;
+        }
+        case 27:  // Esc
+        case 'n':
+            status_flash_ = model_.CancelConfirmRestart();
+            return true;
+        case KEY_F(10):
+        case 'q':
+            model_.CancelConfirmRestart();
+            return HandleKey(key);
         default:
             return true;
     }
@@ -560,7 +678,21 @@ bool TuiApp::HandleOverlayKey(int key) {
 }
 
 void TuiApp::WireHotkeyCapture() {
-    model_.SetLearnCommandSender([] { return SendLearnHotkeyCommand(); });
+    const std::string secrets_path = lwf::secrets::SecretsPath(GetDataDir());
+    model_.SetEnvChecker([secrets_path](const char* name) {
+        return name != nullptr && lwf::secrets::HasSecret(name, secrets_path);
+    });
+    model_.SetSecretCallbacks(
+        [secrets_path](const std::string& env_name) {
+            return lwf::secrets::ResolveSecret(env_name, secrets_path);
+        },
+        [secrets_path](const std::string& env_name, const std::string& value) {
+            return lwf::secrets::SaveSecret(env_name, value, secrets_path);
+        });
+    model_.SetDaemonLearnAvailable(DaemonLearnBackendReady(config_.Store()));
+    model_.SetLearnCommandSender([this] {
+        return SendLearnHotkeyCommand(config_.Store().GetBool("hotkey_evdev_enabled"));
+    });
     // The daemon's line for the latest learn request; the model decides
     // whether its stamp makes it this capture's.
     model_.SetLearnStatusReader([this] {
@@ -618,12 +750,13 @@ void TuiApp::DrawFrame() {
         DrawEditor();
     } else if (model_.page() == SettingsMenuModel::Page::Picker) {
         // #48 (mic picker): keep the preview capture following the
-        // highlighted row BEFORE drawing - the meter then reflects the row
-        // the user is looking at this very tick.
-        EnsurePickerMeter();
+        // highlighted row ONLY when picking a microphone.
+    EnsurePickerMeter();
         DrawPicker();
     } else if (model_.page() == SettingsMenuModel::Page::HotkeyCapture) {
         DrawHotkeyCapture();
+    } else if (model_.page() == SettingsMenuModel::Page::ConfirmRestart) {
+        DrawConfirmRestart();
     } else {
         DrawGroupsItems();
     }
@@ -681,9 +814,14 @@ void TuiApp::DrawGroupsItems() {
             attroff(COLOR_PAIR(1) | A_BOLD);
         }
     }
-    const std::string hint = model_.KeysymHint();
-    if (!hint.empty() && model_.page() == SettingsMenuModel::Page::Items) {
-        mvprintw(std::min(main_height, height - kKeyBarHeight - 2), item_x, "%s", hint.c_str());
+    if (model_.page() == SettingsMenuModel::Page::Items && model_.item_cursor() >= 0 &&
+        model_.item_cursor() < static_cast<int>(items.size())) {
+        const auto& sel = items[static_cast<std::size_t>(model_.item_cursor())];
+        std::string hint = sel.has_conflict ? ("CONFLICT: " + sel.conflict_note) : model_.KeysymHint();
+        if (!hint.empty()) {
+            mvprintw(std::min(main_height, height - kKeyBarHeight - 2), item_x, "%s",
+                     SettingsMenuModel::FitEllipsis(hint, width - item_x - 1).c_str());
+        }
     }
 }
 
@@ -696,7 +834,9 @@ void TuiApp::DrawEditor() {
     attroff(A_BOLD);
     const auto& items = model_.item_rows();
     std::string label;
-    if (model_.item_cursor() >= 0 && model_.item_cursor() < static_cast<int>(items.size())) {
+    if (model_.editor_masked()) {
+        label = model_.editor_key();
+    } else if (model_.item_cursor() >= 0 && model_.item_cursor() < static_cast<int>(items.size())) {
         label = items[model_.item_cursor()].label;
     }
     mvprintw(4, 2, "Key:    %s", label.c_str());
@@ -706,11 +846,16 @@ void TuiApp::DrawEditor() {
     // a tail ellipsis so the end being typed stays visible.
     const int draft_cols = width - 2 /*margin*/ - 8 /*"Value:  "*/ - 1 /*cursor '_'*/;
     if (draft_cols > 0) {
+        const std::string display_draft =
+            model_.editor_masked() ? std::string(model_.editor_draft().size(), '*')
+                                   : model_.editor_draft();
         mvprintw(5, 2, "Value:  %s_",
-                 SettingsMenuModel::FitEllipsisTail(model_.editor_draft(), draft_cols)
-                     .c_str());
+                 SettingsMenuModel::FitEllipsisTail(display_draft, draft_cols).c_str());
     }
-    mvprintw(7, 2, "Enter commits, Esc cancels");
+    mvprintw(7, 2, "%s",
+             model_.editor_masked()
+                 ? "Enter saves to secrets.env (0600), empty Enter clears, Esc cancels"
+                 : "Enter commits, Esc cancels");
     curs_set(1);
     // D-1: the editor layout is fixed rows - height is intentionally
     // unused (same suppression as the other panes).
@@ -724,7 +869,11 @@ void TuiApp::RefreshCaptureDevices() {
     // builds list the capture devices, light builds return {} - and the
     // model then keeps mic_device on the free-text editor (the honest
     // degrade, no picker rows to select from).
-    model_.SetCaptureDevices(lwf::audio::EnumerateCaptureDevices());
+    auto devices = lwf::audio::EnumerateCaptureDevices();
+    if (devices.empty()) {
+        devices = lwf::linuxaudio::EnumerateLinuxCaptureDevices();
+    }
+    model_.SetCaptureDevices(devices);
 }
 
 void TuiApp::RefreshHotkeyCapture() {
@@ -733,7 +882,8 @@ void TuiApp::RefreshHotkeyCapture() {
 
 void TuiApp::EnsurePickerMeter() {
 #ifdef LWF_BUILD_FULL
-    if (model_.page() != SettingsMenuModel::Page::Picker) {
+    if (model_.page() != SettingsMenuModel::Page::Picker ||
+        model_.picker_kind() != SettingsMenuModel::PickerKind::MicDevice) {
         if (picker_preview_ != nullptr) {
             // Leaving the picker: stop the preview and release its capture
             // (MicPreview's dtor stops a running one).
@@ -779,8 +929,19 @@ void TuiApp::DrawPicker() {
     int height = 0;
     getmaxyx(stdscr, height, width);
 
+    const auto kind = model_.picker_kind();
+    const bool is_mic = (kind == SettingsMenuModel::PickerKind::MicDevice);
+    std::string title = "Pick microphone";
+    if (kind == SettingsMenuModel::PickerKind::SttProvider) {
+        title = "Pick STT provider";
+    } else if (kind == SettingsMenuModel::PickerKind::HotkeyPreset) {
+        title = "Pick hotkey preset (" + model_.picker_key() + ")";
+    } else if (kind == SettingsMenuModel::PickerKind::ApiKey) {
+        title = "API Keys (stored in secrets.env 0600; config.json untouched)";
+    }
+
     attron(A_BOLD);
-    mvprintw(2, 2, "Pick microphone");
+    mvprintw(2, 2, "%s", SettingsMenuModel::FitEllipsis(title, width - 4).c_str());
     attroff(A_BOLD);
 
     // The list window: rows 4..(height - 7), windowed around the cursor the
@@ -797,8 +958,8 @@ void TuiApp::DrawPicker() {
             attron(COLOR_PAIR(1) | A_BOLD);
         }
         std::string line = std::string(selected ? "> " : "  ") +
-                           (i == 0 ? rows[i].label + " (mic_device unset)"
-                                   : rows[i].label);
+                           ((is_mic && i == 0) ? rows[i].label + " (mic_device unset)"
+                                               : rows[i].label);
         mvprintw(i - first + list_top, 2, "%s",
                  SettingsMenuModel::FitEllipsis(line, width - 3).c_str());
         if (selected) {
@@ -806,44 +967,51 @@ void TuiApp::DrawPicker() {
         }
     }
 
-    // The live level meter (FULL builds) + the too-quiet / clipping hints,
-    // on the row the highlighted selection would write.
-    const int meter_row = height - 6;
-    const int hint_row = height - 5;
+    if (is_mic) {
+        // The live level meter (FULL builds) + the too-quiet / clipping hints,
+        // on the row the highlighted selection would write.
+        const int meter_row = height - 6;
+        const int hint_row = height - 5;
 #ifdef LWF_BUILD_FULL
-    if (picker_preview_ != nullptr) {
-        const float level = picker_preview_->Level();
-        const int filled = std::clamp(
-            static_cast<int>(std::lround(level * static_cast<float>(kMeterColumns))), 0,
-            kMeterColumns);
-        std::string bar = "[";
-        bar.append(static_cast<std::size_t>(filled), '#');
-        bar.append(static_cast<std::size_t>(kMeterColumns - filled), ' ');
-        bar += "]";
-        const int percent = static_cast<int>(std::lround(level * 100.0f));
-        mvprintw(meter_row, 2, "Level %s %3d%%", bar.c_str(), percent);
-        // Hints computed from the current level - the capture's level is
-        // peak-decayed, so a transient does not flash a hint for one tick.
-        if (level >= kClippingLevel) {
-            mvprintw(hint_row, 2, "clipping - lower the input gain or move away");
-        } else if (level > 0.0f && level < kTooQuietLevel) {
-            mvprintw(hint_row, 2, "too quiet - raise the input gain, check the device");
+        if (picker_preview_ != nullptr) {
+            const float level = picker_preview_->Level();
+            const int filled = std::clamp(
+                static_cast<int>(std::lround(level * static_cast<float>(kMeterColumns))), 0,
+                kMeterColumns);
+            std::string bar = "[";
+            bar.append(static_cast<std::size_t>(filled), '#');
+            bar.append(static_cast<std::size_t>(kMeterColumns - filled), ' ');
+            bar += "]";
+            const int percent = static_cast<int>(std::lround(level * 100.0f));
+            mvprintw(meter_row, 2, "Level %s %3d%%", bar.c_str(), percent);
+            // Hints computed from the current level - the capture's level is
+            // peak-decayed, so a transient does not flash a hint for one tick.
+            if (level >= kClippingLevel) {
+                mvprintw(hint_row, 2, "clipping - lower the input gain or move away");
+            } else if (level > 0.0f && level < kTooQuietLevel) {
+                mvprintw(hint_row, 2, "too quiet - raise the input gain, check the device");
+            } else {
+                mvprintw(hint_row, 2, "speak into the microphone to check the level");
+            }
+        } else if (!meter_error_.empty()) {
+            mvprintw(meter_row, 2, "Level (unavailable)");
+            mvprintw(hint_row, 2, "%s",
+                     SettingsMenuModel::FitEllipsis(meter_error_, width - 3).c_str());
         } else {
-            mvprintw(hint_row, 2, "speak into the microphone to check the level");
+            mvprintw(meter_row, 2, "Level (no live meter in this build)");
+            mvprintw(hint_row, 2, "selection works without a meter");
         }
-    } else if (!meter_error_.empty()) {
-        mvprintw(meter_row, 2, "Level (unavailable)");
-        mvprintw(hint_row, 2, "%s",
-                 SettingsMenuModel::FitEllipsis(meter_error_, width - 3).c_str());
-    } else {
+#else
         mvprintw(meter_row, 2, "Level (no live meter in this build)");
         mvprintw(hint_row, 2, "selection works without a meter");
-    }
-#else
-    mvprintw(meter_row, 2, "Level (no live meter in this build)");
-    mvprintw(hint_row, 2, "selection works without a meter");
 #endif
-    mvprintw(height - 4, 2, "Enter selects, Esc cancels - the pick applies on save");
+        mvprintw(height - 4, 2, "Enter: select  r: refresh devices  t: type name  Esc: cancel");
+    } else if (kind == SettingsMenuModel::PickerKind::SttProvider) {
+        mvprintw(height - 5, 2, "API keys come from environment variables only (never saved to config).");
+        mvprintw(height - 4, 2, "Enter selects, Esc cancels - save & restart daemon (F5) to apply");
+    } else {
+        mvprintw(height - 4, 2, "Enter selects, Esc cancels - save (F2) to apply");
+    }
     curs_set(0);
 }
 
@@ -865,15 +1033,15 @@ void TuiApp::DrawHotkeyCapture() {
 
     int row = 7;
     if (!model_.capture_has_result()) {
-        mvprintw(row++, 2, "Press 'c' or Enter to capture the next chord.");
-        mvprintw(row++, 2, "Press 'e' to type the chord as text instead.");
+        mvprintw(row++, 2, "Press Enter to capture the next chord.");
+        mvprintw(row++, 2, "Press 'p' for presets, 't' to type, 'c' to clear, 'd' for default.");
         mvprintw(row++, 2, "Press Esc to cancel without changing this setting.");
         mvprintw(row++, 2,
-                 "Note: if the daemon holds the grab, use 'e' or the Capture Hotkey row.");
+                 "Note: if the daemon holds the grab, use 'p', 't', or the Capture Hotkey row.");
     } else if (!model_.capture_error().empty()) {
         mvprintw(row++, 2, "Validation failed: %s",
                  SettingsMenuModel::FitEllipsis(model_.capture_error(), width - 22).c_str());
-        mvprintw(row++, 2, "Press 'c' to retry, 'e' to type it, or Esc to cancel.");
+        mvprintw(row++, 2, "Enter retries, 'p' presets, 't' type, 'c' clear, 'd' default, Esc cancels.");
     } else {
         mvprintw(row++, 2, "Captured: %s",
                  SettingsMenuModel::FitEllipsis(model_.capture_chord(), width - 13).c_str());
@@ -891,9 +1059,25 @@ void TuiApp::DrawHotkeyCapture() {
             }
         }
         mvprintw(height - 4, 2,
-                 "Enter applies, 'c' recaptures, 'e' edits text, Esc cancels");
+                 "Enter applies, 'p' presets, 't' type, 'c' clear, 'd' default, Esc cancels");
     }
     curs_set(0);
+}
+
+void TuiApp::DrawConfirmRestart() {
+    int width = 0;
+    int height = 0;
+    getmaxyx(stdscr, height, width);
+    attron(A_BOLD);
+    mvprintw(2, 2, "Restart daemon?");
+    attroff(A_BOLD);
+    mvprintw(4, 2, "You have unsaved settings changes.");
+    mvprintw(6, 2, "  s   Save changes and restart daemon");
+    mvprintw(7, 2, "  d   Discard unsaved changes and restart daemon");
+    mvprintw(8, 2, "  Esc Cancel (stay in settings, keep unsaved edits)");
+    curs_set(0);
+    (void)width;
+    (void)height;
 }
 
 void TuiApp::DrawOverlay() {
@@ -947,16 +1131,22 @@ void TuiApp::DrawOverlay() {
         mvprintw(row++, 2, "j/k or arrows   move");
         mvprintw(row++, 2, "Enter           open group / edit value / toggle");
         mvprintw(row++, 2, "                mic row: pick from a device list + live meter");
-        mvprintw(row++, 2, "                hotkey chord rows: in-process capture (or 'e' text)");
-        mvprintw(row++, 2, "                Capture Hotkey row: daemon learn mode (X11, hotkey_ptt)");
+        mvprintw(row++, 2, "                stt_provider: pick local / gnani / elevenlabs / muse");
+        mvprintw(row++, 2, "                hotkey rows: capture (or 'p' presets, 'c' clear, 'd' default)");
+        mvprintw(row++, 2, "                Capture Hotkey row: daemon learn (X11/evdev) or preset fallback");
+        mvprintw(row++, 2, "K               manage cloud API keys in TUI (secrets.env 0600)");
+        mvprintw(row++, 2, "m               open microphone device picker (r refreshes, t types name)");
+        mvprintw(row++, 2, "p / c / d       hotkey presets / clear binding / reset to default");
         mvprintw(row++, 2, "h/l or Esc      back / open");
         mvprintw(row++, 2, "F2 or s         save + reload daemon (SIGHUP)");
+        mvprintw(row++, 2, "F5 or R         restart daemon (asks when unsaved)");
         mvprintw(row++, 2, "r               reload from disk (asks when unsaved)");
         mvprintw(row++, 2, "L               log viewer");
         mvprintw(row++, 2, "i               status");
         mvprintw(row++, 2, "q / F10         quit (asks when unsaved)");
         mvprintw(row++, 2, "[applies now]   the daemon reloads this key live (SIGHUP)");
         mvprintw(row++, 2, "[restart]       this key applies after a daemon restart");
+        mvprintw(row++, 2, "[!]             two hotkey roles share the same binding");
     }
 }
 
@@ -994,12 +1184,17 @@ void TuiApp::DrawKeyBar() {
     const char* bar =
         overlay_ != OverlayPage::None
             ? " q: close   L: refresh   F10: quit"
-            : (model_.page() == SettingsMenuModel::Page::Picker)
-                  ? " Enter: select   Esc: cancel   F2: save   F10: quit"
-                  : (model_.page() == SettingsMenuModel::Page::HotkeyCapture)
-                        ? " c: capture   e: type   Enter: apply   Esc: cancel   F10: quit"
-                        : " Enter: edit   F2: save   r: reload   L: log   i: status   ?: help   F10: quit";
-    mvprintw(height - 1, 0, "%s", bar);
+            : (model_.page() == SettingsMenuModel::Page::ConfirmRestart)
+                  ? " s: Save & Restart   d: Discard & Restart   Esc: Cancel"
+                  : (model_.page() == SettingsMenuModel::Page::Picker)
+                        ? (model_.picker_kind() == SettingsMenuModel::PickerKind::MicDevice
+                               ? " Enter: select  r: refresh  t: type  Esc: cancel  F2: save"
+                               : " Enter: select   Esc: cancel   F2: save   F5: restart   F10: quit")
+                        : (model_.page() == SettingsMenuModel::Page::HotkeyCapture)
+                              ? " Enter: capture/apply  p:Presets  t:Type  c:Clear  d:Default  Esc:Cancel"
+                              : " Enter:Edit  m:Mic  p:Presets  c:Clear  d:Default  F2:Save  F5:Restart  ?:Help  q:Quit";
+    mvprintw(height - 1, 0, "%s",
+             SettingsMenuModel::FitEllipsis(bar, width).c_str());
     clrtoeol();
     attroff(A_REVERSE);
 }

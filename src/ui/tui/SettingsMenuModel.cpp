@@ -1,10 +1,15 @@
 #include "ui/tui/SettingsMenuModel.h"
+#include "os/LinuxSecrets.h"
 
+#include "core/ConsentGate.h"
+#include "core/HotkeyBinding.h"
 #include "os/LinuxKeysym.h"
 
 #include <algorithm>
+#include <cctype>
 #include <cmath>
 #include <cstdio>
+#include <cstdlib>
 #include <cstring>
 #include <fstream>
 
@@ -112,6 +117,52 @@ std::string FormatValue(const SettingsStore& store, const SettingsStore::SchemaE
     return std::string();
 }
 
+std::string LowerTrimAscii(const std::string& raw) {
+    const std::size_t begin = raw.find_first_not_of(" \t\r\n");
+    if (begin == std::string::npos) {
+        return std::string();
+    }
+    const std::size_t end = raw.find_last_not_of(" \t\r\n");
+    std::string out = raw.substr(begin, end - begin + 1);
+    for (char& c : out) {
+        c = static_cast<char>(std::tolower(static_cast<unsigned char>(c)));
+    }
+    return out;
+}
+
+std::string CanonicalizeHotkeyForConflict(const std::string& raw, const std::string& key) {
+    const std::string trimmed = LowerTrimAscii(raw);
+    if (trimmed.empty()) {
+        return std::string();
+    }
+    if (const auto role = lwf::linuxhotkey::BindingRoleForKey(key); role.has_value()) {
+        if (const auto parsed = HotkeyBinding::Parse(raw, *role); parsed.has_value()) {
+            return LowerTrimAscii(HotkeyBinding::Serialize(*parsed));
+        }
+    }
+    // Fallback: remove spaces around '+' so "Ctrl + Shift + V" == "ctrl+shift+v".
+    std::string compact;
+    compact.reserve(trimmed.size());
+    for (std::size_t i = 0; i < trimmed.size(); ++i) {
+        const char c = trimmed[i];
+        if (c == ' ' || c == '\t') {
+            continue;
+        }
+        compact += c;
+    }
+    return compact;
+}
+
+std::optional<std::string> SchemaDefaultString(const std::string& key) {
+    for (const auto& entry : SettingsStore::Schema()) {
+        if (key == entry.key && entry.type == SettingsStore::Type::String) {
+            return entry.default_string != nullptr ? std::string(entry.default_string)
+                                                   : std::string();
+        }
+    }
+    return std::nullopt;
+}
+
 }  // namespace
 
 SettingsMenuModel::SettingsMenuModel(SettingsStore& store) : store_(store) {
@@ -194,6 +245,39 @@ void SettingsMenuModel::RefreshItemRows() {
             }
         }
     }
+    AnnotateHotkeyConflicts();
+}
+
+void SettingsMenuModel::AnnotateHotkeyConflicts() {
+    std::vector<std::pair<std::size_t, std::string>> canonical;
+    for (std::size_t i = 0; i < item_rows_.size(); ++i) {
+        item_rows_[i].has_conflict = false;
+        item_rows_[i].conflict_note.clear();
+        if (item_rows_[i].is_action || !lwf::linuxhotkey::IsCaptureHotkeyKey(item_rows_[i].key)) {
+            continue;
+        }
+        const std::string norm = CanonicalizeHotkeyForConflict(item_rows_[i].value,
+                                                               item_rows_[i].key);
+        if (!norm.empty()) {
+            canonical.emplace_back(i, norm);
+        }
+    }
+    for (std::size_t a = 0; a < canonical.size(); ++a) {
+        for (std::size_t b = 0; b < canonical.size(); ++b) {
+            if (a == b || canonical[a].second != canonical[b].second) {
+                continue;
+            }
+            ItemRow& row = item_rows_[canonical[a].first];
+            const std::string& other_key = item_rows_[canonical[b].first].key;
+            row.has_conflict = true;
+            if (!row.conflict_note.empty()) {
+                row.conflict_note += ", ";
+            } else {
+                row.conflict_note = "conflicts with ";
+            }
+            row.conflict_note += other_key;
+        }
+    }
 }
 
 void SettingsMenuModel::EnterGroup(int index) {
@@ -235,6 +319,8 @@ void SettingsMenuModel::SetCaptureDevices(const std::vector<std::string>& device
 }
 
 void SettingsMenuModel::OpenDevicePicker() {
+    picker_kind_ = PickerKind::MicDevice;
+    picker_key_ = "mic_device";
     picker_rows_.clear();
     PickerRow default_row;
     default_row.label = "System default";
@@ -258,7 +344,244 @@ void SettingsMenuModel::OpenDevicePicker() {
         }
     }
     page_ = Page::Picker;
-    status_ = "pick the microphone - Enter selects, Esc cancels";
+    status_ = "pick the microphone - Enter selects, r refreshes, t types name, Esc cancels";
+}
+
+std::string SettingsMenuModel::RefreshDevicePicker(const std::vector<std::string>& devices) {
+    capture_devices_ = devices;
+    if (page_ == Page::Picker && picker_kind_ == PickerKind::MicDevice) {
+        const std::string previous = PickerSelectedValue();
+        picker_rows_.clear();
+        PickerRow default_row;
+        default_row.label = "System default";
+        default_row.value = "";
+        picker_rows_.push_back(std::move(default_row));
+        for (const std::string& device : capture_devices_) {
+            PickerRow row;
+            row.label = device;
+            row.value = device;
+            picker_rows_.push_back(std::move(row));
+        }
+        picker_cursor_ = 0;
+        for (std::size_t i = 0; i < picker_rows_.size(); ++i) {
+            if (picker_rows_[i].value == previous) {
+                picker_cursor_ = static_cast<int>(i);
+                break;
+            }
+        }
+    }
+    status_ = capture_devices_.empty()
+                  ? "refreshed: no capture devices found (press t to type a device name)"
+                  : "refreshed: " + std::to_string(capture_devices_.size()) + " capture device(s)";
+    return status_;
+}
+
+void SettingsMenuModel::SwitchMicPickerToTextEditor() {
+    if (page_ != Page::Picker || picker_kind_ != PickerKind::MicDevice) {
+        return;
+    }
+    editor_key_ = "mic_device";
+    editor_draft_ = store_.GetString("mic_device");
+    page_ = Page::Editor;
+    status_ = "type the exact microphone device name - Enter saves, Esc cancels";
+}
+
+void SettingsMenuModel::SetEnvChecker(EnvCheckFn fn) {
+    env_checker_ = std::move(fn);
+}
+
+void SettingsMenuModel::SetSecretCallbacks(SecretReadFn reader, SecretSaveFn saver) {
+    secret_reader_ = std::move(reader);
+    secret_saver_ = std::move(saver);
+}
+
+void SettingsMenuModel::SetDaemonLearnAvailable(bool available) {
+    daemon_learn_available_ = available;
+    RefreshItemRows();
+}
+
+void SettingsMenuModel::OpenApiKeyPicker() {
+    picker_rows_.clear();
+    picker_kind_ = PickerKind::ApiKey;
+    picker_key_ = "api_keys";
+    for (const auto& spec : lwf::secrets::KnownApiKeys()) {
+        std::string val;
+        if (secret_reader_) {
+            val = secret_reader_(spec.env_name);
+        } else if (const char* env_val = std::getenv(spec.env_name.c_str())) {
+            val = env_val;
+        }
+        PickerRow pr;
+        pr.value = spec.env_name;
+        pr.label = spec.label + " (" + spec.env_name + ") [" + lwf::secrets::MaskSecret(val) + "]";
+        picker_rows_.push_back(std::move(pr));
+    }
+    picker_cursor_ = 0;
+    page_ = Page::Picker;
+    status_ = "Enter: set/update key in secrets.env (0600) | Esc: back (never touches config.json)";
+}
+
+bool SettingsMenuModel::IsEnvSet(const char* name) const {
+    if (name == nullptr || name[0] == '\0') {
+        return false;
+    }
+    if (env_checker_) {
+        return env_checker_(name);
+    }
+    const char* value = std::getenv(name);
+    return value != nullptr && value[0] != '\0';
+}
+
+void SettingsMenuModel::OpenProviderPicker() {
+    picker_kind_ = PickerKind::SttProvider;
+    picker_key_ = "stt_provider";
+    picker_rows_.clear();
+    picker_rows_.push_back(PickerRow{"local (on-device)", "local"});
+    for (const std::string& provider : KnownCloudProviders()) {
+        const char* env_name = ApiKeyEnvFor(provider);
+        const bool is_set = IsEnvSet(env_name);
+        std::string label = provider;
+        if (env_name != nullptr && env_name[0] != '\0') {
+            label += " (" + std::string(env_name) + ": " + (is_set ? "set" : "not set") + ")";
+        }
+        picker_rows_.push_back(PickerRow{std::move(label), provider});
+    }
+    const std::string current = LowerTrimAscii(store_.GetString("stt_provider"));
+    picker_cursor_ = 0;
+    for (std::size_t i = 0; i < picker_rows_.size(); ++i) {
+        if (picker_rows_[i].value == current) {
+            picker_cursor_ = static_cast<int>(i);
+            break;
+        }
+    }
+    page_ = Page::Picker;
+    status_ = "pick STT provider - Enter selects, K manages API keys, Esc cancels";
+}
+
+std::vector<SettingsMenuModel::PickerRow> SettingsMenuModel::HotkeyPresetsForKey(
+    const std::string& key) {
+    std::vector<PickerRow> rows;
+    if (key == "hotkey_ptt") {
+        rows.push_back(PickerRow{"Right Alt", "RightAlt"});
+        rows.push_back(PickerRow{"Caps Lock", "CapsLock"});
+        rows.push_back(PickerRow{"Ctrl+Space", "Ctrl+Space"});
+        rows.push_back(PickerRow{"Ctrl+Shift+Space", "Ctrl+Shift+Space"});
+        rows.push_back(PickerRow{"Super+Space", "Super+Space"});
+        rows.push_back(PickerRow{"F9", "F9"});
+    } else if (key == "hotkey_handsfree") {
+        rows.push_back(PickerRow{"Ctrl+Shift+Space", "Ctrl+Shift+Space"});
+        rows.push_back(PickerRow{"Alt+Space", "Alt+Space"});
+        rows.push_back(PickerRow{"Super+H", "Super+H"});
+        rows.push_back(PickerRow{"F10", "F10"});
+    } else if (key == "hotkey_cancel") {
+        rows.push_back(PickerRow{"Escape", "Escape"});
+        rows.push_back(PickerRow{"Ctrl+Escape", "Ctrl+Escape"});
+        rows.push_back(PickerRow{"F12", "F12"});
+    } else if (key == "hotkey_command") {
+        rows.push_back(PickerRow{"Ctrl+Alt+Space", "Ctrl+Alt+Space"});
+        rows.push_back(PickerRow{"Super+K", "Super+K"});
+        rows.push_back(PickerRow{"F11", "F11"});
+    } else if (key == "hotkey_paste_last") {
+        rows.push_back(PickerRow{"Ctrl+Shift+V", "Ctrl+Shift+V"});
+        rows.push_back(PickerRow{"Alt+V", "Alt+V"});
+        rows.push_back(PickerRow{"Super+V", "Super+V"});
+        rows.push_back(PickerRow{"F8", "F8"});
+    }
+    rows.push_back(PickerRow{"Type custom chord...", kPresetCustom});
+    rows.push_back(PickerRow{"Clear binding (unbind)", kPresetClear});
+    rows.push_back(PickerRow{"Reset to default", kPresetDefault});
+    return rows;
+}
+
+void SettingsMenuModel::OpenHotkeyPresetPicker(const std::string& key) {
+    picker_kind_ = PickerKind::HotkeyPreset;
+    picker_key_ = key;
+    picker_rows_ = HotkeyPresetsForKey(key);
+    const std::string current_norm = CanonicalizeHotkeyForConflict(store_.GetString(key), key);
+    picker_cursor_ = 0;
+    if (!current_norm.empty()) {
+        for (std::size_t i = 0; i < picker_rows_.size(); ++i) {
+            if (picker_rows_[i].value == kPresetCustom ||
+                picker_rows_[i].value == kPresetClear ||
+                picker_rows_[i].value == kPresetDefault) {
+                continue;
+            }
+            if (CanonicalizeHotkeyForConflict(picker_rows_[i].value, key) == current_norm) {
+                picker_cursor_ = static_cast<int>(i);
+                break;
+            }
+        }
+    }
+    page_ = Page::Picker;
+    status_ = "pick preset for " + key + " - Enter selects, Esc cancels";
+}
+
+void SettingsMenuModel::ClearHotkeyKey(const std::string& key) {
+    if (!lwf::linuxhotkey::IsCaptureHotkeyKey(key)) {
+        return;
+    }
+    store_.SetString(key, "");
+    dirty_ = true;
+    MarkKeyDirty(key);
+    status_ = key + " cleared (unbound)";
+    RefreshItemRows();
+}
+
+void SettingsMenuModel::ResetHotkeyKeyToDefault(const std::string& key) {
+    if (!lwf::linuxhotkey::IsCaptureHotkeyKey(key)) {
+        return;
+    }
+    const auto def = SchemaDefaultString(key);
+    if (!def.has_value()) {
+        return;
+    }
+    store_.SetString(key, *def);
+    dirty_ = true;
+    MarkKeyDirty(key);
+    status_ = key + " reset to default (" + (def->empty() ? "unbound" : *def) + ")";
+    RefreshItemRows();
+}
+
+void SettingsMenuModel::SetRestartFn(RestartFn fn) {
+    restart_fn_ = std::move(fn);
+}
+
+std::string SettingsMenuModel::ExecuteRestart() {
+    page_ = (restart_return_page_ == Page::ConfirmRestart) ? Page::Groups : restart_return_page_;
+    if (!restart_fn_) {
+        status_ = "restart is not available in this build";
+        return status_;
+    }
+    const auto [ok, msg] = restart_fn_();
+    if (!msg.empty()) {
+        status_ = msg;
+    } else {
+        status_ = ok ? "daemon restart requested" : "daemon restart failed";
+    }
+    return status_;
+}
+
+std::string SettingsMenuModel::ResolveConfirmRestart(bool save_succeeded) {
+    if (!save_succeeded) {
+        status_ = "save failed; restart cancelled (changes still unsaved)";
+        return status_;
+    }
+    return ExecuteRestart();
+}
+
+std::string SettingsMenuModel::DiscardAndRestart() {
+    dirty_ = false;
+    dirty_keys_.clear();
+    quit_armed_ = false;
+    reload_armed_ = false;
+    RefreshItemRows();
+    return ExecuteRestart();
+}
+
+std::string SettingsMenuModel::CancelConfirmRestart() {
+    page_ = (restart_return_page_ == Page::ConfirmRestart) ? Page::Groups : restart_return_page_;
+    status_ = "restart cancelled";
+    return status_;
 }
 
 void SettingsMenuModel::MovePickerCursor(int delta, int page_delta) {
@@ -278,10 +601,71 @@ void SettingsMenuModel::CommitPickerSelection() {
         page_ = Page::Items;
         return;
     }
+    const std::string selected = picker_rows_[picker_cursor_].value;
+    if (picker_kind_ == PickerKind::ApiKey) {
+        editor_key_ = selected;
+        editor_draft_.clear();
+        editor_masked_ = true;
+        page_ = Page::Editor;
+        status_ = "paste/type " + selected +
+                  " (Enter saves to secrets.env 0600; empty Enter clears; Esc cancels)";
+        return;
+    }
+    if (picker_kind_ == PickerKind::SttProvider) {
+        store_.SetString("stt_provider", selected);
+        dirty_ = true;
+        MarkKeyDirty("stt_provider");
+        if (selected == "local") {
+            status_ = "stt_provider set to local (on-device; save + restart daemon to apply)";
+        } else {
+            const char* env_name = ApiKeyEnvFor(selected);
+            const bool key_set = IsEnvSet(env_name);
+            const bool consent = store_.GetBool("stt_consent_accepted");
+            std::string note = "stt_provider set to " + selected;
+            if (!consent) {
+                note += "; enable stt_consent_accepted";
+            }
+            if (!key_set && env_name != nullptr && env_name[0] != '\0') {
+                note += "; set " + std::string(env_name) + " via API Keys (K)";
+            }
+            note += " (save + restart daemon to apply)";
+            status_ = std::move(note);
+        }
+        RefreshItemRows();
+        page_ = Page::Items;
+        return;
+    }
+    if (picker_kind_ == PickerKind::HotkeyPreset) {
+        const std::string key = picker_key_;
+        if (selected == kPresetCustom) {
+            editor_key_ = key;
+            editor_draft_ = store_.GetString(key);
+            editor_masked_ = false;
+            page_ = Page::Editor;
+            status_ = "type the chord (e.g. Ctrl+Shift+F9) - Enter commits, Esc cancels";
+            return;
+        }
+        if (selected == kPresetClear) {
+            ClearHotkeyKey(key);
+            page_ = Page::Items;
+            return;
+        }
+        if (selected == kPresetDefault) {
+            ResetHotkeyKeyToDefault(key);
+            page_ = Page::Items;
+            return;
+        }
+        store_.SetString(key, selected);
+        dirty_ = true;
+        MarkKeyDirty(key);
+        status_ = key + " set to " + selected;
+        RefreshItemRows();
+        page_ = Page::Items;
+        return;
+    }
     // mic_device is a String schema key - SetString is the same write the
     // free-text editor's CommitEditor performs, so both paths persist
     // identically (and Save + SIGHUP applies it live, #48's daemon wiring).
-    const std::string selected = picker_rows_[picker_cursor_].value;
     store_.SetString("mic_device", selected);
     dirty_ = true;
     MarkKeyDirty("mic_device");
@@ -310,7 +694,7 @@ void SettingsMenuModel::OpenHotkeyCapture(const std::string& key) {
     capture_warnings_.clear();
     capture_has_result_ = false;
     page_ = Page::HotkeyCapture;
-    status_ = "press c or Enter to capture chord, e to type, Esc cancels";
+    status_ = "press Enter capture, p presets, t/e type, c clear, d default, Esc cancels";
 }
 
 void SettingsMenuModel::SetCapturedChord(const std::string& chord) {
@@ -365,6 +749,18 @@ void SettingsMenuModel::SwitchCaptureToTextEditor() {
     status_ = "type the chord (e.g. Ctrl+Shift+F9) - Enter commits, Esc cancels";
 }
 
+void SettingsMenuModel::SwitchCaptureToPresets() {
+    if (page_ != Page::HotkeyCapture) {
+        return;
+    }
+    const std::string key = capture_key_;
+    capture_chord_.clear();
+    capture_error_.clear();
+    capture_warnings_.clear();
+    capture_has_result_ = false;
+    OpenHotkeyPresetPicker(key);
+}
+
 void SettingsMenuModel::CommitCapturedChord() {
     if (!capture_has_result_ || !capture_error_.empty() || capture_chord_.empty()) {
         if (!capture_error_.empty()) {
@@ -400,12 +796,31 @@ void SettingsMenuModel::BeginEdit() {
     }
     const ItemRow& row = item_rows_[item_cursor_];
     if (row.is_action) {
-        // Issue #81: Enter runs the action - there is nothing to edit.
+        if (row.label == "API Keys") {
+            OpenApiKeyPicker();
+            return;
+        }
+        // Issue #81 + Wayland fallback: use daemon learn mode when X11 or
+        // evdev is active; otherwise fall back cleanly to TUI interactive
+        // capture or the curated preset picker for hotkey_ptt.
+        if (!daemon_learn_available_) {
+            if (hotkey_capture_available_) {
+                OpenHotkeyCapture("hotkey_ptt");
+            } else {
+                OpenHotkeyPresetPicker("hotkey_ptt");
+            }
+            return;
+        }
         BeginHotkeyCapture();
         return;
     }
     if (row.type == SettingsStore::Type::Bool) {
         ToggleBool(row);
+        return;
+    }
+    // A.4: stt_provider uses Page::Picker with env-var presence hints.
+    if (row.key == "stt_provider") {
+        OpenProviderPicker();
         return;
     }
     // #48 (mic picker): mic_device edits as a selection list when the
@@ -428,10 +843,11 @@ void SettingsMenuModel::BeginEdit() {
             OpenHotkeyCapture(row.key);
             return;
         }
-        status_ = "no display backend for hotkey capture - type the chord";
+        status_ = "no display backend for hotkey capture - type the chord (or press p for presets)";
     }
     editor_key_ = row.key;
     editor_draft_ = row.value;
+    editor_masked_ = false;
     page_ = Page::Editor;
 }
 
@@ -459,6 +875,27 @@ bool SettingsMenuModel::EditorBackspaceChar() {
 }
 
 std::optional<std::string> SettingsMenuModel::CommitEditor() {
+    if (editor_masked_) {
+        const std::string env_name = editor_key_;
+        const std::string value = editor_draft_;
+        editor_draft_.clear();
+        editor_masked_ = false;
+        if (!secret_saver_) {
+            page_ = Page::Items;
+            return std::string("secret storage is not wired in this build");
+        }
+        if (!secret_saver_(env_name, value)) {
+            page_ = Page::Items;
+            return std::string("failed to save " + env_name + " to secrets.env");
+        }
+        if (value.empty()) {
+            status_ = env_name + " cleared from secrets.env (F5/R restarts daemon)";
+        } else {
+            status_ = env_name + " saved to secrets.env (0600, config.json untouched; F5/R restarts daemon)";
+        }
+        OpenApiKeyPicker();
+        return std::nullopt;
+    }
     const auto& schema = SettingsStore::Schema();
     const SettingsStore::SchemaEntry* entry = nullptr;
     for (const auto& candidate : schema) {
@@ -611,15 +1048,117 @@ std::string SettingsMenuModel::Apply(Action action) {
                 page_ = Page::Groups;
                 status_.clear();
             } else if (page_ == Page::Editor) {
-                page_ = Page::Items;
-                status_ = "edit cancelled";
+                const bool was_secret = editor_masked_;
+                editor_draft_.clear();
+                editor_masked_ = false;
+                if (was_secret) {
+                    OpenApiKeyPicker();
+                    status_ = "API key edit cancelled";
+                } else {
+                    page_ = Page::Items;
+                    status_ = "edit cancelled";
+                }
             } else if (page_ == Page::Picker) {
                 page_ = Page::Items;
-                status_ = "mic pick cancelled";
+                if (picker_kind_ == PickerKind::SttProvider) {
+                    status_ = "provider pick cancelled";
+                } else if (picker_kind_ == PickerKind::HotkeyPreset) {
+                    status_ = "preset pick cancelled";
+                } else {
+                    status_ = "mic pick cancelled";
+                }
             } else if (page_ == Page::HotkeyCapture) {
                 SetCaptureCancelled("hotkey capture cancelled");
+            } else if (page_ == Page::ConfirmRestart) {
+                return CancelConfirmRestart();
             }
             break;
+        case Action::OpenPresets:
+            if (page_ == Page::Items && item_cursor_ >= 0 &&
+                item_cursor_ < static_cast<int>(item_rows_.size())) {
+                const ItemRow& row = item_rows_[item_cursor_];
+                if (!row.is_action && lwf::linuxhotkey::IsCaptureHotkeyKey(row.key)) {
+                    OpenHotkeyPresetPicker(row.key);
+                }
+            } else if (page_ == Page::HotkeyCapture) {
+                SwitchCaptureToPresets();
+            }
+            break;
+        case Action::ClearBinding:
+            if (page_ == Page::Items && item_cursor_ >= 0 &&
+                item_cursor_ < static_cast<int>(item_rows_.size())) {
+                const ItemRow& row = item_rows_[item_cursor_];
+                if (!row.is_action && lwf::linuxhotkey::IsCaptureHotkeyKey(row.key)) {
+                    ClearHotkeyKey(row.key);
+                }
+            } else if (page_ == Page::HotkeyCapture) {
+                const std::string key = capture_key_;
+                capture_chord_.clear();
+                capture_error_.clear();
+                capture_warnings_.clear();
+                capture_has_result_ = false;
+                ClearHotkeyKey(key);
+                page_ = Page::Items;
+            }
+            break;
+        case Action::ResetDefault:
+            if (page_ == Page::Items && item_cursor_ >= 0 &&
+                item_cursor_ < static_cast<int>(item_rows_.size())) {
+                const ItemRow& row = item_rows_[item_cursor_];
+                if (!row.is_action && lwf::linuxhotkey::IsCaptureHotkeyKey(row.key)) {
+                    ResetHotkeyKeyToDefault(row.key);
+                }
+            } else if (page_ == Page::HotkeyCapture) {
+                const std::string key = capture_key_;
+                capture_chord_.clear();
+                capture_error_.clear();
+                capture_warnings_.clear();
+                capture_has_result_ = false;
+                ResetHotkeyKeyToDefault(key);
+                page_ = Page::Items;
+            }
+            break;
+        case Action::OpenApiKeys:
+            if (page_ != Page::Groups && page_ != Page::Items) {
+                return status_;
+            }
+            OpenApiKeyPicker();
+            return status_;
+        case Action::OpenMicPicker:
+            if (page_ != Page::Groups && page_ != Page::Items) {
+                return status_;
+            }
+            for (std::size_t gi = 0; gi < group_names_.size(); ++gi) {
+                group_cursor_ = static_cast<int>(gi);
+                RefreshItemRows();
+                for (std::size_t ii = 0; ii < item_rows_.size(); ++ii) {
+                    if (item_rows_[ii].key == "mic_device") {
+                        item_cursor_ = static_cast<int>(ii);
+                        if (!capture_devices_.empty()) {
+                            OpenDevicePicker();
+                        } else {
+                            editor_key_ = "mic_device";
+                            editor_draft_ = store_.GetString("mic_device");
+                            page_ = Page::Editor;
+                            status_ = "no capture devices detected - type the exact device name";
+                        }
+                        return status_;
+                    }
+                }
+            }
+            return status_;
+        case Action::RestartDaemon:
+            if (page_ != Page::ConfirmRestart) {
+                restart_return_page_ = page_;
+            }
+            if (dirty_) {
+                page_ = Page::ConfirmRestart;
+                quit_armed_ = false;
+                reload_armed_ = false;
+                status_ = "unsaved changes: s = save & restart, d = discard & restart, Esc = cancel";
+                return "confirm-restart";
+            }
+            return ExecuteRestart();
         case Action::Save:
             // The frontend persists (needs the config path + daemon pid) and
             // calls MarkSaved; the model only reports.
@@ -774,8 +1313,9 @@ std::string SettingsMenuModel::ComposeItemRow(const ItemRow& row, bool selected,
     constexpr int kCursorCols = 2;   // "> " or "  "
     constexpr int kLabelCols = 22;   // longest label is 26 chars
     constexpr int kMarkerCols = 13;  // "[applies now]"
-    const int value_cols =
-        width - kItemPaneX - kCursorCols - kLabelCols - 1 - 1 - kMarkerCols;
+    const std::string conflict_tag = row.has_conflict ? " [!]" : "";
+    const int value_cols = width - kItemPaneX - kCursorCols - kLabelCols - 1 - 1 - kMarkerCols -
+                           static_cast<int>(conflict_tag.size());
     if (value_cols < 1) {
         return std::string();  // below the composed minimum; the TUI's size
                                // gate (kMinCols = 80) already replaced the UI
@@ -785,7 +1325,7 @@ std::string SettingsMenuModel::ComposeItemRow(const ItemRow& row, bool selected,
     value = FitEllipsis(value, value_cols);
     std::string line;
     line.reserve(static_cast<std::size_t>(kCursorCols + kLabelCols + 1 + value_cols + 1 +
-                                          kMarkerCols));
+                                          kMarkerCols + static_cast<int>(conflict_tag.size())));
     line += selected ? '>' : ' ';
     line += ' ';
     line += label;
@@ -802,6 +1342,7 @@ std::string SettingsMenuModel::ComposeItemRow(const ItemRow& row, bool selected,
     if (row.is_action) {
         return line;
     }
+    line += conflict_tag;
     line += ' ';
     // The marker is always fully drawn (never the truncated part) and is
     // not padded - trailing spaces at the right edge would wrap.
@@ -870,7 +1411,8 @@ std::int64_t SettingsMenuModel::ClockNow() const {
 std::string SettingsMenuModel::LearnRowValue() const {
     switch (learn_state_) {
         case LearnState::Idle:
-            return "press Enter, then the new chord";
+            return daemon_learn_available_ ? "press Enter, then the new chord"
+                                           : "press Enter to pick preset or capture";
         case LearnState::Waiting:
             return "press the new hotkey now...";
         case LearnState::Learned:
