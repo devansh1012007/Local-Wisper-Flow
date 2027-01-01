@@ -82,6 +82,12 @@ std::optional<Command> ParseCommand(const std::string& text) {
     if (trimmed == "restart") {
         return Command::Restart;
     }
+    if (trimmed == "sleep") {
+        return Command::Sleep;
+    }
+    if (trimmed == "quit") {
+        return Command::Quit;
+    }
     return std::nullopt;
 }
 
@@ -101,6 +107,10 @@ const char* CommandName(Command command) {
             return "ping";
         case Command::Restart:
             return "restart";
+        case Command::Sleep:
+            return "sleep";
+        case Command::Quit:
+            return "quit";
     }
     return "unknown";
 }

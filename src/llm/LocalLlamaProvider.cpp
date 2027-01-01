@@ -118,12 +118,42 @@ LocalLlamaProvider::LocalLlamaProvider(const std::string& model_path, std::size_
                                        std::size_t max_predict_tokens)
     : impl_(std::make_unique<Impl>(model_path, context_size)),
       context_size_(context_size),
-      max_predict_tokens_(max_predict_tokens) {}
+      max_predict_tokens_(max_predict_tokens),
+      model_path_(model_path),
+      loaded_(impl_ != nullptr && impl_->model != nullptr) {}
 
 LocalLlamaProvider::~LocalLlamaProvider() = default;
 
 void LocalLlamaProvider::RequestCancel() {
     impl_->abort_requested.store(true);
+}
+
+void LocalLlamaProvider::Unload() {
+    std::lock_guard<std::mutex> lock(mutex_);
+    if (impl_ != nullptr && impl_->model != nullptr) {
+        llama_model_free(impl_->model);
+        impl_->model = nullptr;
+        impl_->vocab = nullptr;
+        loaded_.store(false, std::memory_order_release);
+    }
+}
+
+bool LocalLlamaProvider::Reload() {
+    std::lock_guard<std::mutex> lock(mutex_);
+    if (impl_ != nullptr && impl_->model != nullptr) {
+        loaded_.store(true, std::memory_order_release);
+        return true;
+    }
+    llama_model_params model_params = llama_model_default_params();
+    llama_model* reloaded = llama_model_load_from_file(model_path_.c_str(), model_params);
+    if (reloaded == nullptr) {
+        loaded_.store(false, std::memory_order_release);
+        return false;
+    }
+    impl_->model = reloaded;
+    impl_->vocab = llama_model_get_vocab(reloaded);
+    loaded_.store(true, std::memory_order_release);
+    return true;
 }
 
 std::string LocalLlamaProvider::Process(const std::string& text,
@@ -133,6 +163,9 @@ std::string LocalLlamaProvider::Process(const std::string& text,
     }
 
     std::lock_guard<std::mutex> lock(mutex_);
+    if (impl_ == nullptr || impl_->model == nullptr) {
+        throw std::runtime_error("LocalLlamaProvider: model is unloaded (sleep mode)");
+    }
     impl_->abort_requested.store(false);
 
     llama_context_params ctx_params = llama_context_default_params();

@@ -45,12 +45,40 @@ std::string MergePrompt(const std::string& prefix, const std::string& context) {
 }
 
 LocalWhisperProvider::LocalWhisperProvider(const std::string& model_path)
-    : ctx_(LoadModel(model_path)) {}
+    : model_path_(model_path), ctx_(LoadModel(model_path)), loaded_(ctx_ != nullptr) {}
 
 LocalWhisperProvider::~LocalWhisperProvider() {
+    Unload();
+}
+
+void LocalWhisperProvider::Unload() {
+    const std::lock_guard<std::mutex> lock(whisper_mutex_);
+    if (ctx_ == nullptr) {
+        throw std::runtime_error("LocalWhisperProvider: model is unloaded (sleep mode)");
+    }
     if (ctx_ != nullptr) {
         whisper_free(ctx_);
         ctx_ = nullptr;
+        loaded_.store(false, std::memory_order_release);
+        lwf::Log::Info("LocalWhisperProvider: model unloaded (sleep mode)");
+    }
+}
+
+bool LocalWhisperProvider::Reload() {
+    const std::lock_guard<std::mutex> lock(whisper_mutex_);
+    if (ctx_ != nullptr) {
+        loaded_.store(true, std::memory_order_release);
+        return true;
+    }
+    try {
+        ctx_ = LoadModel(model_path_);
+        loaded_.store(ctx_ != nullptr, std::memory_order_release);
+        lwf::Log::Info("LocalWhisperProvider: model reloaded from sleep");
+        return ctx_ != nullptr;
+    } catch (const std::exception& e) {
+        lwf::Log::Error(std::string("LocalWhisperProvider: reload failed: ") + e.what());
+        loaded_.store(false, std::memory_order_release);
+        return false;
     }
 }
 

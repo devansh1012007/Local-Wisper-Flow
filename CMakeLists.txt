@@ -544,6 +544,7 @@ add_executable(lwf_tests
     # Portable by design so lwf_tests pins them without an X server.
     tests/test_x11_selection_policy.cpp
     tests/test_provider_languages.cpp
+    tests/test_model_sleep.cpp
 )
 target_include_directories(lwf_tests PRIVATE "${CMAKE_CURRENT_SOURCE_DIR}/src" "${CMAKE_CURRENT_SOURCE_DIR}")
 target_compile_definitions(lwf_tests PRIVATE LWF_SOURCE_DIR="${CMAKE_CURRENT_SOURCE_DIR}")

@@ -337,3 +337,19 @@ void WindowsTray::NotifyError(ErrorCode code, const std::string& detail) {
     Shell_NotifyIconW(NIM_MODIFY, &data);
     lwf::Log::Error("tray notify: " + std::string(ToString(code)) + " " + detail);
 }
+
+void WindowsTray::NotifyInfo(const std::string& title, const std::string& body) {
+    NOTIFYICONDATAW data;
+    {
+        std::lock_guard<std::mutex> lock(impl_->mutex);
+        data = impl_->icon_data;
+    }
+    data.uFlags = NIF_INFO;
+    wcsncpy_s(data.szInfo, Utf8ToWide(body).c_str(), _TRUNCATE);
+    wcsncpy_s(data.szInfoTitle,
+              Utf8ToWide(title.empty() ? std::string("Local WisperFlow") : title).c_str(),
+              _TRUNCATE);
+    data.dwInfoFlags = NIIF_INFO;
+    Shell_NotifyIconW(NIM_MODIFY, &data);
+    lwf::Log::Info("tray notify: " + body);
+}

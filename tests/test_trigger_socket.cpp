@@ -783,3 +783,14 @@ TEST_CASE("restart command parses, maps name, and queues via trigger socket") {
     server.Stop();
 }
 
+
+TEST_CASE("TriggerSocket: parses sleep and quit commands") {
+    using namespace lwf::cli::trigger;
+    CHECK(ParseCommand("sleep") == Command::Sleep);
+    CHECK(ParseCommand("  sleep\n") == Command::Sleep);
+    CHECK(std::string(CommandName(Command::Sleep)) == "sleep");
+
+    CHECK(ParseCommand("quit") == Command::Quit);
+    CHECK(ParseCommand("quit\r\n") == Command::Quit);
+    CHECK(std::string(CommandName(Command::Quit)) == "quit");
+}

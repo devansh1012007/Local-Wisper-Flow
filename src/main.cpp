@@ -49,6 +49,7 @@
 #include "stt/cloud/ElevenLabsProvider.h"
 #include "stt/cloud/GnaniProvider.h"
 #include "stt/cloud/LanguageMap.h"
+#include "os/ModelSleepState.h"
 #include "stt/cloud/ProviderLanguages.h"
 #include "stt/cloud/MuseProvider.h"
 #include "stt/cloud/RetryingTransport.h"
@@ -667,6 +668,61 @@ int main() {
             WindowsHttpClient lang_http;
             return lwf::stt::FetchProviderLanguages(norm, api_key, &lang_http, 5000);
         });
+        lwf::ModelSleepController win_sleep_ctrl;
+        std::thread win_wake_thread;
+        auto win_enter_sleep = [&]() {
+            if (!win_sleep_ctrl.EnterSleep()) {
+                return;
+            }
+            engine.PostEvent(EngineEventType::Cancel);
+            if (local_stt) {
+                local_stt->Unload();
+            }
+            if (llama_provider.has_value()) {
+                llama_provider->Unload();
+            }
+            lwf::Log::Info("windows: entered sleep mode (models unloaded)");
+            tray.NotifyInfo("Local WisperFlow",
+                            "Models unloaded — press your hotkey anytime to wake");
+        };
+        auto win_wake_if_sleeping = [&]() -> bool {
+            const auto res = win_sleep_ctrl.TriggerWakeOnHotkey();
+            if (res == lwf::WakeTriggerResult::NotSleeping) {
+                return false;
+            }
+            const auto now = std::chrono::steady_clock::now();
+            if (res == lwf::WakeTriggerResult::AlreadyWaking) {
+                if (win_sleep_ctrl.ShouldEmitRepeatWakeNotice(now)) {
+                    tray.NotifyInfo("Local WisperFlow", lwf::kWakeNotificationMessage);
+                }
+                return true;
+            }
+            win_sleep_ctrl.RecordWakeNotice(now);
+            tray.NotifyInfo("Local WisperFlow", lwf::kWakeNotificationMessage);
+            if (win_wake_thread.joinable()) {
+                win_wake_thread.join();
+            }
+            win_wake_thread = std::thread([&]() {
+                bool ok = true;
+                if (local_stt) {
+                    ok = local_stt->Reload() && ok;
+                }
+                if (llama_provider.has_value()) {
+                    ok = llama_provider->Reload() && ok;
+                }
+                win_sleep_ctrl.CompleteWake(ok);
+                if (ok) {
+                    tray.NotifyInfo("Local WisperFlow", "Models awake — ready for dictation");
+                } else {
+                    tray.NotifyError(ErrorCode::ModelLoadFailed,
+                                     "failed to reload models from sleep");
+                }
+            });
+            return true;
+        };
+        full.SetSleepCallbacks(
+            win_enter_sleep,
+            [&win_sleep_ctrl]() { return static_cast<int>(win_sleep_ctrl.State()); });
 
         if (!full.Init()) {
             lwf::Log::Error("full window init failed");
@@ -850,6 +906,12 @@ int main() {
 
             EngineEvent event;
             while (hotkey.PollEvent(event)) {
+                if (win_sleep_ctrl.IsSleepingOrWaking()) {
+                    if (lwf::IsSessionStartingEvent(event.type)) {
+                        win_wake_if_sleeping();
+                    }
+                    continue;
+                }
                 // Issue #19: every hotkey event goes to the engine ungated -
                 // the engine's own dictation_enabled gate drops the
                 // session-starting events while paused and always lets the
@@ -929,6 +991,9 @@ int main() {
             std::this_thread::sleep_for(std::chrono::milliseconds(8));
         }
 
+        if (win_wake_thread.joinable()) {
+            win_wake_thread.join();
+        }
         engine.Stop();
         hotkey.Stop();
         tray.Stop();
@@ -1009,6 +1074,7 @@ int main() {
 #include "os/LinuxHotkeyEvdev.h"
 #include "os/LinuxCleanupPrompts.h"
 #include "os/LinuxSecrets.h"
+#include "os/ModelSleepState.h"
 #include "stt/cloud/LinuxCloudFactory.h"
 #include "os/LinuxNotifier.h"
 #include "os/LinuxSelectionCapture.h"
@@ -1907,6 +1973,70 @@ int RunDaemon() {
     // drive the daemon (toggle/cancel/paste-last) on sessions where a
     // global hotkey is unavailable (Wayland default). Best effort: the
     // daemon stays up without it when the path is unusable.
+    lwf::ModelSleepController linux_sleep_ctrl;
+    std::thread linux_wake_thread;
+    auto linux_enter_sleep = [&]() {
+        if (!linux_sleep_ctrl.EnterSleep()) {
+            lwf::Log::Info("daemon: already sleeping or waking");
+            return;
+        }
+        engine.PostEvent(EngineEventType::Cancel);
+#ifdef LWF_BUILD_FULL
+        if (local_stt) {
+            local_stt->Unload();
+        }
+        if (llama_provider.has_value()) {
+            llama_provider->Unload();
+        }
+#endif
+        lwf::Log::Info("daemon: entered sleep mode (models unloaded)");
+        notifier.Notify("Local WisperFlow",
+                        "Models unloaded — press your hotkey anytime to wake", 3500,
+                        LinuxNotifier::Urgency::Low);
+    };
+    auto linux_wake_if_sleeping = [&]() -> bool {
+        const auto res = linux_sleep_ctrl.TriggerWakeOnHotkey();
+        if (res == lwf::WakeTriggerResult::NotSleeping) {
+            return false;
+        }
+        const auto now = std::chrono::steady_clock::now();
+        if (res == lwf::WakeTriggerResult::AlreadyWaking) {
+            if (linux_sleep_ctrl.ShouldEmitRepeatWakeNotice(now)) {
+                notifier.Notify("Local WisperFlow", lwf::kWakeNotificationMessage, 5000,
+                                LinuxNotifier::Urgency::Normal);
+            }
+            return true;
+        }
+        linux_sleep_ctrl.RecordWakeNotice(now);
+        lwf::Log::Info("daemon: hotkey pressed while sleeping; waking models");
+        notifier.Notify("Local WisperFlow", lwf::kWakeNotificationMessage, 5000,
+                        LinuxNotifier::Urgency::Normal);
+        if (linux_wake_thread.joinable()) {
+            linux_wake_thread.join();
+        }
+        linux_wake_thread = std::thread([&]() {
+            bool ok = true;
+#ifdef LWF_BUILD_FULL
+            if (local_stt) {
+                ok = local_stt->Reload() && ok;
+            }
+            if (llama_provider.has_value()) {
+                ok = llama_provider->Reload() && ok;
+            }
+#endif
+            linux_sleep_ctrl.CompleteWake(ok);
+            if (ok) {
+                lwf::Log::Info("daemon: models reloaded and ready");
+                notifier.Notify("Local WisperFlow", "Models awake — ready for dictation", 3000,
+                                LinuxNotifier::Urgency::Low);
+            } else {
+                notifier.NotifyError(ErrorCode::ModelLoadFailed,
+                                     "failed to reload models from sleep");
+            }
+        });
+        return true;
+    };
+
     lwf::cli::trigger::Server trigger_server;
     trigger_server.Start();
 
@@ -2213,6 +2343,12 @@ int RunDaemon() {
         EngineEvent event;
         if (hotkey != nullptr) {
             while (hotkey->PollEvent(event)) {
+                if (linux_sleep_ctrl.IsSleepingOrWaking()) {
+                    if (lwf::IsSessionStartingEvent(event.type)) {
+                        linux_wake_if_sleeping();
+                    }
+                    continue;
+                }
                 // Issue #19: every hotkey event reaches the engine - its own
                 // dictation_enabled gate drops the session-starting events
                 // while paused, while release and cancel always pass through
@@ -2230,6 +2366,9 @@ int RunDaemon() {
             const State state = fsm.GetCurrentState();
             switch (trigger_command) {
                 case lwf::cli::trigger::Command::Toggle:
+                    if (linux_wake_if_sleeping()) {
+                        break;
+                    }
                     // Issue #28: Toggle is the engine's own hands-free
                     // start/stop event - the same one the hotkey tracker
                     // posts for a hands-free binding. The old
@@ -2266,6 +2405,9 @@ int RunDaemon() {
                     lwf::Log::Info("trigger: paste-last");
                     break;
                 case lwf::cli::trigger::Command::Retry:
+                    if (linux_wake_if_sleeping()) {
+                        break;
+                    }
                     // Issue #53: recover the last failed dictation without
                     // speaking again - the engine re-runs the held clip
                     // through the CURRENT router, so a provider switch made
@@ -2299,6 +2441,14 @@ int RunDaemon() {
                 case lwf::cli::trigger::Command::Restart:
                     lwf::Log::Info("trigger: restart requested");
                     restart_requested = true;
+                    g_quit_requested = 1;
+                    break;
+                case lwf::cli::trigger::Command::Sleep:
+                    lwf::Log::Info("trigger: sleep requested");
+                    linux_enter_sleep();
+                    break;
+                case lwf::cli::trigger::Command::Quit:
+                    lwf::Log::Info("trigger: quit requested");
                     g_quit_requested = 1;
                     break;
             }
@@ -2418,6 +2568,9 @@ int RunDaemon() {
         std::this_thread::sleep_for(std::chrono::milliseconds(50));
     }
 
+    if (linux_wake_thread.joinable()) {
+        linux_wake_thread.join();
+    }
     engine.Stop();
 #ifdef LWF_BUILD_FULL
     // The engine worker is joined above, so no Play can race this; join
@@ -2717,6 +2870,27 @@ int main(int argc, char** argv) {
                 daemon = true;
             } else if (flag == "--smoke") {
                 smoke = true;
+            } else if (flag == "--sleep") {
+                const lwf::cli::trigger::ClientResult result =
+                    lwf::cli::trigger::Send(lwf::cli::trigger::Command::Sleep, 5000);
+                std::cout << result.response << std::endl;
+                return result.ok ? 0 : 1;
+            } else if (flag == "--quit") {
+                const lwf::cli::trigger::ClientResult result =
+                    lwf::cli::trigger::Send(lwf::cli::trigger::Command::Quit, 5000);
+                if (result.ok) {
+                    std::cout << result.response << std::endl;
+                    return 0;
+                }
+                const int pid = lwf::linuxplatform::ReadDaemonPid();
+                if (pid > 0 && ::kill(pid, SIGTERM) == 0) {
+                    std::cout << "ok: daemon stopped (SIGTERM)" << std::endl;
+                    return 0;
+                }
+                std::cerr << (result.response.empty() ? "no running daemon found"
+                                                      : result.response)
+                          << std::endl;
+                return 1;
             } else if (flag == "--trigger") {
                 // P2-7 (FR-05 fallback 3): send a command to the running
                 // daemon over its $XDG_RUNTIME_DIR socket.
@@ -2724,7 +2898,7 @@ int main(int argc, char** argv) {
                     // R16-4: a valueless --trigger used to fall through to
                     // the unknown-flag message; name the real problem.
                     std::cerr << "usage: local-wisper-flow --trigger "
-                                 "toggle|cancel|paste-last|retry|learn-hotkey|restart"
+                                 "toggle|cancel|paste-last|retry|learn-hotkey|restart|sleep|quit"
                               << std::endl;
                     return 2;
                 }
@@ -2732,7 +2906,7 @@ int main(int argc, char** argv) {
                 ++i;
                 if (!command.has_value()) {
                     std::cerr << "usage: local-wisper-flow --trigger "
-                                 "toggle|cancel|paste-last|retry|learn-hotkey|restart"
+                                 "toggle|cancel|paste-last|retry|learn-hotkey|restart|sleep|quit"
                               << std::endl;
                     return 2;
                 }
@@ -2747,7 +2921,7 @@ int main(int argc, char** argv) {
                     << "  --daemon     background service: hotkey -> dictate -> inject\n"
                     << "  --smoke      print the build banner and exit 0\n"
                     << "  --version    print the version\n"
-                    << "  --trigger toggle|cancel|paste-last|retry|learn-hotkey|restart\n"
+                    << "  --sleep      unload all models in the running daemon (hotkey wakes them)\n  --quit       shut down the running daemon completely\n  --trigger toggle|cancel|paste-last|retry|learn-hotkey|restart|sleep|quit\n"
                     << "               send a command to the running daemon (FR-05 fallback\n"
                     << "               - retry recovers the last failed dictation, #53;\n"
                     << "               learn-hotkey starts X11 learn mode: press the new\n"

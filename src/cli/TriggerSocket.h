@@ -47,7 +47,7 @@ namespace lwf::cli::trigger {
 
 // New commands are APPENDED: the text wire format makes the order an
 // implementation detail, but a stable order keeps the enum diffable.
-enum class Command { Toggle, Cancel, PasteLast, Retry, LearnHotkey, Ping, Restart };
+enum class Command { Toggle, Cancel, PasteLast, Retry, LearnHotkey, Ping, Restart, Sleep, Quit };
 
 // "toggle" / "cancel" / "paste-last" / "retry" / "learn-hotkey" / "ping" /
 // "restart" (case-sensitive like every other CLI token); whitespace tolerated.

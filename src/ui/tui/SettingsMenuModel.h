@@ -38,6 +38,8 @@ public:
         ClearBinding,   // clear/unbind the selected hotkey row
         ResetDefault,   // reset the selected hotkey row to its schema default
         RestartDaemon,  // restart daemon (prompts on unsaved edits)
+        SleepDaemon,    // put running daemon to sleep (unload models until next hotkey)
+        QuitDaemon,     // shut down the running daemon completely
         OpenMicPicker,  // jump straight to mic_device picker/editor
         OpenLanguagePicker, // open provider-aware language picker + custom input
         OpenApiKeys,        // open TUI API key manager (secrets.env, never config.json)
@@ -141,6 +143,8 @@ public:
 
     // --- C.5 (daemon restart & unsaved-changes guard) --------------------------
     void SetRestartFn(RestartFn fn);
+    void SetSleepDaemonFn(RestartFn fn);
+    void SetQuitDaemonFn(RestartFn fn);
     bool HasRestartFn() const { return static_cast<bool>(restart_fn_); }
     // Invokes restart_fn_ directly and returns to the page active before
     // ConfirmRestart (or degrades honestly when unset).
@@ -417,6 +421,8 @@ private:
     std::string editing_prompt_id_;
     bool daemon_learn_available_ = true;
     RestartFn restart_fn_;
+    RestartFn sleep_daemon_fn_;
+    RestartFn quit_daemon_fn_;
 
     // --- #85 (press-to-capture hotkey) --------------------------------------
     bool hotkey_capture_available_ = false;

@@ -420,6 +420,18 @@ bool TuiApp::HandleKey(int key) {
                 model_.Apply(SettingsMenuModel::Action::OpenCleanupPrompts);
             }
             return true;
+        case 'Z':
+            if (model_.page() == SettingsMenuModel::Page::Groups ||
+                model_.page() == SettingsMenuModel::Page::Items) {
+                status_flash_ = model_.Apply(SettingsMenuModel::Action::SleepDaemon);
+            }
+            return true;
+        case 'Q':
+            if (model_.page() == SettingsMenuModel::Page::Groups ||
+                model_.page() == SettingsMenuModel::Page::Items) {
+                status_flash_ = model_.Apply(SettingsMenuModel::Action::QuitDaemon);
+            }
+            return true;
         case 'g':
             if (model_.page() == SettingsMenuModel::Page::Groups ||
                 model_.page() == SettingsMenuModel::Page::Items ||
@@ -558,7 +570,27 @@ bool TuiApp::HandleKey(int key) {
             } else if (rows[model_.item_cursor()].is_action &&
                        rows[model_.item_cursor()].label == "Capture Hotkey") {
                 RefreshHotkeyCapture();
-                model_.SetDaemonLearnAvailable(DaemonLearnBackendReady(config_.Store()));
+                model_.SetSleepDaemonFn([]() -> std::pair<bool, std::string> {
+        const lwf::cli::trigger::ClientResult res =
+            lwf::cli::trigger::Send(lwf::cli::trigger::Command::Sleep, 5000);
+        if (res.ok) {
+            return {true, "daemon sleeping (models unloaded; press hotkey to wake)"};
+        }
+        return {false, res.response.empty() ? "daemon not running" : res.response};
+    });
+    model_.SetQuitDaemonFn([]() -> std::pair<bool, std::string> {
+        const lwf::cli::trigger::ClientResult res =
+            lwf::cli::trigger::Send(lwf::cli::trigger::Command::Quit, 5000);
+        if (res.ok) {
+            return {true, "daemon shut down completely"};
+        }
+        const int pid = lwf::linuxplatform::ReadDaemonPid();
+        if (pid > 0 && ::kill(pid, SIGTERM) == 0) {
+            return {true, "daemon stopped (SIGTERM)"};
+        }
+        return {false, res.response.empty() ? "no running daemon found" : res.response};
+    });
+    model_.SetDaemonLearnAvailable(DaemonLearnBackendReady(config_.Store()));
             } else if (lwf::linuxhotkey::IsCaptureHotkeyKey(rows[model_.item_cursor()].key)) {
                 RefreshHotkeyCapture();
             }
@@ -1228,7 +1260,9 @@ void TuiApp::DrawOverlay() {
         mvprintw(row++, 2, "r               reload from disk (asks when unsaved)");
         mvprintw(row++, 2, "L               log viewer");
         mvprintw(row++, 2, "i               status");
-        mvprintw(row++, 2, "q / F10         quit (asks when unsaved)");
+        mvprintw(row++, 2, "Z               sleep daemon (unload models; hotkey wakes)");
+        mvprintw(row++, 2, "Q               shut down daemon completely (same as --quit)");
+        mvprintw(row++, 2, "q / F10         close TUI (asks when unsaved)");
         mvprintw(row++, 2, "[applies now]   the daemon reloads this key live (SIGHUP)");
         mvprintw(row++, 2, "[restart]       this key applies after a daemon restart");
         mvprintw(row++, 2, "[!]             two hotkey roles share the same binding");

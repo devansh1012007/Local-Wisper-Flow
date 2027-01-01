@@ -692,6 +692,14 @@ void SettingsMenuModel::SetRestartFn(RestartFn fn) {
     restart_fn_ = std::move(fn);
 }
 
+void SettingsMenuModel::SetSleepDaemonFn(RestartFn fn) {
+    sleep_daemon_fn_ = std::move(fn);
+}
+
+void SettingsMenuModel::SetQuitDaemonFn(RestartFn fn) {
+    quit_daemon_fn_ = std::move(fn);
+}
+
 std::string SettingsMenuModel::ExecuteRestart() {
     page_ = (restart_return_page_ == Page::ConfirmRestart) ? Page::Groups : restart_return_page_;
     if (!restart_fn_) {
@@ -1446,6 +1454,29 @@ std::string SettingsMenuModel::Apply(Action action) {
                 }
             }
             return status_;
+        case Action::SleepDaemon: {
+            if (!sleep_daemon_fn_) {
+                status_ = "sleep not available in this session";
+                return status_;
+            }
+            const auto res = sleep_daemon_fn_();
+            status_ = res.second.empty()
+                          ? (res.first ? "daemon entered sleep mode (models unloaded)"
+                                       : "failed to put daemon to sleep")
+                          : res.second;
+            return status_;
+        }
+        case Action::QuitDaemon: {
+            if (!quit_daemon_fn_) {
+                status_ = "daemon quit not available in this session";
+                return status_;
+            }
+            const auto res = quit_daemon_fn_();
+            status_ = res.second.empty()
+                          ? (res.first ? "daemon shut down" : "failed to shut down daemon")
+                          : res.second;
+            return status_;
+        }
         case Action::RestartDaemon:
             if (page_ != Page::ConfirmRestart) {
                 restart_return_page_ = page_;
