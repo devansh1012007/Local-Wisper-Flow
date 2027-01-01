@@ -2,6 +2,7 @@
 
 #include "cli/CliAlias.h"
 #include "os/LinuxHotkeyEvdev.h"
+#include "os/LinuxCleanupPrompts.h"
 #include "os/LinuxSecrets.h"
 
 #include <sys/stat.h>
@@ -127,4 +128,45 @@ TEST_CASE("EvdevLearnPhase guarantees no idle gap between Request and End") {
     CHECK(phase.Begin());
     CHECK(phase.End());
     CHECK_FALSE(phase.Busy());
+}
+
+TEST_CASE("LinuxCleanupPrompts supports built-ins, custom CRUD, and atomic 0600 persistence") {
+    const std::string dir = "/tmp/lwf_test_prompts_" + std::to_string(::getpid());
+    std::error_code ec;
+    std::filesystem::remove_all(dir, ec);
+
+    auto store = lwf::prompts::LoadPrompts(dir);
+    CHECK(store.active_id == "default");
+    CHECK(lwf::prompts::ActivePromptText(store).empty());
+    CHECK(lwf::prompts::BuiltInPrompts().size() >= 5);
+
+    std::string err;
+    CHECK(lwf::prompts::SetActivePrompt(store, "concise", err));
+    CHECK(lwf::prompts::ActivePromptText(store).find("concise") != std::string::npos);
+
+    const std::string cid = lwf::prompts::AddCustomPrompt(
+        store, "Slack Casual", "Rewrite as a brief, friendly Slack message.", err);
+    REQUIRE_FALSE(cid.empty());
+    CHECK(store.active_id == cid);
+    CHECK(lwf::prompts::ActivePromptName(store) == "Slack Casual");
+    CHECK(lwf::prompts::ActivePromptText(store) == "Rewrite as a brief, friendly Slack message.");
+
+    REQUIRE(lwf::prompts::SavePrompts(dir, store, err));
+    struct stat st{};
+    REQUIRE(::stat(lwf::prompts::PromptsPath(dir).c_str(), &st) == 0);
+    CHECK((st.st_mode & 0777) == 0600);
+
+    auto reloaded = lwf::prompts::LoadPrompts(dir);
+    CHECK(reloaded.active_id == cid);
+    CHECK(lwf::prompts::ActivePromptText(reloaded) == "Rewrite as a brief, friendly Slack message.");
+
+    CHECK(lwf::prompts::UpdateCustomPrompt(reloaded, cid, "Keep it ultra brief.", err));
+    CHECK(lwf::prompts::ActivePromptText(reloaded) == "Keep it ultra brief.");
+
+    CHECK_FALSE(lwf::prompts::DeleteCustomPrompt(reloaded, "concise", err));
+    CHECK(lwf::prompts::DeleteCustomPrompt(reloaded, cid, err));
+    CHECK(reloaded.active_id == "default");
+    CHECK(lwf::prompts::ActivePromptText(reloaded).empty());
+
+    std::filesystem::remove_all(dir, ec);
 }

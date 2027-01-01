@@ -3,6 +3,7 @@
 #include "audio/CaptureDevices.h"
 #include "os/LinuxAudioDevices.h"
 #include "os/LinuxHotkeyEvdev.h"
+#include "os/LinuxCleanupPrompts.h"
 #include "os/LinuxSecrets.h"
 #include "core/ConfigManager.h"
 #include "core/Log.h"
@@ -403,8 +404,29 @@ bool TuiApp::HandleKey(int key) {
         }
         case 'K':
             if (model_.page() == SettingsMenuModel::Page::Groups ||
-                model_.page() == SettingsMenuModel::Page::Items) {
+                model_.page() == SettingsMenuModel::Page::Items ||
+                model_.page() == SettingsMenuModel::Page::Picker) {
                 model_.Apply(SettingsMenuModel::Action::OpenApiKeys);
+            }
+            return true;
+        case 'P':
+            if (model_.page() == SettingsMenuModel::Page::Groups ||
+                model_.page() == SettingsMenuModel::Page::Items ||
+                model_.page() == SettingsMenuModel::Page::Picker) {
+                model_.Apply(SettingsMenuModel::Action::OpenCleanupPrompts);
+            }
+            return true;
+        case 'e':
+            if (model_.page() == SettingsMenuModel::Page::Picker &&
+                model_.picker_kind() == SettingsMenuModel::PickerKind::CleanupPrompt) {
+                model_.Apply(SettingsMenuModel::Action::EditPrompt);
+            }
+            return true;
+        case 'x':
+        case KEY_DC:
+            if (model_.page() == SettingsMenuModel::Page::Picker &&
+                model_.picker_kind() == SettingsMenuModel::PickerKind::CleanupPrompt) {
+                model_.Apply(SettingsMenuModel::Action::DeletePrompt);
             }
             return true;
         case 't': {
@@ -689,6 +711,19 @@ void TuiApp::WireHotkeyCapture() {
         [secrets_path](const std::string& env_name, const std::string& value) {
             return lwf::secrets::SaveSecret(env_name, value, secrets_path);
         });
+    const std::string data_dir = GetDataDir();
+    model_.SetCleanupPromptCallbacks(
+        [data_dir]() { return lwf::prompts::LoadPrompts(data_dir); },
+        [data_dir](const lwf::prompts::CleanupPromptStore& store, std::string& err) {
+            if (!lwf::prompts::SavePrompts(data_dir, store, err)) {
+                return false;
+            }
+            const int pid = lwf::linuxplatform::ReadDaemonPid();
+            if (pid > 0) {
+                lwf::linuxplatform::SendReloadToDaemon(pid);
+            }
+            return true;
+        });
     model_.SetDaemonLearnAvailable(DaemonLearnBackendReady(config_.Store()));
     model_.SetLearnCommandSender([this] {
         return SendLearnHotkeyCommand(config_.Store().GetBool("hotkey_evdev_enabled"));
@@ -938,6 +973,8 @@ void TuiApp::DrawPicker() {
         title = "Pick hotkey preset (" + model_.picker_key() + ")";
     } else if (kind == SettingsMenuModel::PickerKind::ApiKey) {
         title = "API Keys (stored in secrets.env 0600; config.json untouched)";
+    } else if (kind == SettingsMenuModel::PickerKind::CleanupPrompt) {
+        title = "Cleanup LLM Prompts / Modes (applies live via SIGHUP)";
     }
 
     attron(A_BOLD);
@@ -1007,8 +1044,11 @@ void TuiApp::DrawPicker() {
 #endif
         mvprintw(height - 4, 2, "Enter: select  r: refresh devices  t: type name  Esc: cancel");
     } else if (kind == SettingsMenuModel::PickerKind::SttProvider) {
-        mvprintw(height - 5, 2, "API keys come from environment variables only (never saved to config).");
+        mvprintw(height - 5, 2, "Press K to set cloud API keys in secrets.env (never saved to config.json).");
         mvprintw(height - 4, 2, "Enter selects, Esc cancels - save & restart daemon (F5) to apply");
+    } else if (kind == SettingsMenuModel::PickerKind::CleanupPrompt) {
+        mvprintw(height - 5, 2, "Active prompt steers the cleanup LLM on every dictation (Wayland & X11).");
+        mvprintw(height - 4, 2, "Enter: activate/add  e: edit custom  x: delete custom  Esc: back");
     } else {
         mvprintw(height - 4, 2, "Enter selects, Esc cancels - save (F2) to apply");
     }
@@ -1135,6 +1175,7 @@ void TuiApp::DrawOverlay() {
         mvprintw(row++, 2, "                hotkey rows: capture (or 'p' presets, 'c' clear, 'd' default)");
         mvprintw(row++, 2, "                Capture Hotkey row: daemon learn (X11/evdev) or preset fallback");
         mvprintw(row++, 2, "K               manage cloud API keys in TUI (secrets.env 0600)");
+        mvprintw(row++, 2, "P               manage cleanup LLM prompts / modes (applies live)");
         mvprintw(row++, 2, "m               open microphone device picker (r refreshes, t types name)");
         mvprintw(row++, 2, "p / c / d       hotkey presets / clear binding / reset to default");
         mvprintw(row++, 2, "h/l or Esc      back / open");
@@ -1189,10 +1230,12 @@ void TuiApp::DrawKeyBar() {
                   : (model_.page() == SettingsMenuModel::Page::Picker)
                         ? (model_.picker_kind() == SettingsMenuModel::PickerKind::MicDevice
                                ? " Enter: select  r: refresh  t: type  Esc: cancel  F2: save"
-                               : " Enter: select   Esc: cancel   F2: save   F5: restart   F10: quit")
+                               : (model_.picker_kind() == SettingsMenuModel::PickerKind::CleanupPrompt
+                                      ? " Enter: activate/add  e: edit  x: delete  Esc: back"
+                                      : " Enter: select   Esc: cancel   F2: save   F5: restart   F10: quit"))
                         : (model_.page() == SettingsMenuModel::Page::HotkeyCapture)
                               ? " Enter: capture/apply  p:Presets  t:Type  c:Clear  d:Default  Esc:Cancel"
-                              : " Enter:Edit  m:Mic  p:Presets  c:Clear  d:Default  F2:Save  F5:Restart  ?:Help  q:Quit";
+                              : " Enter:Edit  P:Prompts  K:Keys  m:Mic  p:Presets  F2:Save  F5:Restart  ?:Help  q:Quit";
     mvprintw(height - 1, 0, "%s",
              SettingsMenuModel::FitEllipsis(bar, width).c_str());
     clrtoeol();

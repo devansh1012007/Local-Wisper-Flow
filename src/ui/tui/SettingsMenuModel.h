@@ -14,6 +14,7 @@
 
 #include "core/SettingsStore.h"
 #include "os/LinuxHotkeyCapture.h"
+#include "os/LinuxCleanupPrompts.h"
 #include "os/LinuxLearnStatus.h"
 
 #include <cstdint>
@@ -37,13 +38,16 @@ public:
         ResetDefault,   // reset the selected hotkey row to its schema default
         RestartDaemon,  // restart daemon (prompts on unsaved edits)
         OpenMicPicker,  // jump straight to mic_device picker/editor
-        OpenApiKeys,    // open TUI API key manager (secrets.env, never config.json)
+        OpenApiKeys,        // open TUI API key manager (secrets.env, never config.json)
+        OpenCleanupPrompts, // open cleanup LLM prompt modes / custom prompt manager
+        EditPrompt,         // edit highlighted custom cleanup prompt
+        DeletePrompt,       // delete highlighted custom cleanup prompt
         Quit,
     };
 
     enum class Page { Groups, Items, Editor, Picker, HotkeyCapture, ConfirmRestart, Log, Status, Help };
 
-    enum class PickerKind { MicDevice, SttProvider, HotkeyPreset, ApiKey };
+    enum class PickerKind { MicDevice, SttProvider, HotkeyPreset, ApiKey, CleanupPrompt };
 
     struct ItemRow {
         std::string key;        // empty for an action row (it is not a config key)
@@ -76,6 +80,7 @@ public:
     static constexpr const char* kPresetCustom = "__custom__";
     static constexpr const char* kPresetClear = "__clear__";
     static constexpr const char* kPresetDefault = "__default__";
+    static constexpr const char* kPromptAddNew = "__add_prompt__";
 
     // Injectable env-var presence checker (never returns key values).
     using EnvCheckFn = std::function<bool(const char* name)>;
@@ -84,6 +89,9 @@ public:
     // Injectable secret store callbacks (TUI-only API key entry; never touches config.json).
     using SecretReadFn = std::function<std::string(const std::string& env_name)>;
     using SecretSaveFn = std::function<bool(const std::string& env_name, const std::string& value)>;
+    // Injectable cleanup prompt store callbacks (persists to cleanup_prompts.json).
+    using PromptLoadFn = std::function<lwf::prompts::CleanupPromptStore()>;
+    using PromptSaveFn = std::function<bool(const lwf::prompts::CleanupPromptStore&, std::string&)>;
 
     explicit SettingsMenuModel(SettingsStore& store);
 
@@ -111,6 +119,7 @@ public:
     // the stt_provider picker (defaults to std::getenv non-empty check).
     void SetEnvChecker(EnvCheckFn fn);
     void SetSecretCallbacks(SecretReadFn reader, SecretSaveFn saver);
+    void SetCleanupPromptCallbacks(PromptLoadFn loader, PromptSaveFn saver);
     void SetDaemonLearnAvailable(bool available);
     bool daemon_learn_available() const { return daemon_learn_available_; }
     bool editor_masked() const { return editor_masked_; }
@@ -354,6 +363,9 @@ private:
     // Picker navigation / selection commit (wired from Apply()).
     void MovePickerCursor(int delta, int page_delta);
     void CommitPickerSelection();
+    void OpenCleanupPromptPicker();
+    void EditSelectedPrompt();
+    void DeleteSelectedPrompt();
 
     // --- #85 (press-to-capture hotkey) --------------------------------------
     void OpenHotkeyCapture(const std::string& key);
@@ -384,7 +396,14 @@ private:
     EnvCheckFn env_checker_;
     SecretReadFn secret_reader_;
     SecretSaveFn secret_saver_;
+    enum class EditorMode { ConfigKey, SecretKey, PromptName, PromptText, PromptEditText };
+    EditorMode editor_mode_ = EditorMode::ConfigKey;
     bool editor_masked_ = false;
+    PromptLoadFn prompt_loader_;
+    PromptSaveFn prompt_saver_;
+    lwf::prompts::CleanupPromptStore prompt_store_;
+    std::string pending_prompt_name_;
+    std::string editing_prompt_id_;
     bool daemon_learn_available_ = true;
     RestartFn restart_fn_;
 

@@ -2341,3 +2341,74 @@ TEST_CASE("Capture Hotkey row falls back to TUI capture/presets when daemon lear
     CHECK(model.page() == SettingsMenuModel::Page::HotkeyCapture);
     CHECK(model.capture_key() == "hotkey_ptt");
 }
+
+TEST_CASE("TUI cleanup prompt manager selects presets and adds/edits/deletes custom prompts") {
+    const std::string path = TempConfigPath("cleanup_prompts");
+    std::remove(path.c_str());
+    SettingsStore store(path);
+    SettingsMenuModel model(store);
+
+    lwf::prompts::CleanupPromptStore mem_store;
+    int save_calls = 0;
+    model.SetCleanupPromptCallbacks(
+        [&]() { return mem_store; },
+        [&](const lwf::prompts::CleanupPromptStore& updated, std::string&) {
+            mem_store = updated;
+            ++save_calls;
+            return true;
+        });
+
+    model.Apply(SettingsMenuModel::Action::OpenCleanupPrompts);
+    REQUIRE(model.page() == SettingsMenuModel::Page::Picker);
+    REQUIRE(model.picker_kind() == SettingsMenuModel::PickerKind::CleanupPrompt);
+    const std::size_t initial_rows = model.picker_rows().size();
+    REQUIRE(initial_rows == lwf::prompts::BuiltInPrompts().size() + 1);
+
+    // Move to "concise" and activate it.
+    model.Apply(SettingsMenuModel::Action::Down);
+    model.Apply(SettingsMenuModel::Action::Enter);
+    CHECK(mem_store.active_id == "concise");
+    CHECK(save_calls == 1);
+    CHECK_FALSE(model.dirty());  // never dirties config.json
+
+    // Navigate to "+ Add new custom cleanup prompt..." (last row).
+    for (std::size_t i = 0; i < initial_rows; ++i) {
+        model.Apply(SettingsMenuModel::Action::Down);
+    }
+    REQUIRE(model.PickerSelectedValue() == SettingsMenuModel::kPromptAddNew);
+    model.Apply(SettingsMenuModel::Action::Enter);
+    REQUIRE(model.page() == SettingsMenuModel::Page::Editor);
+
+    // Step 1: name
+    for (char c : std::string("Email Reply")) {
+        model.EditorInsertByte(c);
+    }
+    REQUIRE_FALSE(model.CommitEditor().has_value());
+    REQUIRE(model.page() == SettingsMenuModel::Page::Editor);
+
+    // Step 2: prompt text
+    for (char c : std::string("Format as a polite email reply.")) {
+        model.EditorInsertByte(c);
+    }
+    REQUIRE_FALSE(model.CommitEditor().has_value());
+    REQUIRE(model.page() == SettingsMenuModel::Page::Picker);
+    CHECK(mem_store.custom.size() == 1);
+    CHECK(lwf::prompts::ActivePromptName(mem_store) == "Email Reply");
+    CHECK(lwf::prompts::ActivePromptText(mem_store) == "Format as a polite email reply.");
+    CHECK(save_calls == 2);
+
+    // Edit the newly added active custom prompt.
+    model.Apply(SettingsMenuModel::Action::EditPrompt);
+    REQUIRE(model.page() == SettingsMenuModel::Page::Editor);
+    model.EditorInsertByte(' ');
+    model.EditorInsertByte('!');
+    REQUIRE_FALSE(model.CommitEditor().has_value());
+    CHECK(lwf::prompts::ActivePromptText(mem_store) == "Format as a polite email reply. !");
+    CHECK(save_calls == 3);
+
+    // Delete the custom prompt -> resets active to default.
+    model.Apply(SettingsMenuModel::Action::DeletePrompt);
+    CHECK(mem_store.custom.empty());
+    CHECK(mem_store.active_id == "default");
+    CHECK(save_calls == 4);
+}

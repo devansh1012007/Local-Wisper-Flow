@@ -395,6 +395,93 @@ void SettingsMenuModel::SetSecretCallbacks(SecretReadFn reader, SecretSaveFn sav
     secret_saver_ = std::move(saver);
 }
 
+void SettingsMenuModel::SetCleanupPromptCallbacks(PromptLoadFn loader, PromptSaveFn saver) {
+    prompt_loader_ = std::move(loader);
+    prompt_saver_ = std::move(saver);
+}
+
+void SettingsMenuModel::OpenCleanupPromptPicker() {
+    if (prompt_loader_) {
+        prompt_store_ = prompt_loader_();
+    }
+    picker_kind_ = PickerKind::CleanupPrompt;
+    picker_key_ = "cleanup_prompt";
+    picker_rows_.clear();
+    const auto all = lwf::prompts::AllPrompts(prompt_store_);
+    int active_idx = 0;
+    for (std::size_t i = 0; i < all.size(); ++i) {
+        const auto& e = all[i];
+        std::string label;
+        if (e.id == prompt_store_.active_id) {
+            label += "[active] ";
+            active_idx = static_cast<int>(i);
+        }
+        label += e.name;
+        if (!e.built_in) {
+            label += " [custom]";
+        }
+        if (!e.prompt.empty()) {
+            label += " - " + FitEllipsis(e.prompt, 44);
+        }
+        picker_rows_.push_back(PickerRow{std::move(label), e.id});
+    }
+    picker_rows_.push_back(PickerRow{"+ Add new custom cleanup prompt...", kPromptAddNew});
+    picker_cursor_ = active_idx;
+    page_ = Page::Picker;
+    status_ = "Enter: activate/add | e: edit custom | x: delete custom | Esc: back (applies live)";
+}
+
+void SettingsMenuModel::EditSelectedPrompt() {
+    if (page_ != Page::Picker || picker_kind_ != PickerKind::CleanupPrompt) {
+        return;
+    }
+    if (picker_cursor_ < 0 || picker_cursor_ >= static_cast<int>(picker_rows_.size())) {
+        return;
+    }
+    const std::string id = picker_rows_[picker_cursor_].value;
+    if (id == kPromptAddNew) {
+        CommitPickerSelection();
+        return;
+    }
+    for (const auto& entry : prompt_store_.custom) {
+        if (entry.id == id) {
+            editing_prompt_id_ = id;
+            editor_key_ = "Edit prompt: " + entry.name;
+            editor_draft_ = entry.prompt;
+            editor_masked_ = false;
+            editor_mode_ = EditorMode::PromptEditText;
+            page_ = Page::Editor;
+            status_ = "edit custom prompt text (Enter saves & applies live, Esc cancels)";
+            return;
+        }
+    }
+    status_ = "built-in presets are read-only; select '+ Add new custom cleanup prompt...'";
+}
+
+void SettingsMenuModel::DeleteSelectedPrompt() {
+    if (page_ != Page::Picker || picker_kind_ != PickerKind::CleanupPrompt) {
+        return;
+    }
+    if (picker_cursor_ < 0 || picker_cursor_ >= static_cast<int>(picker_rows_.size())) {
+        return;
+    }
+    const std::string id = picker_rows_[picker_cursor_].value;
+    std::string err;
+    if (!lwf::prompts::DeleteCustomPrompt(prompt_store_, id, err)) {
+        status_ = err.empty() ? "only custom prompts can be deleted" : err;
+        return;
+    }
+    if (prompt_saver_) {
+        std::string save_err;
+        if (!prompt_saver_(prompt_store_, save_err)) {
+            status_ = save_err.empty() ? "failed to save cleanup_prompts.json" : save_err;
+            return;
+        }
+    }
+    OpenCleanupPromptPicker();
+    status_ = "custom prompt deleted (active: " + lwf::prompts::ActivePromptName(prompt_store_) + ")";
+}
+
 void SettingsMenuModel::SetDaemonLearnAvailable(bool available) {
     daemon_learn_available_ = available;
     RefreshItemRows();
@@ -606,9 +693,39 @@ void SettingsMenuModel::CommitPickerSelection() {
         editor_key_ = selected;
         editor_draft_.clear();
         editor_masked_ = true;
+        editor_mode_ = EditorMode::SecretKey;
         page_ = Page::Editor;
         status_ = "paste/type " + selected +
                   " (Enter saves to secrets.env 0600; empty Enter clears; Esc cancels)";
+        return;
+    }
+    if (picker_kind_ == PickerKind::CleanupPrompt) {
+        if (selected == kPromptAddNew) {
+            pending_prompt_name_.clear();
+            editing_prompt_id_.clear();
+            editor_key_ = "New prompt name (optional)";
+            editor_draft_.clear();
+            editor_masked_ = false;
+            editor_mode_ = EditorMode::PromptName;
+            page_ = Page::Editor;
+            status_ = "enter a name for the custom prompt (Enter continues, Esc cancels)";
+            return;
+        }
+        std::string err;
+        if (!lwf::prompts::SetActivePrompt(prompt_store_, selected, err)) {
+            status_ = err;
+            return;
+        }
+        if (prompt_saver_) {
+            std::string save_err;
+            if (!prompt_saver_(prompt_store_, save_err)) {
+                status_ = save_err.empty() ? "failed to save cleanup_prompts.json" : save_err;
+                return;
+            }
+        }
+        OpenCleanupPromptPicker();
+        status_ = "cleanup prompt set to '" + lwf::prompts::ActivePromptName(prompt_store_) +
+                  "' (applied live)";
         return;
     }
     if (picker_kind_ == PickerKind::SttProvider) {
@@ -875,7 +992,60 @@ bool SettingsMenuModel::EditorBackspaceChar() {
 }
 
 std::optional<std::string> SettingsMenuModel::CommitEditor() {
+    if (editor_mode_ == EditorMode::PromptName) {
+        pending_prompt_name_ = editor_draft_;
+        editor_key_ = "Prompt instructions for '" +
+                      (pending_prompt_name_.empty() ? std::string("Custom") : pending_prompt_name_) +
+                      "'";
+        editor_draft_.clear();
+        editor_mode_ = EditorMode::PromptText;
+        status_ = "type cleanup LLM instructions (Enter saves & activates, Esc cancels)";
+        return std::nullopt;
+    }
+    if (editor_mode_ == EditorMode::PromptText) {
+        std::string err;
+        const std::string id =
+            lwf::prompts::AddCustomPrompt(prompt_store_, pending_prompt_name_, editor_draft_, err);
+        if (id.empty()) {
+            return err;
+        }
+        if (prompt_saver_) {
+            std::string save_err;
+            if (!prompt_saver_(prompt_store_, save_err)) {
+                return save_err.empty() ? std::string("failed to save cleanup_prompts.json")
+                                        : save_err;
+            }
+        }
+        editor_mode_ = EditorMode::ConfigKey;
+        editor_draft_.clear();
+        pending_prompt_name_.clear();
+        OpenCleanupPromptPicker();
+        status_ = "added & activated prompt '" + lwf::prompts::ActivePromptName(prompt_store_) +
+                  "' (applied live)";
+        return std::nullopt;
+    }
+    if (editor_mode_ == EditorMode::PromptEditText) {
+        std::string err;
+        if (!lwf::prompts::UpdateCustomPrompt(prompt_store_, editing_prompt_id_, editor_draft_,
+                                              err)) {
+            return err;
+        }
+        if (prompt_saver_) {
+            std::string save_err;
+            if (!prompt_saver_(prompt_store_, save_err)) {
+                return save_err.empty() ? std::string("failed to save cleanup_prompts.json")
+                                        : save_err;
+            }
+        }
+        editor_mode_ = EditorMode::ConfigKey;
+        editor_draft_.clear();
+        editing_prompt_id_.clear();
+        OpenCleanupPromptPicker();
+        status_ = "custom prompt updated (applied live)";
+        return std::nullopt;
+    }
     if (editor_masked_) {
+        editor_mode_ = EditorMode::ConfigKey;
         const std::string env_name = editor_key_;
         const std::string value = editor_draft_;
         editor_draft_.clear();
@@ -1049,11 +1219,20 @@ std::string SettingsMenuModel::Apply(Action action) {
                 status_.clear();
             } else if (page_ == Page::Editor) {
                 const bool was_secret = editor_masked_;
+                const bool was_prompt = (editor_mode_ == EditorMode::PromptName ||
+                                         editor_mode_ == EditorMode::PromptText ||
+                                         editor_mode_ == EditorMode::PromptEditText);
                 editor_draft_.clear();
                 editor_masked_ = false;
+                editor_mode_ = EditorMode::ConfigKey;
+                pending_prompt_name_.clear();
+                editing_prompt_id_.clear();
                 if (was_secret) {
                     OpenApiKeyPicker();
                     status_ = "API key edit cancelled";
+                } else if (was_prompt) {
+                    OpenCleanupPromptPicker();
+                    status_ = "prompt edit cancelled";
                 } else {
                     page_ = Page::Items;
                     status_ = "edit cancelled";
@@ -1064,6 +1243,10 @@ std::string SettingsMenuModel::Apply(Action action) {
                     status_ = "provider pick cancelled";
                 } else if (picker_kind_ == PickerKind::HotkeyPreset) {
                     status_ = "preset pick cancelled";
+                } else if (picker_kind_ == PickerKind::ApiKey) {
+                    status_ = "API key manager closed";
+                } else if (picker_kind_ == PickerKind::CleanupPrompt) {
+                    status_ = "cleanup prompt picker closed";
                 } else {
                     status_ = "mic pick cancelled";
                 }
@@ -1119,10 +1302,22 @@ std::string SettingsMenuModel::Apply(Action action) {
             }
             break;
         case Action::OpenApiKeys:
-            if (page_ != Page::Groups && page_ != Page::Items) {
+            if (page_ != Page::Groups && page_ != Page::Items && page_ != Page::Picker) {
                 return status_;
             }
             OpenApiKeyPicker();
+            return status_;
+        case Action::OpenCleanupPrompts:
+            if (page_ != Page::Groups && page_ != Page::Items && page_ != Page::Picker) {
+                return status_;
+            }
+            OpenCleanupPromptPicker();
+            return status_;
+        case Action::EditPrompt:
+            EditSelectedPrompt();
+            return status_;
+        case Action::DeletePrompt:
+            DeleteSelectedPrompt();
             return status_;
         case Action::OpenMicPicker:
             if (page_ != Page::Groups && page_ != Page::Items) {
